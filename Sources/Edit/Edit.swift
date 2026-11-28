@@ -148,6 +148,7 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
                         try await checkOnly(arguments.dropFirst(), in: initial)
                         exit(EXIT_SUCCESS)
                     }
+                    try await PlaydateCheck.run(in: initial)
                     try EditorCheck.run(in: initial)
                     // The text editor check uses its own undo grouping and sample text.
                     initial.window.close()
@@ -454,6 +455,10 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
     }
 
     @objc func closeDocument(_ sender: Any?) {
+        if let panel = PlaydateSimulatorWindow.current?.panel, panel.isKeyWindow {
+            panel.performClose(sender)
+            return
+        }
         activeDocument?.closeDocument()
     }
 
@@ -609,6 +614,13 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
         controlPanel?.dismiss(restoreFocus: true)
         activeDocument?.toggleTerminal()
     }
+
+    @objc func openPlaydateSimulator(_ sender: Any?) {
+        guard let document = activeDocument, document.window.attachedSheet == nil else { return }
+        controlPanel?.dismiss(restoreFocus: true)
+        PlaydateSimulatorWindow.show(relativeTo: document.window)
+    }
+
     // Keep the selector used by existing Control pins and command history.
     @objc(toggleFindSidebar:) func toggleSidebar(_ sender: Any?) { activeDocument?.performFind(.toggleSidebar) }
 
@@ -794,7 +806,8 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
             guard let document = currentNavigationDocument else { return false }
             return canNavigate(item.action == #selector(goBack(_:)) ? .back : .forward, in: document)
         case #selector(newDocument(_:)): return activeDocument?.canReplaceBuffer ?? false
-        case #selector(closeDocument(_:)): return activeDocument?.canCloseDocument ?? false
+        case #selector(closeDocument(_:)):
+            return PlaydateSimulatorWindow.current?.panel.isKeyWindow == true || activeDocument?.canCloseDocument == true
         case #selector(closeWorkspace(_:)): return activeDocument?.canCloseWorkspace ?? false
         case #selector(showGoToFile(_:)), #selector(showCommandMode(_:)), #selector(showWorkspaceSymbols(_:)):
             return activeDocument.map { $0.window.attachedSheet == nil } ?? false
@@ -812,7 +825,8 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
         case #selector(openFind(_:)): return activeDocument?.canPerformFind(.find) ?? false
         case #selector(openWorkspaceFind(_:)): return activeDocument?.canPerformFind(.findWorkspace) ?? false
         case #selector(openReplace(_:)): return activeDocument?.canPerformFind(.replace) ?? false
-        case #selector(toggleSidebar(_:)), #selector(focusScratches(_:)), #selector(toggleTerminal(_:)):
+        case #selector(toggleSidebar(_:)), #selector(focusScratches(_:)), #selector(toggleTerminal(_:)),
+             #selector(openPlaydateSimulator(_:)):
             return activeDocument.map { $0.window.attachedSheet == nil } ?? false
         case #selector(toggleWorktreeSidebar(_:)):
             return activeDocument.map { $0.folderURL != nil && $0.window.attachedSheet == nil } ?? false
@@ -1516,6 +1530,7 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
         jujutsuItem.target = self
         focusJujutsuItem = jujutsuItem
         view.addCommand("Toggle Terminal", #selector(toggleTerminal(_:))).target = self
+        view.addCommand("Open Playdate Simulator (Prototype)", #selector(openPlaydateSimulator(_:))).target = self
         view.addCommand("Command Mode…", #selector(showCommandMode(_:)), "p", [.command, .shift]).target = self
         view.addCommand("Change Language Mode…", #selector(showLanguageModes(_:))).target = self
         view.addItem(.separator())
@@ -1593,6 +1608,10 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
         case "terminal":
             try await TerminalCheck.checkFolderSessions(in: self)
             try await TerminalCheck.run(in: self)
+        case "playdate":
+            try await PlaydateCheck.run(in: document) { panel in
+                try checkWindow(panel, screenshot: screenshot)
+            }
         case "zig-test":
             try await ZigTestCodeLensCheck.run(in: self, document: document) { window in
                 try checkWindow(window, screenshot: screenshot)
