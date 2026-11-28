@@ -87,6 +87,7 @@ final class PlaydateSimulatorWindow: NSObject, NSWindowDelegate {
             message.widthAnchor.constraint(equalTo: status.widthAnchor)
         ])
         controls.onKey = { [weak self] code, down in self?.runtime.key(code, down: down) }
+        runtime.onFailure = { [weak self] reason in self?.failed(reason) }
         statusMessage("Starting Playdate Simulator…")
         NotificationCenter.default.addObserver(self, selector: #selector(quit),
                                                name: NSApplication.willTerminateNotification, object: NSApp)
@@ -112,8 +113,9 @@ final class PlaydateSimulatorWindow: NSObject, NSWindowDelegate {
                 statusMessage("Allow Edit to record the simulator window in System Settings → Privacy & Security → Screen & System Audio Recording. Then reopen Edit.", retryable: true)
                 return
             }
-            guard CGPreflightPostEventAccess() || CGRequestPostEventAccess() else {
-                statusMessage("Allow Edit in System Settings → Privacy & Security → Accessibility to send button presses to the simulator. Then try again.", retryable: true)
+            guard PlaydateSourceWindow.hasAccessibilityAccess(prompt: true),
+                  CGPreflightPostEventAccess() || CGRequestPostEventAccess() else {
+                statusMessage("Allow Edit in System Settings → Privacy & Security → Accessibility to position the simulator window and send button presses. Then try again.", retryable: true)
                 return
             }
             statusMessage("Starting Playdate Simulator…")

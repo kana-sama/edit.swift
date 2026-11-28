@@ -63,7 +63,7 @@ struct PlaydateSession {
                 ShowPerfWarning=0
                 ShowElist=0
                 ShowDeviceControls=0
-                ShowConsole=0
+                ShowConsole=1
                 SimulateDeviceAppearance=1
                 Zoom=1
                 Rotation=0
@@ -85,13 +85,15 @@ struct PlaydateSession {
 @MainActor
 final class PlaydateRuntime {
     private static let controlCharacters: [CGKeyCode: String] = [CGKeyCode(kVK_ANSI_A): "a", CGKeyCode(kVK_ANSI_S): "s"]
-    private let hidesSource: Bool
     private var launchID: UUID?
     private var running: (app: NSRunningApplication, session: PlaydateSession)?
-
-    init(hidesSource: Bool = false) {
-        self.hidesSource = hidesSource
-    }
+    private var screenObserver: NSObjectProtocol?
+    private var stateMonitor: Task<Void, Never>?
+    var onFailure: ((String) -> Void)?
+    var processIdentifier: pid_t? { running?.app.processIdentifier }
+#if EDIT_AGENT_CHECKS
+    var sessionDirectoryForCheck: URL? { running?.session.directory }
+#endif
 
     func start(using sdk: URL) async throws -> pid_t {
         stop()
@@ -103,7 +105,7 @@ final class PlaydateRuntime {
             guard id == launchID, !Task.isCancelled else { throw CancellationError() }
             let config = NSWorkspace.OpenConfiguration()
             config.activates = false
-            config.hides = hidesSource
+            config.hides = true
             config.createsNewApplicationInstance = true
             config.addsToRecentItems = false
             config.promptsUserIfNeeded = false
@@ -120,6 +122,39 @@ final class PlaydateRuntime {
             throw CancellationError()
         }
         running = (app, session)
+        do {
+            let source = try await PlaydateSourceWindow.prepare(app) { id == self.launchID }
+            stateMonitor = Task { [weak self] in
+                while !Task.isCancelled {
+                    try? await Task.sleep(for: .milliseconds(500))
+                    guard !Task.isCancelled, let self, self.launchID == id else { return }
+                    let exited = app.isTerminated
+                    if exited || source.deviceTitle?.hasSuffix(" (Paused)") == true {
+                        self.stop(immediately: true)
+                        self.onFailure?(exited ? "The Playdate Simulator stopped. Reopen the launcher to continue."
+                                       : "The Playdate SDK paused this app. Reopen the launcher to continue.")
+                        return
+                    }
+                }
+            }
+            screenObserver = NotificationCenter.default.addObserver(
+                forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main
+            ) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self, self.launchID == id, !source.isParked else { return }
+                    do {
+                        try source.place()
+                    } catch {
+                        app.hide()
+                        self.stop(immediately: true)
+                        self.onFailure?(error.localizedDescription)
+                    }
+                }
+            }
+        } catch {
+            if id == launchID { stop(immediately: true) }
+            throw error
+        }
         return app.processIdentifier
     }
 
@@ -137,10 +172,14 @@ final class PlaydateRuntime {
 
     func stop(immediately: Bool = false) {
         launchID = nil
+        stateMonitor?.cancel()
+        stateMonitor = nil
+        if let screenObserver { NotificationCenter.default.removeObserver(screenObserver) }
+        screenObserver = nil
         guard let running else { return }
         self.running = nil
         if immediately {
-            running.app.forceTerminate()
+            Self.signal(running.app, SIGKILL)
             running.session.remove()
         } else {
             Self.shutDown(running.app, session: running.session)
@@ -149,13 +188,21 @@ final class PlaydateRuntime {
 
     private static func shutDown(_ app: NSRunningApplication, session: PlaydateSession) {
         guard !app.isTerminated else { session.remove(); return }
-        app.terminate()
+        Self.signal(app, SIGTERM)
         Task {
             for _ in 0..<20 where !app.isTerminated {
                 try? await Task.sleep(for: .milliseconds(100))
             }
-            if !app.isTerminated { app.forceTerminate() }
+            if !app.isTerminated { Self.signal(app, SIGKILL) }
             session.remove()
         }
+    }
+
+    // LaunchServices can decline to terminate another app. Signal only the
+    // specific application instance created with this disposable SDK disk.
+    private static func signal(_ app: NSRunningApplication, _ value: Int32) {
+        let pid = app.processIdentifier
+        guard pid > 0, !app.isTerminated, NSRunningApplication(processIdentifier: pid) == app else { return }
+        _ = Darwin.kill(pid, value)
     }
 }

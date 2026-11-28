@@ -1612,6 +1612,10 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
             try await PlaydateCheck.run(in: document) { panel in
                 try checkWindow(panel, screenshot: screenshot)
             }
+        case "playdate-live":
+            try await PlaydateLiveCheck.run(screenshot: screenshot)
+        case "playdate-navigation":
+            try await PlaydateNavigationCheck.run()
         case "zig-test":
             try await ZigTestCodeLensCheck.run(in: self, document: document) { window in
                 try checkWindow(window, screenshot: screenshot)

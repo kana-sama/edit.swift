@@ -4,7 +4,7 @@ import Carbon
 @MainActor
 enum PlaydateCheck {
     static func run(in document: DocumentWindow, capture: (NSPanel) throws -> Void = { _ in }) async throws {
-        try PlaydateLCDCheck.run()
+        try await PlaydateLCDCheck.run()
         let title = "Open Playdate Simulator (Prototype)"
         guard let menu = NSApp.mainMenu, let item = menu.item(withTitle: "View")?.submenu?.item(withTitle: title),
               let action = item.action, let command = ControlCommand.fromMenu(menu).first(where: { $0.item === item }),
