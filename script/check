@@ -1,14 +1,14 @@
 #!/bin/bash
 set -euo pipefail
 usage() {
-    printf 'Usage: %s [--only editor|syntax|inline-diff|files|terminal|playdate|playdate-navigation|playdate-live|zig-test|markdown|results|workspace-search|control|jj|source-control|lsp|lsp-progress|lsp-state|lsp-highlight|lsp-diagnostics|lsp-swift|lsp-c-family|lsp-odin|lsp-solidity|lsp-editing|worktree] [screenshot-path]\n' "$0" >&2
+    printf 'Usage: %s [--only editor|syntax|inline-diff|files|terminal|playdate|playdate-live|zig-test|markdown|results|workspace-search|control|jj|source-control|lsp|lsp-progress|lsp-state|lsp-highlight|lsp-diagnostics|lsp-swift|lsp-c-family|lsp-odin|lsp-solidity|lsp-editing|worktree] [screenshot-path]\n' "$0" >&2
     exit 2
 }
 
 agent_args=(--agent-check)
 if [[ "${1:-}" == --only ]]; then
     case "${2:-}" in
-        editor|syntax|inline-diff|files|terminal|playdate|playdate-navigation|playdate-live|zig-test|markdown|results|workspace-search|control|jj|source-control|lsp|lsp-progress|lsp-state|lsp-highlight|lsp-diagnostics|lsp-swift|lsp-c-family|lsp-odin|lsp-solidity|lsp-editing|worktree) agent_args+=(--only "$2") ;;
+        editor|syntax|inline-diff|files|terminal|playdate|playdate-live|zig-test|markdown|results|workspace-search|control|jj|source-control|lsp|lsp-progress|lsp-state|lsp-highlight|lsp-diagnostics|lsp-swift|lsp-c-family|lsp-odin|lsp-solidity|lsp-editing|worktree) agent_args+=(--only "$2") ;;
         *) usage ;;
     esac
     shift 2
@@ -27,17 +27,6 @@ agent_app="${EDIT_BUILD_DIR:-$PWD/.build}/app/debug/Edit Agent.app"
 profile="$(mktemp -d)"
 trap 'rm -rf -- "$profile"' EXIT
 export JJ_CONFIG= JJ_USER="Edit Agent" JJ_EMAIL=edit-agent@example.invalid GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
-if [[ "${agent_args[2]:-}" == playdate-live ]]; then
-    # LaunchServices attributes Screen Recording and Accessibility consent to Edit Agent.
-    launch_env=(--env "TMPDIR=$profile/")
-    if [[ -n "${PLAYDATE_SDK_PATH:-}" ]]; then launch_env+=(--env "PLAYDATE_SDK_PATH=$PLAYDATE_SDK_PATH"); fi
-    open -n -g -W "${launch_env[@]}" \
-        --stdout "$profile/out" --stderr "$profile/err" "$agent_app" --args "${agent_args[@]}"
-    cat "$profile/out"
-    cat "$profile/err" >&2
-    grep -Fxq 'Edit passed its native playdate-live checks without activation.' "$profile/out"
-    exit
-fi
 TMPDIR="$profile/" "$agent_app/Contents/MacOS/Edit" "${agent_args[@]}"
 if [[ "${agent_args[2]:-}" == lsp-state ]]; then
     TMPDIR="$profile/" "$agent_app/Contents/MacOS/Edit" "${agent_args[@]}"

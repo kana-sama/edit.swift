@@ -1,98 +1,143 @@
 import AppKit
-import Carbon
+import SwiftTerm
 
 @MainActor
 enum PlaydateCheck {
-    static func run(in document: DocumentWindow, capture: (NSPanel) throws -> Void = { _ in }) async throws {
-        try await PlaydateLCDCheck.run()
-        let title = "Open Playdate Simulator (Prototype)"
-        guard let menu = NSApp.mainMenu, let item = menu.item(withTitle: "View")?.submenu?.item(withTitle: title),
-              let action = item.action, let command = ControlCommand.fromMenu(menu).first(where: { $0.item === item }),
-              command.isAvailable(in: document, focus: document.editor),
-              NSApp.sendAction(action, to: item.target, from: item),
-              let simulator = PlaydateSimulatorWindow.current else {
-            throw Failure("Open the simulator from the View menu in an empty editor")
-        }
-        defer { PlaydateSimulatorWindow.current?.panel.close() }
-        let panel = simulator.panel
-        guard panel.parent === document.window, panel.collectionBehavior.contains(.fullScreenAuxiliary),
-              !panel.isVisible, !NSApp.isActive else {
-            throw Failure("Attach the hidden simulator panel to the originating editor for full-screen use")
-        }
-        command.run(in: document)
-        guard PlaydateSimulatorWindow.current === simulator else {
-            throw Failure("Reuse the open simulator from Command Mode")
-        }
-        panel.layoutIfNeeded()
-        try capture(panel)
-
-        let controls = simulator.controls
-        guard let upButton = button(named: "Up", in: controls), let downButton = button(named: "Down", in: controls),
-              upButton.convert(upButton.bounds, to: nil).minY > downButton.convert(downButton.bounds, to: nil).maxY else {
-            throw Failure("Place Up above Down on the D-pad")
-        }
-        var events: [CGKeyCode: [Bool]] = [:]
-        controls.onKey = { code, down in events[code, default: []].append(down) }
-        let bindings = [
-            ("Up", kVK_UpArrow), ("Down", kVK_DownArrow), ("Left", kVK_LeftArrow), ("Right", kVK_RightArrow),
-            ("A", kVK_ANSI_S), ("B", kVK_ANSI_A), ("Menu", kVK_Escape)
-        ]
-        for (label, code) in bindings {
-            guard let control = button(named: label, in: controls), control.isEnabled,
-                  !control.isHiddenOrHasHiddenAncestor, control.window === panel else {
-                throw Failure("Find the visible \(label) button inside the simulator panel")
-            }
-            control.performClick(nil)
-            guard events[CGKeyCode(code)]?.first == true else { throw Failure("Press \(label) by clicking its button") }
-        }
-        let clock = ContinuousClock()
-        let deadline = clock.now + .seconds(1)
-        while events.values.contains(where: { $0.last == true }) && clock.now < deadline {
-            try await Task.sleep(for: .milliseconds(10))
-        }
-        for (label, code) in bindings where events[CGKeyCode(code)] != [true, false] {
-            throw Failure("Release \(label) after a click")
-        }
-
-        events.removeAll()
-        let right = CGKeyCode(kVK_RightArrow)
-        guard let down = key(.keyDown, code: right, in: panel), let up = key(.keyUp, code: right, in: panel) else {
-            throw Failure("Create arrow key events in the simulator panel")
-        }
-        guard panel.makeFirstResponder(controls) else { throw Failure("Focus the simulator keyboard controls") }
-        panel.sendEvent(down)
-        guard events[right] == [true] else { throw Failure("Hold Right while its key is down") }
-        panel.sendEvent(up)
-        guard events[right] == [true, false] else { throw Failure("Release Right on key-up") }
-
-        panel.close()
-        guard PlaydateSimulatorWindow.current == nil, panel.parent == nil else {
-            throw Failure("Release the simulator and detach its closed panel")
-        }
-        command.run(in: document)
-        guard let reopened = PlaydateSimulatorWindow.current, reopened !== simulator,
-              reopened.panel.parent === document.window, !reopened.panel.isVisible else {
-            throw Failure("Reopen the simulator from Command Mode")
-        }
+    static var usesHardware: Bool {
+        CommandLine.arguments.dropFirst().prefix(3).elementsEqual(["--agent-check", "--only", "playdate-live"])
+            && ProcessInfo.processInfo.environment["EDIT_PLAYDATE_HARDWARE_GAME"] != nil
     }
 
-    private static func button(named name: String, in view: NSView) -> NSButton? {
-        if let button = view as? NSButton, button.accessibilityLabel() == name { return button }
-        for child in view.subviews {
-            if let button = button(named: name, in: child) { return button }
+    struct Failure: LocalizedError {
+        var errorDescription: String?
+        init(_ message: String) { errorDescription = "Playdate: " + message }
+    }
+
+    private static func find<T: NSView>(_ type: T.Type, in root: NSView?,
+                                        where matches: (T) -> Bool = { _ in true }) -> T? {
+        guard let root else { return nil }
+        if let view = root as? T, matches(view) { return view }
+        for child in root.subviews {
+            if let found = find(type, in: child, where: matches) { return found }
         }
         return nil
     }
 
-    private static func key(_ type: NSEvent.EventType, code: CGKeyCode, in window: NSWindow) -> NSEvent? {
-        let characters = "\u{F703}"
-        return NSEvent.keyEvent(with: type, location: .zero, modifierFlags: [], timestamp: 0,
-                                windowNumber: window.windowNumber, context: nil, characters: characters,
-                                charactersIgnoringModifiers: characters, isARepeat: false, keyCode: code)
+    private static func activate(_ control: NSControl) throws {
+        guard let action = control.action, control.sendAction(action, to: control.target) else {
+            throw Failure("The panel control has no working action.")
+        }
     }
 
-    private struct Failure: LocalizedError {
-        let errorDescription: String?
-        init(_ message: String) { errorDescription = "Playdate simulator: \(message)" }
+    private static func open(in document: DocumentWindow) throws -> TerminalPanel {
+        guard let item = NSApp.mainMenu?.item(withTitle: "View")?.submenu?.item(withTitle: "Toggle Playdate"),
+              let action = item.action, NSApp.sendAction(action, to: item.target, from: item),
+              document.isPlaydateVisible,
+              let picker = find(NSPopUpButton.self, in: document.window.contentView, where: { $0.identifier?.rawValue == "Edit.Dock.Mode" }),
+              let panel = picker.target as? TerminalPanel else { throw Failure("Open Playdate in the document dock.") }
+        return panel
+    }
+
+    private static func changeMode(_ mode: DockPanelMode, using picker: NSPopUpButton) throws {
+        picker.selectItem(withTitle: mode.rawValue)
+        try activate(picker)
+    }
+
+    static func run(in document: DocumentWindow, capture: (NSWindow) throws -> Void = { _ in }) async throws {
+        try await PlaydateDevicePanelCheck.run(in: document.window)
+        try PlaydateSerialCheck.run()
+        try await PlaydateDeploymentCheck.run()
+        let panel = try open(in: document)
+        defer { if document.isPlaydateVisible { document.togglePlaydate() } }
+        guard let view = panel.playdate?.view, let picker = find(NSPopUpButton.self, in: panel.view, where: {
+            $0.identifier?.rawValue == "Edit.Dock.Mode"
+        }), picker.itemTitles == ["Terminal", "Playdate"], view.window === document.window,
+              panel.snapshot().spaces.isEmpty else { throw Failure("Open the device before starting a shell.") }
+        try changeMode(.terminal, using: picker)
+        guard let shell = document.window.firstResponder as? LocalProcessTerminalView else { throw Failure("Focus the terminal.") }
+        try changeMode(.playdate, using: picker)
+        let dockPicker = panel.makeDockPicker()
+        guard let dockRight = find(NSButton.self, in: dockPicker.view, where: { $0.identifier?.rawValue == "Edit.Terminal.DockRight" }) else {
+            throw Failure("Find Dock Right.")
+        }
+        try activate(dockRight)
+        guard document.isTerminalDockedRight, document.isPlaydateVisible, view.window === document.window,
+              picker.window === document.window else { throw Failure("Move the same device panel and switcher to the trailing sidebar.") }
+        try changeMode(.terminal, using: picker)
+        guard document.window.firstResponder === shell else { throw Failure("The running shell changed when switching panels.") }
+        try changeMode(.playdate, using: picker)
+        let path = FileManager.default.temporaryDirectory.appending(path: "future-build.pdx", directoryHint: .isDirectory)
+        panel.playdate?.select(path)
+        guard let state = document.sessionDocument().terminal, state.panel.mode == .playdate,
+              state.panel.playdateGame == path, state.panel.dock == .right else { throw Failure("Save the dock mode and game with its context.") }
+        try capture(document.window)
+    }
+
+    private static func wait(_ message: String, details: () -> String = { "" }, until condition: () -> Bool) async throws {
+        let deadline = ContinuousClock.now + .seconds(80)
+        while !condition() {
+            guard ContinuousClock.now < deadline else { throw Failure(message + " " + details()) }
+            try await Task.sleep(for: .milliseconds(100))
+        }
+    }
+
+    /// Two versions of the same C fixture print distinct startup messages. Replace its build
+    /// output from a real terminal, with the Playdate panel in front, as a build watcher would.
+    static func hardware(in document: DocumentWindow, capture: (NSWindow) throws -> Void) async throws {
+        let env = ProcessInfo.processInfo.environment
+        guard usesHardware, let initial = env["EDIT_PLAYDATE_HARDWARE_GAME"], let rebuilt = env["EDIT_PLAYDATE_HARDWARE_REBUILD"] else {
+            throw Failure("Set EDIT_PLAYDATE_HARDWARE_GAME and EDIT_PLAYDATE_HARDWARE_REBUILD to the two C probe packages.")
+        }
+        let root = FileManager.default.temporaryDirectory.appending(path: "Playdate Build Check-\(UUID())", directoryHint: .isDirectory)
+        let first = URL(filePath: initial, directoryHint: .isDirectory)
+        let second = URL(filePath: rebuilt, directoryHint: .isDirectory)
+        let game = root.appending(path: first.lastPathComponent, directoryHint: .isDirectory)
+        let replacement = root.appending(path: "next", directoryHint: .isDirectory)
+        let fm = FileManager.default
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: root) }
+        try fm.copyItem(at: first, to: game)
+        try fm.copyItem(at: second, to: replacement)
+        TerminalPanel.shellForCheck = "/bin/sh"
+        defer { TerminalPanel.shellForCheck = nil }
+        let panel = try open(in: document)
+        guard let session = panel.playdate,
+              let field = find(NSTextField.self, in: session.view, where: { $0.isEditable }),
+              let logs = find(NSTextView.self, in: session.view),
+              let key = find(NSButton.self, in: session.view, where: { $0.accessibilityLabel() == "A" }) else {
+            throw Failure("Find the path, controls and console in the active panel.")
+        }
+        func status() -> String {
+            let label = find(NSTextField.self, in: session.view) { !$0.isEditable && $0.maximumNumberOfLines == 2 }
+            return [label?.stringValue ?? "", String(logs.string.suffix(300))].joined(separator: " ")
+        }
+        func showsMarker(_ sequence: Int) -> Bool {
+            guard let lcd = find(NSView.self, in: session.view, where: { $0.identifier?.rawValue == "Edit.Playdate.LCD" }),
+                  let contents = lcd.layer?.sublayers?.first?.contents, CFGetTypeID(contents as CFTypeRef) == CGImage.typeID,
+                  let bytes = (contents as! CGImage).dataProvider?.data as Data?, bytes.count == 12_000 else { return false }
+            return (0..<8).allSatisfy { bit in
+                let x = 151 + 25 * bit
+                let white = (bytes[197 * 50 + x / 8] >> (7 - x % 8)) & 1
+                return white == 1 - UInt8((sequence >> bit) & 1)
+            }
+        }
+        field.stringValue = game.path
+        try activate(field)
+        try await wait("Start the selected C build on Playdate.", details: status) { logs.string.contains("EDIT_USB_C start hz=50") && key.isEnabled && showsMarker(0) }
+        key.performClick(nil)
+        try await wait("Receive the log and updated marker for the panel's A button.", details: status) { logs.string.contains("EDIT_USB_C A seq=1") && showsMarker(1) }
+        document.showTerminal()
+        guard let terminal = document.window.firstResponder as? LocalProcessTerminalView else { throw Failure("Focus the build shell.") }
+        try await wait("Start the build shell.") { terminal.process.running }
+        func quote(_ url: URL) -> String { "'" + url.path.replacingOccurrences(of: "'", with: "'\\''") + "'" }
+        terminal.send(txt: "sleep 0.4 && mv \(quote(game)) \(quote(root.appending(path: "previous"))) && mv \(quote(replacement)) \(quote(game))\r")
+        document.togglePlaydate()
+        try await wait("Launch the replacement build from a terminal-only change.", details: status) { logs.string.contains("EDIT_USB_C rebuilt hz=50") && key.isEnabled && showsMarker(0) }
+        key.performClick(nil)
+        try await wait("Accept input after the automatic relaunch.", details: status) { logs.string.components(separatedBy: "EDIT_USB_C A seq=1").count >= 3 && showsMarker(1) }
+        guard document.window.firstResponder === session.view else { throw Failure("Keep focus on the device after a rebuild.") }
+        try capture(document.window)
+        print(logs.string)
+        document.closeTerminalSessions()
     }
 }

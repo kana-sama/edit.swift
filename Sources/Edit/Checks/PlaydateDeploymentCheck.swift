@@ -1,0 +1,70 @@
+import Foundation
+
+@MainActor
+enum PlaydateDeploymentCheck {
+    static func run() async throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent("Edit-PDX-check-\(UUID())").resolvingSymlinksInPath()
+        let source = root.appendingPathComponent("build/An Example.pdx", isDirectory: true)
+        let games = root.appendingPathComponent("Games", isDirectory: true)
+        try fm.createDirectory(at: games, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: root) }
+
+        func writeGame(_ directory: URL, id: String?, code: String) throws {
+            try fm.createDirectory(at: directory, withIntermediateDirectories: true)
+            try ("name=Example\n" + (id.map { "bundleID=\($0)\n" } ?? "")).write(to: directory.appendingPathComponent("pdxinfo"), atomically: true, encoding: .utf8)
+            try Data(code.utf8).write(to: directory.appendingPathComponent("pdex.bin"), options: .atomic)
+        }
+        let identifier = "dev.edit.deploycheck"
+        try writeGame(source, id: identifier, code: "one")
+        var builds: [PlaydateBuild] = []
+        let watcher = PlaydateBuildWatcher(source: source) { if case .success(let build) = $0 { builds.append(build) } }
+        defer { withExtendedLifetime(watcher) {} }
+        func waitForBuild(_ code: String) async throws -> PlaydateBuild {
+            let deadline = ContinuousClock.now + .seconds(6)
+            repeat {
+                if let last = builds.last,
+                   try Data(contentsOf: last.bundle.appendingPathComponent("pdex.bin")) == Data(code.utf8) { return last }
+                try await Task.sleep(for: .milliseconds(40))
+            } while ContinuousClock.now < deadline
+            throw PlaydateBuildError("Did not observe PDX build \(code).")
+        }
+        let one = try await waitForBuild("one")
+        try one.install(in: games)
+        let target = games.appendingPathComponent(source.lastPathComponent)
+        let targetCode = target.appendingPathComponent("pdex.bin")
+        try Data("two".utf8).write(to: source.appendingPathComponent("pdex.bin"), options: .atomic)
+        let two = try await waitForBuild("two")
+        try two.install(in: games)
+        guard try Data(contentsOf: targetCode) == Data("two".utf8) else { throw PlaydateBuildError("The device copy was not updated.") }
+
+        let replacement = root.appendingPathComponent("replacement")
+        try writeGame(replacement, id: identifier, code: "three")
+        try fm.moveItem(at: source, to: root.appendingPathComponent("old"))
+        try fm.moveItem(at: replacement, to: source)
+        let three = try await waitForBuild("three")
+        var mountChecks = 0
+        do {
+            try three.install(in: games) {
+                mountChecks += 1
+                if mountChecks == 2 { throw PlaydateBuildError("Fixture disconnected") }
+            }
+            throw CocoaError(.fileWriteUnknown)
+        } catch is PlaydateBuildError { }
+        guard try Data(contentsOf: targetCode) == Data("two".utf8) else { throw PlaydateBuildError("Incomplete upload replaced the installed game.") }
+        try writeGame(target, id: "unrelated.game", code: "keep")
+        do {
+            try three.install(in: games)
+            throw CocoaError(.fileWriteUnknown)
+        } catch is PlaydateBuildError { }
+        guard try Data(contentsOf: targetCode) == Data("keep".utf8) else { throw PlaydateBuildError("Unrelated installed game changed.") }
+
+        // An identical game that predates Edit can be adopted even if it has no bundle ID.
+        try writeGame(target, id: nil, code: "anonymous")
+        try writeGame(source, id: nil, code: "anonymous")
+        try PlaydateBuild.capture(source).install(in: games)
+        try writeGame(source, id: nil, code: "new anonymous")
+        try PlaydateBuild.capture(source).install(in: games)
+        guard try Data(contentsOf: targetCode) == Data("new anonymous".utf8) else { throw PlaydateBuildError("Could not update the adopted game.") }
+    }
+}

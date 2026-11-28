@@ -84,6 +84,7 @@ struct ControlCommand {
         case #selector(Edit.toggleMarkdownPreview(_:)): return document.isShowingMarkdownPreview
         case #selector(Edit.toggleSidebar(_:)): return document.isSidebarVisible
         case #selector(Edit.toggleTerminal(_:)): return document.isTerminalVisible
+        case #selector(Edit.togglePlaydate(_:)): return document.isPlaydateVisible
         case #selector(NSWindow.toggleFullScreen(_:)): return document.window.styleMask.contains(.fullScreen)
         case #selector(Edit.performFindControlAction(_:)):
             switch item.representedObject as? FindCommand {

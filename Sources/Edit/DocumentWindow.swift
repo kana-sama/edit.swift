@@ -93,7 +93,7 @@ final class EditorDocumentWindow: NSWindow {
 @MainActor
 final class DocumentWindow: NSObject, NSWindowDelegate {
     static let minimumEditorWidth: CGFloat = 128
-    private static let minimumTerminalSidebarWidth: CGFloat = 160
+    private static let minimumTerminalSidebarWidth: CGFloat = 242
     private static let fileUndoHistoryLimit = 100
     enum CloseChoice {
         case save(to: URL?)
@@ -124,7 +124,9 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
     private var terminalTitleHost: NSView?
     private weak var terminalTitleWidthLimit: NSLayoutConstraint?
     private var terminalSidebarWidth = TerminalDockSizes().rightWidth
-    private(set) var isTerminalVisible = false
+    private var isDockVisible = false
+    var isTerminalVisible: Bool { isDockVisible && terminalPanel?.mode == .terminal }
+    var isPlaydateVisible: Bool { isDockVisible && terminalPanel?.mode == .playdate }
     private var pendingTerminalFocus: Bool?
     private var zigTestStart: Task<Void, Never>?
     private(set) lazy var titleBar = DocumentTitleBar(document: self, app: app)
@@ -583,7 +585,13 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
 
     func showTerminal() {
         guard !app.isQuitting, window.attachedSheet == nil else { return }
-        attachTerminal(focusing: true)
+        attachPanel(.terminal, focusing: true)
+    }
+
+    func togglePlaydate() {
+        guard !app.isQuitting, window.attachedSheet == nil else { return }
+        if isPlaydateVisible { hideTerminal() }
+        else { attachPanel(.playdate, focusing: true) }
     }
 
     private var zigTestFile: URL? {
@@ -610,7 +618,7 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
         guard zigTestStart == nil, canReplaceBuffer, editor.isEditable, !editor.hasMarkedText(), !app.isQuitting,
               editor.conflictEdits.isEmpty, let file = zigTestFile, let lens = editor.testCodeLens else { return }
         if terminalPanel?.revealRunningTest() == true {
-            attachTerminal(focusing: false)
+            attachPanel(.terminal, focusing: false)
             return
         }
         let opening = openRequestGeneration
@@ -629,7 +637,7 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
                                                                       cacheRoot: ZigTestCache.location(isolated: app.isAgentCheck))
                 guard isCurrent() else { return }
                 prepareTerminal().runTest(invocation)
-                attachTerminal(focusing: false)
+                attachPanel(.terminal, focusing: false)
             } catch {
                 if isCurrent() { await showError("Could Not Run Zig Test", detail: error.localizedDescription) }
             }
@@ -659,7 +667,7 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
     private func restoreVisibleTerminalIfReady() {
         // The normal frame can be smaller than the saved full-screen layout.
         guard !pendingFullScreen, let shouldFocus = pendingTerminalFocus else { return }
-        attachTerminal(focusing: shouldFocus)
+        attachPanel(terminalPanel?.mode ?? .terminal, focusing: shouldFocus)
     }
 
     private func prepareTerminal(restoring saved: DocumentTerminalState? = nil) -> TerminalPanel {
@@ -671,12 +679,21 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
             },
             onDockChange: { [weak self] dock in self?.moveTerminal(to: dock) },
             onLastShellExit: { [weak self] panel, panelHadFocus in
-                guard let self, self.terminalPanel === panel, !self.app.isQuitting else { return }
+                guard let self, self.terminalPanel === panel, panel.mode == .terminal, !self.app.isQuitting else { return }
                 self.pendingTerminalFocus = nil
                 self.hideTerminal(restoringContentFocus: panelHadFocus)
             },
             shell: TerminalPanel.loginShell(forAgentCheck: app.isAgentCheck),
-            restoredState: saved?.panel
+            restoredState: saved?.panel,
+            deviceFactory: { [weak self] in
+#if EDIT_AGENT_CHECKS
+                if self?.app.isAgentCheck == true, !PlaydateCheck.usesHardware {
+                    return PlaydateDevice(availablePorts: { [] })
+                }
+#endif
+                return PlaydateDevice()
+            },
+            onModeChange: { [weak self] mode in self?.attachPanel(mode, focusing: true) }
         )
         terminalPanel = panel
         let sizes = saved?.sizes ?? TerminalDockSizes()
@@ -687,28 +704,37 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
         return panel
     }
 
-    private func attachTerminal(focusing: Bool) {
+    private func attachPanel(_ mode: DockPanelMode, focusing: Bool) {
         let panel = prepareTerminal()
         pendingTerminalFocus = nil
-        if focusing { panel.prepareSpace() }
-        if !isTerminalVisible {
-            isTerminalVisible = true
+        panel.selectMode(mode)
+        if focusing && mode == .terminal { panel.prepareSpace() }
+        if !isDockVisible {
+            isDockVisible = true
             moveTerminal(to: panel.dock)
             panel.setVisible(true)
         }
-        if focusing { panel.focusLastTerminal() }
+        if focusing { panel.focusPanel() }
     }
 
     private func terminalSessionState() -> DocumentTerminalState? {
         guard let terminalPanel, let terminalDockView else { return nil }
         let sizes = TerminalDockSizes(belowHeight: terminalDockView.savedHeight, rightWidth: currentTerminalSidebarWidth)
         return DocumentTerminalState(panel: terminalPanel.snapshot(), sizes: sizes,
-                                     isVisible: isTerminalVisible || pendingTerminalFocus != nil,
-                                     wasFocused: pendingTerminalFocus ?? terminalHasFocus(window.firstResponder))
+                                     isVisible: isDockVisible || pendingTerminalFocus != nil,
+                                     wasFocused: pendingTerminalFocus ?? dockHasFocus)
+    }
+
+    private var dockHasFocus: Bool {
+        if isPlaydateVisible, let responder = window.firstResponder as? NSView,
+           let body = terminalPanel?.playdate?.view {
+            return responder.isDescendant(of: body)
+        }
+        return terminalHasFocus(window.firstResponder)
     }
 
     private func moveTerminal(to dock: TerminalDock) {
-        guard let terminalPanel, isTerminalVisible else { return }
+        guard let terminalPanel, isDockVisible else { return }
         let alreadyDocked = dock == .right ? terminalSidebar != nil : terminalDockView?.superview != nil
         guard !alreadyDocked else { return }
         preserveEditorViewport {
@@ -777,7 +803,7 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
         guard let host = terminalTitleHost else { return nil }
         host.isHidden = false
         let item = NSToolbarItem(itemIdentifier: DocumentTitleBar.terminalItemIdentifier)
-        item.label = "Terminal Spaces"
+        item.label = "Panel"
         item.isBordered = false
         item.autovalidates = false
         item.visibilityPriority = .high
@@ -820,8 +846,8 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
     }
 
     private func hideTerminal(restoringContentFocus: Bool = true) {
-        guard isTerminalVisible else { return }
-        isTerminalVisible = false
+        guard isDockVisible else { return }
+        isDockVisible = false
         terminalPanel?.setVisible(false)
         if restoringContentFocus { focusContent() }
         let responder = window.firstResponder
@@ -2272,7 +2298,7 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
 
     private func changeFolder(to folder: URL?, _ install: () -> Void) {
         guard folderURL?.path != folder?.path else { install(); return }
-        let terminalHadFocus = terminalHasFocus(window.firstResponder)
+        let terminalHadFocus = dockHasFocus
         if let state = terminalSessionState() {
             inactiveTerminals[folderURL?.path] = state
             pendingTerminalFocus = nil

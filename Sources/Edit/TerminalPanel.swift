@@ -33,6 +33,13 @@ final class TerminalPanel: NSObject {
     let view = NSView()
     private(set) var dock: TerminalDock = .below
 
+    private(set) var mode: DockPanelMode = .terminal
+    private(set) var playdate: PlaydatePanelSession?
+    private let modePicker = NSPopUpButton(frame: .zero, pullsDown: false)
+    private let onModeChange: (DockPanelMode) -> Void
+    private let deviceFactory: @MainActor () -> PlaydateDevice
+    private var terminalControls: [NSView] = []
+    private var isVisible = false
     private let content = TerminalSlot()
     private let header = NSView()
     private var headerConstraints: [NSLayoutConstraint] = []
@@ -53,7 +60,11 @@ final class TerminalPanel: NSObject {
 
     init(directory: @escaping () -> URL, onDockChange: @escaping (TerminalDock) -> Void,
          onLastShellExit: @escaping (TerminalPanel, Bool) -> Void,
-         shell: String?, restoredState: TerminalPanelState? = nil) {
+         shell: String?, restoredState: TerminalPanelState? = nil,
+         deviceFactory: @escaping @MainActor () -> PlaydateDevice = { PlaydateDevice() },
+         onModeChange: @escaping (DockPanelMode) -> Void = { _ in }) {
+        self.deviceFactory = deviceFactory
+        self.onModeChange = onModeChange
         self.directory = directory
         self.onDockChange = onDockChange
         self.onLastShellExit = onLastShellExit
@@ -89,12 +100,15 @@ final class TerminalPanel: NSObject {
                 return TerminalSpaceState(id: space.id, name: space.name, layout: layout, lastPane: space.last.id)
             },
             selectedSpace: selectedSpace?.id,
-            nextSpaceNumber: spaces.count + 1
+            nextSpaceNumber: spaces.count + 1,
+            mode: mode, playdateGame: playdate?.game
         )
     }
 
     private func restore(_ state: TerminalPanelState) {
         dock = state.dock
+        if let game = state.playdateGame { preparePlaydate().select(game) }
+        selectMode(state.mode ?? .terminal)
         spaces = state.spaces.compactMap { space in
             let (view, panes) = restoreLayout(space.layout)
             guard let last = panes.first(where: { $0.id == space.lastPane }) ?? panes.first else { return nil }
@@ -189,7 +203,53 @@ final class TerminalPanel: NSObject {
         selectedSpace?.last.stopLearningStartupPrompt()
     }
 
+    func focusPanel() {
+        if mode == .playdate { playdate?.view.focusControls() }
+        else { focusLastTerminal() }
+    }
+
+    private func preparePlaydate() -> PlaydatePanelSession {
+        if let playdate { return playdate }
+        let session = PlaydatePanelSession(device: deviceFactory(), directory: directory())
+        playdate = session
+        let body = session.view
+        body.translatesAutoresizingMaskIntoConstraints = false
+        body.isHidden = true
+        view.addSubview(body)
+        NSLayoutConstraint.activate([
+            body.leadingAnchor.constraint(equalTo: content.leadingAnchor),
+            body.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+            body.topAnchor.constraint(equalTo: content.topAnchor),
+            body.bottomAnchor.constraint(equalTo: content.bottomAnchor),
+        ])
+        return session
+    }
+
+    func selectMode(_ next: DockPanelMode) {
+        guard mode != next else { return }
+        mode = next
+        let showsDevice = next == .playdate
+        if showsDevice { _ = preparePlaydate() }
+        content.isHidden = showsDevice
+        terminalControls.forEach { $0.isHidden = showsDevice }
+        playdate?.view.isHidden = !showsDevice
+        modePicker.selectItem(withTitle: next.rawValue)
+        view.setAccessibilityLabel(next.rawValue)
+        setVisible(isVisible)
+    }
+
+    @objc private func changeMode(_ sender: NSPopUpButton) {
+        guard let title = sender.titleOfSelectedItem, let next = DockPanelMode(rawValue: title) else { return }
+        onModeChange(next)
+    }
+
     func setVisible(_ visible: Bool) {
+        isVisible = visible
+        playdate?.setVisible(visible && mode == .playdate)
+        updateSpaceTracking(visible && mode == .terminal)
+    }
+
+    private func updateSpaceTracking(_ visible: Bool) {
         guard visible else {
             dockPopover.close(restoreFocus: false)
             refreshSpaceNames?.cancel()
@@ -209,6 +269,8 @@ final class TerminalPanel: NSObject {
     func close() {
         guard !closed else { return }
         closed = true
+        playdate?.close()
+        playdate = nil
         setVisible(false)
         spaces.forEach { $0.panes.forEach { $0.close() } }
         spaces.removeAll()
@@ -219,6 +281,16 @@ final class TerminalPanel: NSObject {
         view.identifier = .init("Edit.Terminal.Panel")
         view.setAccessibilityLabel("Terminal")
         view.clipsToBounds = true
+        modePicker.identifier = .init("Edit.Dock.Mode")
+        modePicker.setAccessibilityLabel("Panel")
+        modePicker.toolTip = "Switch Panel"
+        modePicker.addItems(withTitles: DockPanelMode.allCases.map(\.rawValue))
+        modePicker.isBordered = false
+        modePicker.controlSize = .small
+        modePicker.font = .systemFont(ofSize: NSFont.systemFontSize, weight: .semibold)
+        modePicker.target = self
+        modePicker.action = #selector(changeMode(_:))
+        modePicker.setContentCompressionResistancePriority(.required, for: .horizontal)
         picker.identifier = .init("Edit.Terminal.Spaces")
         picker.setAccessibilityLabel("Terminal Space")
         picker.menu?.autoenablesItems = false
@@ -249,12 +321,15 @@ final class TerminalPanel: NSObject {
         content.identifier = .init("Edit.Terminal.Content")
         content.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(content)
-        for subview in [picker, add, delete, splitRight, splitDown, options] {
+        terminalControls = [picker, add, delete, splitRight, splitDown]
+        for subview in [modePicker, picker, add, delete, splitRight, splitDown, options] {
             subview.translatesAutoresizingMaskIntoConstraints = false
             header.addSubview(subview)
         }
         NSLayoutConstraint.activate([
-            picker.leadingAnchor.constraint(equalTo: header.leadingAnchor, constant: HeaderMetrics.inset),
+            modePicker.leadingAnchor.constraint(equalTo: header.leadingAnchor, constant: HeaderMetrics.inset),
+            modePicker.centerYAnchor.constraint(equalTo: header.centerYAnchor),
+            picker.leadingAnchor.constraint(equalTo: modePicker.trailingAnchor, constant: HeaderMetrics.spacing),
             picker.centerYAnchor.constraint(equalTo: header.centerYAnchor),
             add.leadingAnchor.constraint(equalTo: picker.trailingAnchor, constant: HeaderMetrics.spacing),
             add.centerYAnchor.constraint(equalTo: header.centerYAnchor),
@@ -277,7 +352,7 @@ final class TerminalPanel: NSObject {
 
     func fitDockedHeader(to sidebarWidth: CGFloat) {
         // Fit the buttons and popup chevron within the sidebar's native toolbar slot.
-        let available = sidebarWidth - 2 * HeaderMetrics.inset - 3 * HeaderMetrics.spacing
+        let available = sidebarWidth - ceil(modePicker.intrinsicContentSize.width) - 2 * HeaderMetrics.inset - 4 * HeaderMetrics.spacing
             - 2 * HeaderMetrics.pairSpacing - HeaderMetrics.toolbarPadding
         let count = CGFloat(headerButtonWidths.count)
         let buttonWidth = min(HeaderMetrics.buttonSize, max(HeaderMetrics.minimumButtonWidth,
@@ -469,7 +544,7 @@ final class TerminalPanel: NSObject {
                 self.dock = dock
                 onDockChange(dock)
             }
-            selectedSpace?.last.focus()
+            focusPanel()
         }
     }
 

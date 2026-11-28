@@ -1,10 +1,17 @@
 import Foundation
 
+enum DockPanelMode: String, Codable, CaseIterable {
+    case terminal = "Terminal"
+    case playdate = "Playdate"
+}
+
 struct TerminalPanelState: Codable, Sendable, Equatable {
     let dock: TerminalDock
     let spaces: [TerminalSpaceState]
     let selectedSpace: UUID?
     let nextSpaceNumber: Int
+    var mode: DockPanelMode? = nil
+    var playdateGame: URL? = nil
 }
 
 struct TerminalSpaceState: Codable, Sendable, Equatable {

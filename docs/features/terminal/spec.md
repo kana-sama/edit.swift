@@ -4,6 +4,8 @@ Run local shell commands alongside the current buffer. Each Edit window owns sep
 
 Use the native tracking separators when the split view and toolbar share a full-size content window. When AppKit moves the toolbar into a separate full-screen window, continue the visible sidebar edges through the toolbar at their screen positions. [AppKit tracking separators](https://developer.apple.com/documentation/appkit/nstrackingseparatortoolbaritem)
 
+The panel title switches between Terminal and [Playdate](../playdate/spec.md) in either dock position. A running terminal build watch continues while Playdate is visible.
+
 ## Open, hide, and focus
 
 Control plus the physical key above Tab works across keyboard layouts. If a terminal pane has focus, the shortcut hides the panel and returns focus to the buffer or file preview. If focus is in the editor, a sidebar, Control, or another control, it focuses the last-used terminal in the current space and reveals the panel if necessary. From Control it also dismisses the palette. Holding the shortcut does not repeat the action. View → Toggle Terminal shows or hides the panel directly.
