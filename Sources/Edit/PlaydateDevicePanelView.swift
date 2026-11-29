@@ -6,31 +6,29 @@ import UniformTypeIdentifiers
 final class PlaydateDevicePanelView: NSView, NSTextFieldDelegate {
     var onGameChange: ((URL?) -> Void)?
     var onButton: ((PlaydateDeviceButton, Bool) -> Void)?
+    var onRestart: (() -> Void)?
+    var dock: TerminalDock = .below {
+        didSet { needsLayout = true }
+    }
     var projectDirectory: URL?
 
     private let scroller = NSScrollView()
     private let body = FlippedView()
     private let path = NSTextField()
     private let browse = NSButton()
+    private let restart = NSButton()
     private let status = NSTextField(labelWithString: "")
     private let lcd = LCDView()
     private let logs = NSScrollView()
     private let transcript = NSTextView()
     private let divider = NSBox()
     private let emptyLog = NSTextField(labelWithString: "Device logs")
-    private var keys: [PlaydateDeviceButton: DeviceKey] = [:]
-    private var held: [Input: PlaydateDeviceButton] = [:]
+    private var held = Set<PlaydateDeviceButton>()
     private var selectedGame: URL?
     private var openPanel: NSOpenPanel?
     private var deviceStatus = ""
     private var ready = false
     private var invalidPath = false
-
-    private enum Input: Hashable {
-        case keyboard(UInt16)
-        case mouse(PlaydateDeviceButton)
-        case accessibility(PlaydateDeviceButton)
-    }
 
     override var acceptsFirstResponder: Bool { true }
 
@@ -60,6 +58,14 @@ final class PlaydateDevicePanelView: NSView, NSTextFieldDelegate {
         browse.toolTip = "Choose Playdate Game…"
         browse.target = self
         browse.action = #selector(chooseGame)
+        restart.image = NSImage(systemSymbolName: "arrow.clockwise", accessibilityDescription: "Restart Game")
+        restart.imagePosition = .imageOnly
+        restart.bezelStyle = .accessoryBarAction
+        restart.setAccessibilityLabel("Restart Game")
+        restart.toolTip = "Restart the installed game"
+        restart.isEnabled = false
+        restart.target = self
+        restart.action = #selector(restartGame)
         status.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
         status.textColor = .secondaryLabelColor
         status.lineBreakMode = .byTruncatingTail
@@ -69,6 +75,8 @@ final class PlaydateDevicePanelView: NSView, NSTextFieldDelegate {
         lcd.onClick = { [weak self] in self?.focusControls() }
         lcd.setAccessibilityElement(true)
         lcd.setAccessibilityRole(.image)
+        lcd.toolTip = "Arrow keys · A → B · S → A · Esc → Menu"
+        lcd.setAccessibilityHelp(lcd.toolTip)
         lcd.setAccessibilityLabel("Playdate display")
         divider.boxType = .separator
 
@@ -91,26 +99,7 @@ final class PlaydateDevicePanelView: NSView, NSTextFieldDelegate {
         logs.documentView = transcript
         emptyLog.textColor = .tertiaryLabelColor
         emptyLog.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
-        for view in [lcd, path, browse, status, divider, logs, emptyLog] { body.addSubview(view) }
-
-        let buttons: [(PlaydateDeviceButton, String, String)] = [
-            (.up, "↑", "Up"), (.left, "←", "Left"), (.right, "→", "Right"), (.down, "↓", "Down"),
-            (.menu, "Menu", "Menu"), (.b, "B", "B"), (.a, "A", "A"),
-        ]
-        for (key, title, label) in buttons {
-            let button = DeviceKey(title: title, target: self, action: #selector(activateKey(_:)))
-            button.bezelStyle = .rounded
-            button.controlSize = .small
-            button.setAccessibilityLabel(label)
-            button.toolTip = key == .menu ? "Menu (Esc)" : label
-            button.isEnabled = false
-            button.onMouse = { [weak self] down in
-                if down { self?.focusControls() }
-                self?.input(.mouse(key), key: key, down: down)
-            }
-            keys[key] = button
-            body.addSubview(button)
-        }
+        for view in [lcd, path, browse, restart, status, divider, logs, emptyLog] { body.addSubview(view) }
     }
 
     required init?(coder: NSCoder) { nil }
@@ -120,57 +109,43 @@ final class PlaydateDevicePanelView: NSView, NSTextFieldDelegate {
         scroller.frame = bounds
         let width = scroller.contentSize.width
         guard width > 0 else { return }
-        let wide = width >= 440 && bounds.height < 420
-        let height = max(scroller.contentSize.height, wide ? 166 : 316)
-        let backing = window?.backingScaleFactor ?? 2
-        func pixelScale(width: CGFloat, height: CGFloat) -> CGFloat {
-            let fit = max(0, min(width / 400, height / 240)) * backing
-            return (fit >= 1 ? floor(fit) : fit) / backing
-        }
+        let height = max(scroller.contentSize.height, dock == .below ? 100 : 200)
         body.frame.size = NSSize(width: width, height: height)
         let inset: CGFloat = 10
-        let logTop: CGFloat
-        let controls: CGRect
-        let displayBox: CGRect
-        let pathBox: CGRect
-        if wide {
-            logTop = min(height - 34, max(132, floor(height * 0.68)))
-            let leftWidth = min(width * 0.48, (logTop - 12) * 5 / 3 + 2 * inset)
-            displayBox = CGRect(x: inset, y: 6, width: leftWidth - 2 * inset, height: logTop - 12)
-            pathBox = CGRect(x: leftWidth + 6, y: 5, width: width - leftWidth - inset - 6, height: 25)
-            controls = CGRect(x: pathBox.minX, y: logTop - 65, width: pathBox.width, height: 60)
-        } else {
-            pathBox = CGRect(x: inset, y: 6, width: width - 2 * inset, height: 25)
-            let displayHeight = pixelScale(width: pathBox.width, height: max(40, height - 182)) * 240
-            displayBox = CGRect(x: inset, y: 62, width: pathBox.width, height: displayHeight)
-            controls = CGRect(x: inset, y: displayBox.maxY + 4, width: pathBox.width, height: 60)
-            logTop = controls.maxY + 6
+        let backing = window?.backingScaleFactor ?? 2
+        func displaySize(width: CGFloat, height: CGFloat) -> NSSize {
+            let fit = max(0, min(width / 400, height / 240)) * backing
+            let scale = (fit >= 1 ? floor(fit) : fit) / backing
+            return NSSize(width: 400 * scale, height: 240 * scale)
         }
-        browse.frame = CGRect(x: pathBox.maxX - 27, y: pathBox.minY, width: 27, height: pathBox.height)
-        path.frame = CGRect(x: pathBox.minX, y: pathBox.minY, width: max(1, pathBox.width - 31), height: pathBox.height)
-        status.frame = CGRect(x: pathBox.minX + 2, y: pathBox.maxY + 2, width: pathBox.width - 4, height: 29)
-        let scale = pixelScale(width: displayBox.width, height: displayBox.height)
-        lcd.frame = CGRect(x: (displayBox.midX * backing - 200 * scale * backing).rounded() / backing,
-                           y: (displayBox.midY * backing - 120 * scale * backing).rounded() / backing,
-                           width: 400 * scale, height: 240 * scale)
 
-        let groupWidth = min(controls.width, 295)
-        let left = floor(controls.minX + (wide ? 0 : (controls.width - groupWidth) / 2))
-        let step = min(31, max(18, groupWidth / 9))
-        let center = controls.midY
-        func place(_ key: PlaydateDeviceButton, x: CGFloat, y: CGFloat, width: CGFloat) {
-            keys[key]?.frame = CGRect(x: left + x, y: y - 11, width: width, height: 22)
+        let pathBox: CGRect
+        let display: NSSize
+        let center: CGPoint
+        if dock == .below {
+            display = displaySize(width: width * 0.55 - 2 * inset, height: height - 2 * inset)
+            center = CGPoint(x: inset + display.width / 2, y: height / 2)
+            let split = display.width + 2 * inset
+            pathBox = CGRect(x: split + inset, y: 6, width: max(0, width - split - 2 * inset), height: 25)
+            divider.frame = CGRect(x: split, y: 0, width: 1, height: height)
+            logs.frame = CGRect(x: split + 1, y: 61, width: max(0, width - split - 1), height: height - 61)
+        } else {
+            pathBox = CGRect(x: inset, y: 6, width: max(0, width - 2 * inset), height: 25)
+            display = displaySize(width: pathBox.width, height: height - 116)
+            center = CGPoint(x: width / 2, y: 60 + display.height / 2)
+            let split = 60 + display.height + inset
+            divider.frame = CGRect(x: 0, y: split, width: width, height: 1)
+            logs.frame = CGRect(x: 0, y: split + 1, width: width, height: height - split - 1)
         }
-        place(.up, x: step, y: center - 19, width: step)
-        place(.down, x: step, y: center + 19, width: step)
-        place(.left, x: 0, y: center, width: step)
-        place(.right, x: 2 * step, y: center, width: step)
-        place(.menu, x: (groupWidth - 44) / 2, y: center, width: 44)
-        place(.b, x: groupWidth - 2 * step - 2, y: center + 6, width: step)
-        place(.a, x: groupWidth - step, y: center - 6, width: step)
-        divider.frame = CGRect(x: 0, y: logTop, width: width, height: 1)
-        logs.frame = CGRect(x: 0, y: logTop + 1, width: width, height: max(0, height - logTop - 1))
-        emptyLog.frame = CGRect(x: inset, y: logTop + 6, width: width - 2 * inset, height: 16)
+        restart.frame = CGRect(x: pathBox.maxX - 27, y: pathBox.minY, width: 27, height: pathBox.height)
+        browse.frame = restart.frame.offsetBy(dx: -30, dy: 0)
+        path.frame = CGRect(x: pathBox.minX, y: pathBox.minY, width: max(0, browse.frame.minX - pathBox.minX - 3), height: pathBox.height)
+        status.frame = CGRect(x: pathBox.minX + 2, y: pathBox.maxY + 2, width: max(0, pathBox.width - 4), height: 27)
+        lcd.frame = CGRect(x: ((center.x - display.width / 2) * backing).rounded() / backing,
+                           y: ((center.y - display.height / 2) * backing).rounded() / backing,
+                           width: display.width, height: display.height)
+        emptyLog.frame = CGRect(x: logs.frame.minX + inset, y: logs.frame.minY + 5,
+                                width: max(0, logs.frame.width - 2 * inset), height: 16)
     }
 
     func showFrame(_ bits: Data?) {
@@ -214,11 +189,11 @@ final class PlaydateDevicePanelView: NSView, NSTextFieldDelegate {
         emptyLog.isHidden = false
     }
 
-    func setStatus(_ text: String, ready: Bool) {
+    func setStatus(_ text: String, ready: Bool, canRestart: Bool) {
         deviceStatus = text
         if self.ready && !ready { releaseButtons() }
         self.ready = ready
-        for button in keys.values { button.isEnabled = ready }
+        restart.isEnabled = canRestart
         updateStatus()
     }
 
@@ -287,6 +262,11 @@ final class PlaydateDevicePanelView: NSView, NSTextFieldDelegate {
         }
     }
 
+    @objc private func restartGame() {
+        focusControls()
+        onRestart?()
+    }
+
     func focusControls() { window?.makeFirstResponder(self) }
     override func mouseDown(with event: NSEvent) { focusControls() }
 
@@ -296,8 +276,8 @@ final class PlaydateDevicePanelView: NSView, NSTextFieldDelegate {
         case kVK_DownArrow: .down
         case kVK_LeftArrow: .left
         case kVK_RightArrow: .right
-        case kVK_ANSI_A: .a
-        case kVK_ANSI_B: .b
+        case kVK_ANSI_A: .b
+        case kVK_ANSI_S: .a
         case kVK_Escape: .menu
         default: nil
         }
@@ -306,43 +286,18 @@ final class PlaydateDevicePanelView: NSView, NSTextFieldDelegate {
     override func keyDown(with event: NSEvent) {
         guard ready, event.modifierFlags.intersection([.command, .control, .option]).isEmpty,
               let key = mappedKey(event.keyCode) else { super.keyDown(with: event); return }
-        if !event.isARepeat { input(.keyboard(event.keyCode), key: key, down: true) }
+        if !event.isARepeat, held.insert(key).inserted { onButton?(key, true) }
     }
 
     override func keyUp(with event: NSEvent) {
-        guard let key = held[.keyboard(event.keyCode)] else { super.keyUp(with: event); return }
-        input(.keyboard(event.keyCode), key: key, down: false)
-    }
-
-    @objc private func activateKey(_ sender: NSButton) {
-        guard let key = keys.first(where: { $0.value === sender })?.key else { return }
-        input(.accessibility(key), key: key, down: true)
-        Task { [weak self] in
-            try? await Task.sleep(for: .milliseconds(70))
-            self?.input(.accessibility(key), key: key, down: false)
-        }
-    }
-
-    private func input(_ source: Input, key: PlaydateDeviceButton, down: Bool) {
-        let wasDown = held.values.contains(key)
-        if down {
-            guard ready else { return }
-            held[source] = key
-        } else {
-            held.removeValue(forKey: source)
-        }
-        guard wasDown != held.values.contains(key) else { return }
-        keys[key]?.highlight(down)
-        onButton?(key, down)
+        guard let key = mappedKey(event.keyCode), held.remove(key) != nil else { super.keyUp(with: event); return }
+        onButton?(key, false)
     }
 
     @objc func releaseButtons() {
-        let pressed = Set(held.values)
+        let pressed = held
         held.removeAll()
-        for key in pressed {
-            keys[key]?.highlight(false)
-            onButton?(key, false)
-        }
+        for key in pressed { onButton?(key, false) }
     }
 
     override var focusRingMaskBounds: NSRect { convert(lcd.bounds, from: lcd) }
@@ -393,12 +348,5 @@ final class PlaydateDevicePanelView: NSView, NSTextFieldDelegate {
 
         required init?(coder: NSCoder) { nil }
         override func mouseDown(with event: NSEvent) { onClick?() }
-    }
-
-    private final class DeviceKey: NSButton {
-        var onMouse: ((Bool) -> Void)?
-        override var acceptsFirstResponder: Bool { false }
-        override func mouseDown(with event: NSEvent) { if isEnabled { onMouse?(true) } }
-        override func mouseUp(with event: NSEvent) { onMouse?(false) }
     }
 }

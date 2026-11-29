@@ -11,13 +11,14 @@ final class PlaydatePanelSession {
     private var closed = false
     private lazy var deployment: PlaydateGameDeployment = PlaydateGameDeployment(device: device) { [weak self] message in
         guard let self, !closed else { return }
-        view.setStatus(message, ready: device.connected && !deployment.isDeploying)
+        view.setStatus(message, ready: device.connected && !deployment.isDeploying, canRestart: deployment.canRestart)
     }
 
     init(device: PlaydateDevice, directory: URL) {
         self.device = device
         view.projectDirectory = directory
         view.onGameChange = { [weak self] in self?.select($0) }
+        view.onRestart = { [weak self] in self?.deployment.restart() }
         view.onButton = { [weak device] button, down in device?.setButton(button, pressed: down) }
         device.onFrame = { [weak view] frame in view?.showFrame(frame) }
         device.onLog = { [weak view] line in view?.appendLog(line) }
@@ -25,7 +26,7 @@ final class PlaydatePanelSession {
             guard let self, started, !closed else { return }
             if !connected { view.releaseButtons() }
             if !deployment.isDeploying {
-                view.setStatus(status, ready: connected)
+                view.setStatus(status, ready: connected, canRestart: deployment.canRestart)
                 if !connected { view.showFrame(nil) }
             }
             if connected { deployment.deviceDidConnect() }

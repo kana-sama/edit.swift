@@ -1,4 +1,5 @@
 import AppKit
+import Carbon
 import SwiftTerm
 
 @MainActor
@@ -52,7 +53,7 @@ enum PlaydateCheck {
         guard let view = panel.playdate?.view, let picker = find(NSPopUpButton.self, in: panel.view, where: {
             $0.identifier?.rawValue == "Edit.Dock.Mode"
         }), picker.itemTitles == ["Terminal", "Playdate"], view.window === document.window,
-              panel.snapshot().spaces.isEmpty else { throw Failure("Open the device before starting a shell.") }
+              view.dock == .below, panel.snapshot().spaces.isEmpty else { throw Failure("Open the device before starting a shell.") }
         try changeMode(.terminal, using: picker)
         guard let shell = document.window.firstResponder as? LocalProcessTerminalView else { throw Failure("Focus the terminal.") }
         try changeMode(.playdate, using: picker)
@@ -61,7 +62,7 @@ enum PlaydateCheck {
             throw Failure("Find Dock Right.")
         }
         try activate(dockRight)
-        guard document.isTerminalDockedRight, document.isPlaydateVisible, view.window === document.window,
+        guard document.isTerminalDockedRight, view.dock == .right, document.isPlaydateVisible, view.window === document.window,
               picker.window === document.window else { throw Failure("Move the same device panel and switcher to the trailing sidebar.") }
         try changeMode(.terminal, using: picker)
         guard document.window.firstResponder === shell else { throw Failure("The running shell changed when switching panels.") }
@@ -104,7 +105,7 @@ enum PlaydateCheck {
         guard let session = panel.playdate,
               let field = find(NSTextField.self, in: session.view, where: { $0.isEditable }),
               let logs = find(NSTextView.self, in: session.view),
-              let key = find(NSButton.self, in: session.view, where: { $0.accessibilityLabel() == "A" }) else {
+              let restart = find(NSButton.self, in: session.view, where: { $0.accessibilityLabel() == "Restart Game" }) else {
             throw Failure("Find the path, controls and console in the active panel.")
         }
         func status() -> String {
@@ -121,19 +122,42 @@ enum PlaydateCheck {
                 return white == 1 - UInt8((sequence >> bit) & 1)
             }
         }
+        func press(_ code: Int, _ character: String) async {
+            func send(_ type: NSEvent.EventType) {
+                let event = NSEvent.keyEvent(with: type, location: .zero, modifierFlags: [], timestamp: 0,
+                                             windowNumber: document.window.windowNumber, context: nil, characters: character,
+                                             charactersIgnoringModifiers: character, isARepeat: false, keyCode: UInt16(code))!
+                document.window.sendEvent(event)
+            }
+            send(.keyDown)
+            try? await Task.sleep(for: .milliseconds(70))
+            send(.keyUp)
+        }
         field.stringValue = game.path
         try activate(field)
-        try await wait("Start the selected C build on Playdate.", details: status) { logs.string.contains("EDIT_USB_C start hz=50") && key.isEnabled && showsMarker(0) }
-        key.performClick(nil)
-        try await wait("Receive the log and updated marker for the panel's A button.", details: status) { logs.string.contains("EDIT_USB_C A seq=1") && showsMarker(1) }
+        try await wait("Start the selected C build on Playdate.", details: status) { logs.string.contains("EDIT_USB_C start hz=50") && restart.isEnabled && showsMarker(0) }
+        await press(kVK_ANSI_S, "s")
+        try await wait("Receive the log and updated marker for S on the keyboard.", details: status) { logs.string.contains("EDIT_USB_C A seq=1") && showsMarker(1) }
+        await press(kVK_ANSI_A, "a")
+        try await wait("Receive B from A on the keyboard.", details: status) { logs.string.contains("EDIT_USB_C B") && showsMarker(1) }
+        guard let port = session.device.portPath else { throw Failure("Find the live USB port") }
+        func portNumber() throws -> NSNumber? { try fm.attributesOfItem(atPath: port)[.systemFileNumber] as? NSNumber }
+        guard let originalPort = try portNumber() else { throw Failure("Identify the current USB connection") }
+        let start = ContinuousClock.now
+        try activate(restart)
+        try await wait("Restart the installed game and reset its framebuffer.", details: status) {
+            logs.string.components(separatedBy: "EDIT_USB_C start hz=50").count == 3 && restart.isEnabled && showsMarker(0)
+        }
+        guard try portNumber() == originalPort else { throw Failure("Restart must keep the same USB serial connection") }
+        print("Restart to startup log and reset framebuffer: \(start.duration(to: .now))")
         document.showTerminal()
         guard let terminal = document.window.firstResponder as? LocalProcessTerminalView else { throw Failure("Focus the build shell.") }
         try await wait("Start the build shell.") { terminal.process.running }
         func quote(_ url: URL) -> String { "'" + url.path.replacingOccurrences(of: "'", with: "'\\''") + "'" }
         terminal.send(txt: "sleep 0.4 && mv \(quote(game)) \(quote(root.appending(path: "previous"))) && mv \(quote(replacement)) \(quote(game))\r")
         document.togglePlaydate()
-        try await wait("Launch the replacement build from a terminal-only change.", details: status) { logs.string.contains("EDIT_USB_C rebuilt hz=50") && key.isEnabled && showsMarker(0) }
-        key.performClick(nil)
+        try await wait("Launch the replacement build from a terminal-only change.", details: status) { logs.string.contains("EDIT_USB_C rebuilt hz=50") && restart.isEnabled && showsMarker(0) }
+        await press(kVK_ANSI_S, "s")
         try await wait("Accept input after the automatic relaunch.", details: status) { logs.string.components(separatedBy: "EDIT_USB_C A seq=1").count >= 3 && showsMarker(1) }
         guard document.window.firstResponder === session.view else { throw Failure("Keep focus on the device after a rebuild.") }
         try capture(document.window)

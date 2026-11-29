@@ -109,6 +109,16 @@ final class PlaydateGameDeployment {
     private var selection = UUID()
     private(set) var isDeploying = false
 
+    var canRestart: Bool {
+        guard let installed else { return false }
+        return active && !isDeploying && device.connected && device.portPath == installed.port
+    }
+
+    func restart() {
+        guard canRestart, let installed else { return }
+        start(installed)
+    }
+
     init(device: PlaydateDevice, onStatus: @escaping (String) -> Void) {
         self.device = device
         self.onStatus = onStatus
@@ -167,34 +177,43 @@ final class PlaydateGameDeployment {
         guard active, !isDeploying, device.connected, let build, let port = device.portPath else { return }
         let key = BuildKey(port: port, name: build.bundle.lastPathComponent, signature: build.signature)
         guard running != key, failed != key else { return }
+        start(key, uploading: installed == key ? nil : build)
+    }
+
+    private func start(_ key: BuildKey, uploading build: PlaydateBuild? = nil) {
         let revision = selection
+        let watchedSignature = self.build?.signature
+        func stillCurrent() -> Bool { selection == revision && self.build?.signature == watchedSignature }
         isDeploying = true
+        report(build == nil ? "Starting \(key.name)…" : "Uploading \(key.name)…")
         Task {
             var result: String?
             do {
-                if installed != key {
-                    report("Uploading \(key.name)…")
-                    try await upload(build, port: port, revision: revision)
+                if let build {
+                    try await upload(build, port: key.port, revision: revision)
                     if selection == revision { installed = key }
+                    if stillCurrent() { report("Starting \(key.name)…") }
                 }
-                if selection == revision, self.build?.signature == key.signature {
-                    report("Starting \(key.name)…")
-                    try await waitForSerial(port)
-                    if selection == revision, self.build?.signature == key.signature {
+                if stillCurrent() {
+                    try await waitForSerial(key.port)
+                    if stillCurrent() {
                         try await device.run(gamePath: "/Games/" + key.name)
-                        if selection == revision { running = key }
+                        if selection == revision {
+                            running = key
+                            if failed == key { failed = nil }
+                        }
                         result = "Running \(key.name)"
                     }
                 }
             } catch {
-                if selection == revision, self.build?.signature == key.signature {
+                if stillCurrent() {
                     if !(error is PlaydateReconnectError) { failed = key }
                     result = error.localizedDescription
                 }
             }
             isDeploying = false
             if active { report(selection == revision ? (result ?? status) : status) }
-            if selection != revision || self.build?.signature != key.signature { startIfReady() }
+            if !stillCurrent() { startIfReady() }
         }
     }
 

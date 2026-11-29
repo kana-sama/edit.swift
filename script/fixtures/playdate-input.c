@@ -12,6 +12,7 @@ static int update(void *context) {
         ++presses;
         pd->system->logToConsole("EDIT_USB_C A seq=%u", presses);
     }
+    if (pushed & kButtonB) pd->system->logToConsole("EDIT_USB_C B");
     pd->graphics->clear(kColorWhite);
     for (unsigned i = 0; i < 8; ++i) {
         if (presses & (1u << i)) pd->graphics->fillRect(144 + i * 25, 190, 17, 17, kColorBlack);

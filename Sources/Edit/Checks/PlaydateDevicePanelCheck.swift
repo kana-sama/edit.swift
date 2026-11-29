@@ -12,29 +12,38 @@ enum PlaydateDevicePanelCheck {
             panel.removeFromSuperview()
             window.makeFirstResponder(originalResponder)
         }
-        panel.setStatus("Playdate connected", ready: true)
         var transitions: [String] = []
         panel.onButton = { transitions.append("\($0.rawValue) \($1)") }
         let views = descendants(panel)
-        guard let button = views.compactMap({ $0 as? NSButton }).first(where: { $0.accessibilityLabel() == "A" }),
+        let buttons = views.compactMap { $0 as? NSButton }
+        guard let restart = buttons.first(where: { $0.accessibilityLabel() == "Restart Game" }),
+              !restart.isEnabled, buttons.count == 2,
               let field = views.compactMap({ $0 as? NSTextField }).first(where: { $0.isEditable }),
               let logs = views.compactMap({ $0 as? NSTextView }).first(where: { $0.accessibilityLabel() == "Playdate device logs" }),
               let lcd = views.first(where: { $0.identifier?.rawValue == "Edit.Playdate.LCD" }) else {
-            throw Failure("Find the game path, physical controls, display and log transcript")
+            throw Failure("Show only the game picker and restart action alongside the display and transcript")
         }
-        for size in [NSSize(width: 240, height: 510), NSSize(width: 610, height: 186)] {
+        let layouts: [(TerminalDock, NSSize)] = [
+            (.right, NSSize(width: 240, height: 510)), (.below, NSSize(width: 610, height: 186)),
+            (.below, NSSize(width: 420, height: 430)), (.right, NSSize(width: 610, height: 220)),
+        ]
+        for (dock, size) in layouts {
+            panel.dock = dock
             panel.setFrameSize(size)
             panel.needsLayout = true
             panel.layoutSubtreeIfNeeded()
-            for view in [button, field, lcd] {
+            for view in [restart, field, lcd] {
                 let rect = panel.convert(view.bounds, from: view)
                 guard !rect.isEmpty, panel.bounds.contains(rect) else {
                     throw Failure("Show the controls and display at \(size)")
                 }
             }
-            guard let clip = logs.enclosingScrollView, clip.frame.height >= 30,
-                  clip.convert(clip.bounds, to: panel).maxY <= lcd.convert(lcd.bounds, to: panel).minY else {
-                throw Failure("Keep the logs visible below the display at \(size)")
+            guard let scroll = logs.enclosingScrollView else { throw Failure("Show a scrollable log") }
+            let console = panel.convert(scroll.bounds, from: scroll)
+            let screen = panel.convert(lcd.bounds, from: lcd)
+            let placed = dock == .below ? console.minX >= screen.maxX : console.maxY <= screen.minY
+            guard placed, console.height >= 30, console.width >= 100, panel.bounds.contains(console) else {
+                throw Failure("Place the console beside or below the display for the selected dock at \(size)")
             }
         }
 
@@ -56,8 +65,9 @@ enum PlaydateDevicePanelCheck {
             throw Failure("Resolve a build path relative to the selected folder")
         }
 
+        panel.setStatus("Running test.pdx", ready: true, canRestart: true)
         let keys: [(Int, String)] = [(kVK_UpArrow, "up"), (kVK_DownArrow, "down"), (kVK_LeftArrow, "left"),
-                                     (kVK_RightArrow, "right"), (kVK_ANSI_A, "a"), (kVK_ANSI_B, "b"), (kVK_Escape, "menu")]
+                                     (kVK_RightArrow, "right"), (kVK_ANSI_A, "b"), (kVK_ANSI_S, "a"), (kVK_Escape, "menu")]
         func event(_ type: NSEvent.EventType, _ code: Int, repeat repeated: Bool = false) -> NSEvent {
             NSEvent.keyEvent(with: type, location: .zero, modifierFlags: [], timestamp: 0,
                              windowNumber: window.windowNumber, context: nil, characters: "",
@@ -78,20 +88,13 @@ enum PlaydateDevicePanelCheck {
         window.makeFirstResponder(logs)
         guard transitions == ["right true", "right false"] else { throw Failure("Release a held arrow when logs take focus") }
 
-        transitions = []
-        guard let mouseDown = NSEvent.mouseEvent(with: .leftMouseDown, location: .zero, modifierFlags: [], timestamp: 0,
-                                                  windowNumber: window.windowNumber, context: nil, eventNumber: 0,
-                                                  clickCount: 1, pressure: 1),
-              let mouseUp = NSEvent.mouseEvent(with: .leftMouseUp, location: .zero, modifierFlags: [], timestamp: 0,
-                                                windowNumber: window.windowNumber, context: nil, eventNumber: 1,
-                                                clickCount: 1, pressure: 0) else { throw Failure("Create mouse press") }
-        button.mouseDown(with: mouseDown)
-        guard transitions == ["a true"] else { throw Failure("Press A immediately on mouse down") }
-        button.mouseUp(with: mouseUp)
-        guard transitions == ["a true", "a false"] else { throw Failure("Release A on mouse up") }
-        button.performClick(nil)
-        try await Task.sleep(for: .milliseconds(100))
-        guard transitions.suffix(2) == ["a true", "a false"] else { throw Failure("Activate a button with accessibility") }
+        var restarts = 0
+        panel.onRestart = { restarts += 1 }
+        restart.performClick(nil)
+        guard restarts == 1, window.firstResponder === panel else { throw Failure("Restart once and return focus to the game") }
+        panel.setStatus("Uploading test.pdx…", ready: false, canRestart: false)
+        restart.performClick(nil)
+        guard restarts == 1 else { throw Failure("Keep restart disabled during upload") }
 
         panel.appendLog(String(repeating: "x", count: 140_000))
         panel.appendLog("hello from Playdate")

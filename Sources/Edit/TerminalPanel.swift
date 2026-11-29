@@ -31,7 +31,9 @@ final class TerminalPanel: NSObject {
     }
 
     let view = NSView()
-    private(set) var dock: TerminalDock = .below
+    private(set) var dock: TerminalDock = .below {
+        didSet { playdate?.view.dock = dock }
+    }
 
     private(set) var mode: DockPanelMode = .terminal
     private(set) var playdate: PlaydatePanelSession?
@@ -216,6 +218,7 @@ final class TerminalPanel: NSObject {
         let session = PlaydatePanelSession(device: deviceFactory(), directory: directory())
         playdate = session
         let body = session.view
+        body.dock = dock
         body.translatesAutoresizingMaskIntoConstraints = false
         body.isHidden = true
         view.addSubview(body)
