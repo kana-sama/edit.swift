@@ -1271,6 +1271,27 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
                                   markdownLink: markdownLink, matchingText: matchingText)
     }
 
+    func openTerminalLink(_ link: TerminalFileLink, relativeTo directory: URL, in document: DocumentWindow) {
+        guard let request = beginOpening(in: document, while: { true }) else { return }
+        Task {
+            guard let target = await link.resolve(in: directory), isCurrent(request, at: target.file) else { return }
+            do {
+                guard try await openFile(target.file, allowMissing: false, request: request, focusEditor: true) != nil,
+                      isCurrent(request, at: target.file), document.displayedFileURL == target.file else { return }
+                if let position = target.position, document.hasEditableTextDocument, !document.isShowingMarkdownPreview,
+                   let range = LSPRange(start: position, end: position).nsRange(in: document.editor.sourceString) {
+                    document.navigate(to: range, from: nil)
+                } else {
+                    document.focusContent()
+                }
+            } catch {
+                if !isAgentCheck && isCurrent(request, at: target.file) {
+                    await document.showError("Could Not Open “\(target.file.lastPathComponent)”", detail: error.localizedDescription)
+                }
+            }
+        }
+    }
+
     private func beginOpening(in source: DocumentWindow?, while isWanted: @escaping () -> Bool) -> OpenRequest? {
         guard !isQuitting, !Task.isCancelled, let document = source ?? activeDocument, document.canRequestOpen,
               documents.contains(where: { $0 === document }), isWanted() else { return nil }

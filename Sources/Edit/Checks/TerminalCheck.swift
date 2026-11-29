@@ -155,6 +155,7 @@ enum TerminalCheck {
     }
 
     static func checkFolderSessions(in app: Edit) async throws {
+        try await checkRelativeFileLinks(in: app)
         let root = FileManager.default.temporaryDirectory.appending(path: "terminal-projects-\(UUID())", directoryHint: .isDirectory)
         let first = root.appending(path: "Project One", directoryHint: .isDirectory)
         let second = root.appending(path: "Project Two", directoryHint: .isDirectory)
@@ -309,6 +310,85 @@ enum TerminalCheck {
         let restoredSecond = try require(restored[0].window.firstResponder as? LocalProcessTerminalView, "show the restored second project's terminal")
         try expect(containsText("Shell output: second marker", in: restoredSecond), "restore the second project's output")
         print("Edit passed its native terminal folder-session checks without activation.")
+    }
+
+    private static func checkRelativeFileLinks(in app: Edit) async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: "terminal-links-\(UUID())", directoryHint: .isDirectory)
+        let nested = root.appending(path: "nested", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: nested, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let source = nested.appending(path: "start here.txt")
+        let folderTarget = root.appending(path: "target.txt")
+        let sibling = nested.appending(path: "target.txt")
+        try "original".write(to: source, atomically: true, encoding: .utf8)
+        try "root\nsecond".write(to: folderTarget, atomically: true, encoding: .utf8)
+        try "sibling".write(to: sibling, atomically: true, encoding: .utf8)
+
+        func click(_ output: String, in terminal: LocalProcessTerminalView, modifiers: NSEvent.ModifierFlags = .command) throws {
+            let window = try require(terminal.window, "attach the terminal to the isolated window")
+            window.contentView?.layoutSubtreeIfNeeded()
+            terminal.feed(text: "\u{1b}[2J\u{1b}[H" + output)
+            let size = terminal.getOptimalFrameSize().size
+            let grid = terminal.terminalDimensions
+            let point = terminal.convert(NSPoint(x: 2.5 * size.width / CGFloat(grid.cols),
+                                                 y: terminal.bounds.maxY - 0.5 * size.height / CGFloat(grid.rows)), to: nil)
+            for type: NSEvent.EventType in [.leftMouseDown, .leftMouseUp] {
+                let event = try require(NSEvent.mouseEvent(with: type, location: point, modifierFlags: modifiers, timestamp: 0,
+                    windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 0), "create a terminal click")
+                if type == .leftMouseDown { terminal.mouseDown(with: event) } else { terminal.mouseUp(with: event) }
+            }
+        }
+
+        let document = app.makeDocument()
+        defer { document.window.close() }
+        _ = try await app.openFile(root, in: document)
+        _ = try await app.openFile(source, in: document)
+        document.showTerminal()
+        let terminal = try require(document.window.firstResponder as? LocalProcessTerminalView, "focus the folder terminal")
+        terminal.feed(text: "\u{1b}]7;\(nested.absoluteString)\u{7}")
+        let generation = document.openRequestGeneration
+        try click("./target.txt:2:3", in: terminal, modifiers: [])
+        try expect(document.openRequestGeneration == generation, "leave an ordinary terminal click available for selection")
+        let (pending, release) = AsyncStream<Void>.makeStream()
+        var staged = false
+        document.beforeInstallFileForCheck = { _ in
+            staged = true
+            for await _ in pending { break }
+        }
+        defer {
+            release.finish()
+            document.beforeInstallFileForCheck = nil
+        }
+        try click("./target.txt:2:3", in: terminal)
+        try await waitFor("stage the clicked file from the project root") { staged }
+        try expect(document.window.title.hasSuffix("start here.txt") && document.editor.string == "original",
+                   "keep the current title and text while the terminal link opens")
+        release.finish()
+        try await waitFor("open the folder target at the compiler location") {
+            document.window.title.hasSuffix("target.txt") && document.editor.string == "root\nsecond" &&
+            document.editor.selectedRange() == NSRange(location: 7, length: 0)
+        }
+        document.beforeInstallFileForCheck = nil
+
+        let standalone = app.makeDocument()
+        defer { standalone.window.close() }
+        _ = try await app.openFile(source, in: standalone)
+        standalone.showTerminal()
+        let pane = try require(standalone.window.firstResponder as? LocalProcessTerminalView, "focus the standalone terminal")
+        try click("target.txt", in: pane)
+        try await waitFor("open a bare filename beside the standalone file") { standalone.editor.string == "sibling" }
+        try click("../target.txt", in: pane)
+        try await waitFor("follow a parent-relative link in the same terminal") { standalone.editor.string == "root\nsecond" }
+        try click("\u{1b}]8;;nested/start%20here.txt\u{7}source\u{1b}]8;;\u{7}", in: pane)
+        try await waitFor("resolve an OSC 8 link from the newly displayed file in the same pane") {
+            standalone.editor.string == "original" && standalone.window.title.hasSuffix("start here.txt")
+        }
+        try expect(document.editor.string == "root\nsecond" && !standalone.window.isVisible,
+                   "open each terminal link in its own window")
+        let missing = try require(TerminalFileLink("../missing.txt"), "recognize a parent-relative link")
+        try expect(await missing.resolve(in: nested) == nil, "leave a missing target unopened")
+        try expect(TerminalFileLink("https://example.com") == nil && TerminalFileLink("/tmp/file") == nil,
+                   "delegate web links and absolute paths to SwiftTerm")
     }
 
     private static func checkSpaceNamesAndContextActions(in app: Edit) async throws {

@@ -50,6 +50,7 @@ final class TerminalPanel: NSObject {
     private weak var deleteSpaceButton: NSButton?
     private var splitButtons: [NSButton] = []
     private let directory: () -> URL
+    private let onFileLink: (TerminalFileLink) -> Void
     private let onDockChange: (TerminalDock) -> Void
     private let onLastShellExit: (TerminalPanel, Bool) -> Void
     private let shell: String?
@@ -58,7 +59,8 @@ final class TerminalPanel: NSObject {
     private var refreshSpaceNames: Task<Void, Never>?
     private var closed = false
 
-    init(directory: @escaping () -> URL, onDockChange: @escaping (TerminalDock) -> Void,
+    init(directory: @escaping () -> URL, onFileLink: @escaping (TerminalFileLink) -> Void,
+         onDockChange: @escaping (TerminalDock) -> Void,
          onLastShellExit: @escaping (TerminalPanel, Bool) -> Void,
          shell: String?, restoredState: TerminalPanelState? = nil,
          deviceFactory: @escaping @MainActor () -> PlaydateDevice = { PlaydateDevice() },
@@ -66,6 +68,7 @@ final class TerminalPanel: NSObject {
         self.deviceFactory = deviceFactory
         self.onModeChange = onModeChange
         self.directory = directory
+        self.onFileLink = onFileLink
         self.onDockChange = onDockChange
         self.onLastShellExit = onLastShellExit
         self.shell = shell
@@ -409,6 +412,7 @@ final class TerminalPanel: NSObject {
 
     private func makePane(in directory: URL, restoredState: TerminalPaneState? = nil, isTestOutput: Bool = false) -> TerminalPane {
         let pane = TerminalPane(directory: directory, shell: shell, restoredState: restoredState, isTestOutput: isTestOutput)
+        pane.terminal.onFileLink = onFileLink
         pane.onClose = { [weak self] pane in self?.removePane(pane) }
         pane.onSplit = { [weak self] pane, direction in self?.split(direction, pane: pane) }
         pane.onTitleChange = { [weak self] in self?.updatePickerNames() }
@@ -749,6 +753,10 @@ private final class TerminalSplitView: NSSplitView, NSSplitViewDelegate {
 @MainActor
 private final class TerminalSessionView: LocalProcessTerminalView {
     var onFocusChange: ((Bool) -> Void)?
+    var onFileLink: ((TerminalFileLink) -> Void)?
+    var hasRemoteDirectory = false
+    private var commandClick: NSPoint?
+    private var activatedLink = false
     weak var pane: TerminalPane?
 
     override var hasFocus: Bool {
@@ -765,8 +773,37 @@ private final class TerminalSessionView: LocalProcessTerminalView {
     }
 
     override func mouseDown(with event: NSEvent) {
+        commandClick = event.clickCount == 1 && event.modifierFlags.contains(.command) ? event.locationInWindow : nil
         window?.makeFirstResponder(self)
         super.mouseDown(with: event)
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        commandClick = nil
+        super.mouseDragged(with: event)
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        activatedLink = false
+        super.mouseUp(with: event)
+        defer { commandClick = nil }
+        guard !activatedLink, !hasRemoteDirectory, let down = commandClick, event.modifierFlags.contains(.command),
+              hypot(down.x - event.locationInWindow.x, down.y - event.locationInWindow.y) < 3,
+              currentMouseMode == .off, visibleRect.contains(convert(event.locationInWindow, from: nil)) else { return }
+        let index = characterIndex(for: event.locationInWindow)
+        guard index >= 0, let screen = terminalContentSnapshot(region: .viewport), screen.dimensions.cols > 0,
+              let link = TerminalFileLink.token(in: screen, row: index / screen.dimensions.cols,
+                                                column: index % screen.dimensions.cols) else { return }
+        onFileLink?(link)
+    }
+
+    override func requestOpenLink(source: TerminalView, request: TerminalLinkRequest) {
+        activatedLink = true
+        if !hasRemoteDirectory, let link = TerminalFileLink(request.link, explicit: request.isExplicit) {
+            onFileLink?(link)
+        } else {
+            super.requestOpenLink(source: source, request: request)
+        }
     }
 
     override func menu(for event: NSEvent) -> NSMenu? {
@@ -1304,15 +1341,19 @@ private final class TerminalPane: NSView, LocalProcessTerminalViewDelegate {
     func setTerminalTitle(source: LocalProcessTerminalView, title: String) {}
 
     func hostCurrentDirectoryUpdate(source: TerminalView, directory: String?) {
+        func hostName(_ value: String) -> String {
+            let name = value.lowercased()
+            return name.hasSuffix(".local") ? String(name.dropLast(6)) : name
+        }
+        let host = directory.flatMap { URLComponents(string: $0)?.host }.map(hostName) ?? ""
+        terminal.hasRemoteDirectory = !host.isEmpty && host != "localhost" && host != hostName(ProcessInfo.processInfo.hostName)
         guard let directory else { return }
         if directory.hasPrefix("/") {
             workingDirectory = URL(fileURLWithPath: directory, isDirectory: true)
             return
         }
         guard let url = URL(string: directory), url.isFileURL, url.path.hasPrefix("/") else { return }
-        let host = url.host()
-        let localHost = ProcessInfo.processInfo.hostName
-        guard host == nil || host == "" || host == "localhost" || host == localHost else { return }
+        guard !terminal.hasRemoteDirectory else { return }
         workingDirectory = url
     }
 

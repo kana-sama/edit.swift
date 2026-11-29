@@ -42,6 +42,8 @@ Every terminal pane has a one-point gray border, flush with the panel at its out
 
 SwiftTerm renders the terminal and runs the account's login shell in a local PTY. Start in the window's folder, the current file's containing directory, or the user's home directory, in that order. A split starts in the source terminal's working directory when the shell has reported it. [SwiftTerm 1.99.3 local terminal view](https://github.com/migueldeicaza/SwiftTerm/blob/282c3c3a932b55c129628876b70f37d993af1615/Sources/SwiftTerm/Mac/MacLocalTerminalView.swift)
 
+Command-click a [relative file link](../terminal-file-links/spec.md) in terminal output to open it in the current editor window.
+
 When a shell exits or fails to start, its pane closes and any sibling takes up the space it leaves. An empty space closes, and if it was selected, the next available space becomes selected. If the last terminal closes, the panel hides. When the exiting pane had focus, focus moves to another terminal or back to the buffer or file preview if the panel hides.
 
 The header's ellipsis opens a placement picker with two labeled window miniatures, Dock Below and Dock Right. A short pointer aims at the center of the ellipsis, above the picker in the right dock and below it in the bottom dock when there is room. Keep the picker within the display and its corners rounded, including near the edge of the screen. The current dock is outlined in the system accent color. Choose a miniature to move the whole terminal panel. The PTYs and their history stay open.

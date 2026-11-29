@@ -670,12 +670,17 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
         attachPanel(terminalPanel?.mode ?? .terminal, focusing: shouldFocus)
     }
 
+    private var terminalDirectory: URL {
+        folderURL ?? displayedFileURL?.deletingLastPathComponent() ?? FileManager.default.homeDirectoryForCurrentUser
+    }
+
     private func prepareTerminal(restoring saved: DocumentTerminalState? = nil) -> TerminalPanel {
         if let terminalPanel { return terminalPanel }
         let panel = TerminalPanel(
-            directory: { [weak self] in
-                self?.folderURL ?? self?.displayedFileURL?.deletingLastPathComponent()
-                    ?? FileManager.default.homeDirectoryForCurrentUser
+            directory: { [weak self] in self?.terminalDirectory ?? FileManager.default.homeDirectoryForCurrentUser },
+            onFileLink: { [weak self] link in
+                guard let self else { return }
+                app.openTerminalLink(link, relativeTo: terminalDirectory, in: self)
             },
             onDockChange: { [weak self] dock in self?.moveTerminal(to: dock) },
             onLastShellExit: { [weak self] panel, panelHadFocus in
