@@ -13,6 +13,7 @@ enum SyntaxLanguage: String, CaseIterable, Sendable {
     case javascriptJSX = "javascript-jsx"
     case json
     case lua
+    case makefile
     case markdown
     case objectiveC = "objective-c"
     case objectiveCPP = "objective-cpp"
@@ -43,6 +44,7 @@ enum SyntaxLanguage: String, CaseIterable, Sendable {
         case .javascriptJSX: "JavaScript JSX"
         case .json: "JSON"
         case .lua: "Lua"
+        case .makefile: "Makefile"
         case .markdown: "Markdown"
         case .objectiveC: "Objective-C"
         case .objectiveCPP: "Objective-C++"
@@ -74,7 +76,7 @@ enum SyntaxLanguage: String, CaseIterable, Sendable {
         switch self {
         case .c, .cpp, .go, .javascript, .javascriptJSX, .objectiveC, .objectiveCPP, .odin, .rust, .solidity, .swift,
              .typescript, .tsx, .zig: "//"
-        case .python, .ruby, .shell, .toml, .yaml: "#"
+        case .makefile, .python, .ruby, .shell, .toml, .yaml: "#"
         case .clojure: ";"
         case .erlang: "%"
         case .lua: "--"
@@ -93,6 +95,8 @@ enum SyntaxLanguage: String, CaseIterable, Sendable {
 
     private static let exactNames: [String: Self] = [
         "emakefile": .erlang, "rebar.config": .erlang, "jakefile": .javascript,
+        "makefile": .makefile, "gnumakefile": .makefile, "ocamlmakefile": .makefile,
+        "makefile.am": .makefile, "makefile.in": .makefile,
         "sconscript": .python, "sconstruct": .python,
         "brewfile": .ruby, "gemfile": .ruby, "podfile": .ruby, "rakefile": .ruby, "vagrantfile": .ruby,
         ".bash_profile": .shell, ".bashrc": .shell, ".envrc": .shell, ".profile": .shell,
@@ -113,6 +117,7 @@ enum SyntaxLanguage: String, CaseIterable, Sendable {
             (.javascriptJSX, ["jsx"]),
             (.json, ["code-workspace", "geojson", "json", "jsonc", "jsonld", "webmanifest"]),
             (.lua, ["lua"]),
+            (.makefile, ["mk", "mak", "make"]),
             (.markdown, ["markdown", "md", "mdown", "mkd"]),
             (.objectiveC, ["m"]),
             (.objectiveCPP, ["mm"]),

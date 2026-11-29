@@ -77,6 +77,12 @@ enum SyntaxCheck {
             var appendCode: String? = nil
         }
         var fixtures = [
+            Fixture(filename: "Makefile", language: .makefile, prefix: ".PHONY: all\n", initial: "café",
+                    suffix: ": input\n\t@echo $@\n", typed: ["-", "o"], color: .function, comment: ("# ", 0)),
+            Fixture(filename: "recipe.mk", language: .makefile, prefix: "all:\n\t@",
+                    initial: "prin", suffix: " 'café' $@\n", typed: ["t", "f"], color: .function, comment: nil),
+            Fixture(filename: "vars.mak", language: .makefile, prefix: "all:\n\t@echo $(",
+                    initial: "OUT", suffix: ")\n", typed: ["P", "U", "T"], color: .property, comment: nil),
             Fixture(filename: "Brewfile", language: .ruby, prefix: "brew \"café\"\n\n", initial: "b",
                     suffix: "\n", typed: ["r", "e", "w"], color: .function, comment: ("# ", 0)),
             Fixture(filename: "Method.rb", language: .ruby, prefix: "def ", initial: "ready?",
@@ -372,7 +378,9 @@ enum SyntaxCheck {
                 for column in x where (0..<bitmap.pixelsWide).contains(column) {
                     guard let pixel = bitmap.colorAt(x: column, y: row)?.usingColorSpace(.sRGB) else { continue }
                     let (red, green, blue) = (pixel.redComponent, pixel.greenComponent, pixel.blueComponent)
-                    if blue > red + 0.2 && blue > green + 0.1 { colors.insert(.keyword) }
+                    if blue > red + 0.2 && blue > green + 0.1 {
+                        colors.insert(green - red > 1.55 * (blue - green) ? .property : .keyword)
+                    }
                     if expected == .control, red > green + 0.12 && blue > green + 0.12 { colors.insert(.control) }
                     if green > red + 0.2 && green > blue + 0.03 { colors.insert(.type) }
                     if expected == .function, (red - green).magnitude < 0.05 && green > blue + 0.12 { colors.insert(.function) }
@@ -383,7 +391,7 @@ enum SyntaxCheck {
                 }
             }
             // The typing fixtures can have a white caret sharing a cell with a colored glyph.
-            if [.control, .function, .comment, .string, .number].contains(expected) { colors.remove(.plain) }
+            if [.control, .function, .comment, .string, .number, .property].contains(expected) { colors.remove(.plain) }
             guard colors == [expected] else {
                 throw Failure("Glyph \(index + 1) of \(range.length) expected \(expected) paint, found \(colors).")
             }
@@ -742,6 +750,23 @@ enum SyntaxCheck {
             (.javascriptJSX, "const card = <section />;", "section", .markup),
             (.json, "{ /* comment */ \"name\": \"Edit\" }", "\"name\"", .property),
             (.lua, "local function greet() return 1 end", "greet", .function),
+            (.makefile, ".PHONY: all\n", ".PHONY", .function),
+            (.makefile, "%.o: %.c | build\n", "%.c", .string),
+            (.makefile, "SRC := $(wildcard src/*.c)\n", "SRC", .property),
+            (.makefile, "SRC := $(wildcard src/*.c)\n", "wildcard", .function),
+            (.makefile, "SRC := abc\\#def # café\n", "# café", .comment),
+            (.makefile, "SRC := abc\\#def # café\n", "abc\\#def", .string),
+            (.makefile, "-include deps.mk\n", "-include", .control),
+            (.makefile, "ifdef DEBUG\nall:\nendif\n", "ifdef", .control),
+            (.makefile, "all:\n\t@$(CC) -c $< -o $@\n", "$(CC)", .property),
+            (.makefile, "all:\n\t@$(CC) -c $< -o $@\n", "$@", .property),
+            (.makefile, "all: | build\n\t@echo $|\n", "$|", .property),
+            (.makefile, "all: ; @printf '%s' \\\n\t'café'\n", "'café'", .string),
+            (.makefile, "all:\n\t@echo \"$$HOME\"\n", "HOME", .property),
+            (.makefile, "all:\n\t@echo $$(date) \"$@ $$HOME\"\n", "date", .function),
+            (.makefile, "all:\n\t@echo $$(date) \"$@ $$HOME\"\n", "$@", .property),
+            (.makefile, "HERE := $(shell pwd)\n", "pwd", .function),
+            (.markdown, "```make\nall: ; echo ok\n```\n", "all", .function),
             (.markdown, "# Edit\n\n**Bold**\n\n```rs\nfn main() {}\n```\n", "main", .function),
             (.markdown, "# Edit ###\n", "# Edit ###", .markup),
             (.markdown, "| `Head` | Name |\n| --- | --- |\n| `cell` | Example |\n", "`Head`", .markup),
@@ -906,6 +931,10 @@ enum SyntaxCheck {
             ("main.RS", .rust), ("widget.test.ts", .typescript), ("widget.tsx", .tsx),
             ("tsconfig.json", .json), (".zshrc", .shell), ("Cargo.lock", .toml),
             ("Gemfile", .ruby), ("library.h", .cpp), ("Counter.t.sol", .solidity),
+            ("Makefile", .makefile), ("makefile", .makefile), ("GNUmakefile", .makefile),
+            ("OCamlMakefile", .makefile), ("Makefile.am", .makefile), ("Makefile.in", .makefile),
+            ("rules.MK", .makefile), ("project.mak", .makefile), ("build.make", .makefile),
+            ("Emakefile", .erlang), ("CMakeLists.txt", .plainText),
             ("widget.c", .c), ("widget.cc", .cpp), ("widget.M", .objectiveC), ("widget.mm", .objectiveCPP),
             ("build.zig.zon", .zig), ("main.odin", .odin), ("example.ODIN", .odin),
             ("app.app.src", .erlang), ("rebar.config", .erlang),

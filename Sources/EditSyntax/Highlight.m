@@ -23,6 +23,7 @@ DECLARE(go);
 DECLARE(html);
 DECLARE(json);
 DECLARE(lua);
+DECLARE(make);
 DECLARE(markdown);
 DECLARE(markdown_inline);
 DECLARE(objcpp);
@@ -50,7 +51,7 @@ static const struct Grammar grammars[] = {
     {"c", tree_sitter_c}, {"cpp", tree_sitter_cpp}, {"clojure", tree_sitter_clojure},
     {"css", tree_sitter_css}, {"erlang", tree_sitter_erlang}, {"go", tree_sitter_go},
     {"html", tree_sitter_html}, {"javascript", tree_sitter_tsx}, {"javascript-jsx", tree_sitter_tsx},
-    {"json", tree_sitter_json}, {"lua", tree_sitter_lua}, {"markdown", tree_sitter_markdown},
+    {"json", tree_sitter_json}, {"lua", tree_sitter_lua}, {"makefile", tree_sitter_make}, {"markdown", tree_sitter_markdown},
     {"markdown-inline", tree_sitter_markdown_inline}, {"objective-c", tree_sitter_objcpp},
     {"objective-cpp", tree_sitter_objcpp}, {"odin", tree_sitter_odin}, {"python", tree_sitter_python},
     {"ruby", tree_sitter_ruby}, {"rust", tree_sitter_rust}, {"shell", tree_sitter_bash},
@@ -74,7 +75,8 @@ static const char *grammarName(NSString *name) {
         @"sh": @"shell", @"bash": @"shell", @"zsh": @"shell", @"shell-script": @"shell",
         @"ts": @"typescript", @"cts": @"typescript", @"mts": @"typescript", @"yml": @"yaml",
         @"clj": @"clojure", @"cljs": @"clojure", @"edn": @"clojure", @"erl": @"erlang",
-        @"sol": @"solidity", @"zon": @"zig", @"jsonc": @"json", @"htm": @"html"
+        @"sol": @"solidity", @"zon": @"zig", @"jsonc": @"json", @"htm": @"html",
+        @"make": @"makefile", @"mk": @"makefile"
     };
     NSString *canonical = aliases[key];
     if (canonical) return grammarName(canonical);
@@ -97,6 +99,8 @@ typedef struct {
     void *context;
     // A viewport query can visit an injection before the complete query visits it.
     __unsafe_unretained NSMutableDictionary<NSString *, NSValue *> *trees;
+    __unsafe_unretained NSIndexSet *makeExpansions;
+    __unsafe_unretained NSData *includedRanges;
     bool previewPass;
     uint32_t highlightLimit;
 } Input;
@@ -532,6 +536,57 @@ static bool zigQuotedIdentifierString(TSNode node, const char *capture) {
     return !ts_node_is_null(parent) && strcmp(ts_node_type(parent), "identifier") == 0;
 }
 
+static TSPoint relativePoint(TSPoint point, TSPoint origin) {
+    return (TSPoint){point.row - origin.row, point.row == origin.row ? point.column - origin.column : point.column};
+}
+
+// Bash sees an opaque word for a Make expansion and one dollar for each $$.
+// Included ranges skip the first dollar while retaining original editor offsets.
+static void runMakeShell(Input section, TSNode command, NSString *directory, uint32_t offset, int depth) {
+    __attribute__((objc_precise_lifetime)) NSMutableData *source = nil;
+    __attribute__((objc_precise_lifetime)) NSMutableIndexSet *expansions = nil;
+    __attribute__((objc_precise_lifetime)) NSMutableData *ranges = nil;
+    uint32_t base = ts_node_start_byte(command) / 2;
+    TSPoint origin = ts_node_start_point(command);
+    TSRange remaining = {.end_point = relativePoint(ts_node_end_point(command), origin), .end_byte = section.bytes};
+    TSTreeCursor cursor = ts_tree_cursor_new(command);
+    bool more = ts_tree_cursor_goto_first_child(&cursor);
+    while (more && !cancelled(&section)) {
+        TSNode node = ts_tree_cursor_current_node(&cursor);
+        const char *type = ts_node_type(node);
+        if (strcmp(type, "shell_text") == 0 && ts_tree_cursor_goto_first_child(&cursor)) continue;
+        uint32_t start = ts_node_start_byte(node) / 2 - base;
+        uint32_t end = ts_node_end_byte(node) / 2 - base;
+        if (start < end && end <= section.bytes / 2 && section.units[start] == '$') {
+            if (start + 1 < end && section.units[start + 1] == '$') {
+                if (!ranges) ranges = [NSMutableData data];
+                TSRange before = remaining;
+                before.end_byte = start * 2u;
+                before.end_point = relativePoint(ts_node_start_point(node), origin);
+                if (before.start_byte < before.end_byte) [ranges appendBytes:&before length:sizeof(before)];
+                remaining.start_byte = before.end_byte + 2u;
+                remaining.start_point = before.end_point;
+                remaining.start_point.column += 2u;
+            } else {
+                if (!source) source = [NSMutableData dataWithBytes:section.units length:section.bytes];
+                uint16_t *units = source.mutableBytes;
+                if (!expansions) expansions = [NSMutableIndexSet indexSet];
+                [expansions addIndexesInRange:NSMakeRange(start, end - start)];
+                for (uint32_t i = start; i < end; ++i) {
+                    if (units[i] != '\r' && units[i] != '\n') units[i] = 'x';
+                }
+            }
+        }
+        while (!(more = ts_tree_cursor_goto_next_sibling(&cursor)) && ts_tree_cursor_goto_parent(&cursor)) {}
+    }
+    ts_tree_cursor_delete(&cursor);
+    if (ranges) [ranges appendBytes:&remaining length:sizeof(remaining)];
+    section.includedRanges = ranges;
+    if (source) section.units = source.bytes;
+    section.makeExpansions = expansions;
+    runGrammar(section, "shell", directory, offset, depth, NULL);
+}
+
 static void runQuery(Input *input, const TSQuery *query, TSNode root, NSString *directory,
                      uint32_t offset, int depth, bool injection, const Preview *preview) {
     TSQueryCursor *cursor = ts_query_cursor_new();
@@ -562,7 +617,8 @@ static void runQuery(Input *input, const TSQuery *query, TSNode root, NSString *
                 const uint32_t start = offset + from / 2u;
                 const uint32_t end = offset + to / 2u;
                 if (!injection) {
-                    if (start < input->highlightLimit && !(zig && zigQuotedIdentifierString(capture.node, name))) {
+                    if (start < input->highlightLimit && !(zig && zigQuotedIdentifierString(capture.node, name)) &&
+                        ![input->makeExpansions containsIndexesInRange:NSMakeRange(from / 2u, (to - from) / 2u)]) {
                         input->highlight(input->context, start, MIN(end, input->highlightLimit), name);
                     }
                 } else if (nestedName && strcmp(name, "injection.content") == 0 && !cancelled(input)) {
@@ -573,12 +629,22 @@ static void runQuery(Input *input, const TSQuery *query, TSNode root, NSString *
                     if (input->bracket) {
                         input->bracket(input->context, offset + from / 2u, offset + to / 2u, nestedName);
                     }
-                    runGrammar(section, nestedName, directory, offset + from / 2u, depth + 1, NULL);
+                    if (ts_node_language(root) == tree_sitter_make()) {
+                        runMakeShell(section, capture.node, directory, start, depth + 1);
+                    } else {
+                        runGrammar(section, nestedName, directory, start, depth + 1, NULL);
+                    }
                 }
             }
         }
     }
     ts_query_cursor_delete(cursor);
+}
+
+static const TSQuery *injectionQuery(const char *name, const TSLanguage *language, NSString *directory) {
+    if (strcmp(name, "markdown") && strcmp(name, "markdown-inline") && strcmp(name, "html") && strcmp(name, "makefile")) return NULL;
+    NSString *filename = [@(name) stringByAppendingString:@"-injections.scm"];
+    return loadQuery(language, [directory stringByAppendingPathComponent:filename], nil);
 }
 
 static bool runGrammar(Input input, const char *name, NSString *directory, uint32_t offset, int depth, const Preview *preview) {
@@ -606,6 +672,10 @@ static bool runGrammar(Input input, const char *name, NSString *directory, uint3
         TSParser *parser = ts_parser_new();
         if (!parser) return false;
         bool ready = ts_parser_set_language(parser, language);
+        if (ready && input.includedRanges) {
+            ready = ts_parser_set_included_ranges(parser, input.includedRanges.bytes,
+                                                  (uint32_t)(input.includedRanges.length / sizeof(TSRange)));
+        }
         TSInput text = {.payload = &input, .read = readInput, .encoding = TSInputEncodingUTF16LE};
         TSParseOptions options = {.payload = &input, .progress_callback = parseProgress};
         tree = ready ? ts_parser_parse_with_options(parser, NULL, text, options) : NULL;
@@ -623,12 +693,7 @@ static bool runGrammar(Input input, const char *name, NSString *directory, uint3
                 if (input.bracket) input.bracket(input.context, offset + markdownComment, offset + input.bytes / 2u, NULL);
             }
         }
-        const TSQuery *injections = NULL;
-        if (depth < 4 && !cancelled(&input) &&
-            (strcmp(name, "markdown") == 0 || strcmp(name, "markdown-inline") == 0 || strcmp(name, "html") == 0)) {
-            NSString *injectionPath = [directory stringByAppendingPathComponent:[@(name) stringByAppendingString:@"-injections.scm"]];
-            injections = loadQuery(language, injectionPath, nil);
-        }
+        const TSQuery *injections = depth < 4 && !cancelled(&input) ? injectionQuery(name, language, directory) : NULL;
         if (query) {
             if (preview && !cancelled(&input)) {
                 Input visible = input;
@@ -660,7 +725,8 @@ EDIT_VISIBLE bool edit_syntax_analyze_v1(const char *language, const char *query
         if (!directory) return false;
         const bool canPreview = highlight && publishPreview && previewStart < previewEnd && previewEnd <= count;
         NSMutableDictionary<NSString *, NSValue *> *trees = canPreview ? [NSMutableDictionary dictionary] : nil;
-        Input input = {units, count * 2u, highlight, bracket, check, context, trees, false, count};
+        Input input = {.units = units, .bytes = count * 2u, .highlight = highlight, .bracket = bracket,
+                       .cancelled = check, .context = context, .trees = trees, .highlightLimit = count};
         Preview preview = {previewStart * 2u, previewEnd * 2u, publishPreview};
         const bool result = runGrammar(input, language, directory, 0, 0, canPreview ? &preview : NULL);
         for (NSValue *tree in trees.allValues) ts_tree_delete(tree.pointerValue);
@@ -740,6 +806,7 @@ bool edit_syntax_tree_query_v1(const void *tree, const char *name, const char *q
         TSTree *snapshot = ts_tree_copy(tree);
         if (!snapshot) return false;
         TSNode root = ts_tree_root_node(snapshot);
+        Preview range = {start * 2u, end * 2u, NULL};
         if (highlight && start < end && !cancelled(&input)) {
             NSString *filename = [@(name) stringByAppendingString:@".scm"];
             const TSQuery *query = loadQuery(language, [directory stringByAppendingPathComponent:filename], nil);
@@ -747,10 +814,11 @@ bool edit_syntax_tree_query_v1(const void *tree, const char *name, const char *q
                 ts_tree_delete(snapshot);
                 return false;
             }
-            Preview range = {start * 2u, end * 2u, NULL};
             runQuery(&input, query, root, directory, 0, 0, false, &range);
         }
         if (bracket && !cancelled(&input)) readBracketContext(&input, root, language, name, 0, 0);
+        const TSQuery *injections = injectionQuery(name, language, directory);
+        if (injections && !cancelled(&input)) runQuery(&input, injections, root, directory, 0, 0, true, bracket ? NULL : &range);
         ts_tree_delete(snapshot);
         return !cancelled(&input);
     }

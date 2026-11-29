@@ -1,0 +1,86 @@
+--- a/grammar.js
++++ b/grammar.js
+@@ -15,7 +15,7 @@
+ const WS = token.immediate(/[\t ]+/);
+ const SPLIT = alias(token.immediate(seq('\\', /\r?\n|\r/)), '\\');
+ 
+-const AUTOMATIC_VARS = ['@', '%', '<', '?', '^', '+', '/', '*'];
++const AUTOMATIC_VARS = ['@', '%', '<', '?', '^', '+', '|', '*'];
+ 
+ const DEFINE_OPS = ['=', ':=', '::=', '?=', '+='];
+ 
+@@ -191,9 +191,13 @@
+     ),
+ 
+     recipe_line: $ => seq(
+-      optional(choice(
++      repeat(choice(
+         ...['@', '-', '+'].map(c => token(prec(1, c))),
+       )),
++      alias($._recipe_command, $.shell_command),
++    ),
++
++    _recipe_command: $ => seq(
+       optional(seq(
+         alias($.shell_text_with_split, $.shell_text),
+         repeat(seq(
+@@ -240,7 +244,7 @@
+       optional(WS),
+       field('operator', choice(...DEFINE_OPS)),
+       optional(WS),
+-      optional(field('value', $.text)),
++      optional(field('value', $.assignment_text)),
+       NL,
+     ),
+ 
+@@ -528,6 +532,7 @@
+ 
+     word: _ => token(repeat1(choice(
+       new RegExp('[' + CHARSET + ']'),
++      /[^\x00-\x7f]/,
+       new RegExp('\\\\[' + ESCAPE_SET + ']'),
+       new RegExp('\\\\[0-9]{3}'),
+     ))),
+@@ -568,24 +573,29 @@
+       $.shell_command,
+     ),
+ 
+-    text: $ => text(
+-      choice(
+-        noneOf(...['\\$', '\\(', '\\)', '\\n', '\\r', '\\']),
+-        SPLIT,
+-      ),
+-      choice(
+-        $._variable,
+-        $._function,
+-        alias('$$', $.escape),
+-        alias('//', $.escape),
+-      ),
+-    ),
++    text: $ => makeText($),
++    assignment_text: $ => makeText($, '#'),
+     // }}}
+ 
+-    comment: _ => token(prec(-1, /#.*/)),
++    comment: _ => token(prec(-1, /#([^\\\r\n]|\\([^\r\n]|\r?\n))*\\?/)),
+   },
+ });
+ 
++function makeText($, ...excluded) {
++  return text(
++    choice(
++      noneOf(...excluded, '\\$', '\\(', '\\)', '\\n', '\\r', '\\'),
++      SPLIT,
++    ),
++    choice(
++      $._variable,
++      $._function,
++      alias('$$', $.escape),
++      alias('//', $.escape),
++    ),
++  );
++}
++
+ /**
+  *
+  * @param {...any} characters
