@@ -322,6 +322,64 @@ enum LanguageServerCheck {
         try expect(LanguageServerSession.executable(in: root.path) == nil, "skip executables outside PATH")
     }
 
+    static func checkFolderSettings(in app: Edit, document: DocumentWindow) async throws {
+        let files = FileManager.default
+        let workspace = files.temporaryDirectory.appending(path: "ZLS settings \(UUID().uuidString)", directoryHint: .isDirectory)
+        try files.createDirectory(at: workspace, withIntermediateDirectories: true)
+        defer {
+            document.window.close()
+            try? files.removeItem(at: workspace)
+        }
+        let project = workspace.appending(path: "project", directoryHint: .isDirectory)
+        let config = project.appending(path: ".edit/zig.json")
+        try files.createDirectory(at: config.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let source = project.appending(path: "build.zig")
+        try "pub fn build(_: *@import(\"std\").Build) void {}\n".write(to: source, atomically: true, encoding: .utf8)
+
+        let outerConfig = workspace.appending(path: ".edit/zig.json")
+        try files.createDirectory(at: outerConfig.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let relativePath = ".edit/custom zls"
+        let executable = workspace.appending(path: relativePath)
+        let marker = URL(filePath: executable.path + ".started")
+        // Record which executable started, then let the real server handle the protocol.
+        try "#!/bin/sh\n: > \"$0.started\"\nexec zls \"$@\"\n".write(to: executable, atomically: true, encoding: .utf8)
+        try files.setAttributes([.posixPermissions: 0o755], ofItemAtPath: executable.path)
+        try JSONEncoder().encode(["zls_path": relativePath]).write(to: outerConfig)
+        try Data(#"{"zls_path":"missing-zls"}"#.utf8).write(to: config)
+
+        let lsp = document.languageFeatures
+        document.setFolder(FileBuffer.canonicalURL(workspace))
+        try await wait("launch the outer folder's relative zls_path for its nested Zig project") {
+            lsp.session.workspaceRoot?.path == FileBuffer.canonicalURL(project).path
+                && lsp.session.state == .ready && files.fileExists(atPath: marker.path)
+        }
+        try expect(try await app.openFile(source, in: document) === document, "open the nested Zig project")
+        document.setFolder(project)
+        try await wait("report the newly opened folder's missing executable for the same project root") {
+            lsp.session.failureReason?.contains("missing-zls") == true
+        }
+        try Data("{".utf8).write(to: config, options: .atomic)
+        lsp.perform(.restart)
+        try await wait("report a malformed folder settings file") { lsp.session.failureReason?.contains("JSON object") == true }
+
+        try files.removeItem(at: marker)
+        try JSONEncoder().encode(["zls_path": executable.path]).write(to: config, options: .atomic)
+        lsp.perform(.start)
+        try await wait("recover using the corrected absolute zls_path") {
+            lsp.session.supportsDefinition && files.fileExists(atPath: marker.path)
+        }
+        try files.removeItem(at: marker)
+        try Data("{}".utf8).write(to: config, options: .atomic)
+        lsp.perform(.restart)
+        try await wait("use PATH when zls_path is absent") { lsp.session.supportsDefinition }
+        try expect(!files.fileExists(atPath: marker.path), "discard the old executable override")
+        try Data(#"{"zls_path":"missing-again"}"#.utf8).write(to: config, options: .atomic)
+        lsp.perform(.restart)
+        try await wait("re-read settings when restarting a ready server") { lsp.session.failureReason?.contains("missing-again") == true }
+        document.setFolder(nil)
+        try await wait("use PATH for a standalone document in the same project") { lsp.session.supportsDefinition }
+    }
+
     private static func checkPopoverControls(in lsp: DocumentLanguageFeatures, toggle: LanguageServerCommand,
                                              capture: (NSView, LanguageServerCommand) throws -> Void) throws -> [NSRect] {
         guard let view = lsp.statusPopoverForCheck else { throw Failure("prepare the native server popover") }

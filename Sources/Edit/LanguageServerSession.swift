@@ -85,6 +85,8 @@ final class LanguageServerSession {
     private struct Scope: Equatable, Sendable {
         let directory: URL
         let searchesParentProjects: Bool
+
+        var openedFolder: URL? { searchesParentProjects ? nil : directory }
     }
     private var scope: Scope?
     private var recognizedScope: Scope?
@@ -158,8 +160,7 @@ final class LanguageServerSession {
         rootLookup?.task.cancel()
         rootLookup = nil
         guard let scope else {
-            recognizedScope = nil
-            activate(root: nil)
+            activate(root: nil, scope: nil)
             return
         }
         let file = document.url
@@ -183,8 +184,7 @@ final class LanguageServerSession {
             }
 #endif
             self.rootLookup = nil
-            self.recognizedScope = scope
-            self.activate(root: root)
+            self.activate(root: root, scope: scope)
         }
         // A filesystem recheck can confirm the current root. Keep serving it until there is a change.
         rootLookup = ProjectLookup(task: task, blocksServer: blocksServer)
@@ -235,7 +235,7 @@ final class LanguageServerSession {
     func workspacePreferenceDidChange() {
         guard isEligible, let workspace = preferenceWorkspace,
               isManuallyStopped != workspacePreferences.isStopped(server, in: workspace) else { return }
-        activate(root: root)
+        activate(root: root, scope: recognizedScope)
     }
 
     func close() {
@@ -380,11 +380,13 @@ final class LanguageServerSession {
         guard self.revision == revision, self.generation == generation else { throw CancellationError() }
     }
 
-    private func activate(root: URL?) {
+    private func activate(root: URL?, scope: Scope?) {
         let previousRoot = self.root
+        let settingsFolderChanged = server == .zig && root != nil && recognizedScope?.openedFolder != scope?.openedFolder
+        recognizedScope = scope
         self.root = root
         let stopped = preferenceWorkspace.map { workspacePreferences.isStopped(server, in: $0) } ?? false
-        if previousRoot == root && stopped == isManuallyStopped {
+        if previousRoot == root && stopped == isManuallyStopped && !settingsFolderChanged {
             if phase == .ready { connection?.updateDocument(document) }
             onStateChange?()
             return
@@ -424,7 +426,14 @@ final class LanguageServerSession {
     }
 
     private func launch(in root: URL, generation: Int) async {
-        let launch = await Self.resolveExecutable(for: server, in: root)
+        let launch: Launch?
+        do {
+            launch = try await Self.resolveExecutable(for: server, in: root, openedFolder: recognizedScope?.openedFolder)
+        } catch {
+            guard !Task.isCancelled, self.generation == generation else { return }
+            setPhase(.failed(error.localizedDescription))
+            return
+        }
         guard !Task.isCancelled, self.generation == generation else { return }
         guard let launch else {
             setPhase(server == .sourceKit ? .toolchainUnavailable : .notOnPATH)
@@ -523,9 +532,13 @@ final class LanguageServerSession {
         let environment: [String: String]
     }
 
-    @concurrent private nonisolated static func resolveExecutable(for server: LanguageServer, in root: URL) async -> Launch? {
+    @concurrent private nonisolated static func resolveExecutable(for server: LanguageServer, in root: URL,
+                                                                  openedFolder: URL?) async throws -> Launch? {
         let environment = await launchEnvironment()
         guard !Task.isCancelled else { return nil }
+        if server == .zig, let openedFolder, let executable = try FolderSettings(folder: openedFolder).zlsExecutable() {
+            return Launch(executable: executable, environment: environment)
+        }
         if let path = environment["PATH"], let executable = executable(in: path, named: server.executable),
            server != .sourceKit || executable.path != "/usr/bin/sourcekit-lsp" {
             return Launch(executable: executable, environment: environment)

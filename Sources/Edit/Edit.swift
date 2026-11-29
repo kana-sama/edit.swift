@@ -1660,6 +1660,8 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
             try await checkJJ(screenshot: screenshot)
         case "source-control":
             try await checkSourceControl(screenshot: screenshot)
+        case "folder-settings":
+            try await LanguageServerCheck.checkFolderSettings(in: self, document: document)
         case "lsp":
             try await LanguageServerCheck.run(in: self, document: document, capture: { window in
                 try self.checkWindow(window, screenshot: screenshot)
