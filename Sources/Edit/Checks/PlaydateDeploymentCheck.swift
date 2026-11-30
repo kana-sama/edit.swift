@@ -3,6 +3,7 @@ import Foundation
 @MainActor
 enum PlaydateDeploymentCheck {
     static func run() async throws {
+        try await checkEjection()
         let fm = FileManager.default
         let root = fm.temporaryDirectory.appendingPathComponent("Edit-PDX-check-\(UUID())").resolvingSymlinksInPath()
         let source = root.appendingPathComponent("build/An Example.pdx", isDirectory: true)
@@ -66,5 +67,39 @@ enum PlaydateDeploymentCheck {
         try writeGame(source, id: nil, code: "new anonymous")
         try PlaydateBuild.capture(source).install(in: games)
         guard try Data(contentsOf: targetCode) == Data("new anonymous".utf8) else { throw PlaydateBuildError("Could not update the adopted game.") }
+    }
+
+    private static func checkEjection() async throws {
+        let busy = "The volume is in use."
+        var attempts = 0
+        try await PlaydateDisk.ejectWithRetry(delays: [.zero, .zero]) {
+            attempts += 1
+            return attempts < 3 ? busy : nil
+        }
+        guard attempts == 3 else { throw PlaydateBuildError("Retry ejection until macOS releases the disk.") }
+
+        attempts = 0
+        do {
+            try await PlaydateDisk.ejectWithRetry(delays: [.zero, .zero]) {
+                attempts += 1
+                return busy
+            }
+            throw CocoaError(.fileWriteUnknown)
+        } catch {
+            guard attempts == 3, error.localizedDescription.contains(busy) else { throw error }
+        }
+
+        attempts = 0
+        let disconnected = "The original disk is gone."
+        do {
+            try await PlaydateDisk.ejectWithRetry(delays: [.zero, .zero]) {
+                attempts += 1
+                if attempts == 1 { return busy }
+                throw PlaydateBuildError(disconnected)
+            }
+            throw CocoaError(.fileWriteUnknown)
+        } catch {
+            guard attempts == 2, error.localizedDescription == disconnected else { throw error }
+        }
     }
 }

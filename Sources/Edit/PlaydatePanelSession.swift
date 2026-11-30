@@ -25,12 +25,8 @@ final class PlaydatePanelSession {
         device.onConnection = { [weak self] connected, status in
             guard let self, started, !closed else { return }
             if !connected { view.releaseButtons() }
-            if !deployment.isDeploying {
-                view.setStatus(status, ready: connected, canRestart: deployment.canRestart)
-                if !connected { view.showFrame(nil) }
-            }
-            if connected { deployment.deviceDidConnect() }
-            else { deployment.deviceDidDisconnect() }
+            if !connected && !deployment.isDeploying { view.showFrame(nil) }
+            deployment.deviceConnectionChanged(connected, status: status)
         }
     }
 

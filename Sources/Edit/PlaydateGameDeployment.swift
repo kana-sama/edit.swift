@@ -2,16 +2,17 @@ import DiskArbitration
 import Foundation
 import IOKit
 
-/// Retain the pending build when the cable is removed while the device switches USB modes.
+/// Retain the pending build when deployment needs the device to return to serial mode.
 private struct PlaydateReconnectError: LocalizedError {
     let errorDescription: String?
     init(_ reason: String) { errorDescription = reason }
 }
 
-private struct PlaydateDisk: Sendable {
+struct PlaydateDisk: Sendable {
     let mount: URL
-    let name: String
-    let location: UInt32
+    private let location: UInt32
+    private let wholeName: String
+    private let mediaID: UInt64
 
     /// USB devices get a new registry entry when switching modes, but keep their physical port location.
     private static func usbLocation(of service: io_object_t) -> UInt32? {
@@ -54,11 +55,15 @@ private struct PlaydateDisk: Sendable {
             guard let values = try? url.resourceValues(forKeys: Set(keys)), values.volumeIsLocal == true,
                   values.volumeName?.uppercased() == "PLAYDATE",
                   let disk = DADiskCreateFromVolumePath(nil, session, url as CFURL),
-                  let name = DADiskGetBSDName(disk) else { continue }
-            let media = DADiskCopyIOMedia(disk)
+                  let whole = DADiskCopyWholeDisk(disk),
+                  let name = DADiskGetBSDName(whole) else { continue }
+            let media = DADiskCopyIOMedia(whole)
             guard media != IO_OBJECT_NULL else { continue }
             defer { IOObjectRelease(media) }
-            if usbLocation(of: media) == location { return Self(mount: url, name: String(cString: name), location: location) }
+            var id: UInt64 = 0
+            if usbLocation(of: media) == location, IORegistryEntryGetRegistryEntryID(media, &id) == KERN_SUCCESS {
+                return Self(mount: url, location: location, wholeName: String(cString: name), mediaID: id)
+            }
         }
         return nil
     }
@@ -73,18 +78,49 @@ private struct PlaydateDisk: Sendable {
     }
 
     func checkMount() throws {
-        guard let current = Self.mounted(at: location), current.name == name, current.mount == mount else {
+        guard let current = Self.mounted(at: location), current.mediaID == mediaID, current.mount == mount else {
             throw PlaydateReconnectError("Playdate was disconnected during the upload.")
         }
     }
 
     func eject() async throws {
-        try await Task.detached(priority: .utility) { try checkMount() }.value
-        let output = try await JJCommand.run(URL(fileURLWithPath: "/usr/sbin/diskutil"), arguments: ["eject", "/dev/" + name],
-                                             in: FileManager.default.temporaryDirectory, limit: 64 * 1024, timeout: 25)
-        guard output.status == 0 else {
-            let reason = String(decoding: output.stderr + output.stdout, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-            throw PlaydateBuildError("Could not eject Playdate. \(reason)")
+        try await Self.ejectWithRetry {
+            try await Task.detached(priority: .utility) {
+                // An ejection can unmount the volume before failing. Check the underlying
+                // disk so a retry still works and can detect a reused BSD name.
+                let media = IOServiceGetMatchingService(kIOMainPortDefault, IOBSDNameMatching(kIOMainPortDefault, 0, wholeName))
+                guard media != IO_OBJECT_NULL else { throw PlaydateReconnectError("Playdate’s data disk disconnected before ejection.") }
+                defer { IOObjectRelease(media) }
+                var id: UInt64 = 0
+                guard IORegistryEntryGetRegistryEntryID(media, &id) == KERN_SUCCESS, id == mediaID else {
+                    throw PlaydateReconnectError("Playdate’s data disk disconnected before ejection.")
+                }
+            }.value
+            do {
+                let output = try await JJCommand.run(URL(fileURLWithPath: "/usr/sbin/diskutil"),
+                                                     arguments: ["eject", "/dev/" + wholeName],
+                                                     in: FileManager.default.temporaryDirectory, limit: 64 * 1024, timeout: 25)
+                guard output.status != 0 else { return nil }
+                return String(decoding: output.stderr + output.stdout, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+            } catch JJCommand.Failure.timedOut {
+                throw PlaydateReconnectError("macOS timed out while ejecting Playdate’s data disk.")
+            } catch {
+                throw PlaydateReconnectError("Could not eject Playdate. \(error.localizedDescription)")
+            }
+        }
+    }
+
+    nonisolated(nonsending) static func ejectWithRetry(
+        delays: [Duration] = [.seconds(1), .seconds(2), .seconds(4), .seconds(8)],
+        attempt: () async throws -> String?
+    ) async throws {
+        // Spotlight can temporarily hold the newly mounted volume open.
+        var delays = delays.makeIterator()
+        while let reason = try await attempt() {
+            guard let delay = delays.next() else {
+                throw PlaydateReconnectError("Could not eject Playdate. \(reason)")
+            }
+            try await Task.sleep(for: delay)
         }
     }
 }
@@ -105,6 +141,7 @@ final class PlaydateGameDeployment {
     private var installed: BuildKey?
     private var running: BuildKey?
     private var failed: BuildKey?
+    private var deploymentError: String?
     private var status = ""
     private var selection = UUID()
     private(set) var isDeploying = false
@@ -137,6 +174,7 @@ final class PlaydateGameDeployment {
         installed = nil
         running = nil
         failed = nil
+        deploymentError = nil
         guard let gameURL else {
             report(device.connected ? "Connected" : "Waiting for Playdate…")
             return
@@ -150,10 +188,10 @@ final class PlaydateGameDeployment {
                 if self.build?.signature != build.signature { self.failed = nil }
                 self.build = build
                 if self.device.connected { self.startIfReady() }
-                else if !self.isDeploying { self.report("Waiting for Playdate…") }
+                else if !self.isDeploying { self.report(self.deploymentError ?? "Waiting for Playdate…") }
             case .failure(let error):
                 self.build = nil
-                self.report(error.localizedDescription)
+                self.report(self.deploymentError ?? error.localizedDescription)
             }
         }
     }
@@ -163,14 +201,15 @@ final class PlaydateGameDeployment {
         active = false
     }
 
-    func deviceDidConnect() { startIfReady() }
-
-    func deviceDidDisconnect() {
-        if !isDeploying {
+    func deviceConnectionChanged(_ connected: Bool, status: String) {
+        guard !isDeploying else { return }
+        if !connected {
             running = nil
             installed = nil
             failed = nil
         }
+        report(deploymentError ?? status)
+        if connected { startIfReady() }
     }
 
     private func startIfReady() {
@@ -184,10 +223,10 @@ final class PlaydateGameDeployment {
         let revision = selection
         let watchedSignature = self.build?.signature
         func stillCurrent() -> Bool { selection == revision && self.build?.signature == watchedSignature }
+        deploymentError = nil
         isDeploying = true
         report(build == nil ? "Starting \(key.name)…" : "Uploading \(key.name)…")
         Task {
-            var result: String?
             do {
                 if let build {
                     try await upload(build, port: key.port, revision: revision)
@@ -202,17 +241,17 @@ final class PlaydateGameDeployment {
                             running = key
                             if failed == key { failed = nil }
                         }
-                        result = "Running \(key.name)"
+                        status = "Running \(key.name)"
                     }
                 }
             } catch {
                 if stillCurrent() {
                     if !(error is PlaydateReconnectError) { failed = key }
-                    result = error.localizedDescription
+                    deploymentError = error.localizedDescription
                 }
             }
             isDeploying = false
-            if active { report(selection == revision ? (result ?? status) : status) }
+            if active { report(deploymentError ?? status) }
             if !stillCurrent() { startIfReady() }
         }
     }
@@ -232,16 +271,25 @@ final class PlaydateGameDeployment {
         // Once disk mode has been requested, finish ejection even if the panel closes or another game is selected.
         defer { if active { device.start(expectedPort: port) } }
         try await device.enterDataDisk()
+        if selection == revision { report("Waiting for Playdate’s data disk…") }
         let disk = try await Task.detached(priority: .utility) { try await PlaydateDisk.wait(at: location) }.value
+        let installation: Result<Void, Error>
         do {
             guard selection == revision, self.build?.signature == build.signature else { throw CancellationError() }
+            report("Copying \(build.bundle.lastPathComponent)…")
             try await Task.detached(priority: .utility) {
                 try build.install(in: disk.mount.appendingPathComponent("Games", isDirectory: true), checkMount: disk.checkMount)
             }.value
+            installation = .success(())
         } catch {
-            try await disk.eject()
+            installation = .failure(error)
+        }
+        if selection == revision { report("Ejecting Playdate…") }
+        do { try await disk.eject() }
+        catch {
+            deploymentError = error.localizedDescription
             throw error
         }
-        try await disk.eject()
+        try installation.get()
     }
 }
