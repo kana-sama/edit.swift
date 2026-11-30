@@ -52,7 +52,7 @@ final class TerminalPanel: NSObject {
     private weak var deleteSpaceButton: NSButton?
     private var splitButtons: [NSButton] = []
     private let directory: () -> URL
-    private let onFileLink: (TerminalFileLink) -> Void
+    private let onFileLink: (RelativeFileReference) -> Void
     private let onDockChange: (TerminalDock) -> Void
     private let onLastShellExit: (TerminalPanel, Bool) -> Void
     private let shell: String?
@@ -61,7 +61,7 @@ final class TerminalPanel: NSObject {
     private var refreshSpaceNames: Task<Void, Never>?
     private var closed = false
 
-    init(directory: @escaping () -> URL, onFileLink: @escaping (TerminalFileLink) -> Void,
+    init(directory: @escaping () -> URL, onFileLink: @escaping (RelativeFileReference) -> Void,
          onDockChange: @escaping (TerminalDock) -> Void,
          onLastShellExit: @escaping (TerminalPanel, Bool) -> Void,
          shell: String?, restoredState: TerminalPanelState? = nil,
@@ -756,9 +756,10 @@ private final class TerminalSplitView: NSSplitView, NSSplitViewDelegate {
 @MainActor
 private final class TerminalSessionView: LocalProcessTerminalView {
     var onFocusChange: ((Bool) -> Void)?
-    var onFileLink: ((TerminalFileLink) -> Void)?
+    var onFileLink: ((RelativeFileReference) -> Void)?
     var hasRemoteDirectory = false
     private var commandClick: NSPoint?
+    private var linkClick: NSPoint?
     private var activatedLink = false
     weak var pane: TerminalPane?
 
@@ -788,21 +789,37 @@ private final class TerminalSessionView: LocalProcessTerminalView {
 
     override func mouseUp(with event: NSEvent) {
         activatedLink = false
+        let point = event.locationInWindow
+        if !hasRemoteDirectory, let down = commandClick, event.modifierFlags.contains(.command),
+           hypot(down.x - point.x, down.y - point.y) < 3, currentMouseMode == .off,
+           visibleRect.contains(convert(point, from: nil)) {
+            linkClick = point
+        }
+        defer {
+            commandClick = nil
+            linkClick = nil
+        }
         super.mouseUp(with: event)
-        defer { commandClick = nil }
-        guard !activatedLink, !hasRemoteDirectory, let down = commandClick, event.modifierFlags.contains(.command),
-              hypot(down.x - event.locationInWindow.x, down.y - event.locationInWindow.y) < 3,
-              currentMouseMode == .off, visibleRect.contains(convert(event.locationInWindow, from: nil)) else { return }
-        let index = characterIndex(for: event.locationInWindow)
-        guard index >= 0, let screen = terminalContentSnapshot(region: .viewport), screen.dimensions.cols > 0,
-              let link = TerminalFileLink.token(in: screen, row: index / screen.dimensions.cols,
-                                                column: index % screen.dimensions.cols) else { return }
-        onFileLink?(link)
+        if !activatedLink, let link = clickedFileReference() { onFileLink?(link) }
+    }
+
+    private func clickedFileReference() -> RelativeFileReference? {
+        guard let linkClick else { return nil }
+        let index = characterIndex(for: linkClick)
+        guard index >= 0, let screen = terminalContentSnapshot(region: .viewport), screen.dimensions.cols > 0 else { return nil }
+        return TerminalFileLink.token(in: screen, row: index / screen.dimensions.cols, column: index % screen.dimensions.cols)
     }
 
     override func requestOpenLink(source: TerminalView, request: TerminalLinkRequest) {
         activatedLink = true
-        if !hasRemoteDirectory, let link = TerminalFileLink(request.link, explicit: request.isExplicit) {
+        let path = request.link.trimmingCharacters(in: .whitespaces)
+        if !request.isExplicit, let token = clickedFileReference(), token.hasPosition,
+           token.path.hasSuffix(path) || path.hasPrefix(token.path + ":") {
+            // SwiftTerm can match only a suffix of the printed path or include diagnostic text after it.
+            onFileLink?(token)
+        } else if !hasRemoteDirectory,
+                  let path = request.isExplicit ? request.link.removingPercentEncoding : path,
+                  let link = RelativeFileReference(path) {
             onFileLink?(link)
         } else {
             super.requestOpenLink(source: source, request: request)

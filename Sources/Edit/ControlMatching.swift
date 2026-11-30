@@ -8,6 +8,7 @@ struct ControlEntry: Sendable {
     var recent: RecentFile? = nil
     var folderFileURL: URL? = nil
     var folderFileIdentity: FileIdentity? = nil
+    var filePosition: LSPPosition? = nil
     var iconLanguage: String? = nil
     var scratch: ScratchFile? = nil
     var navigation: ControlNavigation? = nil

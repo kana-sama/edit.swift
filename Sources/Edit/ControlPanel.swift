@@ -679,6 +679,8 @@ final class ControlPanel: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSTab
         let rows = sourceEntries()
         let pinnedFiles = mode == .files ? pinnedFileEntries(reusing: rows) : []
         let folder = mode == .files ? document?.folderURL : nil
+        let reference = mode == .files ? RelativeFileReference(query.trimmingCharacters(in: .whitespaces)) : nil
+        let referenceDirectory = reference?.hasPosition == true ? document?.relativeFileDirectory : nil
         let path = folder == nil ? nil : FolderFileSearch.DirectoryQuery(query)
         let scope = folder.map { FolderFileSearch.Scope(folder: $0, components: path?.components) }
         let scan = scanFolder(query.allSatisfy(\.isWhitespace) ? nil : scope)
@@ -693,6 +695,11 @@ final class ControlPanel: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSTab
         pending = true
         request = Task { [weak self] in
             let worker = Task.detached(priority: .userInitiated) {
+                () -> ([ControlMatch], [ControlEntry], String?, RelativeFileReference.Target?) in
+                if let reference, let referenceDirectory, let target = await reference.resolve(in: referenceDirectory),
+                   !FolderFileSearch.isExcludedFile(target.file) {
+                    return ([], [], nil, target)
+                }
                 var scratches: [ControlEntry] = []
                 var scratchError: String?
                 if let load {
@@ -719,20 +726,21 @@ final class ControlPanel: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSTab
                     results = ControlMatching.rank(rowsWithPins, query: query, alternateCharacters: alternateCharacters,
                                                    preferShorterTitles: isCommandSearch)
                 }
-                return (results, scratches, scratchError)
+                return (results, scratches, scratchError, nil)
             }
             Task { [weak self] in
                 try? await Task.sleep(for: .milliseconds(150))
                 guard let self, current == generation, pending else { return }
                 setSearching(true)
             }
-            let (results, scratches, scratchError) = await withTaskCancellationHandler {
+            let (results, scratches, scratchError, target) = await withTaskCancellationHandler {
                 await worker.value
             } onCancel: {
                 worker.cancel()
             }
             guard let self, let document, current == generation else { return }
-            if mode == .files && document.folderURL != folder {
+            if mode == .files && (document.folderURL != folder ||
+                (referenceDirectory != nil && document.relativeFileDirectory != referenceDirectory)) {
                 configure(mode)
                 search(preserving: id, error: error)
                 return
@@ -741,6 +749,11 @@ final class ControlPanel: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSTab
             resultsFolder = folder
             if scratchError != nil { scratchLoad = nil }
             setSearching(false)
+            if let target, var entry = fileEntry(target.file, canonical: target.file) {
+                entry.filePosition = target.position
+                apply([ControlMatch(entry: entry, titleCharacters: [], detailCharacters: [])], selected: id, error: error)
+                return
+            }
             let orderedPins = scratches.isEmpty ? pinnedFiles : pinnedFileEntries(reusing: rows, scratches: scratches)
             apply(orderedRows(results, pinnedFiles: orderedPins, query: query), selected: id, error: error ?? scratchError)
         }
@@ -1468,6 +1481,57 @@ final class ControlPanel: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSTab
         }
     }
 
+    func checkFileLocation(_ query: String, in document: DocumentWindow, file: URL, caret: Int) async throws {
+        toggle(in: document)
+        defer { dismiss(restoreFocus: false) }
+        focusQuery()
+        guard let field = input.currentEditor() as? NSTextView else { throw CheckFailure.invalidSearchField }
+        field.insertText(query, replacementRange: field.selectedRange())
+        while pending { await request?.value }
+        guard mode == .files, entries.count == 1, table.selectedRow == 0, entries.first?.entry.fileURL == file else {
+            throw CheckFailure.invalidFolderResults("selecting the exact file for \(query)")
+        }
+
+        let changesFile = document.fileURL != file
+        let originalTitle = document.window.title
+        let originalText = document.editor.string
+        let (pendingInstall, release) = AsyncStream<Void>.makeStream()
+        var staged = false
+        if changesFile {
+            document.beforeInstallFileForCheck = { _ in
+                staged = true
+                for await _ in pendingInstall { break }
+            }
+        }
+        defer {
+            release.finish()
+            document.beforeInstallFileForCheck = nil
+        }
+        guard let enter = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+            windowNumber: panel.windowNumber, context: nil, characters: "\r", charactersIgnoringModifiers: "\r",
+            isARepeat: false, keyCode: 36), intercept(enter) == nil, self.document == nil else {
+            throw CheckFailure.invalidFolderResults("opening \(query) with Return")
+        }
+        let deadline = ContinuousClock.now + .seconds(4)
+        if changesFile {
+            while !staged && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(5)) }
+            guard staged, document.window.title == originalTitle, document.editor.string == originalText else {
+                throw CheckFailure.invalidFolderResults("keeping the previous title and text while \(query) loads")
+            }
+            release.finish()
+            while document.fileURL != file && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(1)) }
+        } else {
+            while document.editor.selectedRange().location != caret && ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(5))
+            }
+        }
+        guard document.fileURL == file, document.window.title.hasSuffix(file.lastPathComponent),
+              document.editor.selectedRange() == NSRange(location: caret, length: 0),
+              document.window.firstResponder === document.editor else {
+            throw CheckFailure.invalidFolderResults("presenting \(query) at the requested caret")
+        }
+    }
+
     func checkHeaderLanguagePicker(in document: DocumentWindow) throws {
         guard app.isAgentCheck, self.document === document, mode == .languages,
               entries.prefix(2).map(\.entry.title) == ["Auto Detect", "Plain Text"],
@@ -1908,7 +1972,7 @@ final class ControlPanel: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSTab
         let dismissedOpening = opening
         return Task {
             do {
-                try await app.openFile(url, in: document)
+                try await app.openFile(url, in: document, filePosition: entry.filePosition)
             } catch {
                 if entry.recent != nil { await app.recentFiles.removeIfMissing(url) }
                 guard opening == dismissedOpening, self.document == nil, document.window.isKeyWindow else { return }

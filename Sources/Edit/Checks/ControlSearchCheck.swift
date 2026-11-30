@@ -74,6 +74,23 @@ enum ControlSearchCheck {
         try await checkHistory(at: root.appending(path: "History.json"), project: project, other: otherProject,
                                local: nested, foreign: foreign, global: global, external: external)
         try checkSymbols(in: project, rootFile: readme, nested: nested, foreign: foreign)
+
+        let compilerFile = try file("Project/src/main.zig")
+        let compilerPrefix = String(repeating: "// line\n", count: 110)
+        try (compilerPrefix + "// " + String(repeating: "x", count: 40)).write(to: compilerFile, atomically: true, encoding: .utf8)
+        _ = try await app.openFile(nested, in: document)
+        try await panel.checkFileLocation("src/main.zig:111:34", in: document,
+                                          file: compilerFile, caret: compilerPrefix.utf16.count + 33)
+        try await panel.checkFileLocation("src/main.zig:2", in: document, file: compilerFile, caret: "// line\n".utf16.count)
+
+        let literal = try file("Project/src/main.zig:111:34")
+        try await panel.checkFileLocation("src/main.zig:111:34", in: document, file: literal, caret: 0)
+
+        let standalone = app.makeDocument()
+        defer { standalone.window.close() }
+        _ = try await app.openFile(external, in: standalone)
+        try await panel.checkFileLocation("Project/src/main.zig:111:33", in: standalone,
+                                          file: compilerFile, caret: compilerPrefix.utf16.count + 32)
         try FileManager.default.removeItem(at: temporary)
         await app.recentFiles.prune()
     }

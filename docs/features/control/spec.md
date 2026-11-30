@@ -12,6 +12,8 @@ For nonempty queries, give results within the search folder a small relevance bo
 
 The empty query and file searches use only the [recent files visible in the current project](../recent-files/spec.md), plus existing pins and eligible scratches. Without a folder, search the shared history instead.
 
+Paste a relative `path:line` or `path:line:column` to select an existing file at a one-based location. Resolve the path from the active folder root, the displayed standalone file’s directory, or home for an untitled window, as for [terminal links](../terminal-file-links/spec.md). An existing file with the full literal name takes precedence. Return opens the target in the current window with the caret already at the requested position in text.
+
 ## Folder search
 
 The recursive search skips directories whose names start with a dot, plus `node_modules`, `bower_components`, `venv`, `__pycache__`, `DerivedData`, and `zig-out`. Skip `target` next to a `Cargo.toml`. Package contents and symbolic directory links are skipped during the recursive walk.
@@ -28,5 +30,7 @@ Open documents, close one, and open Control. Filter by name and path, navigate i
 In a folder containing `a/b`, `a/e/g`, `c`, and `d`, put `a` and `c` in `.gitignore`. Only `c` and `d` are eligible in a recursive search. `a/` shows `b`, and `a/e/` shows `g`. Repeat with a dot directory and with a recent file in an excluded directory.
 
 Create `Sources/Edit/FindCheck.swift` and `Sources/.DS_Store`. Search for `Sources/` and confirm that it lists FindCheck with `Sources/Edit` as its directory. Open FindCheck, then repeat with the empty query and the filename query. The relative directory is the same each time.
+
+With a different file open, paste `src/main.zig:111:34` and press Return. While the target is loading, the previous title and document stay together. The destination first appears with its own title and the caret at line 111, column 34. Repeat with a line-only suffix in the same file and with a path beside a standalone file.
 
 With `README.md` at the project root, under a dependency, in another project, and in shared history, open the dependency copy most recently within the project. Searching `readme.md` selects the project-root copy and does not list the other project's recent. Search an explicit directory to move the root of the ranking into it. A stronger exact match still beats a weaker match at the root.

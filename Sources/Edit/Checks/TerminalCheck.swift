@@ -319,18 +319,28 @@ enum TerminalCheck {
         defer { try? FileManager.default.removeItem(at: root) }
         let source = nested.appending(path: "start here.txt")
         let folderTarget = root.appending(path: "target.txt")
+        let compilerTarget = root.appending(path: "src/main.zig")
+        let partialMatchTarget = root.appending(path: "src%/main.zig")
         let sibling = nested.appending(path: "target.txt")
+        let compilerPrefix = String(repeating: "// line\n", count: 110)
+        let compilerText = compilerPrefix + "// " + String(repeating: "x", count: 40)
+        let compilerCaret = NSRange(location: compilerPrefix.utf16.count + 33, length: 0)
+        for target in [compilerTarget, partialMatchTarget] {
+            try FileManager.default.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try compilerText.write(to: target, atomically: true, encoding: .utf8)
+        }
         try "original".write(to: source, atomically: true, encoding: .utf8)
         try "root\nsecond".write(to: folderTarget, atomically: true, encoding: .utf8)
         try "sibling".write(to: sibling, atomically: true, encoding: .utf8)
 
-        func click(_ output: String, in terminal: LocalProcessTerminalView, modifiers: NSEvent.ModifierFlags = .command) throws {
+        func click(_ output: String, in terminal: LocalProcessTerminalView, column: Int = 2,
+                   modifiers: NSEvent.ModifierFlags = .command) throws {
             let window = try require(terminal.window, "attach the terminal to the isolated window")
             window.contentView?.layoutSubtreeIfNeeded()
             terminal.feed(text: "\u{1b}[2J\u{1b}[H" + output)
             let size = terminal.getOptimalFrameSize().size
             let grid = terminal.terminalDimensions
-            let point = terminal.convert(NSPoint(x: 2.5 * size.width / CGFloat(grid.cols),
+            let point = terminal.convert(NSPoint(x: (CGFloat(column) + 0.5) * size.width / CGFloat(grid.cols),
                                                  y: terminal.bounds.maxY - 0.5 * size.height / CGFloat(grid.rows)), to: nil)
             for type: NSEvent.EventType in [.leftMouseDown, .leftMouseUp] {
                 let event = try require(NSEvent.mouseEvent(with: type, location: point, modifierFlags: modifiers, timestamp: 0,
@@ -347,7 +357,7 @@ enum TerminalCheck {
         let terminal = try require(document.window.firstResponder as? LocalProcessTerminalView, "focus the folder terminal")
         terminal.feed(text: "\u{1b}]7;\(nested.absoluteString)\u{7}")
         let generation = document.openRequestGeneration
-        try click("./target.txt:2:3", in: terminal, modifiers: [])
+        try click("src/main.zig:111:34: error: expected expression", in: terminal, modifiers: [])
         try expect(document.openRequestGeneration == generation, "leave an ordinary terminal click available for selection")
         let (pending, release) = AsyncStream<Void>.makeStream()
         var staged = false
@@ -359,16 +369,26 @@ enum TerminalCheck {
             release.finish()
             document.beforeInstallFileForCheck = nil
         }
-        try click("./target.txt:2:3", in: terminal)
+        try click("src/main.zig:111:34: error: expected expression", in: terminal)
         try await waitFor("stage the clicked file from the project root") { staged }
         try expect(document.window.title.hasSuffix("start here.txt") && document.editor.string == "original",
                    "keep the current title and text while the terminal link opens")
         release.finish()
-        try await waitFor("open the folder target at the compiler location") {
+        try await waitFor("open the folder target at the compiler location") { document.window.title.hasSuffix("main.zig") }
+        try expect(document.editor.string == compilerText && document.editor.selectedRange() == compilerCaret,
+                   "show the target text and caret together with the title")
+        document.beforeInstallFileForCheck = nil
+        try click("src%/main.zig:111:34", in: terminal, column: 9)
+        try await waitFor("recover the relative token when SwiftTerm matches only /main.zig:111:34") {
+            document.fileURL == FileBuffer.canonicalURL(partialMatchTarget)
+        }
+        try expect(document.editor.selectedRange() == compilerCaret && document.window.attachedSheet == nil,
+                   "open the complete path at its caret without a SwiftTerm alert")
+        try click("./target.txt:2:3", in: terminal)
+        try await waitFor("open the dot-relative path at the compiler location") {
             document.window.title.hasSuffix("target.txt") && document.editor.string == "root\nsecond" &&
             document.editor.selectedRange() == NSRange(location: 7, length: 0)
         }
-        document.beforeInstallFileForCheck = nil
 
         let standalone = app.makeDocument()
         defer { standalone.window.close() }
@@ -385,9 +405,9 @@ enum TerminalCheck {
         }
         try expect(document.editor.string == "root\nsecond" && !standalone.window.isVisible,
                    "open each terminal link in its own window")
-        let missing = try require(TerminalFileLink("../missing.txt"), "recognize a parent-relative link")
+        let missing = try require(RelativeFileReference("../missing.txt"), "recognize a parent-relative link")
         try expect(await missing.resolve(in: nested) == nil, "leave a missing target unopened")
-        try expect(TerminalFileLink("https://example.com") == nil && TerminalFileLink("/tmp/file") == nil,
+        try expect(RelativeFileReference("https://example.com") == nil && RelativeFileReference("/tmp/file") == nil,
                    "delegate web links and absolute paths to SwiftTerm")
     }
 

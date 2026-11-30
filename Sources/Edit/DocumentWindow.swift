@@ -104,7 +104,8 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
     enum CloseDestination {
         case window
         case workspace
-        case buffer(FileBuffer?, focusEditor: Bool = true, scratch: ScratchFile? = nil, folder: URL? = nil)
+        case buffer(FileBuffer?, focusEditor: Bool = true, scratch: ScratchFile? = nil, folder: URL? = nil,
+                    filePosition: LSPPosition? = nil)
         case preview(OpenFilePreview, focusEditor: Bool, folder: URL? = nil)
         case sourceControlPreview(SourceControlRevisionPreview, selection: SourceControlFile)
         case emptyFolder(focusContent: Bool, folder: URL? = nil)
@@ -259,6 +260,12 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
         if let origin { app.recordNavigation(origin, in: self, reason: .selection) }
         applyNavigationSelection(caret)
         app.recordNavigation(in: self, reason: .jump)
+    }
+
+    func revealFileCaret(_ caret: NSRange) {
+        let projection = JJConflictEdit.projection(for: editor.conflictEdits)
+        if isShowingMarkdownPreview { setMarkdownPreview(false, focus: false) }
+        navigate(to: NSRange(location: projection.visibleOffset(caret.location), length: 0), from: nil)
     }
 
     private func applyNavigationSelection(_ range: NSRange, backward: Bool = false) {
@@ -670,17 +677,17 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
         attachPanel(terminalPanel?.mode ?? .terminal, focusing: shouldFocus)
     }
 
-    private var terminalDirectory: URL {
+    var relativeFileDirectory: URL {
         folderURL ?? displayedFileURL?.deletingLastPathComponent() ?? FileManager.default.homeDirectoryForCurrentUser
     }
 
     private func prepareTerminal(restoring saved: DocumentTerminalState? = nil) -> TerminalPanel {
         if let terminalPanel { return terminalPanel }
         let panel = TerminalPanel(
-            directory: { [weak self] in self?.terminalDirectory ?? FileManager.default.homeDirectoryForCurrentUser },
+            directory: { [weak self] in self?.relativeFileDirectory ?? FileManager.default.homeDirectoryForCurrentUser },
             onFileLink: { [weak self] link in
                 guard let self else { return }
-                app.openTerminalLink(link, relativeTo: terminalDirectory, in: self)
+                app.openTerminalLink(link, relativeTo: relativeFileDirectory, in: self)
             },
             onDockChange: { [weak self] dock in self?.moveTerminal(to: dock) },
             onLastShellExit: { [weak self] panel, panelHadFocus in
@@ -2096,7 +2103,7 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
         await activity.waitForOpenReplacement()
         guard canReplaceBuffer, isCurrent() else { return false }
         switch destination {
-        case .buffer(let file, _, _, let folder?) where file?.url == displayedFileURL:
+        case .buffer(let file, _, _, let folder?, _) where file?.url == displayedFileURL:
             setFolder(folder)
             return true
         case .preview(let preview, _, let folder?) where preview.url == displayedFileURL:
@@ -2188,7 +2195,7 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
                 installUntitled()
                 focusContent()
             }
-        case .buffer(let file, let focusEditor, let scratch, let folder):
+        case .buffer(let file, let focusEditor, let scratch, let folder, let filePosition):
             let restoreFocus = focusEditor || contentHasFocus
             let previousFolder = folderURL
             // Saving the outgoing draft to the target already installed the latest revision.
@@ -2199,6 +2206,15 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
             var preparedSyntax: SyntaxSnapshot?
             var openingConflicts: JJOpeningConflicts?
             var preparedMarkdown: PreparedMarkdownOpening?
+            let caret: NSRange?
+            if let filePosition, let file = incoming {
+                caret = await Self.fileCaret(filePosition, in: file.text)
+                guard isCurrent(), !Task.isCancelled else { return false }
+            } else if let filePosition, file != nil {
+                caret = LSPRange(start: filePosition, end: filePosition).nsRange(in: editor.sourceString)
+            } else {
+                caret = nil
+            }
             if let file = incoming {
                 rememberFilePosition()
                 position = await app.recentFiles.position(for: file.url, identity: file.identity)
@@ -2207,7 +2223,10 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
                     position?.markdown = state
                 }
                 guard isCurrent(), !Task.isCancelled else { return false }
-                let openingPosition = position
+                let openingPosition = caret.map {
+                    EditorPosition(selections: [$0], horizontalOffset: 0, verticalOffset: 0,
+                                   topLine: .init(textOffset: $0.location, offsetIntoLine: 0))
+                } ?? position
                 let openingFolder = folder ?? folderURL
                 async let syntax = prepareOpeningSyntax(file, position: openingPosition,
                                                         folder: openingFolder, scratch: scratch)
@@ -2215,7 +2234,7 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
                 (preparedSyntax, openingConflicts) = await (syntax, conflicts)
                 guard isCurrent(), !Task.isCancelled else { return false }
                 let language = app.syntaxOverrides.language(for: file.url) ?? .detected(at: scratch?.filenameURL ?? file.url)
-                if language == .markdown, (markdownLink?.showsPreview ?? position?.markdown?.showsPreview) == true {
+                if language == .markdown, caret == nil, (markdownLink?.showsPreview ?? position?.markdown?.showsPreview) == true {
                     let source = JJConflictEdit.project(openingConflicts?.blocks ?? [], in: file.text).text
                     guard let prepared = await prepareMarkdownOpening(source, position: position, fragment: markdownLink?.fragment,
                         writable: file.revision == .missing || FileManager.default.isWritableFile(atPath: file.url.path),
@@ -2247,7 +2266,9 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
                     updateTreeSitterHighlighting()
                 }
                 autosave.clearFailure()
-                finishOpeningPresentation(preparedMarkdown, position: position, focus: restoreFocus, markdownLink: markdownLink)
+                finishOpeningPresentation(preparedMarkdown, position: caret == nil ? position : nil,
+                                          focus: restoreFocus && caret == nil, markdownLink: markdownLink)
+                if let caret { revealFileCaret(caret) }
             }
             if let undoHistory, let focusHistory = undoHistory.focusHistory, editor.focusRanges == undoHistory.focusRanges,
                editor.focusRanges != nil {
@@ -2299,6 +2320,11 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
             navigationHistory.remove(resource: .buffer(id))
         }
         return true
+    }
+
+    @concurrent
+    private static func fileCaret(_ position: LSPPosition, in text: String) async -> NSRange? {
+        LSPRange(start: position, end: position).nsRange(in: text)
     }
 
     private func changeFolder(to folder: URL?, _ install: () -> Void) {

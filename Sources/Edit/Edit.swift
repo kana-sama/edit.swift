@@ -29,10 +29,11 @@ enum OpenedFile: Sendable {
     }
 
     @MainActor
-    func destination(focusEditor: Bool, scratch: ScratchFile? = nil, folder: URL? = nil) -> DocumentWindow.CloseDestination {
+    func destination(focusEditor: Bool, scratch: ScratchFile? = nil, folder: URL? = nil,
+                     filePosition: LSPPosition? = nil) -> DocumentWindow.CloseDestination {
         switch self {
         case .text(let file):
-            .buffer(file, focusEditor: focusEditor, scratch: scratch, folder: folder)
+            .buffer(file, focusEditor: focusEditor, scratch: scratch, folder: folder, filePosition: filePosition)
         case .preview(let preview):
             .preview(preview, focusEditor: focusEditor, folder: folder)
         }
@@ -1264,26 +1265,23 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
     func openFile(
         _ url: URL, allowMissing: Bool = false, in sourceDocument: DocumentWindow? = nil,
         focusEditor: Bool = true, markdownLink: MarkdownLinkOpening? = nil, matchingText: String? = nil,
+        filePosition: LSPPosition? = nil,
         shouldOpen: @escaping () -> Bool = { true }
     ) async throws -> DocumentWindow? {
         guard let request = beginOpening(in: sourceDocument, while: shouldOpen) else { return nil }
         return try await openFile(url, allowMissing: allowMissing, request: request, focusEditor: focusEditor,
-                                  markdownLink: markdownLink, matchingText: matchingText)
+                                  markdownLink: markdownLink, matchingText: matchingText, filePosition: filePosition)
     }
 
-    func openTerminalLink(_ link: TerminalFileLink, relativeTo directory: URL, in document: DocumentWindow) {
+    func openTerminalLink(_ link: RelativeFileReference, relativeTo directory: URL, in document: DocumentWindow) {
         guard let request = beginOpening(in: document, while: { true }) else { return }
         Task {
             guard let target = await link.resolve(in: directory), isCurrent(request, at: target.file) else { return }
             do {
-                guard try await openFile(target.file, allowMissing: false, request: request, focusEditor: true) != nil,
-                      isCurrent(request, at: target.file), document.displayedFileURL == target.file else { return }
-                if let position = target.position, document.hasEditableTextDocument, !document.isShowingMarkdownPreview,
-                   let range = LSPRange(start: position, end: position).nsRange(in: document.editor.sourceString) {
-                    document.navigate(to: range, from: nil)
-                } else {
-                    document.focusContent()
-                }
+                guard try await openFile(target.file, allowMissing: false, request: request, focusEditor: true,
+                                         filePosition: target.position) != nil,
+                      isCurrent(request, at: target.file) else { return }
+                document.focusContent()
             } catch {
                 if !isAgentCheck && isCurrent(request, at: target.file) {
                     await document.showError("Could Not Open “\(target.file.lastPathComponent)”", detail: error.localizedDescription)
@@ -1307,7 +1305,7 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
 
     private func openFile(
         _ url: URL, allowMissing: Bool, request: OpenRequest, focusEditor: Bool,
-        markdownLink: MarkdownLinkOpening? = nil, matchingText: String? = nil
+        markdownLink: MarkdownLinkOpening? = nil, matchingText: String? = nil, filePosition: LSPPosition? = nil
     ) async throws -> DocumentWindow? {
         guard isCurrent(request, at: url) else { return nil }
         let document = request.document
@@ -1330,6 +1328,10 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
         if document.hasTextDocument &&
             (document.fileURL == canonical || (identity != nil && identity == document.fileIdentity)) {
             if let matchingText, !document.editor.string.utf8.elementsEqual(matchingText.utf8) { return nil }
+            if let filePosition, document.hasEditableTextDocument,
+               let caret = LSPRange(start: filePosition, end: filePosition).nsRange(in: document.editor.sourceString) {
+                document.revealFileCaret(caret)
+            }
             if let scratch = document.scratchFile { await recordScratchOpen(scratch) }
             else if !isScratch { await recentFiles.record(url, in: document.folderURL) }
             return document
@@ -1347,7 +1349,8 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
         if let matchingText {
             guard case .text(let file) = opened, file.text.utf8.elementsEqual(matchingText.utf8) else { return nil }
         }
-        guard await document.open(opened.destination(focusEditor: focusEditor, scratch: scratch), markdownLink: markdownLink, while: {
+        guard await document.open(opened.destination(focusEditor: focusEditor, scratch: scratch, filePosition: filePosition),
+                                  markdownLink: markdownLink, while: {
             self.isCurrent(request, at: canonical)
         }) else { return nil }
         let folder = document.folderURL
