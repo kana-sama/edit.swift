@@ -1,0 +1,19 @@
+#!/bin/bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+fixture="$(mktemp -d)"
+trap 'rm -rf -- "$fixture"' EXIT
+export EDIT_BIN_DIRECTORY="$fixture/bin"
+unset EDIT_AGENT_BUILD
+
+EDIT_BUILD_DIR="$fixture/first" ./script/install "$fixture/Applications"
+EDIT_AGENT_BUILD=1 EDIT_BUILD_DIR="$fixture/agent" ./script/build release
+
+# Use a fresh bundle destination to exercise SwiftPM even when the app is already signed.
+EDIT_BUILD_DIR="$fixture/second" ./script/install "$fixture/Applications" 2>&1 | tee "$fixture/install.log"
+if /usr/bin/grep -E 'Compiling (Edit|SwiftTerm)[[:space:]]' "$fixture/install.log"; then
+    printf 'Release installation recompiled a cached target after building Edit Agent.\n' >&2
+    exit 1
+fi
+printf 'Release installation reused the Edit and SwiftTerm build products.\n'

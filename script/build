@@ -16,6 +16,9 @@ product=Edit
 if [[ "${EDIT_AGENT_BUILD:-0}" == 1 ]]; then
     bundle_name='Edit Agent'
     product=EditAgent
+else
+    # Keep the manifest environment stable for ordinary builds.
+    unset EDIT_AGENT_BUILD
 fi
 
 compiler="$(xcrun --find swiftc)"
@@ -29,9 +32,12 @@ if [[ "$compiler" == /Library/Developer/CommandLineTools/* ]]; then
     build_system=native
     swiftpm_scratch="$sdk_cache/swiftpm-native"
     if [[ "$configuration" == release ]]; then
-        # Keep the installer’s build graph independent of development and agent builds.
         swiftpm_scratch="$sdk_cache/swiftpm-native-release"
     fi
+fi
+# EDIT_AGENT_BUILD changes the package graph even when the configuration is the same.
+if [[ "$product" == EditAgent ]]; then
+    swiftpm_scratch="$swiftpm_scratch-agent"
 fi
 # Include toolchain and SDK identities so updates invalidate the finished bundle.
 build_fingerprint() (
