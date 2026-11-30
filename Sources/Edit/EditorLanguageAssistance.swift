@@ -498,7 +498,11 @@ final class EditorLanguageAssistance {
     }
 
     private static func isIdentifier(_ character: String) -> Bool {
-        !character.isEmpty && character.unicodeScalars.allSatisfy(identifiers.contains)
+        // Swift 6.4 can invert the result when specializing allSatisfy with a bound CharacterSet method.
+        for scalar in character.unicodeScalars where !identifiers.contains(scalar) {
+            return false
+        }
+        return !character.isEmpty
     }
 
     private static func prefix(in text: NSString, endingAt caret: Int) -> NSRange {

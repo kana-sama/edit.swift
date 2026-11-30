@@ -121,6 +121,7 @@ enum LanguageServerEditingCheck {
         try require(editor.string == fixture.text && editor.selectedRange() == position,
                     "undo the \(label) formatter's edits and restore the selection in one action")
         if fixture.language == .zig {
+            try await checkAutomaticCompletion(in: document, session: session)
             try await checkCompletionScrolling(in: document, session: session)
             try await checkFormatOnSave(in: document, file: file, fixture: fixture)
         }
@@ -257,6 +258,50 @@ enum LanguageServerEditingCheck {
                     "preserve the latest visible and saved text after obsolete formatting returns")
     }
 
+    private static func checkAutomaticCompletion(in document: DocumentWindow, session: LanguageServerSession) async throws {
+        let editor = document.editor
+
+        func check(replacing original: String, with receiver: String, trigger: (UInt16, String),
+                   modifiers: NSEvent.ModifierFlags = [], typing keys: [(UInt16, String)], candidate: String) async throws {
+            let originalRange = try range(original, in: editor.string)
+            editor.insertText(receiver, replacementRange: originalRange)
+            select(originalRange.location + receiver.utf16.count, in: editor)
+
+            func showsCandidate() -> Bool {
+                editor.completionLabelsForCheck.contains(candidate) && editor.completionFrameForCheck != nil
+            }
+
+            var prefix = receiver + trigger.1
+            try key(trigger.0, trigger.1, in: document, modifiers: modifiers)
+            try await wait("open completion for \(prefix)", session: session) { showsCandidate() }
+            for (code, letter) in keys {
+                prefix += letter
+                try key(code, letter, in: document, modifiers: letter.first?.isUppercase == true ? .shift : [])
+                try require(showsCandidate(), "keep \(candidate) visible after typing \(prefix)")
+                try await wait("refresh completion for \(prefix)", session: session) {
+                    showsCandidate() && editor.completionListForCheck?.alphaValue == 1
+                }
+            }
+
+            try key(51, "\u{7F}", in: document)
+            prefix.removeLast()
+            try await wait("refresh completion after Backspace to \(prefix)", session: session) {
+                showsCandidate() && editor.completionListForCheck?.alphaValue == 1
+            }
+            try key(36, "\r", in: document)
+            let inserted = NSRange(originalRange.location..<editor.selectedRange().location)
+            let expected = receiver.isEmpty ? candidate : receiver + trigger.1 + candidate
+            try require((editor.string as NSString).substring(with: inserted) == expected,
+                        "accept \(candidate) after Backspace and replace the prefix")
+            editor.insertText(original, replacementRange: inserted)
+        }
+
+        try await check(replacing: "_ = @typeInfo(playdate);", with: "", trigger: (19, "@"), modifiers: .shift,
+                        typing: [(14, "E"), (45, "n"), (32, "u")], candidate: "@Enum")
+        try await check(replacing: "playdate.graphics", with: "playdate", trigger: (47, "."),
+                        typing: [(5, "g"), (15, "r"), (0, "a"), (35, "p"), (4, "h")], candidate: "graphics")
+    }
+
     private static func checkCompletionScrolling(in document: DocumentWindow, session: LanguageServerSession) async throws {
         let editor = document.editor
         let member = try range("elf.ready", in: editor.string)
@@ -327,6 +372,17 @@ enum LanguageServerEditingCheck {
             fn isReady(elf: Flags) bool {
                 return elf.ready;
             }
+            const playdate = struct {
+                pub const graphics: u32 = 1;
+                pub const system: u32 = 2;
+            };
+            export fn member() u32 {
+                return playdate.graphics;
+            }
+            test "builtins" {
+                _ = @typeInfo(playdate);
+                _ = playdate;
+            }
 
             """, completionName: "combined_amount", partialName: "combined_am",
                 signaturePrefix: "addAmounts(1,", signatureParameter: "right: u32", formattedInvocation: "addAmounts(1, 2)"),
@@ -383,8 +439,9 @@ enum LanguageServerEditingCheck {
         editor.textLayoutManager?.textViewportLayoutController.layoutViewport()
     }
 
-    private static func key(_ code: UInt16, _ character: String, in document: DocumentWindow) throws {
-        guard let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+    private static func key(_ code: UInt16, _ character: String, in document: DocumentWindow,
+                            modifiers: NSEvent.ModifierFlags = []) throws {
+        guard let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: modifiers, timestamp: 0,
                                           windowNumber: document.window.windowNumber, context: nil, characters: character,
                                           charactersIgnoringModifiers: character, isARepeat: false, keyCode: code) else {
             throw Failure(detail: "create an isolated editor key event")

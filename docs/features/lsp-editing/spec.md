@@ -22,4 +22,6 @@ The commands appear in Edit and Control. Capabilities and results follow the cur
 
 ## Acceptance
 
+In an optimized agent build, type `@Enu` and `playdate.graph` in Zig. Check that matching suggestions stay visible after the trigger and each letter. Confirm that the list refreshes on Backspace and Return replaces the prefix.
+
 Run `./script/check --only lsp-editing` with compatible ZLS, OLS, and SourceKit-LSP toolchains. Complete a prefix, view the item documentation, select the second parameter, format, and undo in Zig, Odin, Swift, and C. In a long Zig member list, scroll to the last row and use Down and Up to verify that each selected row comes into view. Run `./script/check --only lsp-solidity` with Forge for editing commands and Solar's incomplete-statement recovery. With a disposable BarterLend copy in `EDIT_SOLIDITY_CHECK_PROJECT`, type `Ope` before the `return` in `LeverageRouter.sol`, wait for the error and completion, then dismiss and reopen the list. Accept `Operation`. Try `Operation.` before the same `return` with and without a semicolon. Verify that both list the enum values and that accepting a value completes only the member access.
