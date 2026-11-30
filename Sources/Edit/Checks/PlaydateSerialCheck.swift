@@ -29,5 +29,23 @@ enum PlaydateSerialCheck {
                 NSLocalizedDescriptionKey: "Keep complete USB frames and game logs in order across truncated reads."
             ])
         }
+
+        var version = PlaydateVersionReply()
+        guard !version.consume("crashed=1"),
+              version.consume("~version:"),
+              version.consume("build=3.0.2-fixture"),
+              version.consume("crashed=1"),
+              version.consume("pcbver=0x13"),
+              version.crashed, version.finished, !version.consume("game log") else {
+            throw PlaydateBuildError("Recognize a crash flag in the firmware version response.")
+        }
+
+        decoder.discardIncompleteResponse()
+        decoder.expectsVersion = true
+        lines.removeAll()
+        feed(Data([0xff, 0x00]) + Data("~version:\r\nbuild=3.0.2-fixture\r\ncrashed=1\r\n".utf8))
+        guard lines == ["~version:", "build=3.0.2-fixture", "crashed=1"] else {
+            throw PlaydateBuildError("Read the version reply after a truncated framebuffer.")
+        }
     }
 }

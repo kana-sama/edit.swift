@@ -10,6 +10,10 @@ enum PlaydateDeviceButton: String, CaseIterable, Sendable {
     }
 }
 
+enum PlaydateUSBStatus: Sendable {
+    case ready, unresponsive, crashed
+}
+
 /// A USB serial session with a physical Playdate. UI callbacks are delivered on the main actor.
 @MainActor
 final class PlaydateDevice {
@@ -18,6 +22,9 @@ final class PlaydateDevice {
     var onConnection: ((Bool, String) -> Void)?
     private(set) var connected = false
     private(set) var portPath: String?
+    private(set) var identity: PlaydateDisk.USBIdentity?
+    private(set) var usbStatus: PlaydateUSBStatus?
+    var ready: Bool { usbStatus == .ready }
     private var polling = true
     private var session: PlaydateSerial?
     private let owner = UUID()
@@ -67,8 +74,10 @@ final class PlaydateDevice {
             DispatchQueue.main.async { [weak self] in
                 guard let self, self.generation == id else { return }
                 switch event {
-                case let .connection(path, message):
+                case let .connection(path, identity, usbStatus, message):
                     self.portPath = path
+                    self.identity = identity
+                    self.usbStatus = usbStatus
                     self.connected = path != nil
                     self.onConnection?(self.connected, message)
                 case let .log(line):
@@ -91,6 +100,8 @@ final class PlaydateDevice {
         generation += 1
         session = nil
         portPath = nil
+        identity = nil
+        usbStatus = nil
         connected = false
         onConnection?(false, status)
     }
@@ -124,6 +135,13 @@ final class PlaydateDevice {
         // editor window until it can reopen the port after ejecting the volume.
         clearSession(status: "Playdate is in Data Disk mode")
     }
+
+    func requestCrashDataDisk() async throws {
+        guard usbStatus == .crashed || ready, let session else { throw PlaydateSerialError.disconnected }
+        // The disk mount acknowledges the command. Keep the reader open until USB
+        // changes modes, without draining a serial driver that may stop responding.
+        try await session.command("datadisk")
+    }
 }
 
 private struct PlaydateSerialError: LocalizedError {
@@ -133,17 +151,46 @@ private struct PlaydateSerialError: LocalizedError {
 }
 
 private enum PlaydateSerialEvent: Sendable {
-    case connection(String?, String)
+    case connection(String?, PlaydateDisk.USBIdentity?, PlaydateUSBStatus?, String)
     case frame(Data)
     case log(String)
+}
+
+struct PlaydateVersionReply {
+    private var sawHeader = false
+    private(set) var answered = false
+    private(set) var crashed = false
+    private(set) var finished = false
+
+    mutating func consume(_ line: String) -> Bool {
+        if line == "~version:" {
+            sawHeader = true
+            return true
+        }
+        guard sawHeader, !finished else { return false }
+        let key = line.prefix { $0 != "=" }
+        switch key {
+        case "build": answered = true
+        case "crashed":
+            crashed = answered && line == "crashed=1"
+        case "pcbver": finished = answered
+        case "target", "boot_build", "SDK", "pdxversion", "serial#", "cc": break
+        default:
+            if line.hasPrefix("~") { finished = true }
+            return false
+        }
+        return true
+    }
 }
 
 /// The payload can contain any byte, including newlines and command prefixes.
 struct PlaydateSerialDecoder {
     private static let header = Data("~screen:\n".utf8)
+    private static let versionHeader = Data("~version:".utf8)
     private var buffer = Data()
     private var readingFrame = false
     private var recovering = false
+    var expectsVersion = false
 
     mutating func discardIncompleteResponse(waitForHeader: Bool = true) {
         buffer.removeAll(keepingCapacity: true)
@@ -155,8 +202,15 @@ struct PlaydateSerialDecoder {
         buffer.append(chunk)
         while !buffer.isEmpty {
             if recovering {
-                guard let match = buffer.range(of: Self.header) else {
-                    buffer = Data(buffer.suffix(Self.header.count - 1))
+                let screen = buffer.range(of: Self.header)
+                if expectsVersion, let version = buffer.range(of: Self.versionHeader),
+                   screen.map({ version.lowerBound < $0.lowerBound }) ?? true {
+                    buffer.removeSubrange(buffer.startIndex..<version.lowerBound)
+                    recovering = false
+                    continue
+                }
+                guard let match = screen else {
+                    buffer = Data(buffer.suffix(max(Self.header.count, Self.versionHeader.count) - 1))
                     return
                 }
                 buffer.removeSubrange(buffer.startIndex..<match.upperBound)
@@ -207,6 +261,8 @@ private final class PlaydateSerial: @unchecked Sendable {
     private let emit: @Sendable (PlaydateSerialEvent) -> Void
     private var selectedPort: String?
     private var status = ""
+    private var identity: PlaydateDisk.USBIdentity?
+    private var usbStatus: PlaydateUSBStatus?
     private var fd: Int32 = -1
     private var savedAttributes = termios()
     private var timer: DispatchSourceTimer?
@@ -214,6 +270,9 @@ private final class PlaydateSerial: @unchecked Sendable {
     private var polling = true
     private var awaitingFrame = false
     private var nextFrame = DispatchTime.now()
+    private var nextVersion = DispatchTime.now()
+    private var lastReply = DispatchTime.now()
+    private var versionReply: PlaydateVersionReply?
     private var decoder = PlaydateSerialDecoder()
     private var buttons = Set<PlaydateDeviceButton>()
     private var pendingEchoes: [String] = []
@@ -252,7 +311,7 @@ private final class PlaydateSerial: @unchecked Sendable {
     func setPolling(_ enabled: Bool) {
         Self.io.async {
             self.polling = enabled
-            if self.fd >= 0 && !self.awaitingFrame { self.scheduleNextFrame() }
+            if self.fd >= 0 && !self.awaitingFrame && self.versionReply == nil { self.scheduleNextFrame() }
         }
     }
 
@@ -284,7 +343,7 @@ private final class PlaydateSerial: @unchecked Sendable {
                     return
                 }
                 self.commands.append(Command(text: command, disconnect: disconnect, completion: done))
-                if !self.awaitingFrame { self.sendPendingCommands() }
+                if !self.awaitingFrame && self.versionReply == nil { self.sendPendingCommands() }
             }
         }
     }
@@ -339,7 +398,13 @@ private final class PlaydateSerial: @unchecked Sendable {
             }
             Self.owners[path] = owner
             selectedPort = path
-            report(path, "Connected via USB")
+            identity = try? PlaydateDisk.identity(ofPort: path)
+            lastReply = .now()
+            nextVersion = .now()
+        }
+        if versionReply != nil {
+            finishVersionProbe()
+            return
         }
         if awaitingFrame {
             decoder.discardIncompleteResponse(waitForHeader: polling && commands.isEmpty)
@@ -349,7 +414,16 @@ private final class PlaydateSerial: @unchecked Sendable {
             sendPendingCommands()
             return
         }
-        guard polling else {
+        if usbStatus != .crashed && DispatchTime.now() >= nextVersion {
+            do {
+                try writeCommand("version")
+                versionReply = PlaydateVersionReply()
+                decoder.expectsVersion = true
+                timer?.schedule(deadline: .now() + .milliseconds(250))
+            } catch { disconnected() }
+            return
+        }
+        guard polling, usbStatus != .crashed else {
             scheduleNextFrame()
             return
         }
@@ -362,7 +436,26 @@ private final class PlaydateSerial: @unchecked Sendable {
     }
 
     private func scheduleNextFrame() {
-        timer?.schedule(deadline: polling ? nextFrame : .distantFuture, leeway: .milliseconds(1))
+        let deadline = usbStatus == .crashed ? .distantFuture : (polling ? min(nextFrame, nextVersion) : nextVersion)
+        timer?.schedule(deadline: deadline, leeway: .milliseconds(1))
+    }
+
+    private func finishVersionProbe() {
+        guard let reply = versionReply, let selectedPort else { return }
+        versionReply = nil
+        decoder.expectsVersion = false
+        nextVersion = .now() + .seconds(2)
+        if reply.answered { lastReply = .now() }
+        if reply.crashed {
+            releaseHeldButtons()
+            report(selectedPort, "Playdate reported a crash", usbStatus: .crashed)
+        } else if DispatchTime.now() >= lastReply + .seconds(3) {
+            report(selectedPort, "Playdate isn’t responding. Restart it if the crash screen appears.", usbStatus: .unresponsive)
+        } else {
+            report(selectedPort, "Connected via USB", usbStatus: .ready)
+        }
+        if commands.isEmpty { scheduleNextFrame() }
+        else { sendPendingCommands() }
     }
 
     private func openPort(_ path: String) throws {
@@ -404,6 +497,9 @@ private final class PlaydateSerial: @unchecked Sendable {
         for command in commands { command.completion.resume(throwing: PlaydateSerialError.disconnected) }
         commands.removeAll()
         pendingEchoes.removeAll()
+        versionReply = nil
+        usbStatus = nil
+        identity = nil
         awaitingFrame = false
         buttons.removeAll()
     }
@@ -414,10 +510,11 @@ private final class PlaydateSerial: @unchecked Sendable {
         report(nil, "Waiting for Playdate")
     }
 
-    private func report(_ path: String?, _ message: String) {
+    private func report(_ path: String?, _ message: String, usbStatus: PlaydateUSBStatus? = nil) {
+        self.usbStatus = usbStatus
         guard status != message else { return }
         status = message
-        emit(.connection(path, message))
+        emit(.connection(path, identity, usbStatus, message))
     }
 
     private func writeCommand(_ command: String) throws {
@@ -453,16 +550,23 @@ private final class PlaydateSerial: @unchecked Sendable {
             } line: { line in
                 if let index = pendingEchoes.firstIndex(of: line) {
                     pendingEchoes.remove(at: index)
-                } else {
+                } else if versionReply?.consume(line) != true {
                     emit(.log(line))
                 }
             }
             if receivedFrame {
+                lastReply = .now()
                 awaitingFrame = false
-                if commands.isEmpty { scheduleNextFrame() }
-                else { sendPendingCommands() }
+                if versionReply == nil {
+                    if let selectedPort, usbStatus == .unresponsive {
+                        report(selectedPort, "Connected via USB", usbStatus: .ready)
+                    }
+                    if commands.isEmpty { scheduleNextFrame() }
+                    else { sendPendingCommands() }
+                }
                 if fd != descriptor { return }
             }
+            if versionReply?.finished == true { finishVersionProbe() }
         }
     }
 }

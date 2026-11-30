@@ -9,9 +9,11 @@ final class PlaydatePanelSession {
     private var visible = false
     private var started = false
     private var closed = false
-    private lazy var deployment: PlaydateGameDeployment = PlaydateGameDeployment(device: device) { [weak self] message in
+    private lazy var deployment: PlaydateGameDeployment = PlaydateGameDeployment(device: device, onLog: { [weak view] line in
+        view?.appendLog(line)
+    }) { [weak self] message in
         guard let self, !closed else { return }
-        view.setStatus(message, ready: device.connected && !deployment.isDeploying, canRestart: deployment.canRestart)
+        view.setStatus(message, ready: device.ready && !deployment.isDeploying, canRestart: deployment.canRestart)
     }
 
     init(device: PlaydateDevice, directory: URL) {
@@ -51,7 +53,10 @@ final class PlaydatePanelSession {
         guard needed != started else { return }
         started = needed
         if needed { device.start() }
-        else { device.stop() }
+        else {
+            deployment.stopObservingDisk()
+            device.stop()
+        }
     }
 
     func close() {

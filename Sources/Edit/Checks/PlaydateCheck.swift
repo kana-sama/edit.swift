@@ -74,8 +74,9 @@ enum PlaydateCheck {
         try capture(document.window)
     }
 
-    private static func wait(_ message: String, details: () -> String = { "" }, until condition: () -> Bool) async throws {
-        let deadline = ContinuousClock.now + .seconds(80)
+    private static func wait(_ message: String, timeout: Duration = .seconds(80),
+                             details: () -> String = { "" }, until condition: () -> Bool) async throws {
+        let deadline = ContinuousClock.now + timeout
         while !condition() {
             guard ContinuousClock.now < deadline else { throw Failure(message + " " + details()) }
             try await Task.sleep(for: .milliseconds(100))
@@ -160,6 +161,45 @@ enum PlaydateCheck {
         await press(kVK_ANSI_S, "s")
         try await wait("Accept input after the automatic relaunch.", details: status) { logs.string.components(separatedBy: "EDIT_USB_C A seq=1").count >= 3 && showsMarker(1) }
         guard document.window.firstResponder === session.view else { throw Failure("Keep focus on the device after a rebuild.") }
+        let crashFixtures = [
+            (env["EDIT_PLAYDATE_HARDWARE_WATCHDOG"], "Run loop stalled", true),
+            (env["EDIT_PLAYDATE_HARDWARE_CRASH"], "EDIT_USB_C crash fixture", false),
+        ]
+        for (path, message, watchdog) in crashFixtures {
+            guard let path else { continue }
+            let manualDisk = watchdog && env["EDIT_PLAYDATE_HARDWARE_MANUAL_DISK"] == "1"
+            let source = URL(filePath: path, directoryHint: .isDirectory)
+            let fixture = root.appending(path: source.lastPathComponent, directoryHint: .isDirectory)
+            try fm.copyItem(at: source, to: fixture)
+            field.stringValue = fixture.path
+            try activate(field)
+            try await wait("Launch the crash fixture.", details: status) {
+                status().contains("Running " + fixture.lastPathComponent) && restart.isEnabled && showsMarker(0)
+            }
+            guard let identity = session.device.identity else { throw Failure("Identify the device before reboot.") }
+            let reports = logs.string.components(separatedBy: "Playdate · errorlog.txt").count
+            await press(kVK_ANSI_A, "a")
+            if watchdog {
+                try await wait("Report that the serial port is unresponsive.", details: status) { status().contains("isn’t responding") }
+                print(manualDisk
+                    ? "Playdate watchdog confirmed. Hold Left + Lock + Menu on the device to mount Data Disk."
+                    : "Playdate watchdog confirmed. Press A on the device to restart it.")
+                fflush(nil)
+            }
+            try await wait("Show the fresh crash report in the panel.", timeout: .seconds(watchdog ? 180 : 80), details: status) {
+                let sections = logs.string.components(separatedBy: "Playdate · errorlog.txt")
+                return sections.count == reports + 1 && sections.last?.contains(message) == true
+            }
+            if manualDisk {
+                guard let disk = await Task.detached(operation: { PlaydateDisk.mounted(for: identity) }).value else {
+                    throw Failure("Leave a manually mounted Playdate disk available after reading it.")
+                }
+                try await disk.eject()
+            }
+            try await wait("Return to serial with the crashed build stopped.", details: status) { restart.isEnabled }
+            guard await Task.detached(operation: { PlaydateDisk.mounted(for: identity) }).value == nil,
+                  status().contains("crash log collected") else { throw Failure("Finish recovery without launching the crashed build.") }
+        }
         try capture(document.window)
         print(logs.string)
         document.closeTerminalSessions()

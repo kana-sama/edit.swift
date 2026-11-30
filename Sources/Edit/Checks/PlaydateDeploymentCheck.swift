@@ -10,6 +10,7 @@ enum PlaydateDeploymentCheck {
         let games = root.appendingPathComponent("Games", isDirectory: true)
         try fm.createDirectory(at: games, withIntermediateDirectories: true)
         defer { try? fm.removeItem(at: root) }
+        try checkCrashReports(at: root)
 
         func writeGame(_ directory: URL, id: String?, code: String) throws {
             try fm.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -67,6 +68,32 @@ enum PlaydateDeploymentCheck {
         try writeGame(source, id: nil, code: "new anonymous")
         try PlaydateBuild.capture(source).install(in: games)
         guard try Data(contentsOf: targetCode) == Data("new anonymous".utf8) else { throw PlaydateBuildError("Could not update the adopted game.") }
+    }
+
+    private static func checkCrashReports(at mount: URL) throws {
+        let crash = mount.appendingPathComponent("crashlog.txt")
+        let errors = mount.appendingPathComponent("errorlog.txt")
+        try """
+        --- crash at 2026/11/29 11:28:38---
+        registers
+
+        --- forced reset at 2026/11/30 14:36:25---
+        reset registers
+        """.write(to: crash, atomically: true, encoding: .utf8)
+        let baseline = PlaydateCrashReports(at: mount)
+        guard baseline.entries.first?.text.hasSuffix("registers") == true,
+              baseline.entries.first?.text.contains("forced reset") == false else {
+            throw PlaydateBuildError("Keep the native crash report separate from a later manual reset.")
+        }
+        try "2026/11/30 14:37:08\r\n/Games/Probe.pdx\r\nRun loop stalled for more than 10 seconds\r\n"
+            .write(to: errors, atomically: true, encoding: .utf8)
+        let mounted = PlaydateCrashReports(at: mount)
+        let new = mounted.newEntries(since: baseline)
+        guard new.count == 1, new.first?.file == "errorlog.txt",
+              new.first?.text.contains("Run loop stalled") == true,
+              mounted.newEntries(since: nil) == new, mounted.newEntries(since: mounted).isEmpty else {
+            throw PlaydateBuildError("Show the fresh watchdog entry once, alongside an older device log.")
+        }
     }
 
     private static func checkEjection() async throws {
