@@ -131,6 +131,95 @@ enum WordWrapCheck {
         _ = try await app.openFile(saved, in: document)
         try expect(editor.wrapsWords, "Save As preserves the original file's setting")
         try checkStoredModes(first: first, second: second)
+        try await checkReflowPosition(in: document, app: app, file: root.appending(path: "Release notes.txt"), capture: capture)
+    }
+
+    private static func checkReflowPosition(in document: DocumentWindow, app: Edit, file: URL,
+                                            capture: (NSWindow, String) throws -> Void) async throws {
+        let (window, editor, scroll) = (document.window, document.editor, document.scrollView)
+        func layout() {
+            window.layoutIfNeeded()
+            editor.textLayoutManager?.textViewportLayoutController.layoutViewport()
+        }
+        let paragraphs = (1...80).map { index in
+            let label = index == 24 ? "24. Verify the release build." : "\(index). Review the changes."
+            let sentence = " Check that the examples still run correctly and the editor opens each saved document at its previous position."
+            return label + String(repeating: sentence, count: index == 45 ? 16 : 1)
+        }
+        let notesText = paragraphs.joined(separator: "\n")
+        try Data(notesText.utf8).write(to: file)
+        window.setContentSize(NSSize(width: 900, height: 420))
+        _ = try await app.openFile(file, in: document)
+        document.toggleWordWrap()
+        layout()
+        let passage = (notesText as NSString).range(of: "24. Verify the release build.")
+        editor.scrollRangeToVisible(passage)
+        layout()
+        let row = try require(editor.lineBounds(at: passage.location), "passage to anchor")
+        scroll.scrollToVisibleContentOrigin(NSPoint(x: 0, y: row.minY))
+        layout()
+        func expectPassageAtTop(_ stage: String) throws {
+            let top = scroll.documentVisibleRect.minY + scroll.contentInsets.top
+            let line = try require(editor.lineBounds(at: passage.location), "visible passage \(stage)")
+            try expect(abs(line.minY - top) < 1,
+                       "the passage stays at the top \(stage) (top: \(top), passage: \(line.minY))")
+        }
+        try expectPassageAtTop("before resizing")
+        try capture(window, "wrap-resize-start")
+        window.setContentSize(NSSize(width: 500, height: 420))
+        layout()
+        try capture(window, "wrap-resize")
+        try expectPassageAtTop("after narrowing")
+        window.setContentSize(NSSize(width: 760, height: 420))
+        layout()
+        try expectPassageAtTop("after widening")
+        let passageTopBeforeSidebar = scroll.visibleContentOrigin.y
+        document.performFind(.find)
+        layout()
+        try expect(scroll.contentInsets.left > 0, "the sidebar is visible")
+        try expectPassageAtTop("after opening the sidebar")
+        try expect(scroll.visibleContentOrigin.y > passageTopBeforeSidebar + row.height,
+                   "the narrower sidebar layout adds rows before the passage")
+        document.performFind(.toggleSidebar)
+        layout()
+        try expectPassageAtTop("after closing the sidebar")
+
+        let manager = try require(editor.textLayoutManager, "wrapped paragraph layout")
+        let longParagraph = (notesText as NSString).range(of: "45. Review the changes.")
+        editor.scrollRangeToVisible(longParagraph)
+        layout()
+        let start = try require(manager.location(manager.documentRange.location, offsetBy: longParagraph.location), "paragraph start")
+        let fragment = try require(manager.textLayoutFragment(for: start), "wrapped paragraph")
+        let continuation = try require(fragment.textLineFragments.dropFirst(7).first, "continuation inside a long paragraph")
+        let offset = longParagraph.location + continuation.characterRange.location
+        let continuationRow = try require(editor.laidOutLineBounds(at: offset), "continuation bounds")
+        scroll.scrollToVisibleContentOrigin(NSPoint(x: 0, y: continuationRow.minY + 5))
+        layout()
+        func expectContinuationAtTop() throws {
+            let line = try require(editor.laidOutLineBounds(at: offset), "visible continuation")
+            try expect(abs(scroll.visibleContentOrigin.y - line.minY - 5) < 1,
+                       "a resize drag keeps the same text and fractional row offset inside a paragraph")
+        }
+        try expectContinuationAtTop()
+        scroll.viewWillStartLiveResize()
+        for width in stride(from: 740, through: 500, by: -20) {
+            window.setContentSize(NSSize(width: width, height: 420))
+            layout()
+            try expectContinuationAtTop()
+        }
+        scroll.viewDidEndLiveResize()
+        try expectContinuationAtTop()
+
+        scroll.viewWillStartLiveResize()
+        editor.string = String(repeating: "Replacement document.\n", count: 500)
+        editor.setSelectedRange(NSRange(location: 0, length: 0))
+        editor.scrollRangeToVisible(editor.selectedRange())
+        scroll.scrollToVisibleContentOrigin(.zero)
+        layout()
+        window.setContentSize(NSSize(width: 600, height: 420))
+        layout()
+        scroll.viewDidEndLiveResize()
+        try expect(abs(scroll.visibleContentOrigin.y) < 1, "a replacement document keeps its own viewport during the drag")
     }
 
     private static func checkStoredModes(first: URL, second: URL) throws {

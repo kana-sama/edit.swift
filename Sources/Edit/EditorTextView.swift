@@ -1269,6 +1269,24 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
         return EditorPosition.TopLine(textOffset: offset, offsetIntoLine: top - line.minY)
     }
 
+    fileprivate func topWrappedRow(in scroll: NSScrollView) -> EditorPosition.TopLine? {
+        let top = textViewport(in: scroll).lowerBound
+        guard wrapsWords, top > textContainerOrigin.y, let manager = textLayoutManager else { return nil }
+        let point = NSPoint(x: textContainer?.lineFragmentPadding ?? 0, y: top - textContainerOrigin.y)
+        guard let fragment = manager.textLayoutFragment(for: point), fragment.state == .layoutAvailable,
+              let row = fragment.textLineFragment(forVerticalOffset: point.y - fragment.layoutFragmentFrame.minY,
+                                                  requiresExactMatch: false) else { return nil }
+        let start = manager.offset(from: manager.documentRange.location, to: fragment.rangeInElement.location)
+        let rowTop = fragment.layoutFragmentFrame.minY + row.typographicBounds.minY
+        return EditorPosition.TopLine(textOffset: start + row.characterRange.location, offsetIntoLine: point.y - rowTop)
+    }
+
+    fileprivate func restoreWrappedRow(_ row: EditorPosition.TopLine, in scroll: NSScrollView) {
+        textLayoutManager?.textViewportLayoutController.layoutViewport()
+        guard let line = layoutLine(at: row.textOffset) else { return }
+        scrollToTextTop(line.minY + row.offsetIntoLine, horizontalOrigin: 0, in: scroll)
+    }
+
     private struct ZoomAnchor {
         let topLine: Int
         let offsetIntoTopLine: CGFloat
@@ -1514,6 +1532,7 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
 
     @objc private func storageDidEdit(_ notification: Notification) {
         guard let storage = notification.object as? NSTextStorage, storage.editedMask.contains(.editedCharacters) else { return }
+        (enclosingScrollView as? EditorScrollView)?.liveResizeRow = nil
         let delta = storage.changeInLength
         let edited = storage.editedRange
         let changes = applyingTextEdits?.map { EditorTextChange(range: $0.range, delta: $0.lengthChange) }
@@ -2031,6 +2050,7 @@ private final class EditorOverscrollBackground: NSView {
 @MainActor
 private final class EditorScrollView: NSScrollView {
     private var preservingViewport = false
+    var liveResizeRow: EditorPosition.TopLine?
     private var reflectedClipY: CGFloat?
     private let leftOverscroll = EditorOverscrollBackground()
     private let rightOverscroll = EditorOverscrollBackground()
@@ -2047,11 +2067,31 @@ private final class EditorScrollView: NSScrollView {
     override var contentInsets: NSEdgeInsets {
         get { super.contentInsets }
         set {
-            preserveViewport {
+            let changesWidth = newValue.left + newValue.right != super.contentInsets.left + super.contentInsets.right
+            preserveViewport(wrapWidthMayChange: changesWidth) {
                 super.contentInsets = newValue
                 updateWordWrapWidth()
             }
         }
+    }
+
+    override func setFrameSize(_ size: NSSize) {
+        if size.width != frame.width, (documentView as? EditorTextView)?.wrapsWords == true {
+            preserveViewport(wrapWidthMayChange: true) { super.setFrameSize(size) }
+        } else {
+            super.setFrameSize(size)
+        }
+    }
+
+    override func viewWillStartLiveResize() {
+        super.viewWillStartLiveResize()
+        // The character at the start of a wrapped row can change at every intermediate width.
+        liveResizeRow = (documentView as? EditorTextView)?.topWrappedRow(in: self)
+    }
+
+    override func viewDidEndLiveResize() {
+        super.viewDidEndLiveResize()
+        liveResizeRow = nil
     }
 
     override func tile() {
@@ -2121,16 +2161,23 @@ private final class EditorScrollView: NSScrollView {
         if rightOverscroll.superview != nil { rightOverscroll.needsDisplay = true }
     }
 
-    func preserveViewport(_ change: () -> Void) {
+    func preserveViewport(wrapWidthMayChange: Bool = false, _ change: () -> Void) {
         guard documentView != nil, !preservingViewport else {
             change()
             return
         }
         let origin = visibleContentOrigin
+        let editor = documentView as? EditorTextView
+        let width = editor?.frame.width
+        let row = wrapWidthMayChange ? liveResizeRow ?? editor?.topWrappedRow(in: self) : nil
         preservingViewport = true
         defer { preservingViewport = false }
         change()
-        if origin != visibleContentOrigin { scrollToVisibleContentOrigin(origin) }
+        if let editor, editor.wrapsWords, let row, width != editor.frame.width {
+            editor.restoreWrappedRow(row, in: self)
+        } else if origin != visibleContentOrigin {
+            scrollToVisibleContentOrigin(origin)
+        }
     }
 }
 

@@ -6,11 +6,14 @@ With wrapping enabled, use the width of the exposed editor between the sidebars 
 
 Wrapping starts off. The setting belongs to the named file’s canonical path and survives switching files, closing the window, and relaunching Edit. All windows and revisions showing the same file path share it. Edit carries an enabled setting through a Worktree move. Save As from a named file uses the destination’s setting. An untitled buffer can wrap while open, and its enabled setting is saved with its first file.
 
+When a width change reflows a scrolled buffer, keep the text at the top of the exposed viewport on its first visible display row. This applies when resizing the window or changing a sidebar’s width.
+
 The width behavior follows [TextEdit’s Wrap to Window](https://support.apple.com/guide/textedit/txte3ab65427/mac) and uses [AppKit text container width tracking](https://developer.apple.com/documentation/appkit/nstextcontainer/widthtrackstextview).
 
 ## Acceptance
 
 - Open a file with a long paragraph and a long unbroken word. Verify that horizontal scrolling is available. Enable wrapping from View, resize the window, and open a sidebar. Verify that the display rows fit the exposed editor and the file contents and selection stay intact.
+- Scroll several paragraphs down a wrapped document. Narrow and widen the window, then open and close a sidebar. The passage at the top stays in view as the preceding paragraphs gain and lose display rows.
 - While another file opens, verify that the outgoing text and title keep their current presentation. Check the new file’s title and its own wrap mode on its first frame. Reopen the first file and verify wrapping is restored, including in a second window and after relaunch.
 - Turn wrapping off from Command Mode, reopen the file, and verify that horizontal scrolling is available again. Start an untitled buffer, enable wrapping, save it, and verify its mode on reopening.
 - Open a deleted text file and a historical revision in Jujutsu. Toggle wrapping and verify that removed rows remain visible and selectable. Open the working copy of the historical file and verify that it uses the same setting.
