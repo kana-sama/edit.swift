@@ -751,6 +751,13 @@ enum EditorCheck {
         try key("\t", code: 48)
         try expect(editor.string == "    if (ok) {\n        " && editor.selectedRange() == range(22),
                    "Tab uses the enclosing indentation on a whitespace-only line")
+        set("    first\n\t\t", range(12))
+        try key("\t", code: 48)
+        try expect(editor.string == "    first\n\t\t    " && editor.selectedRange() == range(16),
+                   "Tab advances beyond existing tab indentation when the surrounding code uses spaces")
+        undo.undo()
+        try expect(editor.string == "    first\n\t\t" && editor.selectedRange() == range(12),
+                   "Undo restores the original tabs and caret")
         document.setSyntaxLanguage(.javascript)
         set("abc", range(0, 3))
         try key("`", code: 50)

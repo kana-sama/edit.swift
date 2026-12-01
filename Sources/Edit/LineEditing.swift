@@ -210,9 +210,9 @@ enum LineEditing {
                 let prefix = text.substring(with: NSRange(previous.start..<end))
                 let column = settings.column(after: prefix)
                 let extra = opensIndent(in: text, from: end, to: previous.contentEnd, language: language)
-                let desired = settings.whitespace(to: extra ? settings.nextStop(after: column) : column)
-                if !text.substring(with: current.contentRange).hasPrefix(desired) {
-                    return EditorTextEdit(range: current.contentRange, text: desired)
+                let desired = extra ? settings.nextStop(after: column) : column
+                if settings.column(after: text.substring(with: current.contentRange)) < desired {
+                    return EditorTextEdit(range: current.contentRange, text: settings.whitespace(to: desired))
                 }
             }
         }
