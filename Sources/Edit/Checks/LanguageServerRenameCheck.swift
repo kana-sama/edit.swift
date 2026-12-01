@@ -56,14 +56,13 @@ enum LanguageServerRenameCheck {
         try checkVerticalRoundTrip(in: editor, window: document.window, phase: "before rename")
         let revision = document.languageFeatures.session.revision
         let hadUndo = editor.editorUndoManager.canUndo
-        let baseline = try contrast(in: editor, around: [name, anotherName])
         let f2 = try keyEvent(120, characters: "\u{F705}", in: document.window)
         editor.keyDown(with: f2)
         try await waitForRename(in: document, range: name, phase: "first F2")
         guard editor.string == sourceText else { throw Failure("leave the visible source intact when starting rename") }
         if let view = document.window.contentView { try capture(view, "rename-symbol") }
         editor.setSelectedRange(originalCaret)
-        let shaded = try contrast(in: editor, around: [name, anotherName])
+        let (baseline, shaded) = try contrastWithAndWithoutShade(in: editor, around: [name, anotherName])
         guard baseline[0] > 0.12, baseline[1] > 0.12,
               shaded[0] >= baseline[0] * 0.9, shaded[1] < baseline[1] * 0.78 else {
             throw Failure("preserve the symbol's contrast and dim the surrounding text (\(baseline), \(shaded))")
@@ -82,7 +81,8 @@ enum LanguageServerRenameCheck {
         editor.insertText("protected", replacementRange: NSRange(location: 0, length: 0))
         guard editor.string == draft else { throw Failure("protect source text outside the rename span") }
         let newTail = NSRange(location: name.upperBound, length: draftRange.upperBound - name.upperBound)
-        guard try contrast(in: editor, around: [newTail])[0] >= baseline[0] * 0.8 else {
+        let (tailBaseline, tailShaded) = try contrastWithAndWithoutShade(in: editor, around: [newTail])
+        guard tailBaseline[0] > 0.12, tailShaded[0] >= tailBaseline[0] * 0.8 else {
             throw Failure("keep newly typed letters inside the undimmed name")
         }
         if let view = document.window.contentView { try capture(view, "rename-symbol-edited") }
@@ -283,6 +283,19 @@ enum LanguageServerRenameCheck {
             let upAnchor = editor.textLayoutManager?.textSelections.map(\.anchorPositionOffset) ?? []
             throw Failure("return Up to the long line's original column \(phase) (\(initial) to \(down) to \(up), anchors \(downAnchor), \(upAnchor))")
         }
+    }
+
+    private static func contrastWithAndWithoutShade(in editor: EditorTextView, around ranges: [NSRange]) throws
+        -> (unshaded: [CGFloat], shaded: [CGFloat]) {
+        guard let shade = editor.subviews.compactMap({ $0 as? EditorRenameShade }).first, !shade.isHidden else {
+            throw Failure("measure the visible rename shade")
+        }
+        // ZLS may recolor the names during prepareRename. Compare both renders in the same main-actor turn.
+        let shaded = try contrast(in: editor, around: ranges)
+        let alpha = shade.alphaValue
+        shade.alphaValue = 0
+        defer { shade.alphaValue = alpha }
+        return (try contrast(in: editor, around: ranges), shaded)
     }
 
     private static func contrast(in editor: EditorTextView, around ranges: [NSRange]) throws -> [CGFloat] {
