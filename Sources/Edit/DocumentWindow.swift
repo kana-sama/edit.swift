@@ -1675,7 +1675,7 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
         if editor.hasMarkedText() { editor.unmarkText() }
         await autosave.waitForWrite()
         let known = (try? await app.scratchStore.files()) ?? []
-        let folders = app.recentFiles.folders.map(\.canonicalURL) + known.compactMap { file in
+        let folders = app.recentFiles.worktrees.map(\.canonicalURL) + known.compactMap { file in
             file.folderPath.map { URL(filePath: $0, directoryHint: .isDirectory) }
         }
         let sheet = ScratchSaveSheet(

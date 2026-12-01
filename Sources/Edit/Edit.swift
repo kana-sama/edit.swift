@@ -379,40 +379,44 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
         activeDocument?.requestAutosave()
         if menu === focusJujutsuItem?.menu || menu === findPreviousItem?.menu { updateJujutsuShortcut() }
         guard let recentMenu, menu === recentMenu || menu === recentMenu.supermenu else { return }
-        populateRecentMenu(recentMenu)
-        if menu === recentMenu { Task { await recentFiles.prune() } }
+        let files = Array(recentFiles.entries(in: activeDocument?.folderURL).prefix(10))
+        let worktrees = Array(recentFiles.worktrees.prefix(10))
+        populateRecentMenu(recentMenu, files: files, worktrees: worktrees)
+        if menu === recentMenu { Task { await recentFiles.prune(files: files, worktrees: worktrees) } }
     }
 
-    private func populateRecentMenu(_ menu: NSMenu) {
+    private func populateRecentMenu(_ menu: NSMenu, files: [RecentFile], worktrees: [RecentWorktree]) {
         menu.removeAllItems()
-        let files = recentFiles.entries(in: activeDocument?.folderURL)
-        if !recentFiles.folders.isEmpty {
-            menu.addItem(.sectionHeader(title: "Folders"))
-            for recent in recentFiles.folders.prefix(10) {
-                let item = menu.addItem(withTitle: recent.displayPath, action: #selector(openRecentDocument(_:)),
-                                        keyEquivalent: "")
+        if !worktrees.isEmpty {
+            menu.addItem(.sectionHeader(title: "Recent Worktrees"))
+            for recent in worktrees {
+                let item = NSMenuItem(title: recent.displayPath, action: #selector(openRecentWorktree(_:)), keyEquivalent: "")
                 item.target = self
                 item.representedObject = recent.url
                 item.image = NSImage(systemSymbolName: "folder", accessibilityDescription: nil)
+                menu.addItemWithNewWindowAlternate(item)
             }
             if !files.isEmpty { menu.addItem(.separator()) }
         }
         if !files.isEmpty {
-            menu.addItem(.sectionHeader(title: "Files"))
+            menu.addItem(.sectionHeader(title: "Recent Files"))
         }
-        for recent in files.prefix(10) {
-            let item = menu.addItem(withTitle: recent.displayPath, action: #selector(openRecentDocument(_:)),
-                                    keyEquivalent: "")
+        for recent in files {
+            let item = NSMenuItem(title: recent.displayPath, action: #selector(openRecentDocument(_:)), keyEquivalent: "")
             item.target = self
             item.representedObject = recent.url
             item.image = FileIcons.image(for: recent.url, appearance: NSApplication.shared.effectiveAppearance,
                                         language: manualIconLanguage(for: recent))
+            menu.addItemWithNewWindowAlternate(item)
         }
     }
 
     @objc func openRecentDocument(_ sender: NSMenuItem) {
-        guard let url = sender.representedObject as? URL else { return }
-        requestOpen([url], in: activeDocument)
+        openRecentItem(sender, isWorktree: false, in: activeDocument)
+    }
+
+    @objc func openRecentWorktree(_ sender: NSMenuItem) {
+        openRecentItem(sender, isWorktree: true, in: activeDocument)
     }
 
     @objc func showGoToFile(_ sender: Any?) { showControl(.files) }
@@ -572,7 +576,7 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
         }
         if let existing, target.isDirectory, existing.folderURL?.path == target.canonical.path {
             presentForOpen(existing, focusContent: false)
-            await recentFiles.recordFolder(target.url)
+            await recentFiles.recordWorktree(target.url)
             return existing
         }
         if let existing, existing.isShowingFilePreview, let displayed = existing.displayedFileURL,
@@ -930,7 +934,7 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
         case #selector(newWindow(_:)): return true
         case #selector(openDocument(_:)):
             return openFilePanel?.isOpening == true || activeDocument?.canReplaceBuffer == true
-        case #selector(openRecentDocument(_:)):
+        case #selector(openRecentDocument(_:)), #selector(openRecentWorktree(_:)):
             return activeDocument?.canReplaceBuffer ?? false
         case #selector(reopenClosedFile(_:)): return canReopenClosedFile
         case #selector(saveDocument(_:)), #selector(saveDocumentWithoutFormat(_:)),
@@ -1510,7 +1514,7 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
             controlPanel?.folderDidChange(in: document)
         }
         let recent = previousFolder == folder || controlPanel == nil ? [] : recentFiles.entries(in: folder)
-        await recentFiles.recordFolder(url, opening: opened == nil ? nil : last?.path)
+        await recentFiles.recordWorktree(url, opening: opened == nil ? nil : last?.path)
         if previousFolder != folder, document.folderURL == folder, recentFiles.entries(in: folder) != recent {
             controlPanel?.recentFilesDidChange(in: document)
         }
@@ -1784,8 +1788,9 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
                 try checkWindow(window, screenshot: target)
             }
         case "control":
-            try await ControlSearchCheck.run(in: self) { view in
-                try self.captureCheckView(view, screenshot: screenshot)
+            try await ControlSearchCheck.run(in: self) { view, suffix in
+                let target = screenshot.map { URL(fileURLWithPath: $0).deletingPathExtension().path + suffix + ".png" }
+                try self.captureCheckView(view, screenshot: target)
             }
         case "jj":
             try await checkJJ(screenshot: screenshot)

@@ -44,8 +44,9 @@ enum HeaderCheck {
         try Data("Different directory".utf8).write(to: folder.appending(path: "README.md"))
         try Data("Nested file".utf8).write(to: sourceDirectory.appending(path: "Helpers/Helper.swift"))
 
-        let document = app.makeDocument()
-        defer { document.window.close() }
+        let original = app.makeDocument()
+        defer { original.window.close() }
+        var document = original
         document.window.layoutIfNeeded()
         try expect(fileIcon(in: document)?.image != nil, "an untitled buffer has a visible language icon")
         for sidebarVisible in [false, true, false] {
@@ -95,14 +96,14 @@ enum HeaderCheck {
                        "AppKit routes pointer events to the visible part of the title")
         }
         try secondaryClick(folderTitle, in: document.window)
-        guard let recentFolders = document.titleBar.agentContextMenu else {
-            throw Failure("a secondary click on the folder title opens recent folders")
+        guard let recentWorktrees = document.titleBar.agentContextMenu else {
+            throw Failure("a secondary click on the folder title opens recent worktrees")
         }
-        let folderPaths = recentFolders.items.compactMap { ($0.representedObject as? URL)?.lastPathComponent }
-        try expect(Array(folderPaths.prefix(2)) == ["Project", "Another folder"], "folder menu shows recent folders")
-        try expect(recentFolders.items.first?.state == .on, "the folder menu marks the current project")
-        try expect(recentFolders.items.allSatisfy { $0.image != nil && $0.preferredImageVisibility == .visible },
-                   "all recent folders show icons on macOS 27")
+        let folderPaths = recentWorktrees.items.filter { !$0.isAlternate }.compactMap { ($0.representedObject as? URL)?.lastPathComponent }
+        try expect(Array(folderPaths.prefix(2)) == ["Project", "Another folder"], "folder menu shows recent worktrees")
+        try expect(recentWorktrees.items.first?.state == .on, "the folder menu marks the current project")
+        try expect(recentWorktrees.items.allSatisfy { $0.image != nil && $0.preferredImageVisibility == .visible },
+                   "all recent worktrees show icons on macOS 27")
         try secondaryClick(fileTitle, in: document.window)
         try await waitFor("a secondary click on the file title opens sibling files") {
             document.titleBar.agentContextMenu?.title == "Files in This Folder"
@@ -122,10 +123,19 @@ enum HeaderCheck {
         try await waitFor("a sibling opens in the same window") {
             document.fileURL?.lastPathComponent == "Notes.txt" && app.documents.count == count
         }
-        recentFolders.performActionForItem(at: 1)
-        try await waitFor("a recent folder opens in the same window") {
-            document.folderURL?.lastPathComponent == "Another folder" && app.documents.count == count
+        guard let otherItem = recentWorktrees.items.first(where: {
+            !$0.isAlternate && ($0.representedObject as? URL)?.lastPathComponent == "Another folder"
+        }) else { throw Failure("the other worktree is available in the header") }
+        recentWorktrees.performActionForItem(at: recentWorktrees.index(of: otherItem))
+        let otherRoot = FileBuffer.canonicalURL(another)
+        try await waitFor("the recent worktree opens while the original project stays open") {
+            app.documents.contains { $0 !== original && $0.folderURL?.path == otherRoot.path }
         }
+        guard let target = app.documents.first(where: { $0.folderURL?.path == otherRoot.path }),
+              original.folderURL?.path == FileBuffer.canonicalURL(folder).path, original.fileURL == FileBuffer.canonicalURL(sibling)
+        else { throw Failure("opening a recent worktree preserves the existing project and its file") }
+        document = target
+        defer { target.window.close() }
         let fileItem = document.window.toolbar?.items.first { $0.itemIdentifier == DocumentTitleBar.fileItemIdentifier }
         try expect(document.showsEmptyFolder && fileItem?.isHidden == true,
                    "an empty project shows only its folder title")
@@ -153,8 +163,8 @@ enum HeaderCheck {
                    "the open sidebar keeps the folder title inset")
         try expect((10...18).contains(gutter), "the folder title clears the sidebar divider (\(gutter) pt)")
         try secondaryClick(visibleFolder, in: document.window, controlClick: true)
-        try expect(document.titleBar.agentContextMenu?.title == "Recent Folders",
-                   "Control-click opens recent folders beside Worktree")
+        try expect(document.titleBar.agentContextMenu?.title == "Recent Worktrees",
+                   "Control-click opens recent worktrees beside Worktree")
 
         document.performFind(.toggleSidebar)
         document.window.layoutIfNeeded()
@@ -409,8 +419,8 @@ enum HeaderCheck {
             let previous = document.titleBar.agentContextMenu
             try secondaryClick(folder, in: host, controlClick: controlClick)
             let recent = document.titleBar.agentContextMenu
-            try expect(recent !== previous && recent?.title == "Recent Folders",
-                       "opening recent folders from the detached toolbar")
+            try expect(recent !== previous && recent?.title == "Recent Worktrees",
+                       "opening recent worktrees from the detached toolbar")
             try secondaryClick(file, in: host, controlClick: controlClick)
             try await waitFor("opening sibling files from the detached toolbar") {
                 document.titleBar.agentContextMenu !== recent &&

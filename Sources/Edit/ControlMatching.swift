@@ -6,6 +6,7 @@ struct ControlEntry: Sendable {
     var detail: String? = nil
     var shortcut: String? = nil
     var recent: RecentFile? = nil
+    var worktreeURL: URL? = nil
     var folderFileURL: URL? = nil
     var folderFileIdentity: FileIdentity? = nil
     var filePosition: LSPPosition? = nil

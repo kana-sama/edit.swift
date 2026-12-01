@@ -700,7 +700,7 @@ enum FilesCheck {
         let item = NSApplication.shared.mainMenu?.item(withTitle: "File")?.submenu?.item(withTitle: "Open Recent")
         let menu = try resolve(item?.submenu)
         app.menuWillOpen(menu)
-        let recentURLs = menu.items.compactMap { $0.representedObject as? URL }
+        let recentURLs = menu.items.filter { !$0.isAlternate }.compactMap { $0.representedObject as? URL }
         try expect(recentURLs.first == alias, "native Open Recent shows the history")
         try expect(recentURLs.count <= 10, "Open Recent is capped at ten files when no folder has been opened")
         let rust = FileIcons.iconKey(for: URL(fileURLWithPath: "/tmp/MAIN.RS"), dark: true)

@@ -485,15 +485,16 @@ final class DocumentTitleBar: NSObject, NSToolbarDelegate {
         caretLabel.setAccessibilityLabel(description)
     }
 
-    func recentFoldersMenu() -> NSMenu {
-        let menu = NSMenu(title: "Recent Folders")
+    func recentWorktreesMenu() -> NSMenu {
+        let menu = NSMenu(title: "Recent Worktrees")
         let current = document.folderURL?.path
         let icon = NSImage(named: NSImage.folderName)?.copy() as? NSImage
         icon?.size = NSSize(width: 16, height: 16)
-        for folder in app.recentFiles.folders.prefix(10) {
+        for folder in app.recentFiles.worktrees.prefix(10) {
             let item = openItem(folder.displayPath, at: folder.url, selected: folder.canonicalURL.path == current)
+            item.action = #selector(openRecentWorktree(_:))
             item.image = icon
-            menu.addItem(item)
+            menu.addItemWithNewWindowAlternate(item)
         }
         return menu
     }
@@ -545,8 +546,11 @@ final class DocumentTitleBar: NSObject, NSToolbarDelegate {
     }
 
     @objc private func openItem(_ sender: NSMenuItem) {
-        guard let url = sender.representedObject as? URL else { return }
-        Task { [app, document] in await app.openFiles([url], in: document) }
+        app.openRecentItem(sender, isWorktree: false, in: document)
+    }
+
+    @objc private func openRecentWorktree(_ sender: NSMenuItem) {
+        app.openRecentItem(sender, isWorktree: true, in: document)
     }
 
     func handleSecondaryClick(at location: NSPoint, in window: NSWindow) -> Bool {
@@ -605,7 +609,7 @@ final class DocumentTitleBar: NSObject, NSToolbarDelegate {
     private func showFolderMenu(from label: TitleBarLabel) {
         siblingRequest?.cancel()
         guard document.canReplaceBuffer else { return }
-        popUp(recentFoldersMenu(), from: label)
+        popUp(recentWorktreesMenu(), from: label)
     }
 
     private func showSiblingMenu(from label: TitleBarLabel) {

@@ -29,9 +29,10 @@ struct FileIdentity: Codable, Equatable, Hashable, Sendable {
         return (type == S_IFREG ? Self(status) : nil, type == S_IFDIR)
     }
 
-    fileprivate func isMissing(at url: URL, on volume: URL?) -> Bool {
+    fileprivate func isMissing(at url: URL, type: mode_t, on volume: URL?) -> Bool {
         var status = stat()
         let error = Self.statusAt(url, &status)
+        if error == 0 { return status.st_dev == device && status.st_mode & S_IFMT != type }
         guard error == ENOENT || error == ENOTDIR else { return false }
         guard let volume, Self.statusAt(volume, &status) == 0 else { return false }
         return status.st_dev == device
@@ -68,7 +69,7 @@ struct RecentFile: Codable, Hashable, Sendable {
     }
 
     var isMissing: Bool {
-        identity.isMissing(at: url, on: volume)
+        identity.isMissing(at: url, type: S_IFREG, on: volume)
     }
 
     var displayPath: String {
@@ -81,7 +82,7 @@ struct RecentFile: Codable, Hashable, Sendable {
     }
 }
 
-struct RecentFolder: Codable, Hashable, Sendable {
+struct RecentWorktree: Codable, Hashable, Sendable {
     let url: URL
     let canonicalURL: URL
     let identity: FileIdentity
@@ -102,7 +103,7 @@ struct RecentFolder: Codable, Hashable, Sendable {
     }
 
     fileprivate var isMissing: Bool {
-        identity.isMissing(at: url, on: volume)
+        identity.isMissing(at: url, type: S_IFDIR, on: volume)
     }
 
     fileprivate func contains(_ file: URL) -> Bool {
@@ -131,8 +132,13 @@ final class RecentFiles {
 
     private struct History: Codable, Sendable {
         var files: [RecentFile]
-        var folders: [RecentFolder]
+        var worktrees: [RecentWorktree]
         var positions: [SavedPosition]? = nil
+
+        enum CodingKeys: String, CodingKey {
+            case files, positions
+            case worktrees = "folders"
+        }
     }
 
     private struct SavedPosition: Codable, Sendable {
@@ -153,19 +159,19 @@ final class RecentFiles {
     private var recording: Task<Void, Never>?
     private var writing: Task<Void, Never>?
     private(set) var entries: [RecentFile] = []
-    private(set) var folders: [RecentFolder] = []
+    private(set) var worktrees: [RecentWorktree] = []
     private var positions: [SavedPosition] = []
 
     init(url: URL) {
         self.url = url
         initialRead = Task.detached(priority: .utility) {
-            guard let bytes = try? Data(contentsOf: url) else { return History(files: [], folders: []) }
+            guard let bytes = try? Data(contentsOf: url) else { return History(files: [], worktrees: []) }
             let decoder = JSONDecoder()
             let history = try? decoder.decode(History.self, from: bytes)
             let legacyFiles = history == nil ? try? decoder.decode([RecentFile].self, from: bytes) : nil
-            let folders = history?.folders ?? []
-            let files = Self.assignProjects(to: history?.files ?? legacyFiles ?? [], using: folders)
-            return History(files: files, folders: folders,
+            let worktrees = history?.worktrees ?? []
+            let files = Self.assignProjects(to: history?.files ?? legacyFiles ?? [], using: worktrees)
+            return History(files: files, worktrees: worktrees,
                            positions: history?.positions)
         }
     }
@@ -181,7 +187,7 @@ final class RecentFiles {
         let existing = await initialRead.value
         if !loaded {
             entries = existing.files
-            folders = existing.folders
+            worktrees = existing.worktrees
             positions = Array((existing.positions ?? []).prefix(Self.positionLimit))
             loaded = true
         }
@@ -201,19 +207,19 @@ final class RecentFiles {
         }.value
     }
 
-    func recordFolder(_ url: URL, opening file: URL? = nil) async {
-        let metadata = Task.detached { (RecentFolder.read(url), file.flatMap(RecentFile.read)) }
+    func recordWorktree(_ url: URL, opening file: URL? = nil) async {
+        let metadata = Task.detached { (RecentWorktree.read(url), file.flatMap(RecentFile.read)) }
         await enqueueRecording {
             let (recordedFolder, openedFile) = await metadata.value
             guard var folder = recordedFolder else { return }
-            let matches: (RecentFolder) -> Bool = { [folder] in
+            let matches: (RecentWorktree) -> Bool = { [folder] in
                 $0.url.path == folder.url.path || $0.canonicalURL == folder.canonicalURL || $0.identity == folder.identity
             }
-            folder.lastFileURL = self.folders.lazy.filter(matches).compactMap(\.lastFileURL).first(where: folder.contains)
-            let isNewRoot = !self.folders.contains { $0.canonicalURL.path == folder.canonicalURL.path }
-            self.folders.removeAll(where: matches)
-            self.folders.insert(folder, at: 0)
-            if isNewRoot { self.entries = Self.assignProjects(to: self.entries, using: self.folders) }
+            folder.lastFileURL = self.worktrees.lazy.filter(matches).compactMap(\.lastFileURL).first(where: folder.contains)
+            let isNewRoot = !self.worktrees.contains { $0.canonicalURL.path == folder.canonicalURL.path }
+            self.worktrees.removeAll(where: matches)
+            self.worktrees.insert(folder, at: 0)
+            if isNewRoot { self.entries = Self.assignProjects(to: self.entries, using: self.worktrees) }
             if let openedFile { self.promote(openedFile, in: folder.canonicalURL) }
             self.persist()
         }.value
@@ -240,7 +246,7 @@ final class RecentFiles {
 
     private func promote(_ opened: RecentFile, in canonicalFolder: URL?, rememberInFolder: Bool = true) {
         var entry = opened
-        let owner = folders.lazy.filter { $0.contains(entry.canonicalURL) }
+        let owner = worktrees.lazy.filter { $0.contains(entry.canonicalURL) }
             .max { $0.canonicalURL.path.count < $1.canonicalURL.path.count }?.canonicalURL
         // A known project owns files under its root, even when opened from a different window.
         // For other paths, keep the context of the explicit open instead of promoting them globally.
@@ -262,14 +268,14 @@ final class RecentFiles {
             return count >= Self.fileLimit
         }
         entries.insert(entry, at: 0)
-        if rememberInFolder, let canonicalFolder, let index = folders.firstIndex(where: { $0.canonicalURL == canonicalFolder }) {
-            if entry.wasOpenedThroughLink(in: canonicalFolder) { folders[index].lastFileURL = entry.url }
-            else if folders[index].contains(entry.canonicalURL) { folders[index].lastFileURL = entry.canonicalURL }
+        if rememberInFolder, let canonicalFolder, let index = worktrees.firstIndex(where: { $0.canonicalURL == canonicalFolder }) {
+            if entry.wasOpenedThroughLink(in: canonicalFolder) { worktrees[index].lastFileURL = entry.url }
+            else if worktrees[index].contains(entry.canonicalURL) { worktrees[index].lastFileURL = entry.canonicalURL }
         }
     }
 
-    private nonisolated static func assignProjects(to files: [RecentFile], using folders: [RecentFolder]) -> [RecentFile] {
-        let roots = folders.sorted { $0.canonicalURL.path.count > $1.canonicalURL.path.count }
+    private nonisolated static func assignProjects(to files: [RecentFile], using worktrees: [RecentWorktree]) -> [RecentFile] {
+        let roots = worktrees.sorted { $0.canonicalURL.path.count > $1.canonicalURL.path.count }
         var buckets: [String?: FileKeys] = [:]
         return files.compactMap { file in
             var entry = file
@@ -296,7 +302,7 @@ final class RecentFiles {
         await recording?.value
         await load()
         let canonicalFolder = await canonical.value
-        return folders.first(where: { $0.canonicalURL == canonicalFolder })?.lastFileURL
+        return worktrees.first(where: { $0.canonicalURL == canonicalFolder })?.lastFileURL
     }
 
     func lastFileForOpening(in folder: URL) async -> (path: URL, target: URL)? {
@@ -327,16 +333,18 @@ final class RecentFiles {
         persist()
     }
 
-    func prune() async {
+    func prune(files visibleFiles: [RecentFile]? = nil, worktrees visibleWorktrees: [RecentWorktree]? = nil) async {
         await load()
-        let snapshot = History(files: entries, folders: folders)
-        let (missingFiles, missingFolders) = await Task.detached(priority: .utility) {
-            (Set(snapshot.files.filter(\.isMissing)), Set(snapshot.folders.filter(\.isMissing)))
+        let files = visibleFiles ?? entries
+        let roots = visibleWorktrees ?? worktrees
+        let (missingFiles, missingWorktrees) = await Task.detached(priority: .utility) {
+            (Set(files.filter(\.isMissing)), Set(roots.filter(\.isMissing)))
         }.value
-        let previousCount = entries.count + folders.count
+        guard !missingFiles.isEmpty || !missingWorktrees.isEmpty else { return }
+        let previousCount = entries.count + worktrees.count
         entries.removeAll { missingFiles.contains($0) }
-        folders.removeAll { missingFolders.contains($0) }
-        if entries.count + folders.count != previousCount { persist() }
+        worktrees.removeAll { missingWorktrees.contains($0) }
+        if entries.count + worktrees.count != previousCount { persist() }
     }
 
     func removeIfMissing(_ url: URL) async {
@@ -347,9 +355,9 @@ final class RecentFiles {
         if entries.count != previousCount {
             persist()
         }
-        if let folder = folders.first(where: { $0.url.path == url.path }),
-           await Task.detached(operation: { folder.isMissing }).value, folders.contains(folder) {
-            folders.removeAll { $0 == folder }
+        if let folder = worktrees.first(where: { $0.url.path == url.path }),
+           await Task.detached(operation: { folder.isMissing }).value, worktrees.contains(folder) {
+            worktrees.removeAll { $0 == folder }
             persist()
         }
     }
@@ -360,7 +368,7 @@ final class RecentFiles {
     }
 
     private func persist() {
-        let snapshot = History(files: entries, folders: folders, positions: positions.isEmpty ? nil : positions)
+        let snapshot = History(files: entries, worktrees: worktrees, positions: positions.isEmpty ? nil : positions)
         let previous = writing
         let url = url
         writing = Task.detached(priority: .utility) {
@@ -369,7 +377,7 @@ final class RecentFiles {
                 try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
                 try JSONEncoder().encode(snapshot).write(to: url, options: .atomic)
             } catch {
-                NSLog("Could not save recent files and folders: %@", error.localizedDescription)
+                NSLog("Could not save recent files and worktrees: %@", error.localizedDescription)
             }
         }
     }

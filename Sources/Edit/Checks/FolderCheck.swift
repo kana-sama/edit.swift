@@ -292,24 +292,24 @@ enum FolderCheck {
 
     private static func checkRecentMenu(in app: Edit, root: URL) async throws {
         for index in 0..<11 {
-            let folder = root.appending(path: "Recent Folder \(index)")
+            let folder = root.appending(path: "Recent Worktree \(index)")
             try makeDirectory(folder)
             _ = try write("Recent file", to: folder.appending(path: "Recent File \(index).txt"))
-            await app.recentFiles.recordFolder(folder, opening: folder.appending(path: "Recent File \(index).txt"))
+            await app.recentFiles.recordWorktree(folder, opening: folder.appending(path: "Recent File \(index).txt"))
         }
         let document = app.makeDocument()
         guard let fileMenu = NSApplication.shared.mainMenu?.item(withTitle: "File")?.submenu,
               let menu = fileMenu.item(withTitle: "Open Recent")?.submenu else { throw Failure("File → Open Recent menu") }
         app.menuWillOpen(fileMenu)
         guard let separator = menu.items.firstIndex(where: \.isSeparatorItem) else { throw Failure("recent menu separator") }
-        let folderItems = menu.items[..<separator].filter { $0.representedObject is URL }
+        let folderItems = menu.items[..<separator].filter { !$0.isAlternate && $0.representedObject is URL }
         let folderRows = folderItems.compactMap { $0.representedObject as? URL }
-        let fileRows = menu.items[(separator + 1)...].compactMap { $0.representedObject as? URL }
-        try expect(folderRows.count == 10 && folderRows.map(\.path) == app.recentFiles.folders.prefix(10).map(\.url.path)
+        let fileRows = menu.items[(separator + 1)...].filter { !$0.isAlternate }.compactMap { $0.representedObject as? URL }
+        try expect(folderRows.count == 10 && folderRows.map(\.path) == app.recentFiles.worktrees.prefix(10).map(\.url.path)
                    && fileRows.map(\.path) == app.recentFiles.entries(in: nil).prefix(10).map(\.url.path),
-                   "Open Recent shows ten folders before up to ten eligible files, each newest first")
+                   "Open Recent shows ten worktrees before up to ten eligible files, each newest first")
         guard let item = folderItems.first, let action = item.action, let folder = folderRows.first else {
-            throw Failure("action on the first recent folder")
+            throw Failure("action on the first recent worktree")
         }
         let windowCount = app.documents.count
         let canonical = FileBuffer.canonicalURL(folder)
@@ -317,7 +317,8 @@ enum FolderCheck {
         try await waitFor("Open Recent opens the remembered file in the same window") {
             document.folderURL?.path == canonical.path && document.fileURL?.lastPathComponent == "Recent File 10.txt"
         }
-        try expect(app.documents.count == windowCount, "Open Recent reuses the current window")
+        try expect(app.documents.count == windowCount, "Open Recent can reuse a pristine window")
+
     }
 
     private static func makeDirectory(_ url: URL) throws {

@@ -5,15 +5,16 @@ final class ControlPanel: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSTab
     private unowned let app: Edit
     private let panel = ControlWindow()
     enum Mode {
-        case files, commands, languages, documentSymbols, workspaceSymbols
+        case files, worktrees, commands, languages, documentSymbols, workspaceSymbols
 
         var isSymbolMode: Bool { self == .documentSymbols || self == .workspaceSymbols }
         var acceptsPins: Bool { self == .files || self == .commands }
-        var hasPrefix: Bool { self == .commands || isSymbolMode }
+        var hasPrefix: Bool { self == .commands || self == .worktrees || isSymbolMode }
 
         init?(prefix: Character?) {
             switch prefix {
             case ">": self = .commands
+            case "$": self = .worktrees
             case ":": self = .documentSymbols
             case "#": self = .workspaceSymbols
             default: return nil
@@ -197,6 +198,9 @@ final class ControlPanel: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSTab
         case .files:
             hint = document?.folderURL == nil ? "Search recent files" : "Search files"
             leadingIcon.image = Self.searchImage
+        case .worktrees:
+            hint = "Search recent worktrees"
+            leadingIcon.image = Self.worktreeImage
         case .commands:
             hint = "Search commands"
             leadingIcon.image = Self.commandImage
@@ -215,7 +219,8 @@ final class ControlPanel: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSTab
     }
 
     private func switchMode(to mode: Mode, query: String) {
-        let resetsRows = self.mode != mode && (self.mode.isSymbolMode || mode.isSymbolMode)
+        let resetsRows = self.mode != mode && (self.mode.isSymbolMode || mode.isSymbolMode ||
+                                                self.mode == .worktrees || mode == .worktrees)
         configure(mode)
         if resetsRows { apply([], selected: nil, emptyMessage: nil) }
         updateQuery(query)
@@ -224,15 +229,20 @@ final class ControlPanel: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSTab
     }
 
     private func refreshFiles(for document: DocumentWindow) {
-        guard mode == .files else { return }
+        guard mode == .files || mode == .worktrees else { return }
+        let mode = self.mode
         let current = opening
-        let recent = app.recentFiles.entries(in: document.folderURL)
+        let recent = mode == .files ? app.recentFiles.entries(in: document.folderURL) : []
+        let worktrees = mode == .worktrees ? app.recentFiles.worktrees : []
         Task { [weak self] in
             guard let self else { return }
-            await app.recentFiles.prune()
-            guard current == opening,
-                  app.recentFiles.entries(in: document.folderURL) != recent else { return }
-            recentFilesDidChange(in: document)
+            await app.recentFiles.prune(files: recent, worktrees: worktrees)
+            guard current == opening, self.mode == mode else { return }
+            if mode == .worktrees, app.recentFiles.worktrees != worktrees {
+                search(preserving: selectedID)
+            } else if mode == .files, app.recentFiles.entries(in: document.folderURL) != recent {
+                recentFilesDidChange(in: document)
+            }
         }
     }
 
@@ -335,6 +345,7 @@ final class ControlPanel: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSTab
 
     private static let documentSymbolImage = markerImage(":")
     private static let workspaceSymbolImage = markerImage("#")
+    private static let worktreeImage = markerImage("$")
 
     private static func markerImage(_ marker: String) -> NSImage {
         NSImage(size: NSSize(width: 18, height: 18), flipped: true) { rect in
@@ -552,6 +563,13 @@ final class ControlPanel: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSTab
 
     private func sourceEntries() -> [ControlEntry] {
         if mode == .files { return fileEntries() }
+        if mode == .worktrees {
+            return app.recentFiles.worktrees.map {
+                let parent = $0.url.deletingLastPathComponent().path as NSString
+                return ControlEntry(id: $0.url.absoluteString, title: $0.url.lastPathComponent,
+                                    detail: parent.abbreviatingWithTildeInPath, worktreeURL: $0.url)
+            }
+        }
         if mode.isSymbolMode { return [] }
         guard let document else { return [] }
         if mode == .languages {
@@ -981,6 +999,9 @@ final class ControlPanel: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSTab
                 return nil
             case (36, []), (76, []):
                 activate(row: table.selectedRow)
+                return nil
+            case (36, .option), (76, .option):
+                if mode == .files || mode == .worktrees { activate(row: table.selectedRow, newWindow: true) }
                 return nil
             case (36, _), (76, _):
                 return nil
@@ -1532,6 +1553,59 @@ final class ControlPanel: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSTab
         }
     }
 
+    func checkRecentWorktrees(in source: DocumentWindow, other: DocumentWindow, file: URL,
+                             capture: (NSView) throws -> Void) async throws {
+        guard let project = source.folderURL, let otherRoot = other.folderURL else {
+            throw CheckFailure.invalidFolderResults("two project windows for recent worktrees")
+        }
+        let sourceFile = source.fileURL
+        let priorCount = app.documents.count
+        func searchFromKeyboard(_ query: String) async throws {
+            show(in: source)
+            focusQuery()
+            guard let field = input.currentEditor() as? NSTextView else { throw CheckFailure.invalidSearchField }
+            field.insertText(query, replacementRange: field.selectedRange())
+            while pending { await request?.value }
+        }
+        defer { dismiss(restoreFocus: false) }
+        try await searchFromKeyboard("$")
+        guard mode == .worktrees, input.stringValue.isEmpty,
+              entries.map(\.entry.worktreeURL) == app.recentFiles.worktrees.map(\.url),
+              let view = panel.contentView else { throw CheckFailure.invalidFolderResults("recent worktree order") }
+        try capture(view)
+        try await searchFromKeyboard("$" + otherRoot.lastPathComponent)
+        guard let url = entries.first?.entry.worktreeURL, FileBuffer.canonicalURL(url).path == otherRoot.path,
+              let activation = activate(row: 0) else {
+            throw CheckFailure.invalidFolderResults("find \(otherRoot.lastPathComponent) by name, got \(entries.map(\.entry.title))")
+        }
+        await activation.value
+        guard app.documents.count == priorCount, source.folderURL == project, source.fileURL == sourceFile else {
+            throw CheckFailure.invalidFolderResults("reuse the existing worktree window and preserve the source")
+        }
+        for (query, worktree) in [("$" + otherRoot.lastPathComponent, true), (file.lastPathComponent + ":1:2", false)] {
+            try await searchFromKeyboard(query)
+            let target = worktree ? otherRoot : file
+            guard let row = entries.firstIndex(where: { ($0.entry.worktreeURL ?? $0.entry.fileURL).map(FileBuffer.canonicalURL)?.path == target.path }),
+                  let key = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .option, timestamp: 0,
+                    windowNumber: panel.windowNumber, context: nil, characters: "\r", charactersIgnoringModifiers: "\r",
+                    isARepeat: false, keyCode: 36) else { throw CheckFailure.invalidFolderResults("find Option-Return result") }
+            table.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
+            let previous = Set(app.documents.map(ObjectIdentifier.init))
+            guard intercept(key) == nil, self.document == nil else { throw CheckFailure.invalidFolderResults("handle Option-Return") }
+            func opened() -> DocumentWindow? {
+                app.documents.first { !previous.contains(ObjectIdentifier($0)) &&
+                    (worktree ? $0.folderURL?.path == target.path : $0.fileURL?.path == target.path && $0.folderURL == nil) }
+            }
+            let deadline = ContinuousClock.now + .seconds(4)
+            while opened() == nil && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
+            guard let destination = opened(), source.folderURL == project, source.fileURL == sourceFile,
+                  worktree || destination.editor.selectedRange() == NSRange(location: 1, length: 0) else {
+                throw CheckFailure.invalidFolderResults("Option-Return opens \(target.lastPathComponent) in another window")
+            }
+            destination.window.close()
+        }
+    }
+
     func checkHeaderLanguagePicker(in document: DocumentWindow) throws {
         guard app.isAgentCheck, self.document === document, mode == .languages,
               entries.prefix(2).map(\.entry.title) == ["Auto Detect", "Plain Text"],
@@ -1936,7 +2010,7 @@ final class ControlPanel: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSTab
     #endif
 
     @discardableResult
-    private func activate(row: Int) -> Task<Void, Never>? {
+    private func activate(row: Int, newWindow: Bool = false) -> Task<Void, Never>? {
         guard !pending, entries.indices.contains(row), let document else { return nil }
         let entry = entries[row].entry
         if mode == .commands {
@@ -1958,7 +2032,8 @@ final class ControlPanel: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSTab
             return nil
         }
         let query = input.stringValue
-        if let scratch = entry.scratch {
+        let selectedMode = mode
+        if let scratch = entry.scratch, !newWindow {
             dismiss(restoreFocus: true)
             let dismissedOpening = opening
             return Task {
@@ -1967,16 +2042,17 @@ final class ControlPanel: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSTab
                 show(in: document, retry: (query, entry.id, nil))
             }
         }
-        guard let url = entry.fileURL else { return nil }
+        guard let url = entry.worktreeURL ?? entry.fileURL ?? entry.scratch.map({ app.scratchStore.url(for: $0) }) else { return nil }
         dismiss(restoreFocus: true)
         let dismissedOpening = opening
         return Task {
             do {
-                try await app.openFile(url, in: document, filePosition: entry.filePosition, filesOnly: true)
+                try await app.openPickedURL(url, isWorktree: entry.worktreeURL != nil, in: document,
+                                            newWindow: newWindow, filePosition: entry.filePosition)
             } catch {
-                if entry.recent != nil { await app.recentFiles.removeIfMissing(url) }
+                if entry.recent != nil || entry.worktreeURL != nil { await app.recentFiles.removeIfMissing(url) }
                 guard opening == dismissedOpening, self.document == nil, document.window.isKeyWindow else { return }
-                show(in: document, retry: (query, entry.id, error.localizedDescription))
+                show(in: document, mode: selectedMode, retry: (query, entry.id, error.localizedDescription))
             }
         }
     }
@@ -2105,8 +2181,13 @@ final class ControlPanel: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSTab
             ?? match.entry.recent.flatMap { app.manualIconLanguage(for: $0) }
             ?? match.entry.folderFileURL.flatMap { app.syntaxOverrides.language(for: $0)?.iconIdentifier }
             ?? scratchURL.flatMap { app.syntaxOverrides.language(for: $0)?.iconIdentifier }
-        if fileURL != nil || language != nil,
-           let image = FileIcons.image(for: fileURL, appearance: tableView.effectiveAppearance, language: language) {
+        var image: NSImage?
+        if match.entry.worktreeURL != nil {
+            image = NSImage(systemSymbolName: "folder", accessibilityDescription: nil)
+        } else if fileURL != nil || language != nil {
+            image = FileIcons.image(for: fileURL, appearance: tableView.effectiveAppearance, language: language)
+        }
+        if let image {
             let icon = NSImageView(image: image)
             icon.setAccessibilityElement(false)
             views.append(icon)
