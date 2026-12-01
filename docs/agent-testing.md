@@ -8,11 +8,15 @@ Read this before building or launching for agent checks or changing the build an
 - `./script/run` launches the interactive app for owner use and review.
 - `./script/check [screenshot-path]` runs the general native suite without activating the app. Pass a path to capture the window. Live language-server scenarios have separate `--only` commands below.
 - `./script/install [directory]` installs the release app bundle and leaves bundles with unrelated identifiers untouched.
-- `./script/check-install-cache` runs two release installs to a temporary directory with an optimized agent build in between. The second install exercises SwiftPM and checks that it reuses the compiled Edit and SwiftTerm products.
+- `./script/check-install-cache` installs to a temporary directory from a terminal, then a pipe, then a terminal again, with an optimized agent build after the first install. Each install uses a fresh bundle directory so the check exercises SwiftPM's compiler cache.
 
 SwiftPM builds and links the Edit executable and the pinned SwiftTerm dependency. The build script packages the resulting product and resources in the signed application bundle. The pinned Tree-sitter runtime and grammars build into a native library cached per SDK, compiler and target. The same C header defines the entry point used by the library and the editor. The build reuses SwiftPM checkouts and products and the syntax library in `.local/swift-sdk`, and reuses the signed bundle when its inputs match. Use the default debug build during development and an optimized build when measuring runtime or launch performance.
 
-`./script/install` uses the release build cache for the normal app. The agent uses its own SwiftPM scratch directories because its manifest selects a different target. With Apple Command Line Tools, debug and release use separate SwiftPM scratch directories and the native backend to avoid [Swift Build 6.4 invalidating products when the toolchain identifier changes](https://github.com/swiftlang/swift-build/issues/1861). Both apps reuse the dependency download and syntax library caches. Signed bundle fingerprints are independent of the shell locale.
+`./script/install` uses the normal app's release cache. Release builds use SwiftPM's native backend and compile Edit with `-O` and per-file dependency tracking. A change inside a method can rebuild that file and relink Edit. A changed declaration can also rebuild its callers. SwiftTerm retains its whole-module release optimization. The first build with a new compiler or compilation mode can take a full build.
+
+SwiftPM compiler commands use the same diagnostic color setting in Terminal and in redirected builds. When SwiftPM replans, it can relink its plugin tool and run `Generate SwiftTerm build information`. The separate `Compiling SwiftTerm` step indicates that it compiled the library.
+
+Signed bundle fingerprints are independent of the shell locale. Edit and Edit Agent use separate scratch directories because their manifests select different targets. Both reuse the download and syntax library caches. With Apple Command Line Tools, debug builds also use the native backend to avoid [Swift Build 6.4 invalidating products when the toolchain identifier changes](https://github.com/swiftlang/swift-build/issues/1861).
 
 `./script/check` enables `EDIT_AGENT_CHECKS` and includes the native check sources from `Sources/Edit/Checks` in the separate `Edit Agent.app`. The normal Edit executable excludes that directory and the check runner.
 

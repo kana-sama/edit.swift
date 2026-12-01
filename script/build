@@ -27,13 +27,14 @@ minimum_version="$(/usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' re
 target="$(uname -m)-apple-macosx$minimum_version"
 build_system=swiftbuild
 swiftpm_scratch="$sdk_cache/swiftpm"
+# Native SwiftPM supports per-file optimized compilation for repeated installs.
+if [[ "$configuration" == release ]]; then
+    build_system=native
+    swiftpm_scratch="$sdk_cache/swiftpm-native-release"
 # Swift Build 6.4 can invalidate cached products when it switches between CLT toolchain IDs.
-if [[ "$compiler" == /Library/Developer/CommandLineTools/* ]]; then
+elif [[ "$compiler" == /Library/Developer/CommandLineTools/* ]]; then
     build_system=native
     swiftpm_scratch="$sdk_cache/swiftpm-native"
-    if [[ "$configuration" == release ]]; then
-        swiftpm_scratch="$sdk_cache/swiftpm-native-release"
-    fi
 fi
 # EDIT_AGENT_BUILD changes the package graph even when the configuration is the same.
 if [[ "$product" == EditAgent ]]; then
@@ -88,8 +89,10 @@ trap 'exit 143' TERM
 
 # SwiftPM links the editor product and its pinned dependencies. Package the
 # executable under the same native bundle layout used by the app and checks.
-editor_build=(/usr/bin/env "SWIFTPM_MODULECACHE_OVERRIDE=$sdk_cache/clang" "$(xcrun --find swift)" build
+editor_build=(/usr/bin/env "EDIT_SWIFTPM_BUILD_SYSTEM=$build_system" "SWIFTPM_MODULECACHE_OVERRIDE=$sdk_cache/clang"
+    "$(xcrun --find swift)" build
     --build-system "$build_system"
+    --no-color-diagnostics
     --scratch-path "$swiftpm_scratch"
     --cache-path "$sdk_cache/swiftpm-cache"
     --config-path "$sdk_cache/swiftpm-config"

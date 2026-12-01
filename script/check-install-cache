@@ -7,13 +7,26 @@ trap 'rm -rf -- "$fixture"' EXIT
 export EDIT_BIN_DIRECTORY="$fixture/bin"
 unset EDIT_AGENT_BUILD
 
-EDIT_BUILD_DIR="$fixture/first" ./script/install "$fixture/Applications"
+install_in_terminal() {
+    /usr/bin/script -eq "$fixture/$1.log" /usr/bin/env -u NO_COLOR TERM=xterm-256color \
+        "EDIT_BUILD_DIR=$fixture/$1" ./script/install "$fixture/Applications" </dev/null
+}
+
+check_reuse() {
+    if /usr/bin/grep -Eo 'Compiling (Edit|SwiftTerm|SwiftTermBuildInfoGenerator)[[:space:]]' "$1"; then
+        printf 'Release installation recompiled a cached target (%s).\n' "$2" >&2
+        exit 1
+    fi
+}
+
+# Fresh bundle destinations exercise SwiftPM on every install. Switching the
+# output between a terminal and a pipe must preserve the compiler commands.
+install_in_terminal first
 EDIT_AGENT_BUILD=1 EDIT_BUILD_DIR="$fixture/agent" ./script/build release
 
-# Use a fresh bundle destination to exercise SwiftPM even when the app is already signed.
-EDIT_BUILD_DIR="$fixture/second" ./script/install "$fixture/Applications" 2>&1 | tee "$fixture/install.log"
-if /usr/bin/grep -E 'Compiling (Edit|SwiftTerm)[[:space:]]' "$fixture/install.log"; then
-    printf 'Release installation recompiled a cached target after building Edit Agent.\n' >&2
-    exit 1
-fi
-printf 'Release installation reused the Edit and SwiftTerm build products.\n'
+NO_COLOR=1 EDIT_BUILD_DIR="$fixture/piped" ./script/install "$fixture/Applications" 2>&1 | tee "$fixture/piped.log"
+check_reuse "$fixture/piped.log" 'terminal to pipe after building Edit Agent'
+
+install_in_terminal terminal
+check_reuse "$fixture/terminal.log" 'pipe to terminal'
+printf 'Release installations reused the cached targets in both a terminal and a pipe.\n'
