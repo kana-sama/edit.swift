@@ -7,15 +7,14 @@ enum SyntaxCheck {
         init(_ message: String) { errorDescription = message }
     }
 
-    static func run(in app: Edit) async throws {
+    static func run(in app: Edit, capture: ((NSView, String) throws -> Void)? = nil) async throws {
         // These pixel checks exercise Tree-sitter even when a server handles loose Swift files.
         let wasEnabled = app.workspaceHighlighting.isEnabled(.lsp, in: nil)
         app.workspaceHighlighting.setEnabled(false, for: .lsp, in: nil)
         defer { app.workspaceHighlighting.setEnabled(wasEnabled, for: .lsp, in: nil) }
 
-        try await checkTyping(in: app, expiresForegroundParse: false)
+        try await checkTyping(in: app, expiresForegroundParse: false, capture: capture)
         try await checkTyping(in: app, expiresForegroundParse: true)
-        try await checkTyping(in: app, expiresForegroundParse: true, expiresProjectedQuery: true)
         try await checkUnclosedRubyString(in: app)
         try await checkFirstDraw(in: app, appearance: .aqua)
         try await checkFirstDraw(in: app, appearance: .darkAqua)
@@ -56,7 +55,8 @@ enum SyntaxCheck {
         }
     }
 
-    private static func checkTyping(in app: Edit, expiresForegroundParse: Bool, expiresProjectedQuery: Bool = false) async throws {
+    private static func checkTyping(in app: Edit, expiresForegroundParse: Bool,
+                                    capture: ((NSView, String) throws -> Void)? = nil) async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -77,6 +77,60 @@ enum SyntaxCheck {
             var appendCode: String? = nil
         }
         var fixtures = [
+            Fixture(filename: "Count.json", language: .json, prefix: "{\n  \"count\": ", initial: "42",
+                    suffix: "\n}\n", typed: ["3"], color: .number, comment: nil),
+            Fixture(filename: "Function.c", language: .c, prefix: "int ", initial: "read",
+                    suffix: "(void) { return 42; }\n", typed: ["V", "2"], color: .function, comment: ("// ", 4)),
+            Fixture(filename: "Class.cpp", language: .cpp, prefix: "namespace shapes { class ", initial: "Circle",
+                    suffix: " {}; }\n", typed: ["3", "D"], color: .type, comment: nil),
+            Fixture(filename: "Keys.clj", language: .clojure, prefix: "{", initial: ":item",
+                    suffix: " 42}\n", typed: ["-", "s"], color: .keyword, comment: ("; ", 1)),
+            Fixture(filename: "Style.css", language: .css, prefix: ".card { ", initial: "border",
+                    suffix: ": none; }\n", typed: ["-", "x"], color: .property, comment: nil),
+            Fixture(filename: "Function.erl", language: .erlang, prefix: "", initial: "greet",
+                    suffix: "() -> ok.\n", typed: ["_", "x"], color: .function, comment: ("% ", 0)),
+            Fixture(filename: "Function.go", language: .go, prefix: "package shapes\nfunc ", initial: "area",
+                    suffix: "() int { return 1 }\n", typed: ["2", "D"], color: .function, comment: ("// ", 5)),
+            Fixture(filename: "Script.html", language: .html, prefix: "<script>\nfunction ", initial: "render",
+                    suffix: "() {}\n</script>\n", typed: ["$", "x"], color: .function, comment: ("// ", 9)),
+            Fixture(filename: "Style.html", language: .html, prefix: "<style>\n.card { ", initial: "border",
+                    suffix: ": none; }\n</style>\n", typed: ["-", "x"], color: .property, comment: nil),
+            Fixture(filename: "Attribute.html", language: .html, prefix: "<section ", initial: "data",
+                    suffix: "=\"item\"></section>\n", typed: ["-", "x"], color: .attribute, comment: nil),
+            Fixture(filename: "Function.js", language: .javascript, prefix: "function ", initial: "$render",
+                    suffix: "() {}\n", typed: ["V", "2"], color: .function, comment: ("// ", 9)),
+            Fixture(filename: "Component.jsx", language: .javascriptJSX, prefix: "const element = <", initial: "section",
+                    suffix: " />;\n", typed: ["-", "x"], color: .markup, comment: ("// ", 17)),
+            Fixture(filename: "Key.jsonc", language: .json, prefix: "{\n  \"", initial: "café",
+                    suffix: "\": 42\n}\n", typed: ["s", "2"], color: .property, comment: ("// ", 1)),
+            Fixture(filename: "Function.lua", language: .lua, prefix: "local function ", initial: "greet",
+                    suffix: "() return 1 end\n", typed: ["_", "x"], color: .function, comment: ("-- ", 15)),
+            Fixture(filename: "Fence.md", language: .markdown, prefix: "# Demo\n\n```rs\nfn ", initial: "greet",
+                    suffix: "() {}\n```\n", typed: ["_", "x"], color: .function, comment: ("// ", 3)),
+            Fixture(filename: "StyleFence.md", language: .markdown, prefix: "```css\n.card { ", initial: "border",
+                    suffix: ": none; }\n```\n", typed: ["-", "x"], color: .property, comment: nil),
+            Fixture(filename: "Heading.md", language: .markdown, prefix: "## ", initial: "café",
+                    suffix: "\n\nBody\n", typed: ["s", "!"], color: .markup, comment: nil),
+            Fixture(filename: "Selector.m", language: .objectiveC, prefix: "@interface Widget\n- (void)", initial: "update",
+                    suffix: ":(id)value;\n@end\n", typed: ["V", "2"], color: .function, comment: ("// ", 8)),
+            Fixture(filename: "Message.mm", language: .objectiveCPP, prefix: "namespace ui { int run() { return [Widget ",
+                    initial: "count", suffix: "]; } }\n", typed: ["V", "2"], color: .function, comment: nil),
+            Fixture(filename: "Definition.py", language: .python, prefix: "def ", initial: "café",
+                    suffix: "():\n    return 1\n", typed: ["_", "e\u{301}"], color: .function, comment: ("# ", 4)),
+            Fixture(filename: "Comment.py", language: .python, prefix: "# 🦜\n# ", initial: "café",
+                    suffix: "\n", typed: ["s", "!"], color: .comment, comment: nil, appendCode: "\nnextValue"),
+            Fixture(filename: "NumberPrefix.py", language: .python, prefix: "count = ", initial: "42",
+                    suffix: " + 5\n", typed: ["1", "2"], color: .number, comment: nil, typingOffset: 0),
+            Fixture(filename: "Function.rs", language: .rust, prefix: "fn ", initial: "café",
+                    suffix: "() {}\n", typed: ["_", "2"], color: .function, comment: ("// ", 3)),
+            Fixture(filename: "Key.toml", language: .toml, prefix: "", initial: "item",
+                    suffix: " = 42\n", typed: ["-", "x"], color: .property, comment: ("# ", 0)),
+            Fixture(filename: "Alias.ts", language: .typescript, prefix: "type ", initial: "Shape",
+                    suffix: " = { radius: number };\n", typed: ["2", "D"], color: .type, comment: ("// ", 5)),
+            Fixture(filename: "Element.tsx", language: .tsx, prefix: "const element = <", initial: "section",
+                    suffix: " />;\n", typed: ["-", "x"], color: .markup, comment: ("// ", 17)),
+            Fixture(filename: "Mapping.yaml", language: .yaml, prefix: "config:\n  ", initial: "café",
+                    suffix: ": 42\n", typed: ["-", "x"], color: .property, comment: ("# ", 0)),
             Fixture(filename: "Makefile", language: .makefile, prefix: ".PHONY: all\n", initial: "café",
                     suffix: ": input\n\t@echo $@\n", typed: ["-", "o"], color: .function, comment: ("# ", 0)),
             Fixture(filename: "recipe.mk", language: .makefile, prefix: "all:\n\t@",
@@ -180,7 +234,11 @@ enum SyntaxCheck {
             Fixture(filename: "build.zig.zon", language: .zig, prefix: ".{ .value = ", initial: "0x1",
                     suffix: " }\n", typed: ["2", "a"], color: .number, comment: nil),
         ]
-        if expiresProjectedQuery {
+        let missing = Set(SyntaxLanguage.allCases).subtracting([.plainText]).subtracting(fixtures.map(\.language))
+        guard missing.isEmpty else {
+            throw Failure("Missing native flicker checks for " + missing.map(\.displayName).sorted().joined(separator: ", "))
+        }
+        if expiresForegroundParse {
             fixtures.append(Fixture(filename: "Large.swift", language: .swift, prefix: "func ", initial: "café",
                                     suffix: "() {}\n" + String(repeating: "// padding\n", count: 25_000), typed: ["N", "o"],
                                     color: .function, comment: ("// ", 5)))
@@ -200,15 +258,17 @@ enum SyntaxCheck {
             let window = document.window
             defer { window.close() }
             window.appearance = NSAppearance(named: .darkAqua)
-            guard try await app.openFile(file, in: document) === document, window.alphaValue == 0, !window.isVisible,
+            let opened = try await app.openFile(file, in: document)
+            guard opened === document, window.alphaValue == 0, !window.isVisible,
                   let highlighting = document.editor.syntaxHighlighting,
                   document.editor.syntaxLanguage == fixture.language else {
-                throw Failure("Could not open a hidden typing fixture for \(fixture.filename).")
+                throw Failure("Opening \(fixture.filename): same window \(opened === document), " +
+                    "alpha \(window.alphaValue), visible \(window.isVisible), text \(document.hasTextDocument), " +
+                    "syntax \(document.editor.syntaxLanguage.displayName), expected \(fixture.language.displayName).")
             }
             window.layoutIfNeeded()
             let editor = document.editor
             highlighting.expireForegroundParseForCheck = expiresForegroundParse
-            highlighting.expireProjectedQueryForCheck = expiresProjectedQuery
             var hold = false
             var waiting = false
             highlighting.beforeInstallTreeTokensForCheck = {
@@ -224,7 +284,8 @@ enum SyntaxCheck {
             let start = fixture.prefix.utf16.count
             var token = NSRange(location: start, length: fixture.initial.utf16.count)
             var caret = start + (fixture.typingOffset ?? token.length)
-            var plainToken: NSRange?
+            var additionalTokens: [(NSRange, SyntaxColor)] = []
+            var captureEdit = fixture.filename == "Count.json" ? capture : nil
             func expect(_ color: SyntaxColor, _ phase: String) throws {
                 editor.textLayoutManager?.textViewportLayoutController.layoutViewport()
                 do {
@@ -233,23 +294,29 @@ enum SyntaxCheck {
                         let range = (editor.string as NSString).range(of: nearby.spelling, options: .backwards)
                         try requireGlyphColors(in: range, document: document, expected: nearby.color)
                     }
-                    if let plainToken { try requireGlyphColors(in: plainToken, document: document, expected: .plain) }
+                    for (range, color) in additionalTokens {
+                        try requireGlyphColors(in: range, document: document, expected: color)
+                    }
                 } catch {
-                    throw Failure("\(fixture.filename) \(phase), expired parse \(expiresForegroundParse), expired query \(expiresProjectedQuery), token \(token): \(error.localizedDescription)")
+                    throw Failure("\(fixture.filename) \(phase), expired parse \(expiresForegroundParse), token \(token): \(error.localizedDescription)")
                 }
             }
             func checkEdit(_ color: SyntaxColor, pending: SyntaxColor? = nil, _ edit: () throws -> Void) async throws {
                 hold = true
                 try edit()
+                try captureEdit?(document.scrollView.contentView, "typing")
                 try expect(pending ?? color, "first edited frame")
                 try await waitForFrame("background result pending for \(fixture.filename)") { waiting }
                 try expect(pending ?? color, "pending frame")
                 hold = false
                 try await waitForFrame("background result applied for \(fixture.filename)") { !waiting }
                 try expect(color, "first updated frame")
+                try captureEdit?(document.scrollView.contentView, "settled")
+                captureEdit = nil
             }
 
             if token.length > 0 { try expect(fixture.color, "opening frame") }
+            try captureEdit?(document.scrollView.contentView, "starting")
             func type(_ character: String) {
                 editor.setSelectedRange(NSRange(location: caret, length: 0))
                 editor.insertText(character, replacementRange: NSRange(location: NSNotFound, length: 0))
@@ -273,8 +340,9 @@ enum SyntaxCheck {
             }
             try await checkEdit(fixture.backspaceColor ?? fixture.color, pending: expiresForegroundParse ? fixture.color : nil) {
                 editor.setSelectedRange(NSRange(location: caret, length: 0))
+                let deleted = (editor.string as NSString).rangeOfComposedCharacterSequence(at: caret - 1)
                 editor.deleteBackward(nil)
-                token.length -= 1
+                token.length -= deleted.length
             }
             if let comment = fixture.comment {
                 try await checkEdit(.comment, pending: expiresForegroundParse ? fixture.color : nil) {
@@ -287,7 +355,22 @@ enum SyntaxCheck {
                 try await checkEdit(fixture.color) {
                     editor.setSelectedRange(NSRange(location: token.upperBound, length: 0))
                     editor.insertText(code, replacementRange: NSRange(location: NSNotFound, length: 0))
-                    plainToken = (editor.string as NSString).range(of: "nextValue")
+                    additionalTokens = [((editor.string as NSString).range(of: "nextValue"), .plain)]
+                }
+            }
+            if fixture.filename == "Count.json", expiresForegroundParse {
+                // Replacing both selections in one batch shifts the second capture as well as resizing it.
+                try await checkEdit(.number) {
+                    let key = (editor.string as NSString).range(of: "count")
+                    editor.setCaretSelections([NSRange(location: key.upperBound - 1, length: 1),
+                                               NSRange(location: token.upperBound - 1, length: 1)], record: false)
+                    editor.insertText("88", replacementRange: NSRange(location: NSNotFound, length: 0))
+                    let changed = editor.string as NSString
+                    guard changed as String == "{\n  \"coun88\": 488\n}\n", editor.caretSelections.count == 2 else {
+                        throw Failure("The JSON fixture did not replace both selections in one edit.")
+                    }
+                    token = changed.range(of: "488")
+                    additionalTokens = [(changed.range(of: "\"coun88\""), .property), (changed.range(of: ":"), .plain)]
                 }
             }
             guard !highlighting.usesLSPForCheck else { throw Failure("Typing fixture used LSP colors.") }
@@ -355,6 +438,8 @@ enum SyntaxCheck {
     }
 
     static func requireGlyphColors(in range: NSRange, document: DocumentWindow, expected: SyntaxColor) throws {
+        // In Dark Aqua the tag and keyword paints match, as do attributes and properties.
+        let expected = expected == .markup ? SyntaxColor.keyword : (expected == .attribute ? .property : expected)
         let window = document.window
         let editor = document.editor
         let clip = document.scrollView.contentView
@@ -362,7 +447,14 @@ enum SyntaxCheck {
               NSIntersectionRange(editor.charRange(visible, in: manager), range) == range else {
             throw Failure("show the entire edited token in the frame being sampled")
         }
-        let columns = (range.location...range.upperBound).map { offset in
+        let text = editor.string as NSString
+        var offsets = [range.location]
+        var offset = range.location
+        while offset < range.upperBound {
+            offset = min(text.rangeOfComposedCharacterSequence(at: offset).upperBound, range.upperBound)
+            offsets.append(offset)
+        }
+        let columns = offsets.map { offset in
             let position = NSRange(location: offset, length: 0)
             return clip.convert(window.convertFromScreen(editor.firstRect(forCharacterRange: position, actualRange: nil)), from: nil)
         }
@@ -393,7 +485,7 @@ enum SyntaxCheck {
             // The typing fixtures can have a white caret sharing a cell with a colored glyph.
             if [.control, .function, .comment, .string, .number, .property].contains(expected) { colors.remove(.plain) }
             guard colors == [expected] else {
-                throw Failure("Glyph \(index + 1) of \(range.length) expected \(expected) paint, found \(colors).")
+                throw Failure("Glyph \(index + 1) of \(columns.count - 1) expected \(expected) paint, found \(colors).")
             }
         }
     }
@@ -401,18 +493,30 @@ enum SyntaxCheck {
     private static func checkSharedAnalysis() async throws {
         let source = "# Example\n\n```rs\nfn main() { let text = \"(\"; }\n```\n"
         let cache = EditorSyntaxAnalysis()
-        let colors = cache.request(in: source, language: .markdown, publishesPreview: true)
         let brackets = cache.request(in: source, language: .markdown)
-        guard colors.task == brackets.task, let analysis = await colors.task.value else {
+        guard let tree = await cache.tree(in: source, language: .markdown),
+              let context = await brackets.value,
+              cache.request(in: source, language: .markdown) == brackets,
+              await cache.tree(in: source, language: .markdown) === tree else {
             throw Failure("Syntax highlighting and bracket navigation did not share one parse.")
         }
         let function = (source as NSString).range(of: "main")
         let ignored = (source as NSString).range(of: "\"(\"")
-        guard analysis.spans.contains(where: { $0.color == .function && $0.start <= function.location && $0.end >= function.upperBound }),
-              analysis.brackets.embeddedLanguages.contains(where: { $0.language == .rust && NSLocationInRange(ignored.location, $0.range) }),
-              analysis.brackets.ignoredRanges.contains(where: { NSIntersectionRange($0, ignored).length == ignored.length }),
-              cache.request(in: source + "Changed", language: .markdown).task != colors.task else {
+        guard let colors = tree.highlights(in: NSRange(location: function.location + 1, length: 1)),
+              colors.contains(where: { $0.color == .function && $0.range == function }),
+              context.embeddedLanguages.contains(where: { $0.language == .rust && NSLocationInRange(ignored.location, $0.range) }),
+              context.ignoredRanges.contains(where: { NSIntersectionRange($0, ignored).length == ignored.length }) else {
             throw Failure("Embedded colors or bracket context were missing from the current parse.")
+        }
+        let edited = (source as NSString).replacingCharacters(in: function, with: "main2")
+        let inserted = NSRange(location: function.upperBound, length: 1)
+        cache.recordEdit(inserted, delta: 1, length: edited.utf16.count)
+        let nextJob = cache.request(in: edited, language: .markdown)
+        guard nextJob != brackets, await nextJob.value != nil,
+              let nextTree = await cache.tree(in: edited, language: .markdown),
+              cache.treeReusesForCheck == 1, let nextColors = nextTree.highlights(in: inserted),
+              nextColors.contains(where: { $0.color == .function && $0.start == function.location && $0.end == inserted.upperBound }) else {
+            throw Failure("Editing fenced Rust did not reuse the Markdown tree and recolor the whole name.")
         }
         let odin = "f :: proc \"(\n"
         let quote = (odin as NSString).range(of: "\"(")

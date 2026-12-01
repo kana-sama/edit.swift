@@ -56,6 +56,7 @@ struct SyntaxSpan: Sendable {
     let end: Int
     let color: SyntaxColor
     var provisional = false
+    var embeddedLanguage: SyntaxLanguage? = nil
 
     var range: NSRange { NSRange(location: start, length: end - start) }
 }
@@ -80,25 +81,14 @@ enum SyntaxEngine {
         var excluded: [NSRange] = []
         var languages: [BracketSyntax.EmbeddedLanguage] = []
         private var colors: [UnsafePointer<CChar>: SyntaxColor?] = [:]
-        private let length: Int
-        private let onPreview: (@Sendable ([SyntaxSpan]) -> Void)?
+        private var grammarStack: [SyntaxLanguage?] = []
         private let deadline: ContinuousClock.Instant?
 
-        init(length: Int, onPreview: (@Sendable ([SyntaxSpan]) -> Void)? = nil,
-             deadline: ContinuousClock.Instant? = nil) {
-            self.length = length
-            self.onPreview = onPreview
+        init(deadline: ContinuousClock.Instant? = nil) {
             self.deadline = deadline
         }
 
         var cancelled: Bool { Task.isCancelled || deadline.map { ContinuousClock.now >= $0 } == true }
-
-        func publishPreview() {
-            guard let onPreview else { return }
-            let spans = resolveOverlaps(values, length: length)
-            values.removeAll(keepingCapacity: true)
-            if !Task.isCancelled { onPreview(spans) }
-        }
 
         func append(start: UInt32, end: UInt32, name: UnsafePointer<CChar>) {
             let color: SyntaxColor?
@@ -109,7 +99,16 @@ enum SyntaxEngine {
                 colors.updateValue(color, forKey: name)
             }
             if let color {
-                values.append(SyntaxSpan(start: Int(start), end: Int(end), color: color))
+                values.append(SyntaxSpan(start: Int(start), end: Int(end), color: color, embeddedLanguage: grammarStack.last ?? nil))
+            }
+        }
+
+        func enterOrLeaveGrammar(_ name: UnsafePointer<CChar>?) {
+            if let name {
+                let raw = String(cString: name)
+                grammarStack.append(raw == "markdown-inline" ? .markdown : SyntaxLanguage(rawValue: raw))
+            } else {
+                grammarStack.removeLast()
             }
         }
 
@@ -162,7 +161,7 @@ enum SyntaxEngine {
                                  query: EditSyntaxTreeQuery, release: EditSyntaxTreeRelease)? = {
         guard let library, let project = dlsym(library, "edit_syntax_tree_project_v1"),
               let parse = dlsym(library, "edit_syntax_tree_parse_v2"),
-              let query = dlsym(library, "edit_syntax_tree_query_v1"),
+              let query = dlsym(library, "edit_syntax_tree_query_v2"),
               let release = dlsym(library, "edit_syntax_tree_release_v1") else { return nil }
         return (unsafeBitCast(project, to: EditSyntaxTreeProject.self), unsafeBitCast(parse, to: EditSyntaxTreeParse.self),
                 unsafeBitCast(query, to: EditSyntaxTreeQuery.self), unsafeBitCast(release, to: EditSyntaxTreeRelease.self))
@@ -174,10 +173,7 @@ enum SyntaxEngine {
     }()
 
     static func supportsIncremental(_ language: SyntaxLanguage) -> Bool {
-        switch language {
-        case .makefile, .odin, .ruby, .shell, .solidity, .swift, .zig: treeAPI != nil && queries != nil
-        default: false
-        }
+        language != .plainText && treeAPI != nil && queries != nil
     }
 
     // The native entry points copy the immutable tree before editing or querying it.
@@ -220,7 +216,7 @@ enum SyntaxEngine {
             guard let api = treeAPI, let count = UInt32(exactly: units.count),
                   let prefix = UInt32(exactly: prefix), let suffix = UInt32(exactly: suffix),
                   deadline.map({ ContinuousClock.now < $0 }) ?? true else { return nil }
-            let sink = Captures(length: units.count, deadline: deadline)
+            let sink = Captures(deadline: deadline)
             let context = Unmanaged.passUnretained(sink).toOpaque()
             let previousCount = UInt32(self.units.count)
             let projected = withExtendedLifetime(sink) {
@@ -249,7 +245,7 @@ enum SyntaxEngine {
                                   deadline: ContinuousClock.Instant?) -> UnsafeMutableRawPointer? {
             guard let api = treeAPI, let count = UInt32(exactly: units.count), count > 0,
                   deadline.map({ ContinuousClock.now < $0 }) ?? true else { return nil }
-            let sink = Captures(length: units.count, deadline: deadline)
+            let sink = Captures(deadline: deadline)
             let context = Unmanaged.passUnretained(sink).toOpaque()
             return withExtendedLifetime((sink, previous)) {
                 units.withUnsafeBufferPointer { buffer in
@@ -280,24 +276,29 @@ enum SyntaxEngine {
                 guard let context, let name else { return }
                 Unmanaged<Captures>.fromOpaque(context).takeUnretainedValue().append(start: start, end: end, name: name)
             }, bracket: nil, deadline: deadline) else { return nil }
-            return resolveOverlaps(sink.values.filter { NSIntersectionRange($0.range, range).length > 0 }, length: length)
+            let overlapping = sink.values.filter { NSIntersectionRange($0.range, range).length > 0 }
+            let spans = resolveOverlaps(overlapping, length: length, keepTokenBoundaries: true, deadline: deadline)
+            return sink.cancelled ? nil : spans
         }
 
-        func bracketContext() -> BracketSyntax.Context? {
+        func bracketContext(deadline: ContinuousClock.Instant? = nil) -> BracketSyntax.Context? {
             query(NSRange(location: 0, length: 0), highlight: nil, bracket: { context, start, end, name in
                 guard let context else { return }
                 Unmanaged<Captures>.fromOpaque(context).takeUnretainedValue().appendBracket(start: start, end: end, name: name)
-            }, deadline: nil)?.bracketContext()
+            }, deadline: deadline)?.bracketContext()
         }
 
         private func query(_ range: NSRange, highlight: EditSyntaxCapture?, bracket: EditSyntaxCapture?,
                            deadline: ContinuousClock.Instant?) -> Captures? {
             guard let api = treeAPI, let queries, range.location >= 0, range.upperBound <= length else { return nil }
-            let sink = Captures(length: length, deadline: deadline)
+            let sink = Captures(deadline: deadline)
             let success = units.withUnsafeBufferPointer { buffer in
                 guard let base = buffer.baseAddress else { return false }
                 return api.query(UnsafeRawPointer(tree), language.rawValue, queries, base, UInt32(length), UInt32(range.location),
-                                 UInt32(range.upperBound), highlight, bracket, { context in
+                                 UInt32(range.upperBound), deadline != nil, highlight == nil ? nil : { context, name in
+                    guard let context else { return }
+                    Unmanaged<Captures>.fromOpaque(context).takeUnretainedValue().enterOrLeaveGrammar(name)
+                }, highlight, bracket, { context in
                     guard let context else { return true }
                     return Unmanaged<Captures>.fromOpaque(context).takeUnretainedValue().cancelled
                 }, Unmanaged.passUnretained(sink).toOpaque())
@@ -354,8 +355,6 @@ enum SyntaxEngine {
 
     private static let queries = Bundle.main.resourceURL?.appending(path: "syntax/queries").path
 
-    private static let viewportQueryByteThreshold = 64 * 1_024
-
     static func prepareOpening(
         _ text: String, language: SyntaxLanguage, topOffset: Int, visibleLines: Int
     ) -> SyntaxSnapshot? {
@@ -365,14 +364,11 @@ enum SyntaxEngine {
         let units = text.utf16
         let prefix = units.prefix(maximumPrefixLength)
         if prefix.endIndex == units.endIndex {
-            if supportsIncremental(language), let tree = Tree(source: text, language: language, previous: nil),
-               let spans = tree.highlights(in: NSRange(location: 0, length: tree.length)),
-               let brackets = tree.bracketContext() {
-                return SyntaxSnapshot(language: language, analysis: SyntaxAnalysis(spans: spans, brackets: brackets),
-                                      coversDocument: true, tree: tree)
-            }
-            guard let analysis = analysis(in: text, language: language) else { return nil }
-            return SyntaxSnapshot(language: language, analysis: analysis, coversDocument: true)
+            guard let tree = Tree(source: text, language: language, previous: nil),
+                  let spans = tree.highlights(in: NSRange(location: 0, length: tree.length)),
+                  let brackets = tree.bracketContext() else { return nil }
+            return SyntaxSnapshot(language: language, analysis: SyntaxAnalysis(spans: spans, brackets: brackets),
+                                  coversDocument: true, tree: tree)
         }
         let lines = String(decoding: prefix, as: UTF16.self) as NSString
         guard topOffset <= lines.length else { return nil }
@@ -390,8 +386,9 @@ enum SyntaxEngine {
             end = next
         }
 
-        guard let analysis = analysis(in: lines.substring(to: end), language: language, includesBrackets: false) else { return nil }
-        return SyntaxSnapshot(language: language, analysis: analysis, coversDocument: false)
+        guard let prefixTree = Tree(source: lines.substring(to: end), language: language, previous: nil),
+              let spans = prefixTree.highlights(in: NSRange(location: 0, length: prefixTree.length)) else { return nil }
+        return SyntaxSnapshot(language: language, analysis: SyntaxAnalysis(spans: spans, brackets: .empty), coversDocument: false)
     }
 
     #if EDIT_AGENT_CHECKS
@@ -401,25 +398,16 @@ enum SyntaxEngine {
     #endif
 
     static func analysis(
-        in text: String, language: SyntaxLanguage, visibleRange: NSRange? = nil,
-        includesBrackets: Bool = true, onPreview: (@Sendable ([SyntaxSpan]) -> Void)? = nil
+        in text: String, language: SyntaxLanguage, includesBrackets: Bool = true
     ) -> SyntaxAnalysis? {
         guard !text.isEmpty else { return .empty }
         guard language != .plainText, let analyze, let queries, !Task.isCancelled else { return nil }
         let units = Array(text.utf16)
         guard let count = UInt32(exactly: units.count) else { return nil }
-        let viewport = visibleRange ?? NSRange(location: 0, length: min(4_096, units.count))
-        let prioritizesViewport = onPreview != nil && text.utf8.count > viewportQueryByteThreshold
-            && viewport.length < units.count / 4
-        let previewStart = prioritizesViewport ? UInt32(min(viewport.location, units.count)) : 0
-        let previewEnd = prioritizesViewport ? UInt32(min(NSMaxRange(viewport), units.count)) : 0
-        let sink = Captures(length: units.count, onPreview: onPreview)
+        let sink = Captures()
         let context = Unmanaged.passUnretained(sink).toOpaque()
         let success = units.withUnsafeBufferPointer { buffer in
-            analyze(language.rawValue, queries, buffer.baseAddress!, count, previewStart, previewEnd, { context in
-                guard let context else { return }
-                Unmanaged<Captures>.fromOpaque(context).takeUnretainedValue().publishPreview()
-            }, { context, start, end, name in
+            analyze(language.rawValue, queries, buffer.baseAddress!, count, 0, 0, nil, { context, start, end, name in
                 guard let context, let name else { return }
                 Unmanaged<Captures>.fromOpaque(context).takeUnretainedValue().append(start: start, end: end, name: name)
             }, includesBrackets ? captureBracket : nil, { _ in Task.isCancelled }, context)
@@ -434,7 +422,7 @@ enum SyntaxEngine {
         guard let analyze, let queries, !source.isEmpty, ContinuousClock.now < deadline else { return nil }
         let units = Array(source.utf16)
         guard let count = UInt32(exactly: units.count) else { return nil }
-        let sink = Captures(length: units.count, deadline: deadline)
+        let sink = Captures(deadline: deadline)
         let success = units.withUnsafeBufferPointer { buffer in
             analyze(language.rawValue, queries, buffer.baseAddress!, count, 0, 0, nil, nil, captureBracket, { context in
                 guard let context else { return true }
@@ -444,7 +432,8 @@ enum SyntaxEngine {
         return success && !sink.cancelled ? sink.bracketContext() : nil
     }
 
-    private static func resolveOverlaps(_ input: [SyntaxSpan], length: Int) -> [SyntaxSpan] {
+    private static func resolveOverlaps(_ input: [SyntaxSpan], length: Int, keepTokenBoundaries: Bool = false,
+                                        deadline: ContinuousClock.Instant? = nil) -> [SyntaxSpan] {
         let byStart = input.indices.sorted {
             let left = input[$0]
             let right = input[$1]
@@ -455,7 +444,7 @@ enum SyntaxEngine {
         var next = 0
         var at = 0
         while next < byStart.count || !active.isEmpty {
-            if Task.isCancelled { return [] }
+            if Task.isCancelled || deadline.map({ ContinuousClock.now >= $0 }) == true { return [] }
             active.removeAll { input[$0].end <= at }
             while next < byStart.count, input[byStart[next]].start <= at {
                 active.append(byStart[next])
@@ -474,11 +463,18 @@ enum SyntaxEngine {
                 if first.color.priority != second.color.priority { return first.color.priority > second.color.priority }
                 return $0 > $1
             }) {
-                let color = input[winner].color
-                if let last = spans.last, last.end == at, last.color == color {
-                    spans[spans.count - 1] = SyntaxSpan(start: last.start, end: end, color: color)
+                let token = input[winner]
+                // The editable tree keeps a boundary between adjacent literals. Nested
+                // captures of the same color, such as a string escape, can still coalesce.
+                if let last = spans.last, last.end == at, last.color == token.color,
+                   last.embeddedLanguage == token.embeddedLanguage,
+                   !keepTokenBoundaries || active.contains(where: {
+                       input[$0].start < at && input[$0].color == token.color && input[$0].embeddedLanguage == token.embeddedLanguage
+                   }) {
+                    spans[spans.count - 1] = SyntaxSpan(start: last.start, end: end, color: token.color,
+                                                        embeddedLanguage: token.embeddedLanguage)
                 } else {
-                    spans.append(SyntaxSpan(start: at, end: end, color: color))
+                    spans.append(SyntaxSpan(start: at, end: end, color: token.color, embeddedLanguage: token.embeddedLanguage))
                 }
             }
             at = end

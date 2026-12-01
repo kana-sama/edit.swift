@@ -6,6 +6,8 @@
 
 typedef void (*EditSyntaxCapture)(void * _Null_unspecified context, uint32_t start, uint32_t end,
                                   const char * _Nullable name);
+// Enter an embedded grammar by name, or leave the current grammar with NULL.
+typedef void (*EditSyntaxLanguageScope)(void * _Null_unspecified context, const char * _Nullable language);
 typedef bool (*EditSyntaxCancelled)(void * _Null_unspecified context);
 typedef void (*EditSyntaxPreview)(void * _Null_unspecified context);
 
@@ -30,8 +32,8 @@ typedef void * _Nullable EditSyntaxTreeParseFunction(
 typedef EditSyntaxTreeParseFunction *EditSyntaxTreeParse;
 typedef bool EditSyntaxTreeQueryFunction(
     const void * _Nonnull tree, const char * _Nonnull language, const char * _Nonnull queryDirectory,
-    const uint16_t * _Nonnull units, uint32_t count, uint32_t start, uint32_t end,
-    EditSyntaxCapture _Nullable highlight, EditSyntaxCapture _Nullable bracket,
+    const uint16_t * _Nonnull units, uint32_t count, uint32_t start, uint32_t end, bool cachedQueriesOnly,
+    EditSyntaxLanguageScope _Nullable languageScope, EditSyntaxCapture _Nullable highlight, EditSyntaxCapture _Nullable bracket,
     EditSyntaxCancelled _Nullable cancelled, void * _Null_unspecified context);
 typedef EditSyntaxTreeQueryFunction *EditSyntaxTreeQuery;
 typedef void EditSyntaxTreeReleaseFunction(void * _Nonnull tree);

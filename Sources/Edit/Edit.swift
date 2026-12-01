@@ -1778,7 +1778,11 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
             try await NavigationHistoryCheck.run(in: self)
         case "syntax":
             document.window.close()
-            try await SyntaxCheck.run(in: self)
+            try await SyntaxCheck.run(in: self) { view, phase in
+                guard let screenshot else { return }
+                let target = phase == "typing" ? screenshot : URL(filePath: screenshot).deletingPathExtension().path + "-\(phase).png"
+                try self.captureCheckView(view, screenshot: target)
+            }
         case "inline-diff":
             if let screenshot {
                 try JJInlineDiffCheck.run(in: document) { view in

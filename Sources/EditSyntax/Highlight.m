@@ -95,6 +95,7 @@ typedef struct {
     uint32_t bytes;
     EditSyntaxCapture highlight;
     EditSyntaxCapture bracket;
+    EditSyntaxLanguageScope languageScope;
     EditSyntaxCancelled cancelled;
     void *context;
     // A viewport query can visit an injection before the complete query visits it.
@@ -102,11 +103,13 @@ typedef struct {
     __unsafe_unretained NSIndexSet *makeExpansions;
     __unsafe_unretained NSData *includedRanges;
     bool previewPass;
+    // A bounded query defers to the background when it needs a cold query.
+    bool *deferredQuery;
     uint32_t highlightLimit;
 } Input;
 
 static bool cancelled(Input *input) {
-    return input->cancelled && input->cancelled(input->context);
+    return (input->deferredQuery && *input->deferredQuery) || (input->cancelled && input->cancelled(input->context));
 }
 
 static bool parseProgress(TSParseState *state) {
@@ -273,36 +276,49 @@ static NSString *injectedLanguage(Input *input, const TSQuery *query, TSQueryMat
 
 static bool runGrammar(Input input, const char *name, NSString *directory, uint32_t offset, int depth, const Preview *preview);
 
-static const TSQuery *loadQuery(const TSLanguage *language, NSString *path, NSArray<NSString *> *basePaths) {
+static const TSQuery *loadQuery(const TSLanguage *language, NSString *path, NSArray<NSString *> *basePaths,
+                                bool *deferred) {
     static NSMutableDictionary<NSString *, id> *queries;
+    static NSLock *lock;
     static dispatch_once_t once;
-    dispatch_once(&once, ^{ queries = [NSMutableDictionary dictionary]; });
-    @synchronized (queries) {
-        id cached = queries[path];
-        if (cached) return cached == NSNull.null ? NULL : [cached pointerValue];
-        NSData *data = [NSData dataWithContentsOfFile:path];
-        if (data && basePaths.count) {
-            NSMutableData *combined = [NSMutableData data];
-            for (NSString *basePath in basePaths) {
-                NSData *base = [NSData dataWithContentsOfFile:basePath];
-                if (!base) { combined = nil; break; }
-                [combined appendData:base];
-                [combined appendBytes:"\n" length:1];
-            }
-            [combined appendData:data];
-            data = combined;
-        }
-        TSQuery *query = NULL;
-        if (data && data.length <= UINT32_MAX) {
-            uint32_t errorOffset;
-            TSQueryError error;
-            query = ts_query_new(language, data.bytes, (uint32_t) data.length, &errorOffset, &error);
-        }
-        // Queries are immutable and shared by the cursors for open documents. Keep
-        // this fixed set of bundled queries (and their capture names) available.
-        queries[path] = query ? [NSValue valueWithPointer:query] : NSNull.null;
-        return query;
+    dispatch_once(&once, ^{
+        queries = [NSMutableDictionary dictionary];
+        lock = [NSLock new];
+    });
+    if (deferred) {
+        if (![lock tryLock]) { *deferred = true; return NULL; }
+    } else {
+        [lock lock];
     }
+    id cached = queries[path];
+    if (cached || deferred) {
+        if (!cached) *deferred = true;
+        [lock unlock];
+        return cached == NSNull.null ? NULL : [cached pointerValue];
+    }
+    NSData *data = [NSData dataWithContentsOfFile:path];
+    if (data && basePaths.count) {
+        NSMutableData *combined = [NSMutableData data];
+        for (NSString *basePath in basePaths) {
+            NSData *base = [NSData dataWithContentsOfFile:basePath];
+            if (!base) { combined = nil; break; }
+            [combined appendData:base];
+            [combined appendBytes:"\n" length:1];
+        }
+        [combined appendData:data];
+        data = combined;
+    }
+    TSQuery *query = NULL;
+    if (data && data.length <= UINT32_MAX) {
+        uint32_t errorOffset;
+        TSQueryError error;
+        query = ts_query_new(language, data.bytes, (uint32_t) data.length, &errorOffset, &error);
+    }
+    // Queries are immutable and shared by the cursors for open documents. Keep
+    // this fixed set of bundled queries (and their capture names) available.
+    queries[path] = query ? [NSValue valueWithPointer:query] : NSNull.null;
+    [lock unlock];
+    return query;
 }
 
 static bool bracketTextNode(const char *type, bool interpolation) {
@@ -542,7 +558,8 @@ static TSPoint relativePoint(TSPoint point, TSPoint origin) {
 
 // Bash sees an opaque word for a Make expansion and one dollar for each $$.
 // Included ranges skip the first dollar while retaining original editor offsets.
-static void runMakeShell(Input section, TSNode command, NSString *directory, uint32_t offset, int depth) {
+static void runMakeShell(Input section, TSNode command, NSString *directory, uint32_t offset, int depth,
+                         const Preview *range) {
     __attribute__((objc_precise_lifetime)) NSMutableData *source = nil;
     __attribute__((objc_precise_lifetime)) NSMutableIndexSet *expansions = nil;
     __attribute__((objc_precise_lifetime)) NSMutableData *ranges = nil;
@@ -584,7 +601,7 @@ static void runMakeShell(Input section, TSNode command, NSString *directory, uin
     section.includedRanges = ranges;
     if (source) section.units = source.bytes;
     section.makeExpansions = expansions;
-    runGrammar(section, "shell", directory, offset, depth, NULL);
+    runGrammar(section, "shell", directory, offset, depth, range);
 }
 
 static void runQuery(Input *input, const TSQuery *query, TSNode root, NSString *directory,
@@ -623,17 +640,25 @@ static void runQuery(Input *input, const TSQuery *query, TSNode root, NSString *
                     }
                 } else if (nestedName && strcmp(name, "injection.content") == 0 && !cancelled(input)) {
                     if (start >= input->highlightLimit && !input->bracket) continue;
+                    if (preview && (preview->endByte <= from || to <= preview->startByte)) continue;
+                    Preview localRange = {0};
+                    if (preview) {
+                        localRange.startByte = MAX(preview->startByte, from) - from;
+                        localRange.endByte = MIN(preview->endByte, to) - from;
+                    }
                     Input section = *input;
                     section.units += from / 2u;
                     section.bytes = to - from;
                     if (input->bracket) {
                         input->bracket(input->context, offset + from / 2u, offset + to / 2u, nestedName);
                     }
+                    if (input->languageScope) input->languageScope(input->context, nestedName);
                     if (ts_node_language(root) == tree_sitter_make()) {
-                        runMakeShell(section, capture.node, directory, start, depth + 1);
+                        runMakeShell(section, capture.node, directory, start, depth + 1, preview ? &localRange : NULL);
                     } else {
-                        runGrammar(section, nestedName, directory, start, depth + 1, NULL);
+                        runGrammar(section, nestedName, directory, start, depth + 1, preview ? &localRange : NULL);
                     }
+                    if (input->languageScope) input->languageScope(input->context, NULL);
                 }
             }
         }
@@ -641,15 +666,15 @@ static void runQuery(Input *input, const TSQuery *query, TSNode root, NSString *
     ts_query_cursor_delete(cursor);
 }
 
-static const TSQuery *injectionQuery(const char *name, const TSLanguage *language, NSString *directory) {
+static const TSQuery *injectionQuery(const char *name, const TSLanguage *language, NSString *directory, bool *deferred) {
     if (strcmp(name, "markdown") && strcmp(name, "markdown-inline") && strcmp(name, "html") && strcmp(name, "makefile")) return NULL;
     NSString *filename = [@(name) stringByAppendingString:@"-injections.scm"];
-    return loadQuery(language, [directory stringByAppendingPathComponent:filename], nil);
+    return loadQuery(language, [directory stringByAppendingPathComponent:filename], nil, deferred);
 }
 
-static bool runGrammar(Input input, const char *name, NSString *directory, uint32_t offset, int depth, const Preview *preview) {
-    const TSLanguage *language = languageForName(name);
-    if (!language || cancelled(&input)) return false;
+static bool queryTree(Input input, const char *name, NSString *directory, uint32_t offset, int depth,
+                      TSNode root, const Preview *range) {
+    const TSLanguage *language = ts_node_language(root);
     const TSQuery *query = NULL;
     if (input.highlight) {
         bool isObjectiveC = language == tree_sitter_objcpp();
@@ -660,9 +685,40 @@ static bool runGrammar(Input input, const char *name, NSString *directory, uint3
             basePaths = @[[directory stringByAppendingPathComponent:@"c.scm"],
                           [directory stringByAppendingPathComponent:@"cpp-common.scm"]];
         }
-        query = loadQuery(language, queryPath, basePaths);
+        query = loadQuery(language, queryPath, basePaths, input.deferredQuery);
         if (!query && !input.bracket) return false;
     }
+    const uint32_t commentEnd = MIN(input.highlightLimit, offset + input.bytes / 2u);
+    if (strcmp(name, "markdown") == 0 && !cancelled(&input)) {
+        uint32_t markdownComment = unclosedMarkdownComment(&input, root);
+        if (markdownComment < input.bytes / 2u) {
+            input.highlightLimit = MIN(input.highlightLimit, offset + markdownComment);
+            if (input.bracket) input.bracket(input.context, offset + markdownComment, offset + input.bytes / 2u, NULL);
+        }
+    }
+    const TSQuery *injections = depth < 4 && !cancelled(&input) ? injectionQuery(name, language, directory, input.deferredQuery) : NULL;
+    if (range && range->publish && query && !cancelled(&input)) {
+        Input visible = input;
+        visible.bracket = NULL;
+        visible.previewPass = true;
+        if (input.highlightLimit < commentEnd) input.highlight(input.context, input.highlightLimit, commentEnd, "comment");
+        runQuery(&visible, query, root, directory, offset, depth, false, range);
+        if (injections) runQuery(&visible, injections, root, directory, offset, depth, true, range);
+        if (!cancelled(&input)) range->publish(input.context);
+        range = NULL;
+    }
+    if (query && !cancelled(&input)) {
+        if (input.highlightLimit < commentEnd) input.highlight(input.context, input.highlightLimit, commentEnd, "comment");
+        runQuery(&input, query, root, directory, offset, depth, false, range);
+    }
+    if (input.bracket && !cancelled(&input)) readBracketContext(&input, root, language, name, offset, depth);
+    if (injections && !cancelled(&input)) runQuery(&input, injections, root, directory, offset, depth, true, range);
+    return !cancelled(&input);
+}
+
+static bool runGrammar(Input input, const char *name, NSString *directory, uint32_t offset, int depth, const Preview *range) {
+    const TSLanguage *language = languageForName(name);
+    if (!language || cancelled(&input)) return false;
     // Only preview and full highlighting can revisit the same injection within an analysis.
     NSString *key = depth > 0 && input.trees ? [NSString stringWithFormat:@"%u:%u:%s", offset, input.bytes, name] : nil;
     TSTree *tree = key ? [input.trees[key] pointerValue] : NULL;
@@ -682,36 +738,10 @@ static bool runGrammar(Input input, const char *name, NSString *directory, uint3
         ts_parser_delete(parser);
         if (tree && key && input.previewPass) input.trees[key] = [NSValue valueWithPointer:tree];
     }
-    const bool parsed = tree != NULL;
-    if (parsed) {
-        TSNode root = ts_tree_root_node(tree);
-        const uint32_t commentEnd = MIN(input.highlightLimit, offset + input.bytes / 2u);
-        if (strcmp(name, "markdown") == 0 && !cancelled(&input)) {
-            uint32_t markdownComment = unclosedMarkdownComment(&input, root);
-            if (markdownComment < input.bytes / 2u) {
-                input.highlightLimit = MIN(input.highlightLimit, offset + markdownComment);
-                if (input.bracket) input.bracket(input.context, offset + markdownComment, offset + input.bytes / 2u, NULL);
-            }
-        }
-        const TSQuery *injections = depth < 4 && !cancelled(&input) ? injectionQuery(name, language, directory) : NULL;
-        if (query) {
-            if (preview && !cancelled(&input)) {
-                Input visible = input;
-                visible.bracket = NULL;
-                visible.previewPass = true;
-                if (input.highlightLimit < commentEnd) input.highlight(input.context, input.highlightLimit, commentEnd, "comment");
-                runQuery(&visible, query, root, directory, offset, depth, false, preview);
-                if (injections) runQuery(&visible, injections, root, directory, offset, depth, true, preview);
-                if (!cancelled(&input)) preview->publish(input.context);
-            }
-            if (input.highlightLimit < commentEnd) input.highlight(input.context, input.highlightLimit, commentEnd, "comment");
-            if (!cancelled(&input)) runQuery(&input, query, root, directory, offset, depth, false, NULL);
-        }
-        if (input.bracket && !cancelled(&input)) readBracketContext(&input, root, language, name, offset, depth);
-        if (injections && !cancelled(&input)) runQuery(&input, injections, root, directory, offset, depth, true, NULL);
-        if (!key || !input.previewPass) ts_tree_delete(tree);
-    }
-    return parsed && !cancelled(&input);
+    if (!tree) return false;
+    const bool result = queryTree(input, name, directory, offset, depth, ts_tree_root_node(tree), range);
+    if (!key || !input.previewPass) ts_tree_delete(tree);
+    return result;
 }
 
 EDIT_VISIBLE bool edit_syntax_analyze_v1(const char *language, const char *queryDirectory,
@@ -792,35 +822,25 @@ void *edit_syntax_tree_parse_v2(const char *name, const uint16_t *units, uint32_
     return tree;
 }
 
-EDIT_VISIBLE EditSyntaxTreeQueryFunction edit_syntax_tree_query_v1;
-bool edit_syntax_tree_query_v1(const void *tree, const char *name, const char *queryDirectory, const uint16_t *units, uint32_t count,
-                       uint32_t start, uint32_t end, EditSyntaxCapture highlight, EditSyntaxCapture bracket,
-                       EditSyntaxCancelled check, void *context) {
+EDIT_VISIBLE EditSyntaxTreeQueryFunction edit_syntax_tree_query_v2;
+bool edit_syntax_tree_query_v2(const void *tree, const char *name, const char *queryDirectory, const uint16_t *units, uint32_t count,
+                               uint32_t start, uint32_t end, bool cachedQueriesOnly, EditSyntaxLanguageScope languageScope,
+                               EditSyntaxCapture highlight, EditSyntaxCapture bracket, EditSyntaxCancelled check, void *context) {
     if (start > end || end > count || count > UINT32_MAX / 2u) return false;
     @autoreleasepool {
         NSString *directory = [NSString stringWithUTF8String:queryDirectory];
         const TSLanguage *language = ts_tree_language(tree);
         if (!directory || languageForName(name) != language) return false;
+        bool deferred = false;
         Input input = {.units = units, .bytes = count * 2u, .highlight = highlight, .bracket = bracket,
-                       .cancelled = check, .context = context, .highlightLimit = count};
+                       .cancelled = check, .context = context, .deferredQuery = cachedQueriesOnly ? &deferred : NULL,
+                       .languageScope = languageScope, .highlightLimit = count};
         TSTree *snapshot = ts_tree_copy(tree);
         if (!snapshot) return false;
-        TSNode root = ts_tree_root_node(snapshot);
         Preview range = {start * 2u, end * 2u, NULL};
-        if (highlight && start < end && !cancelled(&input)) {
-            NSString *filename = [@(name) stringByAppendingString:@".scm"];
-            const TSQuery *query = loadQuery(language, [directory stringByAppendingPathComponent:filename], nil);
-            if (!query) {
-                ts_tree_delete(snapshot);
-                return false;
-            }
-            runQuery(&input, query, root, directory, 0, 0, false, &range);
-        }
-        if (bracket && !cancelled(&input)) readBracketContext(&input, root, language, name, 0, 0);
-        const TSQuery *injections = injectionQuery(name, language, directory);
-        if (injections && !cancelled(&input)) runQuery(&input, injections, root, directory, 0, 0, true, bracket ? NULL : &range);
+        const bool result = queryTree(input, name, directory, 0, 0, ts_tree_root_node(snapshot), bracket ? NULL : &range);
         ts_tree_delete(snapshot);
-        return !cancelled(&input);
+        return result;
     }
 }
 
@@ -1010,6 +1030,14 @@ EDIT_VISIBLE bool edit_markdown_table_v1(const uint16_t *units, uint32_t count, 
 }
 
 /* Running editors can load this library after a development rebuild. Keep prior entry points. */
+EDIT_VISIBLE bool edit_syntax_tree_query_v1(const void *tree, const char *name, const char *queryDirectory,
+                                            const uint16_t *units, uint32_t count, uint32_t start, uint32_t end,
+                                            EditSyntaxCapture highlight, EditSyntaxCapture bracket,
+                                            EditSyntaxCancelled check, void *context) {
+    return edit_syntax_tree_query_v2(tree, name, queryDirectory, units, count, start, end, false, NULL,
+                                     highlight, bracket, check, context);
+}
+
 EDIT_VISIBLE bool edit_syntax_highlight_with_viewport(const char *language, const char *queryDirectory,
                                                      const uint16_t *units, uint32_t count,
                                                      uint32_t previewStart, uint32_t previewEnd, EditSyntaxPreview publishPreview,

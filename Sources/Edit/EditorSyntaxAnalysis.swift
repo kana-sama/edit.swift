@@ -2,55 +2,30 @@ import Foundation
 
 @MainActor
 final class EditorSyntaxAnalysis {
-    struct Job {
-        let task: Task<SyntaxAnalysis?, Never>
-        let previews: AsyncStream<[SyntaxSpan]>
-    }
-
-    private var current: (source: String, language: SyntaxLanguage, job: Job)?
+    private var current: (source: String, language: SyntaxLanguage, task: Task<BracketSyntax.Context?, Never>)?
     private let incremental = IncrementalSyntaxSession()
 #if EDIT_AGENT_CHECKS
     var treeReusesForCheck: Int { incremental.reuses }
 #endif
 
-    deinit { current?.job.task.cancel() }
+    deinit { current?.task.cancel() }
 
-    func request(in source: String, language: SyntaxLanguage, visibleRange: NSRange? = nil,
-                 publishesPreview: Bool = false) -> Job {
-        if let current, current.language == language, current.source == source { return current.job }
+    func request(in source: String, language: SyntaxLanguage) -> Task<BracketSyntax.Context?, Never> {
+        if let current, current.language == language, current.source == source { return current.task }
         cancelJob()
-        let (previews, continuation) = AsyncStream<[SyntaxSpan]>.makeStream(bufferingPolicy: .bufferingNewest(1))
-        let publish: @Sendable ([SyntaxSpan]) -> Void = { preview in
-            continuation.yield(preview)
+        let task = Task<BracketSyntax.Context?, Never> { [incremental] in
+            guard let tree = await incremental.resolve(source, language: language), !Task.isCancelled else { return nil }
+            let work = Task.detached(priority: .userInitiated) { tree.bracketContext() }
+            return await withTaskCancellationHandler { await work.value } onCancel: { work.cancel() }
         }
-        let task: Task<SyntaxAnalysis?, Never>
-        if SyntaxEngine.supportsIncremental(language) {
-            task = Task { [incremental] in
-                defer { continuation.finish() }
-                guard let tree = await incremental.resolve(source, language: language), !Task.isCancelled else { return nil }
-                let work = Task.detached(priority: .userInitiated) { tree.bracketContext() }
-                let brackets = await withTaskCancellationHandler { await work.value } onCancel: { work.cancel() }
-                return brackets.map { SyntaxAnalysis(spans: [], brackets: $0) }
-            }
-        } else {
-            task = Task.detached(priority: .userInitiated) {
-                defer { continuation.finish() }
-                return SyntaxEngine.analysis(in: source, language: language, visibleRange: visibleRange,
-                                             onPreview: publishesPreview ? publish : nil)
-            }
-        }
-        let job = Job(task: task, previews: previews)
-        current = (source, language, job)
-        return job
+        current = (source, language, task)
+        return task
     }
 
     func install(_ analysis: SyntaxAnalysis, in source: String, language: SyntaxLanguage, tree: SyntaxEngine.Tree?) {
         cancel()
         if let tree { incremental.install(tree) }
-        let (previews, continuation) = AsyncStream<[SyntaxSpan]>.makeStream()
-        continuation.finish()
-        let job = Job(task: Task { analysis }, previews: previews)
-        current = (source, language, job)
+        current = (source, language, Task { analysis.brackets })
     }
 
     func cancelIfChanged(to source: String, language: SyntaxLanguage) {
@@ -71,18 +46,13 @@ final class EditorSyntaxAnalysis {
         incremental.parseImmediately(source, language: language, length: length, deadline: deadline)
     }
 
-    func projectedTree(in source: String, language: SyntaxLanguage, length: Int,
-                       deadline: ContinuousClock.Instant) -> SyntaxEngine.Tree? {
-        incremental.project(source, language: language, length: length, deadline: deadline)
-    }
-
     func cancel() {
         cancelJob()
         incremental.reset()
     }
 
     private func cancelJob() {
-        current?.job.task.cancel()
+        current?.task.cancel()
         current = nil
     }
 }

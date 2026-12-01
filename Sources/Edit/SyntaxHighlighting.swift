@@ -51,7 +51,6 @@ final class SyntaxHighlighting {
     var beforeInstallTreeTokensForCheck: (() async -> Void)?
     var beforeInstallSemanticTokensForCheck: (() async -> Void)?
     var expireForegroundParseForCheck = false
-    var expireProjectedQueryForCheck = false
 #endif
 
     init(editor: EditorTextView) {
@@ -73,7 +72,7 @@ final class SyntaxHighlighting {
         if treeSitterEnabled != treeSitter {
             setTreeSitterEnabled(treeSitter, language: language)
         } else if treeSitter {
-            updateTreeSitter(language: language, immediate: immediate, keepingColors: treeLanguage == language)
+            updateTreeSitter(language: language)
         }
         updateSemanticSource(session, language: language, immediate: immediate)
     }
@@ -82,7 +81,7 @@ final class SyntaxHighlighting {
         guard enabled != treeSitterEnabled else { return }
         treeSitterEnabled = enabled
         if enabled {
-            updateTreeSitter(language: language, immediate: true, keepingColors: true)
+            updateTreeSitter(language: language)
         } else {
             cancelPending()
             syntaxCoveredRange = nil
@@ -188,59 +187,14 @@ final class SyntaxHighlighting {
         semanticExpiry = nil
     }
 
-    private func updateTreeSitter(language: SyntaxLanguage, immediate: Bool, keepingColors: Bool) {
-        if SyntaxEngine.supportsIncremental(language) {
-            if treeLanguage != language {
-                cancelPending()
-                treeLanguage = language
-                syntaxCoveredRange = nil
-                if !keepingColors { displayTree([]) }
-            }
-            refreshSyntaxViewport()
-            return
+    private func updateTreeSitter(language: SyntaxLanguage) {
+        if treeLanguage != language {
+            cancelPending()
+            treeLanguage = language
+            syntaxCoveredRange = nil
+            displayTree([])
         }
-        cancelPending()
-        syntaxCoveredRange = nil
-        let request = generation
-        treeLanguage = language
-        if immediate && !keepingColors { displayTree([]) }
-        guard language != .plainText else { return }
-
-        task = Task { @MainActor [weak self] in
-            if !immediate {
-                try? await Task.sleep(for: .milliseconds(45))
-            }
-            guard !Task.isCancelled, let editor = self?.editor else { return }
-            let source = editor.string
-            let visibleRange = self?.visibleRange()
-            let job = editor.syntaxAnalysis.request(in: source, language: language,
-                                                    visibleRange: visibleRange, publishesPreview: !keepingColors)
-            for await preview in job.previews {
-                guard !Task.isCancelled, let self, self.generation == request else { return }
-                self.displayTree(preview)
-                self.stopProgress()
-            }
-            guard !Task.isCancelled else { return }
-            let result = await job.task.value
-#if EDIT_AGENT_CHECKS
-            if result != nil { await self?.beforeInstallTreeTokensForCheck?() }
-#endif
-            guard !Task.isCancelled, let self, self.generation == request else { return }
-            if let result {
-                self.displayTree(result.spans)
-            } else {
-                self.displayTree([])
-            }
-            self.stopProgress()
-        }
-
-        if immediate && !keepingColors {
-            progressTask = Task { @MainActor [weak self] in
-                try? await Task.sleep(for: .milliseconds(150))
-                guard !Task.isCancelled, let self, self.generation == request else { return }
-                self.showProgress()
-            }
-        }
+        refreshSyntaxViewport()
     }
 
     func refreshSyntaxViewport() {
@@ -315,7 +269,7 @@ final class SyntaxHighlighting {
             editor.syntaxAnalysis.install(snapshot.analysis, in: editor.string, language: snapshot.language, tree: snapshot.tree)
             if SyntaxEngine.supportsIncremental(snapshot.language) { refreshSyntaxViewport() }
         } else {
-            updateTreeSitter(language: snapshot.language, immediate: true, keepingColors: true)
+            updateTreeSitter(language: snapshot.language)
         }
     }
 
@@ -430,25 +384,29 @@ final class SyntaxHighlighting {
             let typingText = editor?.hasMarkedText() == false && editor?.isRenamingSymbol == false
                 ? storage.mutableString : nil
             let previousTree = treeSpans
-            treeSpans = remappedSpans(treeSpans, in: visible, after: edits, typingText: typingText)
             semanticSpans = remappedSpans(semanticSpans, in: visible, after: edits, typingText: typingText)
-            if let typingText {
-                let updated: NSRange?
-                if treeLanguage == .zig {
-                    if edits.count == 1 {
-                        updated = refreshZigEdit(edit, in: typingText) ?? refreshZigString(edit, in: typingText)
-                            ?? refreshZigWord(after: edits[0], previous: previousTree, in: typingText)
-                    } else {
-                        updated = nil
-                    }
-                } else {
-                    updated = refreshEditedViewport(edit, visible: visible, in: typingText)
-                        ?? (edits.count == 1 ? refreshOdinQuote(edit, in: typingText) : nil)
+            let updated: NSRange?
+            if let typingText, treeLanguage == .zig, edits.count == 1 {
+                treeSpans = remappedSpans(previousTree, in: visible, after: edits, typingText: typingText)
+                updated = refreshZigEdit(edit, in: typingText) ?? refreshZigString(edit, in: typingText)
+                    ?? refreshZigWord(after: edits[0], previous: previousTree, in: typingText)
+                if updated == nil {
+                    treeSpans = carryPreviousColors(previousTree, after: edits, language: .zig, in: typingText)
                 }
-                if let range = updated ?? preserveEditedSyntax(edit, visible: visible, previous: previousTree,
-                                                                edits: edits, in: typingText) {
-                    invalidated = invalidated.map { NSUnionRange($0, range) } ?? range
+            } else {
+                // A query against an edited, unparsed tree can lose a capture when a
+                // text predicate changes, or put the inserted prefix outside its token.
+                // Keep the old classification until the current grammar can replace it.
+                if treeSitterEnabled, let language = treeLanguage, editor?.syntaxLanguage == language {
+                    treeSpans = carryPreviousColors(previousTree, after: edits, language: language, in: storage.mutableString)
                 }
+                updated = typingText.flatMap { text in
+                    refreshEditedViewport(edit, visible: visible, in: text)
+                        ?? (edits.count == 1 ? refreshOdinQuote(edit, in: text) : nil)
+                }
+            }
+            if let updated {
+                invalidated = invalidated.map { NSUnionRange($0, updated) } ?? updated
             }
         } else {
             treeSpans = []
@@ -458,18 +416,16 @@ final class SyntaxHighlighting {
     }
 
     private func refreshEditedViewport(_ edit: NSRange, visible: NSRange, in text: NSString) -> NSRange? {
+#if EDIT_AGENT_CHECKS
+        if expireForegroundParseForCheck { return nil }
+#endif
         guard treeSitterEnabled, let language = treeLanguage, SyntaxEngine.supportsIncremental(language),
               let editor, editor.syntaxLanguage == language, text.length > 0,
               text.length <= Self.foregroundSyntaxSnapshotLimit else { return nil }
+        let deadline = ContinuousClock.now + .milliseconds(6)
         let document = NSRange(location: 0, length: text.length)
         let range = text.lineRange(for: NSUnionRange(NSIntersectionRange(visible, document), edit))
         let source = editor.string
-        let deadline: ContinuousClock.Instant
-#if EDIT_AGENT_CHECKS
-        deadline = expireForegroundParseForCheck ? .now : .now + .milliseconds(6)
-#else
-        deadline = .now + .milliseconds(6)
-#endif
         let tree = editor.syntaxAnalysis.treeForEdit(in: source, language: language, length: text.length, deadline: deadline)
         guard let fresh = tree?.highlights(in: range, deadline: deadline) else { return nil }
 
@@ -520,46 +476,15 @@ final class SyntaxHighlighting {
         return fresh.range
     }
 
-    private func preserveEditedSyntax(_ edit: NSRange, visible: NSRange, previous: [SyntaxSpan],
-                                      edits: [EditorTextChange], in text: NSString) -> NSRange? {
-        guard treeSitterEnabled, let language = treeLanguage, SyntaxEngine.supportsIncremental(language),
-              let editor, editor.syntaxLanguage == language, text.length > 0 else { return nil }
-        let document = NSRange(location: 0, length: text.length)
-        let affectedViewport = NSUnionRange(NSIntersectionRange(visible, document), edit)
-        if language == .solidity {
-            // A projected tree can leave the inserted prefix outside the token's capture.
-            // Keep its paint on the entire surviving token until the fresh lexer can classify it.
-            treeSpans = carryPreviousColors(previous, after: edits, solidityText: text)
-            return affectedViewport
-        }
-        let deadline: ContinuousClock.Instant
-#if EDIT_AGENT_CHECKS
-        deadline = expireProjectedQueryForCheck ? .now : .now + .milliseconds(6)
-#else
-        deadline = .now + .milliseconds(6)
-#endif
-        // Apply the edit to the previous tree's positions while the new syntax is pending.
-        if edits.count == 1, text.length <= Self.foregroundSyntaxSnapshotLimit, deadline > .now,
-           let tree = editor.syntaxAnalysis.projectedTree(in: editor.string, language: language,
-                                                          length: text.length, deadline: deadline) {
-            let range = text.lineRange(for: affectedViewport)
-            if let colors = tree.highlights(in: range, deadline: deadline) {
-                treeSpans = colors
-                return range
-            }
-        }
-        // Keep paint for each individual edit when a query exceeds the budget or a batch would merge their ranges.
-        treeSpans = carryPreviousColors(previous, after: edits)
-        return affectedViewport
-    }
-
     private func carryPreviousColors(_ previous: [SyntaxSpan], after edits: [EditorTextChange],
-                                     solidityText: NSString? = nil) -> [SyntaxSpan] {
-        // Work in the old coordinates. At an insertion between two spans, the preceding span owns the new text.
+                                     language: SyntaxLanguage, in text: NSString) -> [SyntaxSpan] {
+        // Work in the old coordinates. Only an actual continuation at a shared
+        // boundary may take the inserted glyphs from the adjacent token.
         var scan = 0
         var shift = 0
         var result: [SyntaxSpan] = []
         for span in previous {
+            let tokenLanguage = span.embeddedLanguage ?? language
             var leadingLength = 0
             while scan < edits.count, edits[scan].range.upperBound <= span.start {
                 let edit = edits[scan]
@@ -570,19 +495,19 @@ final class SyntaxHighlighting {
             var start = span.start + shift
             var end = span.end + shift
             var localShift = shift
+            var changed = false
             for edit in edits[scan...] {
                 if edit.range.location > span.end { break }
                 let editStart = edit.range.location + localShift
                 let replacementEnd = editStart + edit.replacementLength
                 if edit.range.location == span.end {
                     if edit.range.length == 0 {
-                        end = solidityText.map {
-                            Self.solidityContinuationEnd(color: span.color, start: start, at: editStart,
-                                                           limit: replacementEnd, in: $0)
-                        } ?? replacementEnd
+                        end = Self.continuationEnd(for: span.color, language: tokenLanguage, start: start,
+                                                   at: editStart, limit: replacementEnd, in: text)
                     }
                     break
                 }
+                changed = true
                 if edit.range.location <= span.start {
                     start = replacementEnd
                     leadingLength = edit.replacementLength
@@ -590,20 +515,129 @@ final class SyntaxHighlighting {
                 if edit.range.upperBound <= span.end {
                     end += edit.delta
                 } else {
-                    end = replacementEnd
+                    end = edit.range.location <= span.start ? replacementEnd
+                        : Self.continuationEnd(for: span.color, language: tokenLanguage, start: start,
+                                               at: editStart, limit: replacementEnd, in: text)
                     break
                 }
                 localShift += edit.delta
             }
             if start < end {
-                if let solidityText, leadingLength > 0, start - leadingLength >= (result.last?.end ?? 0),
-                   Self.isSolidityTokenPrefix(from: start - leadingLength, to: start, color: span.color, in: solidityText) {
-                    start -= leadingLength
+                if leadingLength > 0 {
+                    let lower = max(start - leadingLength, result.last?.end ?? 0)
+                    start = Self.continuationStart(for: span.color, language: tokenLanguage, from: lower, to: start, in: text)
                 }
-                result.append(SyntaxSpan(start: start, end: end, color: span.color, provisional: true))
+                result.append(SyntaxSpan(start: start, end: end, color: span.color,
+                                         provisional: span.provisional || changed || end - start != span.range.length,
+                                         embeddedLanguage: span.embeddedLanguage))
             }
         }
         return result
+    }
+
+    private static let nameCharacters = CharacterSet.alphanumerics.union(.nonBaseCharacters)
+        .union(CharacterSet(charactersIn: "_"))
+
+    // These characters extend an existing capture while its grammar is busy.
+    // The next successful parse decides what the resulting token means.
+    private static func continuationCharacters(for color: SyntaxColor, language: SyntaxLanguage) -> CharacterSet {
+        if color == .number { return CharacterSet(charactersIn: "0123456789abcdefABCDEFboxBOXpP_.") }
+        var characters = nameCharacters
+        switch language {
+        case .clojure: characters.insert(charactersIn: "-+*!?=$%&<>./:")
+        case .makefile, .shell: characters.insert(charactersIn: "-./")
+        case .ruby where color == .function: characters.insert(charactersIn: "!?")
+        case .css, .html, .toml, .yaml: characters.insert(charactersIn: "-")
+        case .javascript, .javascriptJSX, .typescript, .tsx:
+            characters.insert(charactersIn: "$")
+            if color == .markup || color == .attribute { characters.insert(charactersIn: "-") }
+        default: break
+        }
+        return characters
+    }
+
+    private static func continuationStart(for color: SyntaxColor, language: SyntaxLanguage, from lower: Int,
+                                          to start: Int, in text: NSString) -> Int {
+        guard lower < start, start < text.length else { return start }
+        if language == .solidity {
+            return isSolidityTokenPrefix(from: lower, to: start, color: color, in: text) ? lower : start
+        }
+        guard color != .comment, color != .string else { return start }
+        let stop = continuationCharacters(for: color, language: language).inverted
+        let next = text.rangeOfComposedCharacterSequence(at: start)
+        guard text.rangeOfCharacter(from: stop, options: [], range: next).location == NSNotFound else { return start }
+        let boundary = text.rangeOfCharacter(from: stop, options: .backwards, range: NSRange(location: lower, length: start - lower))
+        return boundary.location == NSNotFound ? lower : boundary.upperBound
+    }
+
+    private static func continuationEnd(for color: SyntaxColor, language: SyntaxLanguage, start: Int,
+                                        at boundary: Int, limit: Int, in text: NSString) -> Int {
+        guard start < boundary, boundary < limit else { return boundary }
+        let inserted = NSRange(location: boundary, length: limit - boundary)
+        if color == .comment {
+            let head = text.substring(with: NSRange(location: start, length: min(4, boundary - start)))
+            let closing = head.hasPrefix("/*") ? "*/" : head.hasPrefix("<!--") ? "-->" : nil
+            if let closing {
+                let width = closing.utf16.count
+                let search = max(start + (closing == "*/" ? 2 : 4), boundary - width)
+                if search < limit {
+                    let close = text.range(of: closing, options: .literal, range: NSRange(location: search, length: limit - search))
+                    if close.location != NSNotFound { return max(boundary, close.upperBound) }
+                }
+                return limit
+            }
+            let newline = text.rangeOfCharacter(from: .newlines, range: inserted)
+            return newline.location == NSNotFound ? limit : newline.location
+        }
+        let first = text.character(at: start)
+        if color == .markup, language == .markdown {
+            // ATX headings extend through the end of their line, including punctuation.
+            let line = text.lineRange(for: NSRange(location: start, length: 0))
+            let head = text.substring(with: NSRange(location: line.location, length: min(4, boundary - line.location)))
+            if head.drop(while: { $0 == " " }).first == "#" {
+                let newline = text.rangeOfCharacter(from: .newlines, range: inserted)
+                return newline.location == NSNotFound ? limit : newline.location
+            }
+        }
+        if color == .number {
+            let digits = continuationCharacters(for: color, language: language)
+            var end = boundary
+            while end < limit {
+                let unit = text.character(at: end)
+                if unit == 43 || unit == 45 {
+                    // A sign after a decimal or hexadecimal exponent belongs to the literal.
+                    let exponent = text.character(at: end - 1)
+                    guard exponent == 101 || exponent == 69 || exponent == 112 || exponent == 80 else { break }
+                } else if Unicode.Scalar(unit).map(digits.contains) != true {
+                    break
+                }
+                end += 1
+            }
+            return end
+        }
+        if language == .solidity {
+            return solidityContinuationEnd(color: color, start: start, at: boundary, limit: limit, in: text)
+        }
+        if color == .string && (first == 34 || first == 39 || first == 96) {
+            return quotedContinuationEnd(opening: start, quote: first, appended: inserted, in: text)
+        }
+        if color == .string, language == .html {
+            // HTML captures the attribute's value without its surrounding quotes.
+            let quote = start > 0 ? text.character(at: start - 1) : 0
+            if quote == 34 || quote == 39 {
+                let delimiter = quote == 34 ? "\"" : "'"
+                let closing = text.range(of: delimiter, options: .literal, range: inserted)
+                return closing.location == NSNotFound ? limit : closing.location
+            }
+            let separators = CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "\"'`=<>"))
+            let closing = text.rangeOfCharacter(from: separators, range: inserted)
+            return closing.location == NSNotFound ? limit : closing.location
+        }
+        let stop = continuationCharacters(for: color, language: language).inverted
+        let previous = text.rangeOfComposedCharacterSequence(at: boundary - 1)
+        guard text.rangeOfCharacter(from: stop, options: [], range: previous).location == NSNotFound else { return boundary }
+        let separator = text.rangeOfCharacter(from: stop, options: [], range: inserted)
+        return separator.location == NSNotFound ? limit : separator.location
     }
 
     private static func isSolidityTokenPrefix(from start: Int, to end: Int, color: SyntaxColor, in text: NSString) -> Bool {
@@ -629,21 +663,18 @@ final class SyntaxHighlighting {
                                                  in text: NSString) -> Int {
         guard start < boundary, boundary < limit else { return boundary }
         let inserted = NSRange(location: boundary, length: limit - boundary)
-        switch color {
-        case .comment:
-            if boundary - start >= 2, text.character(at: start + 1) == 42 {
-                if boundary - start >= 4, text.character(at: boundary - 2) == 42,
-                   text.character(at: boundary - 1) == 47 { return boundary }
-                let searchStart = max(start + 2, boundary - 1)
-                let close = text.range(of: "*/", options: .literal, range: NSRange(location: searchStart, length: limit - searchStart))
-                return close.location == NSNotFound ? limit : close.upperBound
+        if color == .string, !(48...57).contains(text.character(at: start)) {
+            // Solidity accepts literal prefixes such as unicode immediately before the quote.
+            let opening = text.rangeOfCharacter(from: solidityQuotes,
+                                                range: NSRange(location: start, length: min(16, boundary - start)))
+            if opening.location != NSNotFound {
+                return quotedContinuationEnd(opening: opening.location, quote: text.character(at: opening.location),
+                                             appended: inserted, in: text)
             }
-            let lineBreak = text.rangeOfCharacter(from: .newlines, range: inserted)
-            return lineBreak.location == NSNotFound ? limit : lineBreak.location
-        case .string where !(48...57).contains(text.character(at: start)):
-            return solidityStringContinuationEnd(start: start, appended: inserted, in: text)
-        default:
-            break
+            let quote = text.character(at: boundary)
+            guard quote == 34 || quote == 39 else { return boundary }
+            let rest = NSRange(location: boundary + 1, length: limit - boundary - 1)
+            return quotedContinuationEnd(opening: boundary, quote: quote, appended: rest, in: text)
         }
 
         let previous = text.character(at: boundary - 1)
@@ -665,28 +696,18 @@ final class SyntaxHighlighting {
         return end
     }
 
-    private static func solidityStringContinuationEnd(start: Int, appended: NSRange, in text: NSString) -> Int {
+    private static func quotedContinuationEnd(opening: Int, quote: UInt16, appended: NSRange, in text: NSString) -> Int {
         let boundary = appended.location
-        // The opening quote is at the start of an ordinary string or just after a literal prefix.
-        let opening = text.rangeOfCharacter(from: solidityQuotes, range: NSRange(location: start, length: min(16, boundary - start)))
         var end = boundary
-        let quote: UInt16
-        if opening.location != NSNotFound {
-            quote = text.character(at: opening.location)
-        } else {
-            quote = text.character(at: boundary)
-            guard quote == 34 || quote == 39 else { return boundary }
-            end += 1
-        }
         // A trailing backslash can escape a closing quote or the first appended character.
         var escapes = 0
         let lastWasQuote = text.character(at: boundary - 1) == quote
         var offset = boundary - (lastWasQuote ? 2 : 1)
-        while offset >= start, text.character(at: offset) == 92 {
+        while offset > opening, text.character(at: offset) == 92 {
             escapes += 1
             offset -= 1
         }
-        if lastWasQuote, opening.location < boundary - 1, escapes.isMultiple(of: 2) { return boundary }
+        if lastWasQuote, opening < boundary - 1, escapes.isMultiple(of: 2) { return boundary }
         var escaped = !lastWasQuote && !escapes.isMultiple(of: 2)
         while end < appended.upperBound {
             let unit = text.character(at: end)
@@ -855,7 +876,8 @@ final class SyntaxHighlighting {
             }
             let next = nextIndex < edits.count ? edits[nextIndex] : nil
             let shifted = SyntaxSpan(start: span.start + offset, end: span.end + offset - removed,
-                                     color: span.color, provisional: span.provisional || removed > 0)
+                                     color: span.color, provisional: span.provisional || removed > 0,
+                                     embeddedLanguage: span.embeddedLanguage)
             let editedAtEnd = next?.range.location == span.end
             if removed == 0 && !editedAtStart && !editedAtEnd {
                 mapped.append(shifted)
@@ -898,7 +920,8 @@ final class SyntaxHighlighting {
         let end = span.end + appended
         guard appended > 0, isWordBoundary(at: end),
               (span.end..<end).allSatisfy({ Self.isWord(text.character(at: $0)) }) else { return nil }
-        return SyntaxSpan(start: span.start, end: end, color: span.color, provisional: true)
+        return SyntaxSpan(start: span.start, end: end, color: span.color, provisional: true,
+                          embeddedLanguage: span.embeddedLanguage)
     }
 
     func invalidateEditedColors(in affected: NSRange) {

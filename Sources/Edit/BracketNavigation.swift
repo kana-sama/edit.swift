@@ -189,15 +189,12 @@ final class BracketNavigation {
         let context: BracketSyntax.Context
         if language == .plainText {
             context = .empty
-        } else if SyntaxEngine.supportsIncremental(language) {
+        } else {
             let deadline = ContinuousClock.now + .milliseconds(2)
             guard let tree = editor.syntaxAnalysis.treeForEdit(in: source, language: language,
                                                                length: text.length, deadline: deadline),
-                  let brackets = tree.bracketContext() else { return false }
+                  let brackets = tree.bracketContext(deadline: deadline) else { return false }
             context = brackets
-        } else {
-            guard let analysis = SyntaxEngine.analysis(in: source, language: language) else { return false }
-            context = analysis.brackets
         }
         let current = BracketMatching(text: source, language: language, ignoredRanges: context.ignoredRanges,
                                       scope: editor.focusRanges,
@@ -247,7 +244,7 @@ final class BracketNavigation {
                 context = .empty
             } else {
                 let job = analysis.request(in: source, language: language)
-                context = await job.task.value?.brackets
+                context = await job.value
             }
             guard !Task.isCancelled else { return }
             let work = Task.detached(priority: .userInitiated) {
