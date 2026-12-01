@@ -29,7 +29,11 @@ final class SidebarFileTree: NSObject, NSOutlineViewDataSource, NSOutlineViewDel
         var sourceControlFile: JJSourceControlFile?
         var sourceControlStatus = JJStatusCounts()
         var displayName: String?
-        var linkedDirectory: URL?
+        weak var worktreeParent: Item?
+        var linkedDirectory: WorktreeDirectory.DirectoryLink?
+        var enclosingDirectoryLink: WorktreeDirectory.DirectoryLink? { linkedDirectory ?? worktreeParent?.enclosingDirectoryLink }
+        var canChangeContents: Bool { !outside && enclosingDirectoryLink?.isInsideWorktree != false }
+        var canChangeName: Bool { worktreeParent?.canChangeContents == true }
         var isIgnored = false
         var isSystemHidden = false
         var hasHiddenParent = false
@@ -460,7 +464,7 @@ final class SidebarFileTree: NSObject, NSOutlineViewDataSource, NSOutlineViewDel
 
     private func load(_ item: Item, force: Bool = false) {
         guard let url = item.fileURL, !item.outside, item.isDirectory, item !== provisionalEntry else { return }
-        if let target = item.linkedDirectory { worktreeSource?.observeDirectoryLink(url, target: target) }
+        if let link = item.linkedDirectory { worktreeSource?.observeDirectoryLink(url, target: link.target) }
         worktreeSource?.load(url, alreadyLoaded: item.isLoaded, force: force) { [weak self, weak item] entries in
             guard let item else { return }
             self?.apply(entries, to: item)
@@ -490,6 +494,7 @@ final class SidebarFileTree: NSObject, NSOutlineViewDataSource, NSOutlineViewDel
             } else {
                 child = Item(entry.url, directory: entry.isDirectory)
             }
+            child.worktreeParent = item
             child.linkedDirectory = entry.linkedDirectory
             child.isIgnored = entry.isIgnored
             child.isSystemHidden = entry.isHidden
@@ -924,10 +929,10 @@ final class SidebarFileTree: NSObject, NSOutlineViewDataSource, NSOutlineViewDel
         let worktree = NameRequest.worktree(request, root: openedFolder)
         switch request {
         case .rename(let url):
-            guard let item = item(at: .fileURL(url)), item !== root, !item.outside else { return }
+            guard let item = item(at: .fileURL(url)), item !== root, item.canChangeName else { return }
             beginNameEdit(worktree, entry: item)
         case .create(let directory, let isDirectory):
-            guard let parent = item(at: .fileURL(directory)), !parent.outside else { return }
+            guard let parent = item(at: .fileURL(directory)), parent.canChangeContents else { return }
             beginNameEdit(worktree, entry: makeDraft(in: parent, directory: isDirectory), draftParent: parent)
         }
     }
@@ -1117,16 +1122,19 @@ final class SidebarFileTree: NSObject, NSOutlineViewDataSource, NSOutlineViewDel
         if mode == .sourceControl { return sourceControlMenu(for: item) }
         if let scratchSource { return scratchMenu(for: item, in: root, actions: scratchSource.actions) }
         guard let url = item.fileURL, let folder = root.fileURL, let actions = worktreeSource?.actions else { return nil }
-        let urls = row >= 0 ? selectedItems.filter { $0 !== provisionalEntry }.compactMap(\.fileURL) : []
+        let selection = row >= 0 ? selectedItems.filter { $0 !== provisionalEntry } : []
+        let urls = selection.compactMap(\.fileURL)
+        let access = WorktreeActions.MenuAccess(create: item.canChangeContents, rename: item.canChangeName,
+                                                trash: selection.allSatisfy(\.canChangeName))
         var findHere: NSMenuItem?
-        if item.isDirectory, urls.count <= 1, WorktreeFileOperations.contains(url, in: folder) {
+        if item.isDirectory, !item.outside, item.enclosingDirectoryLink == nil, urls.count <= 1 {
             let find = NSMenuItem(title: "Find Here", action: #selector(findHere(_:)), keyEquivalent: "")
             find.target = self
             find.representedObject = url
             find.isEnabled = document.canPerformFind(.findWorkspace)
             findHere = find
         }
-        return actions.menu(for: url, isDirectory: item.isDirectory, selection: urls, root: folder, findHere: findHere) { [weak self] in
+        return actions.menu(for: url, isDirectory: item.isDirectory, selection: urls, root: folder, access: access, findHere: findHere) { [weak self] in
             guard let self, actions.canTrash(urls, in: folder) else { return }
             document.window.makeFirstResponder(tree)
             actions.trash(urls, within: folder, updateSelection: fileSelectionUpdate(in: folder))
@@ -1194,7 +1202,9 @@ final class SidebarFileTree: NSObject, NSOutlineViewDataSource, NSOutlineViewDel
             trashScratches(selectedItems.compactMap(\.scratchFile))
             return
         }
-        let items = selectedItems.compactMap(\.fileURL)
+        let selection = selectedItems
+        guard selection.allSatisfy(\.canChangeName) else { return }
+        let items = selection.compactMap(\.fileURL)
         guard let folder = root.fileURL, let actions = worktreeSource?.actions, actions.canTrash(items, in: folder) else { return }
         actions.trash(items, within: folder, updateSelection: fileSelectionUpdate(in: folder))
     }
@@ -1389,8 +1399,9 @@ final class SidebarFileTree: NSObject, NSOutlineViewDataSource, NSOutlineViewDel
 
     private func destination(for item: Item?) -> URL? {
         guard let item else { return root?.fileURL }
-        guard let url = item.fileURL, !item.outside, item !== provisionalEntry else { return nil }
-        return item.isDirectory ? url : url.deletingLastPathComponent()
+        guard let url = item.fileURL, item !== provisionalEntry else { return nil }
+        if item.isDirectory { return item.canChangeContents ? url : nil }
+        return item.canChangeName ? url.deletingLastPathComponent() : nil
     }
 
     private func itemAtParent(of item: Item) -> Item? {

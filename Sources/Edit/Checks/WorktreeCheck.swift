@@ -327,6 +327,31 @@ enum WorktreeCheck {
         try expect(document.folderURL?.path == FileBuffer.canonicalURL(project).path && document.terminalHasFocus(terminal) &&
                    tree.level(forRow: child) == 1, "opening a linked file keeps the same project and terminal responder")
         try capture(document.window, "")
+        let sidebar = try require(document.worktreeSidebar, "Orbit Worktree menus")
+        let linkRow = try require(row(named: "SharedKit", in: tree), "external directory link")
+        let linkMenu = try require(sidebar.menu(at: linkRow), "link menu")
+        try expect(["New File…", "New Folder…", "Paste", "Find Here"].allSatisfy { linkMenu.item(withTitle: $0) == nil }
+                   && ["Rename…", "Move to Trash", "Hide", "Copy Relative Path"].allSatisfy { linkMenu.item(withTitle: $0)?.isEnabled == true },
+                   "the external directory link can be renamed or trashed without offering mutation or search in its target")
+        let fileMenu = try require(sidebar.menu(at: child), "external linked file menu")
+        try expect(["Rename…", "Move to Trash"].allSatisfy { fileMenu.item(withTitle: $0) == nil }
+                   && ["Hide", "Open With", "Show in Finder", "Copy Relative Path"].allSatisfy { fileMenu.item(withTitle: $0) != nil },
+                   "a linked descendant keeps navigation, hiding and copying without editing entries outside the project")
+        tree.selectRowIndexes(IndexSet([linkRow, child]), byExtendingSelection: false)
+        let mixed = try require(sidebar.menu(at: linkRow), "mixed selection menu")
+        try expect(mixed.item(withTitle: "Move to Trash")?.isEnabled == false,
+                   "Trash cannot move a selection that includes an external descendant")
+        let ordinary = project.appending(path: "Local", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: ordinary, withIntermediateDirectories: false)
+        try FileManager.default.createSymbolicLink(at: project.appending(path: "Local Alias"), withDestinationURL: ordinary)
+        try await waitFor("the internal directory and its link appear") {
+            row(named: "Local Alias", in: tree) != nil && row(named: "Local", in: tree) != nil
+        }
+        let aliasMenu = try require(sidebar.menu(at: try require(row(named: "Local Alias", in: tree), "internal link")), "internal link menu")
+        let ordinaryMenu = try require(sidebar.menu(at: try require(row(named: "Local", in: tree), "local folder")), "local folder menu")
+        try expect(aliasMenu.item(withTitle: "New File…")?.isEnabled == true && aliasMenu.item(withTitle: "Find Here") == nil
+                   && ordinaryMenu.item(withTitle: "New File…")?.isEnabled == true && ordinaryMenu.item(withTitle: "Find Here")?.isEnabled == true,
+                   "internal targets allow creation and Find Here follows workspace search’s directory traversal")
         try Data().write(to: library.appending(path: "FromFinder.swift"))
         try await waitFor("an external change appears under the expanded link") { row(named: "FromFinder.swift", in: tree) != nil }
         let stale = try await app.openFile(link, in: document, filesOnly: true)

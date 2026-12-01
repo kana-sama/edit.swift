@@ -1,10 +1,15 @@
 import Foundation
 
 enum WorktreeDirectory {
+    struct DirectoryLink: Equatable, Sendable {
+        let target: URL
+        let isInsideWorktree: Bool
+    }
+
     struct Entry: Sendable {
         let url: URL
         let isDirectory: Bool
-        let linkedDirectory: URL?
+        let linkedDirectory: DirectoryLink?
         let isIgnored: Bool
         let isHidden: Bool
     }
@@ -57,10 +62,11 @@ enum WorktreeDirectory {
             }
             let isDirectory = values.isDirectory == true || linkedDirectory.boolValue
             let logical = location.appending(path: child.lastPathComponent, directoryHint: isDirectory ? .isDirectory : .notDirectory)
+            let target = linkedDirectory.boolValue ? FileBuffer.canonicalURL(child) : nil
             entries.append(Entry(
                 url: directory.appending(path: child.lastPathComponent, directoryHint: isDirectory ? .isDirectory : .notDirectory),
                 isDirectory: isDirectory,
-                linkedDirectory: linkedDirectory.boolValue ? FileBuffer.canonicalURL(child) : nil,
+                linkedDirectory: target.map { DirectoryLink(target: $0, isInsideWorktree: WorktreeFileOperations.contains($0, in: canonicalRoot)) },
                 isIgnored: ignoredAncestor || isIgnored(logical, isDirectory: isDirectory, rules: rules),
                 isHidden: child.lastPathComponent.hasPrefix(".") || values.isHidden == true
             ))

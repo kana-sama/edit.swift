@@ -85,14 +85,19 @@ final class WorktreeActions {
         self.toggleHidden = toggleHidden
     }
 
-    func menu(for item: URL, isDirectory: Bool, selection: [URL], root: URL, findHere: NSMenuItem?,
+    struct MenuAccess {
+        let create: Bool
+        let rename: Bool
+        let trash: Bool
+    }
+
+    func menu(for item: URL, isDirectory: Bool, selection: [URL], root: URL, access: MenuAccess, findHere: NSMenuItem?,
               trashSelection: @escaping () -> Void) -> NSMenu {
         let menu = NSMenu()
         menu.autoenablesItems = false
-        let inside = WorktreeFileOperations.contains(item, in: root)
         let editable = WorktreeFileOperations.canTrash(item, within: root)
         var paste: NSMenuItem?
-        if inside && isDirectory {
+        if isDirectory && access.create {
             addCreationItems(to: menu, in: item, root: root)
             paste = commands.action("Paste", enabled: canWork && SidebarFileCommands.canPasteFiles()) { [weak self] in
                 _ = self?.paste(into: item, within: root)
@@ -105,10 +110,12 @@ final class WorktreeActions {
         }
         menu.addItem(.separator())
         commands.addClipboardItems(to: menu, for: selection.isEmpty ? [item] : selection, relativeTo: root, paste: paste)
-        if editable {
+        if access.rename {
             menu.addItem(.separator())
             menu.addItem(commands.action("Rename…", enabled: canWork) { [weak self] in self?.editName(.rename(item), root) })
-            commands.addTrashItem(to: menu, enabled: canTrash(selection, in: root), perform: trashSelection)
+            commands.addTrashItem(to: menu, enabled: access.trash && canTrash(selection, in: root), perform: trashSelection)
+        }
+        if editable {
             menu.addItem(.separator())
             menu.addItem(commands.action(isHidden(item) ? "Unhide" : "Hide") { [weak self] in self?.toggleHidden(item) })
         }
