@@ -32,6 +32,7 @@ final class EditorTestCodeLens: NSObject {
         tests = []
         removeButtons(startingAt: 0)
         setMinimumWidth(0)
+        editor.updateDiagnosticWidth()
     }
 
     func update(file: URL?) {
@@ -47,6 +48,7 @@ final class EditorTestCodeLens: NSObject {
                 guard (try? await Task.sleep(for: .milliseconds(750))) != nil, let self else { return }
                 tests = []
                 staleTimeout = nil
+                editor.updateDiagnosticWidth()
                 editor.requestLineRefresh()
             }
         }
@@ -62,7 +64,10 @@ final class EditorTestCodeLens: NSObject {
             guard let tests = await task.value, !task.isCancelled, let self else { return }
             staleTimeout?.cancel()
             staleTimeout = nil
-            self.tests = tests
+            if self.tests != tests {
+                self.tests = tests
+                editor.updateDiagnosticWidth()
+            }
             editor.requestLineRefresh()
         }
     }
@@ -98,10 +103,10 @@ final class EditorTestCodeLens: NSObject {
         }
         let visible = editor.charRange(viewport, in: manager)
         let codeFont = editor.font ?? EditorTextView.defaultFont
-        let font = NSFont.systemFont(ofSize: max(10, codeFont.pointSize - 1))
+        let font = buttonFont
         let keyword = CTLineCreateWithAttributedString(NSAttributedString(string: "test", attributes: [.font: codeFont]))
         let keywordInkCenter = CTLineGetBoundsWithOptions(keyword, .useGlyphPathBounds).midY
-        let width = ceil(("Run test" as NSString).size(withAttributes: [.font: font]).width) + 8
+        let width = buttonWidth(using: font)
         var rowEnd: [CGFloat: CGFloat] = [:]
         var count = 0
         var requiredWidth = editor.wrapsWords ? 0 : minimumWidth
@@ -126,6 +131,24 @@ final class EditorTestCodeLens: NSObject {
 
     func trailingEdge(on row: NSRect) -> CGFloat? {
         buttons.last(where: { abs($0.frame.minY - row.minY) < 0.5 })?.frame.maxX
+    }
+
+    private var buttonFont: NSFont {
+        .systemFont(ofSize: max(10, (editor.font ?? EditorTextView.defaultFont).pointSize - 1))
+    }
+
+    private func buttonWidth(using font: NSFont) -> CGFloat {
+        ceil(("Run test" as NSString).size(withAttributes: [.font: font]).width) + 8
+    }
+
+    func unwrappedButtonWidths(in source: NSString) -> [Int: CGFloat] {
+        let span = Self.gap + buttonWidth(using: buttonFont)
+        var widths: [Int: CGFloat] = [:]
+        for test in tests where test.header.location < source.length {
+            let end = LineEditing.line(at: test.header.location, in: source).contentEnd
+            widths[end, default: 0] += span
+        }
+        return widths
     }
 
     func menuItems(at offset: Int) -> [NSMenuItem] {

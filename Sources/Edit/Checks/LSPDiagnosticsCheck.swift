@@ -9,6 +9,7 @@ enum LSPDiagnosticsCheck {
 
     static func run(in app: Edit, document: DocumentWindow, capture: (NSWindow, String?) throws -> Void) async throws {
         try checkPublications()
+        try await checkEndOfLineLenses(capture: capture)
         try checkSelectionAndOverscroll()
         let files = FileManager.default
         let root = FileBuffer.canonicalURL(files.temporaryDirectory.appending(path: "LSP Diagnostics # \(UUID())"))
@@ -476,6 +477,84 @@ enum LSPDiagnosticsCheck {
     private static func errorIconCount(in view: NSView) -> Int {
         if let icon = view as? NSImageView, icon.image != nil, icon.contentTintColor == .systemRed { return 1 }
         return view.subviews.reduce(0) { $0 + errorIconCount(in: $1) }
+    }
+
+    private static func checkEndOfLineLenses(capture: (NSWindow, String?) throws -> Void) async throws {
+        let bounds = NSRect(x: 0, y: 0, width: 560, height: 90)
+        let window = EditorFocusCheckWindow(contentRect: bounds, styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.alphaValue = 0
+        window.ignoresMouseEvents = true
+        let (scroll, editor) = EditorTextView.scrollingEditor(in: bounds)
+        window.contentView = scroll
+        defer { window.close() }
+
+        window.title = "packet.zig"
+        let line = #"test "packet length" { checkSize(); }"#
+        let message = "use of undeclared identifier 'checkSize'"
+        let source = "// packet.zig\n\n" + line
+        let end = source.utf16.count
+        let error = LSPError(range: (source as NSString).range(of: "checkSize"), lineEnd: end, message: message)
+        func layout() {
+            window.layoutIfNeeded()
+            scroll.layoutSubtreeIfNeeded()
+            editor.textLayoutManager?.textViewportLayoutController.layoutViewport()
+        }
+
+        editor.string = source
+        editor.setDiagnostics([error])
+        layout()
+        guard let row = editor.laidOutLineBounds(at: end - 1) else { throw Failure(detail: "lay out the diagnosed declaration") }
+        let gap = ("0000" as NSString).size(withAttributes: [.font: editor.font ?? EditorTextView.defaultFont]).width
+        let firstGlyph = NSPoint(x: row.maxX + gap + 3, y: row.midY)
+        try capture(window, "last-line")
+        try require(editor.diagnosticHover(at: firstGlyph)?.messages == [message],
+                    "show the diagnostic on a last line with no trailing newline")
+
+        editor.string = source + "\n"
+        let tests = EditorTestCodeLens(editor: editor)
+        editor.testCodeLens = tests
+        tests.update(file: URL(filePath: "/tmp/packet.zig"))
+        layout()
+        try await wait("lay out Run test next to the diagnosed declaration") {
+            tests.layout()
+            return tests.trailingEdge(on: row) != nil
+        }
+        editor.setDiagnostics([error])
+        scroll.scrollToVisibleContentOrigin(NSPoint(x: editor.frame.maxX, y: 0))
+        layout()
+        let width = (message as NSString).size(withAttributes: [.font: editor.font ?? EditorTextView.defaultFont]).width
+        guard let edge = tests.trailingEdge(on: row) else { throw Failure(detail: "keep the test action while scrolling horizontally") }
+        let lastGlyph = NSPoint(x: edge + gap + width - 3, y: row.midY)
+        try capture(window, "test-row")
+        try require(editor.visibleRect.contains(lastGlyph) && editor.diagnosticHover(at: lastGlyph)?.messages == [message],
+                    "scroll to the last glyph of a diagnostic after Run test (last glyph \(lastGlyph), viewport \(editor.visibleRect))")
+
+        tests.reset()
+        editor.testCodeLens = nil
+        editor.setWordWrap(true)
+        let wrapped = String(repeating: "x", count: 90) + " checkSize()"
+        editor.string = wrapped
+        editor.setDiagnostics([LSPError(range: (wrapped as NSString).range(of: "checkSize"), lineEnd: wrapped.utf16.count,
+                                        message: message)])
+        layout()
+        guard let last = editor.laidOutLineBounds(at: wrapped.utf16.count - 1),
+              let first = editor.laidOutLineBounds(at: 0) else { throw Failure(detail: "lay out wrapped EOF") }
+        try require(last.minY >= first.maxY && editor.diagnosticHover(at: NSPoint(x: last.maxX + gap + 3, y: last.midY))?.messages == [message],
+                    "attach the diagnostic to the final soft-wrapped row")
+
+        for text in ["const size = 10;\n", ""] {
+            editor.string = text
+            let eof = text.utf16.count
+            editor.setDiagnostics([LSPError(range: NSRange(location: eof, length: 0), lineEnd: eof, message: "Expected declaration")])
+            layout()
+            guard let caret = editor.lineBounds(at: eof) else { throw Failure(detail: "locate the insertion point at EOF") }
+            try require(text.isEmpty || caret.minY >= (editor.laidOutLineBounds(at: 0)?.maxY ?? .infinity),
+                        "place the empty final line below the previous source line")
+            let point = NSPoint(x: caret.maxX + gap + 3, y: caret.midY)
+            try require(editor.diagnosticHover(at: point)?.messages == ["Expected declaration"],
+                        "show a point diagnostic on an empty final line (EOF \(eof), caret \(caret))")
+        }
     }
 
     private static func checkSelectionAndOverscroll() throws {

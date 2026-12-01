@@ -38,12 +38,13 @@ extension EditorTextView {
                 .font: font ?? Self.defaultFont, .paragraphStyle: defaultParagraphStyle ?? .default
             ]
             let gap = diagnosticGap
+            let buttonWidths = testCodeLens?.unwrappedButtonWidths(in: source) ?? [:]
             for (end, message) in diagnosticMessagesByLineEnd where end <= source.length {
                 let start = LineEditing.line(at: end, in: source).start
                 let code = source.substring(with: NSRange(location: start, length: end - start)) as NSString
                 let textEnd = textContainerOrigin.x + (textContainer?.lineFragmentPadding ?? 0)
                     + code.size(withAttributes: attributes).width
-                width = max(width, textEnd + gap + messageWidth(message) + Self.diagnosticTrailingSpace)
+                width = max(width, textEnd + (buttonWidths[end] ?? 0) + gap + messageWidth(message) + Self.diagnosticTrailingSpace)
             }
         }
         let minimum = ceil(width)
@@ -102,9 +103,15 @@ extension EditorTextView {
     private func diagnosticRows(in visible: NSRange) -> [DiagnosticRow] {
         diagnosticMessagesByLineEnd.compactMap { end, message in
             guard end >= visible.location, end <= visible.upperBound,
-                  let row = laidOutLineBounds(at: end) else { return nil }
+                  let row = diagnosticRowBounds(at: end) else { return nil }
             return DiagnosticRow(bounds: row, message: message)
         }
+    }
+
+    private func diagnosticRowBounds(at end: Int) -> NSRect? {
+        guard let source = textStorage?.mutableString, end == source.length else { return laidOutLineBounds(at: end) }
+        // EOF lies outside the last character's TextKit fragment. An empty final line has its own insertion rect.
+        return LineEditing.line(at: end, in: source).start < end ? laidOutLineBounds(at: end - 1) : lineBounds(at: end)
     }
 
     private func messageWidth(_ message: DiagnosticMessage) -> CGFloat {
