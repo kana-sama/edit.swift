@@ -1872,6 +1872,9 @@ enum SourceControlCheck {
         func pointer(at row: Int) throws -> NSEvent {
             let rect = graph.table.rect(ofRow: row)
             let point = graph.table.convert(NSPoint(x: rect.midX, y: rect.midY), to: nil)
+            return try pointer(inWindowAt: point)
+        }
+        func pointer(inWindowAt point: NSPoint) throws -> NSEvent {
             guard let event = NSEvent.mouseEvent(with: .mouseMoved, location: point, modifierFlags: [], timestamp: 0,
                                                  windowNumber: window.windowNumber, context: nil, eventNumber: 0,
                                                  clickCount: 0, pressure: 0) else { throw Failure("create a hover event") }
@@ -2087,7 +2090,9 @@ enum SourceControlCheck {
                        layout.truncatedGlyphRange(inLineFragmentForGlyphAt: 0).length == 0,
                        "show the relative \(label) time and the full local timestamp in parentheses on one line")
         }
-        graph.table.mouseExited(with: try pointer(at: working))
+        // An adjacent row can still be inside the active card's diagonal approach.
+        let titleBar = window.convertPoint(fromScreen: NSPoint(x: window.frame.minX + 2, y: window.frame.maxY - 2))
+        graph.table.mouseExited(with: try pointer(inWindowAt: titleBar))
         try await waitFor("dismiss the card after leaving the row and its corridor") { card() == nil }
         graph.table.mouseMoved(with: try pointer(at: working))
         window.simulatedKeyStatus = false
