@@ -1591,6 +1591,7 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
            let type = UTType(filenameExtension: target.pathExtension),
            type != .svg, !type.conforms(to: .text),
            type.conforms(to: .image) || type.conforms(to: .movie) || type.conforms(to: .video),
+           SyntaxLanguage.detected(at: target) == .plainText || !FileBuffer.hasTextPrefix(at: target),
            let mediaIdentity = FileIdentity.at(target) {
             identity = mediaIdentity
             reason = ""

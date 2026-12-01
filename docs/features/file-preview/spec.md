@@ -13,6 +13,7 @@ Use Finder’s Preview pane for the media-first layout and Quick Look as a refer
 ## Acceptance
 
 - Open a non-text file from an existing text buffer. Check the same window, inline reason, filename and metadata, and absence of an error dialog. Check that Save and Save As cannot write the file. Repeat with a dirty buffer and cancel.
+- Open TypeScript source and a binary transport stream with the same `.ts` extension. The source opens in the editor with TypeScript highlighting. The stream opens in the media preview. Check only a bounded prefix to distinguish source from media before reading a file as text.
 - Open an image and a video. Check that the preview and dimensions are visible. Leave the video untouched and check that it remains on its first frame. Press Play and check that the system controls work. Switch files and verify that playback stops.
 - Switch back to the original text document and check that it is editable with its previous position. Restore a window that held a preview and check that it reopens paused. Resize a preview window and verify that its metadata remains reachable by scrolling. Scroll an image up under the titlebar and check that it remains visible through the native material, with the sidebar both open and closed. Check that the path shares the metadata values’ trailing edge.
 - Open, resize, and hide the bottom terminal while an image preview is open. Check that the preview stays centered in the exposed space when it fits. Shrink the window and scroll the last preview action into view above the dock.

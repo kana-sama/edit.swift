@@ -178,6 +178,20 @@ struct FileBuffer: Sendable {
         return url.standardizedFileURL
     }
 
+    // Some source extensions also identify media, including .ts and .mts.
+    // Sample a regular file before asking the text reader to load it in full.
+    static func hasTextPrefix(at url: URL) -> Bool {
+        guard let file = try? openFile(at: canonicalURL(url), access: O_RDONLY) else { return false }
+        if file.status.st_size == 0 { return true }
+        guard let bytes = try? file.handle.read(upToCount: 4_096) else { return false }
+        if FileTextEncoding.fromBOM(in: bytes) != nil || encodingHint(from: file.handle.fileDescriptor) != nil {
+            return true
+        }
+        // A UTF-8 scalar can straddle the sample boundary. Check control bytes
+        // here and let the normal text reader validate the complete encoding.
+        return !bytes.contains { $0 < 0x20 && !(0x09...0x0D).contains($0) }
+    }
+
     static func read(_ url: URL, allowMissing: Bool = false) throws -> FileBuffer {
         guard url.isFileURL else { throw FileBufferError.invalidPath(url) }
         let url = canonicalURL(url)

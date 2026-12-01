@@ -307,6 +307,13 @@ enum FilesCheck {
         let original = Data([0xff, 0xff, 0x00, 0x42])
         try original.write(to: binary)
 
+        let transportStream = directory.appending(path: "recording.ts")
+        try Data([0x47, 0x40, 0x00, 0xff]).write(to: transportStream)
+        guard !FileBuffer.hasTextPrefix(at: transportStream),
+              case .preview = try await Edit.readForOpening(transportStream) else {
+            throw Failure("A binary transport stream must still open as a preview.")
+        }
+
         let draft = app.makeDocument()
         draft.editor.insertText("Keep this draft", replacementRange: NSRange(location: 0, length: 0))
         let cancelled = try await app.openFile(binary, in: draft)
