@@ -144,6 +144,7 @@ enum WorktreeFileOperations {
             guard url.isFileURL, url.standardizedFileURL.path != "/" else { throw outside(url) }
             // Resolve ancestors but keep a symlink as the entry being transferred.
             let parent = url.deletingLastPathComponent().resolvingSymlinksInPath().standardizedFileURL
+            if move, contains(url, in: root), !contains(parent, in: root) { throw outside(url) }
             let source = parent.appending(path: url.lastPathComponent)
             if uniqueSources.insert(source.path).inserted { candidates.append(source) }
         }

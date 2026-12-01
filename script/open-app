@@ -28,11 +28,20 @@ encode_path() {
     printf '%s' "$encoded"
 }
 
-requests=()
+request='dev-edit-swift://open?'
+window=automatic
+options=true
 for path; do
+    if [[ "$options" == true ]]; then
+        case "$path" in
+            --) options=false; continue ;;
+            -n|--new-window) window=new; continue ;;
+            -r|--reuse-window) window=reuse; continue ;;
+        esac
+    fi
     if [[ "$path" != /* ]]; then
         path="$PWD/$path"
     fi
-    requests+=("dev-edit-swift://open?path=$(encode_path "$path")")
+    request+="path=$(encode_path "$path")&"
 done
-exec /usr/bin/open -a "$application" "${requests[@]}"
+exec /usr/bin/open -a "$application" "${request}window=$window"

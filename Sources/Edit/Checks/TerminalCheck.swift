@@ -178,9 +178,11 @@ enum TerminalCheck {
         let note = first.appending(path: "Note.txt")
         try "Project One text".write(to: note, atomically: true, encoding: .utf8)
 
+        let spare = app.makeDocument()
         let peer = app.makeDocument()
         let document = app.makeDocument()
         defer {
+            if app.documents.contains(where: { $0 === spare }) { spare.window.close() }
             document.window.close()
             peer.window.close()
         }
@@ -222,7 +224,17 @@ enum TerminalCheck {
         launcher.queryItems = [URLQueryItem(name: "path", value: unvisited.path)]
         let launcherURL = try require(launcher.url, "construct the edit launcher URL")
         app.application(NSApp, open: [launcherURL])
-        try await waitFor("open an unvisited folder in the same window through the edit launcher") {
+        try await waitFor("open an unvisited worktree in a separate window") {
+            spare.folderURL?.path == FileBuffer.canonicalURL(unvisited).path && app.externalOpenIdleForCheck
+        }
+        try expect(document.isTerminalVisible && secondPane.window === document.window && secondPane.process.running &&
+                   containsText("Shell output: second marker", in: secondPane) && !spare.isTerminalVisible,
+                   "default launcher routing preserves the original worktree and its running shell")
+        spare.window.close()
+        launcher.queryItems?.append(URLQueryItem(name: "window", value: "reuse"))
+        let reuseURL = try require(launcher.url, "construct the explicit reuse request")
+        app.application(NSApp, open: [reuseURL])
+        try await waitFor("explicit launcher reuse opens the worktree in the active window") {
             document.window.title == "Unvisited Project"
         }
         try expect(!document.isTerminalVisible && document.sessionDocument().terminal == nil && secondPane.window == nil,

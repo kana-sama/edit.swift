@@ -79,9 +79,9 @@ enum FilesCheck {
         }
 
         let cli = URL(string: "dev-edit-swift://open?path=/tmp/Re%CC%81sume%20%23%26.txt")!
-        try expect(Edit.launcherFileURL(cli)?.path == "/tmp/Re\u{301}sume #&.txt", "launcher preserves Unicode and reserved characters")
+        try expect(ExternalOpen(launcherURL: cli)?.urls.first?.path == "/tmp/Re\u{301}sume #&.txt", "launcher preserves Unicode and reserved characters")
         let relative = URL(string: "dev-edit-swift://open?path=../file")!
-        try expect(Edit.launcherFileURL(relative) == nil, "launcher only accepts absolute file paths")
+        try expect(ExternalOpen(launcherURL: relative) == nil, "launcher only accepts absolute file paths")
 
         let newPath = directory.appendingPathComponent("New empty file.txt")
         app.newWindow(nil)

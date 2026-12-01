@@ -216,8 +216,22 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
     var hasTextDocument: Bool { !isShowingFilePreview && !showsEmptyFolder }
     var hasEditableTextDocument: Bool { hasTextDocument && sourceControlRevision == nil }
     var displayedFileURL: URL? { sourceControlRevision == nil ? filePreview?.url ?? fileURL : nil }
+    private var linkedWorktreeFile: (path: URL, target: URL)?
+    var worktreeFileURL: URL? {
+        guard let linkedWorktreeFile, linkedWorktreeFile.target == displayedFileURL, let folderURL,
+              WorktreeFileOperations.contains(linkedWorktreeFile.path, in: folderURL) else { return displayedFileURL }
+        return linkedWorktreeFile.path
+    }
+
+    func setWorktreeFilePath(_ path: URL?, for target: URL) {
+        let previous = worktreeFileURL
+        linkedWorktreeFile = path.flatMap {
+            WorktreeFileOperations.path($0) == WorktreeFileOperations.path(target) ? nil : ($0.standardizedFileURL, target)
+        }
+        if displayedFileURL == target, previous != worktreeFileURL { updateTitle() }
+    }
     var fileIconURL: URL? { scratchFile?.filenameURL ?? displayedFileURL ?? sourceControlRevision?.url }
-    var displayName: String { scratchFile?.name ?? fileIconURL?.lastPathComponent ?? "Untitled" }
+    var displayName: String { scratchFile?.name ?? worktreeFileURL?.lastPathComponent ?? fileIconURL?.lastPathComponent ?? "Untitled" }
     var hasJujutsuWorkspace: Bool { folderURL.map(JJRepository.hasWorkspace(at:)) ?? false }
     var contentResponder: NSView { markdownPreview?.responder ?? (filePreviewView as NSView?) ?? (emptyFolderView as NSView?) ?? editor }
 
@@ -1180,7 +1194,7 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
         let metadata = opensWorkingCopy ? SourceControlRevisionPreview.metadata(for: file, at: url) : nil
         do {
             if opensWorkingCopy && metadata == nil {
-                guard try await app.openFile(url, in: self, focusEditor: false, markdownLink: markdownLink, shouldOpen: isWanted) != nil,
+                guard try await app.openFile(url, in: self, focusEditor: false, markdownLink: markdownLink, filesOnly: true, shouldOpen: isWanted) != nil,
                       isWanted(), !Task.isCancelled, displayedFileURL == FileBuffer.canonicalURL(url) else { return false }
                 if let fileURL, hasEditableTextDocument {
                     pendingSourceControlDiffFile = editor.jjInlineDiff?.expandAll() == true ? nil : fileURL
@@ -1484,6 +1498,7 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
             placement: placement,
             syntaxLanguage: manualSyntaxLanguage?.rawValue,
             folderPath: folderURL?.path,
+            linkedWorktreePath: worktreeFileURL != displayedFileURL ? worktreeFileURL?.path : nil,
             findSettings: savedFind == .empty ? nil : savedFind,
             editorPosition: hasEditableTextDocument || markdownRevisionRecord != nil ? captureFileEditorPosition() : nil,
             sidebarMode: sidebar.rememberedMode,
@@ -2078,7 +2093,7 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
 
     func closeWorkspace() {
         guard canCloseWorkspace, let folder = folderURL else { return }
-        if sourceControlRevision != nil || displayedFileURL.map({ WorktreeFileOperations.contains($0, in: folder) }) == true {
+        if sourceControlRevision != nil || worktreeFileURL.map({ WorktreeFileOperations.contains($0, in: folder) }) == true {
             requestClose(.workspace)
         } else {
             _ = beginOpenRequest()
@@ -2099,25 +2114,28 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
         await closeBuffer(destination: .buffer(nil))
     }
 
-    func open(_ destination: CloseDestination, markdownLink: MarkdownLinkOpening? = nil, while isCurrent: () -> Bool) async -> Bool {
+    func open(_ destination: CloseDestination, markdownLink: MarkdownLinkOpening? = nil, openedFrom path: URL? = nil,
+              while isCurrent: () -> Bool) async -> Bool {
         await activity.waitForOpenReplacement()
         guard canReplaceBuffer, isCurrent() else { return false }
         switch destination {
         case .buffer(let file, _, _, let folder?, _) where file?.url == displayedFileURL:
             setFolder(folder)
+            if let file { setWorktreeFilePath(path, for: file.url) }
             return true
         case .preview(let preview, _, let folder?) where preview.url == displayedFileURL:
             setFolder(folder)
+            setWorktreeFilePath(path, for: preview.url)
             return true
         default:
             break
         }
         activity.beginOpenReplacement()
-        return await closeBuffer(destination: destination, markdownLink: markdownLink, while: isCurrent)
+        return await closeBuffer(destination: destination, markdownLink: markdownLink, openedFrom: path, while: isCurrent)
     }
 
     @discardableResult
-    private func closeBuffer(destination: CloseDestination, markdownLink: MarkdownLinkOpening? = nil,
+    private func closeBuffer(destination: CloseDestination, markdownLink: MarkdownLinkOpening? = nil, openedFrom path: URL? = nil,
                              while isCurrent: () -> Bool = { true }) async -> Bool {
         if editor.hasMarkedText() { editor.unmarkText() }
         let previousFolder = folderURL
@@ -2159,13 +2177,13 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
         } else {
             choice = await confirmNamedClose()
         }
-        return await finishClose(choice, destination: destination, markdownLink: markdownLink, while: isCurrent)
+        return await finishClose(choice, destination: destination, markdownLink: markdownLink, openedFrom: path, while: isCurrent)
     }
 
     @discardableResult
     func finishClose(
         _ choice: CloseChoice, destination: CloseDestination = .window, markdownLink: MarkdownLinkOpening? = nil,
-        while isCurrent: () -> Bool = { true }
+        openedFrom path: URL? = nil, while isCurrent: () -> Bool = { true }
     ) async -> Bool {
         guard isCurrent(), !Task.isCancelled else { return false }
         switch choice {
@@ -2255,6 +2273,7 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
             }
             changeFolder(to: folder ?? folderURL) {
                 if let file = incoming {
+                    setWorktreeFilePath(path, for: file.url)
                     load(file, preparedSyntax: preparedSyntax, openingConflicts: openingConflicts, scratch: scratch,
                          keepingMarkdownPresentation: preparedMarkdown != nil)
                     undoHistory = takeFileUndoHistory(for: file)
@@ -2281,6 +2300,7 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
             rememberFilePosition()
             rememberFileUndoHistory()
             changeFolder(to: folder ?? folderURL) {
+                setWorktreeFilePath(path, for: preview.url)
                 loadPreview(preview)
                 if restoreFocus { focusContent() }
             }
@@ -2354,7 +2374,7 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
     func openScratch(_ file: ScratchFile, focusEditor: Bool = true, shouldOpen: @escaping () -> Bool = { true }) async -> Bool {
         do {
             guard try await app.openFile(app.scratchStore.url(for: file), in: self, focusEditor: focusEditor,
-                                         shouldOpen: shouldOpen) != nil else { return false }
+                                         filesOnly: true, shouldOpen: shouldOpen) != nil else { return false }
             if focusEditor {
                 focusContent()
                 sidebar.revealCurrentScratch()

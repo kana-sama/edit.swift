@@ -1972,7 +1972,7 @@ final class ControlPanel: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSTab
         let dismissedOpening = opening
         return Task {
             do {
-                try await app.openFile(url, in: document, filePosition: entry.filePosition)
+                try await app.openFile(url, in: document, filePosition: entry.filePosition, filesOnly: true)
             } catch {
                 if entry.recent != nil { await app.recentFiles.removeIfMissing(url) }
                 guard opening == dismissedOpening, self.document == nil, document.window.isKeyWindow else { return }
@@ -2017,7 +2017,7 @@ final class ControlPanel: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSTab
                 }
                 guard document.openRequestGeneration == openGeneration, stillWanted() else { return }
                 do {
-                    guard try await app.openFile(url, in: document, focusEditor: false, shouldOpen: stillWanted) != nil,
+                    guard try await app.openFile(url, in: document, focusEditor: false, filesOnly: true, shouldOpen: stillWanted) != nil,
                           document.openRequestGeneration == openGeneration &+ 1, stillWanted() else { return }
                     guard let caret = symbolCaret(location, in: document) else { throw LSPFailure.invalidPosition }
                     document.navigate(to: caret, from: origin)

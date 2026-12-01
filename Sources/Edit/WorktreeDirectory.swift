@@ -4,6 +4,7 @@ enum WorktreeDirectory {
     struct Entry: Sendable {
         let url: URL
         let isDirectory: Bool
+        let linkedDirectory: URL?
         let isIgnored: Bool
         let isHidden: Bool
     }
@@ -22,13 +23,14 @@ enum WorktreeDirectory {
         var ancestors = gitAncestors(of: canonicalRoot)
         ancestors.append(canonicalRoot)
         var location = canonicalRoot
+        var physical = canonicalRoot
+        var visited = Set([physical.path])
         for component in relative.split(separator: "/") {
             try Task.checkCancellation()
             location = location.appending(path: String(component), directoryHint: .isDirectory)
-            let values = try location.resourceValues(forKeys: keys)
-            guard values.isDirectory == true, values.isSymbolicLink != true else {
-                throw CocoaError(.fileReadNoPermission, userInfo: [NSFilePathErrorKey: location.path])
-            }
+            physical = FileBuffer.canonicalURL(physical.appending(path: String(component), directoryHint: .isDirectory))
+            // A link back to a directory already on this branch has no children to reveal.
+            guard visited.insert(physical.path).inserted else { return [] }
             ancestors.append(location)
         }
 
@@ -41,7 +43,7 @@ enum WorktreeDirectory {
             if let local = FolderIgnoreRules.read(in: ancestor) { rules.append(local) }
         }
 
-        let children = try FileManager.default.contentsOfDirectory(at: location, includingPropertiesForKeys: Array(keys))
+        let children = try FileManager.default.contentsOfDirectory(at: physical, includingPropertiesForKeys: Array(keys))
         var entries: [Entry] = []
         entries.reserveCapacity(children.count)
         for child in children {
@@ -49,11 +51,17 @@ enum WorktreeDirectory {
             guard !FolderFileSearch.isExcludedFile(child), let values = try? child.resourceValues(forKeys: keys) else {
                 continue
             }
-            let isDirectory = values.isDirectory == true && values.isSymbolicLink != true
+            var linkedDirectory: ObjCBool = false
+            if values.isSymbolicLink == true {
+                _ = FileManager.default.fileExists(atPath: child.path, isDirectory: &linkedDirectory)
+            }
+            let isDirectory = values.isDirectory == true || linkedDirectory.boolValue
+            let logical = location.appending(path: child.lastPathComponent, directoryHint: isDirectory ? .isDirectory : .notDirectory)
             entries.append(Entry(
                 url: directory.appending(path: child.lastPathComponent, directoryHint: isDirectory ? .isDirectory : .notDirectory),
                 isDirectory: isDirectory,
-                isIgnored: ignoredAncestor || isIgnored(child, isDirectory: isDirectory, rules: rules),
+                linkedDirectory: linkedDirectory.boolValue ? FileBuffer.canonicalURL(child) : nil,
+                isIgnored: ignoredAncestor || isIgnored(logical, isDirectory: isDirectory, rules: rules),
                 isHidden: child.lastPathComponent.hasPrefix(".") || values.isHidden == true
             ))
         }

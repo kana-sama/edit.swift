@@ -21,6 +21,7 @@ final class SidebarWorktreeSource: NSObject {
     private var folder: URL?
     private var active = false
     private var monitor: FileSystemEvents?
+    private var directoryLinks: [URL: (target: URL, monitor: FileSystemEvents)] = [:]
     private var requests: [String: Task<Void, Never>] = [:]
     private var hiddenPaths: Set<String> = []
     private(set) var showsHidden = false
@@ -109,7 +110,20 @@ final class SidebarWorktreeSource: NSObject {
         }
     }
 
+    func observeDirectoryLink(_ link: URL, target: URL) {
+        guard active, directoryLinks[link]?.target != target else { return }
+        let monitor = FileSystemEvents(directory: target) { [weak self] events in
+            self?.monitorChanged(events, link: (target, link))
+        }
+        directoryLinks[link] = (target, monitor)
+    }
+
+    func stopObservingDirectoryLinks(under parent: URL) {
+        directoryLinks = directoryLinks.filter { !WorktreeFileOperations.contains($0.key, in: parent) }
+    }
+
     private func updateMonitor() {
+        directoryLinks.removeAll()
         monitor = nil
         guard active, let folder else { return }
         monitor = FileSystemEvents(directory: folder) { [weak self] events in
@@ -117,7 +131,7 @@ final class SidebarWorktreeSource: NSObject {
         }
     }
 
-    private func monitorChanged(_ events: [FileSystemEvents.Event]) {
+    private func monitorChanged(_ events: [FileSystemEvents.Event], link: (target: URL, row: URL)? = nil) {
         let structural = FSEventStreamEventFlags(kFSEventStreamEventFlagItemCreated | kFSEventStreamEventFlagItemRemoved
             | kFSEventStreamEventFlagItemRenamed | kFSEventStreamEventFlagItemFinderInfoMod
             | kFSEventStreamEventFlagItemInodeMetaMod)
@@ -129,7 +143,15 @@ final class SidebarWorktreeSource: NSObject {
                 return
             }
             if event.flags & structural != 0 {
-                changedPaths.insert(URL(filePath: path.deletingLastPathComponent, directoryHint: .isDirectory).standardizedFileURL.path)
+                let directory = URL(filePath: path.deletingLastPathComponent, directoryHint: .isDirectory)
+                var parent = WorktreeFileOperations.path(directory)
+                if let link {
+                    let target = WorktreeFileOperations.path(link.target)
+                    guard parent == target || parent.hasPrefix(target.hasSuffix("/") ? target : target + "/") else { continue }
+                    let relative = parent.dropFirst(target.count).drop(while: { $0 == "/" })
+                    parent = WorktreeFileOperations.path(link.row.appending(path: String(relative), directoryHint: .isDirectory))
+                }
+                changedPaths.insert(parent)
             }
         }
         if !changedPaths.isEmpty { directoriesChanged(changedPaths, false) }

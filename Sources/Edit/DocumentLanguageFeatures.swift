@@ -533,7 +533,7 @@ final class DocumentLanguageFeatures: NSObject, NSUserInterfaceValidations {
             }
             guard isCurrent() else { return }
             if target != document.fileURL?.standardizedFileURL {
-                guard (try? await app.openFile(target, in: document, focusEditor: false, shouldOpen: isCurrent)) != nil else { return }
+                guard (try? await app.openFile(target, in: document, focusEditor: false, filesOnly: true, shouldOpen: isCurrent)) != nil else { return }
             }
             guard isCurrent(), document.hasEditableTextDocument, document.editor.conflictEdits.isEmpty else { return }
             let snapshot = document.editor.string
@@ -649,7 +649,7 @@ final class DocumentLanguageFeatures: NSObject, NSUserInterfaceValidations {
         let target = location.url.standardizedFileURL
         if target != document.fileURL?.standardizedFileURL {
             do {
-                guard try await app.openFile(target, in: document, focusEditor: false, shouldOpen: { [weak self] in
+                guard try await app.openFile(target, in: document, focusEditor: false, filesOnly: true, shouldOpen: { [weak self] in
                     self?.navigationID == id && self?.isClosed == false
                 }) != nil else { return }
             } catch {

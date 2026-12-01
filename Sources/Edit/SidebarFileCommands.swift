@@ -85,7 +85,7 @@ final class SidebarFileCommands: NSObject, NSMenuDelegate {
         Task { [app] in
             let chosen = Bundle(url: application)
             if let identifier = Bundle.main.bundleIdentifier, identifier == chosen?.bundleIdentifier {
-                await app.openFiles([file], in: document)
+                await app.openFiles([file], in: document, filesOnly: true)
             } else {
                 do {
                     _ = try await NSWorkspace.shared.open([file], withApplicationAt: application, configuration: .init())

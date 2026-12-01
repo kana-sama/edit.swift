@@ -104,6 +104,7 @@ struct SessionDocument: Codable, Sendable {
     var placement: WindowPlacement
     var syntaxLanguage: String? = nil
     var folderPath: String? = nil
+    var linkedWorktreePath: String? = nil
     var findSettings: SessionFindSettings? = nil
     var editorPosition: EditorPosition? = nil
     var sidebarMode: SidebarMode? = nil

@@ -426,7 +426,7 @@ final class DocumentTitleBar: NSObject, NSToolbarDelegate {
             fileLabel?.setAccessibilityHelp(nil)
             closeIndentationPopover()
         }
-        let url = document.scratchFile == nil ? document.fileIconURL : nil
+        let url = document.scratchFile == nil ? (document.worktreeFileURL ?? document.fileIconURL) : nil
         fileLabel?.toolTip = url?.path ?? document.displayName
         pathLabel?.toolTip = url?.path
         pathLabel?.stringValue = url.map(directoryPrefix(for:)) ?? ""
@@ -441,7 +441,9 @@ final class DocumentTitleBar: NSObject, NSToolbarDelegate {
     }
 
     private func directoryPrefix(for url: URL) -> String {
-        if let folder = document.folderURL, let relative = FolderFileSearch.relativeDirectory(of: url, in: folder) {
+        if let folder = document.folderURL,
+           let relative = FolderFileSearch.relativeDirectory(of: URL(filePath: WorktreeFileOperations.path(url)),
+                                                            in: URL(filePath: WorktreeFileOperations.path(folder))) {
             return relative.isEmpty ? "" : relative + "/"
         }
         let directory = (url.deletingLastPathComponent().path as NSString).abbreviatingWithTildeInPath
@@ -608,11 +610,11 @@ final class DocumentTitleBar: NSObject, NSToolbarDelegate {
 
     private func showSiblingMenu(from label: TitleBarLabel) {
         siblingRequest?.cancel()
-        guard document.canReplaceBuffer, let file = document.displayedFileURL else { return }
+        guard document.canReplaceBuffer, let file = document.worktreeFileURL else { return }
         let wasKeyWindow = document.window.isKeyWindow
         siblingRequest = Task { [weak self, weak label] in
             let files = await Self.loadSiblingFiles(of: file)
-            guard !Task.isCancelled, let self, let label, document.displayedFileURL == file,
+            guard !Task.isCancelled, let self, let label, document.worktreeFileURL == file,
                   document.canReplaceBuffer, !wasKeyWindow || document.window.isKeyWindow else { return }
             popUp(siblingFilesMenu(files, current: file), from: label)
         }

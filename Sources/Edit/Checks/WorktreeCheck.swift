@@ -1,8 +1,9 @@
 import AppKit
+import SwiftTerm
 
 @MainActor
 enum WorktreeCheck {
-    static func run(in app: Edit) async throws {
+    static func run(in app: Edit, captureLink: (NSWindow, String) throws -> Void = { _, _ in }) async throws {
         try WorktreeDirectoryCheck.run()
         let temporary = FileManager.default.temporaryDirectory.appending(path: "Worktree check \(UUID())")
         let project = temporary.appending(path: "Project", directoryHint: .isDirectory)
@@ -17,6 +18,7 @@ enum WorktreeCheck {
         let external = temporary.appending(path: "External.txt")
         for file in [readme, ignored, nested, external] { try Data("Sample\n".utf8).write(to: file) }
         try Data("*.log\n".utf8).write(to: project.appending(path: ".gitignore"))
+        try await checkLinkedDirectory(in: app, under: temporary, capture: captureLink)
         try await checkInitialSelection(in: app, under: temporary)
         try await checkFolderAnimation(in: app, under: temporary)
         try await checkKeyboardFolders(in: app, under: temporary)
@@ -269,6 +271,70 @@ enum WorktreeCheck {
         try checkRootContextMenu(in: emptyTree)
         try await checkInlineNames(in: restored, tree: emptyTree, directory: empty)
 
+    }
+
+    private static func checkLinkedDirectory(in app: Edit, under temporary: URL,
+                                             capture: (NSWindow, String) throws -> Void) async throws {
+        let project = temporary.appending(path: "Orbit", directoryHint: .isDirectory)
+        let library = temporary.appending(path: "SharedKit", directoryHint: .isDirectory)
+        for folder in [project, library] {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        }
+        let link = project.appending(path: "SharedKit", directoryHint: .isDirectory)
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: library)
+        let source = library.appending(path: "OrbitMath.swift")
+        try Data("import Foundation\n\nstruct Orbit {\n    let radius: Double\n\n    var circumference: Double {\n        2 * .pi * radius\n    }\n}\n".utf8).write(to: source)
+        let readme = project.appending(path: "README.md")
+        try Data("# Orbit\n".utf8).write(to: readme)
+        let shell = temporary.appending(path: "worktree-shell")
+        try """
+        #!/bin/sh
+        printf 'Current project: %s\\n' "${PWD##*/}"
+        while IFS= read -r line; do printf '%s\\n' "$line"; done
+        """.write(to: shell, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: shell.path)
+        let previousShell = TerminalPanel.shellForCheck
+        TerminalPanel.shellForCheck = shell.path
+        defer { TerminalPanel.shellForCheck = previousShell }
+        let document = app.makeDocument()
+        defer { document.window.close() }
+        _ = try await app.openFile(project, in: document)
+        _ = try await app.openFile(readme, in: document)
+        document.showTerminal()
+        let terminal = try require(document.window.firstResponder as? LocalProcessTerminalView, "Orbit terminal")
+        try await waitFor("start a real shell in the project") {
+            terminal.process.running && terminal.terminalStateSnapshot().visibleRows.contains { $0.text.contains("Current project: Orbit") }
+        }
+        let pid = terminal.process.shellPid
+        document.toggleSidebarFocus(.worktree)
+        let tree = try require(document.worktreeSidebar?.outline, "Orbit Worktree")
+        try await waitFor("link row") { row(named: "SharedKit", in: tree) != nil }
+        try capture(document.window, "-closed")
+        try click(try require(row(named: "SharedKit", in: tree), "link"), in: tree)
+        try await waitFor("clicking the linked directory expands it under Orbit") { row(named: "OrbitMath.swift", in: tree) != nil }
+        try expect(document.fileURL?.lastPathComponent == "README.md" && document.folderURL?.path == FileBuffer.canonicalURL(project).path &&
+                   document.isTerminalVisible && document.terminalHasFocus(terminal), "disclosure preserves the buffer, project and terminal")
+        try capture(document.window, "-expanded")
+        let child = try require(row(named: "OrbitMath.swift", in: tree), "linked file")
+        try click(child, in: tree)
+        let logical = link.appending(path: "OrbitMath.swift")
+        try await waitFor("open linked child") { document.displayedFileURL == FileBuffer.canonicalURL(source) }
+        try expect(tree.selectedRow == child && document.worktreeFileURL.map(WorktreeFileOperations.path) == WorktreeFileOperations.path(logical)
+                   && document.sessionDocument().linkedWorktreePath != nil, "the opened file stays selected under the link")
+        try expect(terminal.process.running && terminal.process.shellPid == pid, "the same shell process survives both clicks")
+        try expect(document.folderURL?.path == FileBuffer.canonicalURL(project).path && document.terminalHasFocus(terminal) &&
+                   tree.level(forRow: child) == 1, "opening a linked file keeps the same project and terminal responder")
+        try capture(document.window, "")
+        try Data().write(to: library.appending(path: "FromFinder.swift"))
+        try await waitFor("an external change appears under the expanded link") { row(named: "FromFinder.swift", in: tree) != nil }
+        let stale = try await app.openFile(link, in: document, filesOnly: true)
+        try expect(stale == nil && document.fileURL == FileBuffer.canonicalURL(source), "a stale file row cannot open a project")
+        let reopened = app.makeDocument()
+        defer { reopened.window.close() }
+        _ = try await app.openFile(project, in: reopened)
+        try expect(reopened.fileURL == FileBuffer.canonicalURL(source) &&
+                   reopened.worktreeFileURL.map(WorktreeFileOperations.path) == WorktreeFileOperations.path(logical),
+                   "reopening the project restores the linked file under its logical tree row")
     }
 
     private static func checkInitialSelection(in app: Edit, under temporary: URL) async throws {

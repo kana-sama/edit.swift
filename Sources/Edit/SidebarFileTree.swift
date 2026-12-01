@@ -29,6 +29,7 @@ final class SidebarFileTree: NSObject, NSOutlineViewDataSource, NSOutlineViewDel
         var sourceControlFile: JJSourceControlFile?
         var sourceControlStatus = JJStatusCounts()
         var displayName: String?
+        var linkedDirectory: URL?
         var isIgnored = false
         var isSystemHidden = false
         var hasHiddenParent = false
@@ -459,6 +460,7 @@ final class SidebarFileTree: NSObject, NSOutlineViewDataSource, NSOutlineViewDel
 
     private func load(_ item: Item, force: Bool = false) {
         guard let url = item.fileURL, !item.outside, item.isDirectory, item !== provisionalEntry else { return }
+        if let target = item.linkedDirectory { worktreeSource?.observeDirectoryLink(url, target: target) }
         worktreeSource?.load(url, alreadyLoaded: item.isLoaded, force: force) { [weak self, weak item] entries in
             guard let item else { return }
             self?.apply(entries, to: item)
@@ -471,22 +473,30 @@ final class SidebarFileTree: NSObject, NSOutlineViewDataSource, NSOutlineViewDel
         item.expandWithAnimationWhenLoaded = false
         let changed = !item.isLoaded || entries.count != item.children.count || zip(entries, item.children).contains { entry, child in
             RowID.fileURL(entry.url) != child.id || entry.isDirectory != child.isDirectory ||
-                entry.isIgnored != child.isIgnored || entry.isHidden != child.isSystemHidden
+                entry.linkedDirectory != child.linkedDirectory || entry.isIgnored != child.isIgnored || entry.isHidden != child.isSystemHidden
         }
         item.isLoaded = true
         // Reloading identical rows would interrupt the outline's expansion animation.
         guard changed || shouldAnimateExpansion else { return }
-        let previous = Dictionary(uniqueKeysWithValues: item.children.map { ($0.id, $0) })
+        var previous = Dictionary(uniqueKeysWithValues: item.children.map { ($0.id, $0) })
         item.children = entries.map { entry in
             let child: Item
             if let existing = previous[.fileURL(entry.url)], existing.isDirectory == entry.isDirectory {
+                previous.removeValue(forKey: existing.id)
+                if existing.linkedDirectory != nil && existing.linkedDirectory != entry.linkedDirectory {
+                    worktreeSource?.stopObservingDirectoryLinks(under: entry.url)
+                }
                 child = existing
             } else {
                 child = Item(entry.url, directory: entry.isDirectory)
             }
+            child.linkedDirectory = entry.linkedDirectory
             child.isIgnored = entry.isIgnored
             child.isSystemHidden = entry.isHidden
             return child
+        }
+        for child in previous.values where child.isDirectory {
+            if let url = child.fileURL { worktreeSource?.stopObservingDirectoryLinks(under: url) }
         }
         // Keep the AppKit field editor attached to its row while filesystem updates arrive.
         guard nameEdit == nil else { return }
@@ -702,6 +712,7 @@ final class SidebarFileTree: NSObject, NSOutlineViewDataSource, NSOutlineViewDel
         refreshDiagnosticBadge(for: item, row: tree.row(forItem: item))
         guard !reloading else { return }
         expanded.remove(item.id)
+        if let url = item.fileURL { worktreeSource?.stopObservingDirectoryLinks(under: url) }
     }
 
     func outlineView(_ outlineView: NSOutlineView, rowViewForItem item: Any) -> NSTableRowView? {
@@ -812,7 +823,7 @@ final class SidebarFileTree: NSObject, NSOutlineViewDataSource, NSOutlineViewDel
                     }
                 case .file(let url):
                     let folder = document.folderURL
-                    opened = await app.openFiles([url], in: document, focusEditor: false) {
+                    opened = await app.openFiles([url], in: document, focusEditor: false, filesOnly: true) {
                         self.isActive && document.folderURL == folder &&
                             (self.pendingOpen == nil || self.pendingOpen?.target == target)
                     }
@@ -836,6 +847,10 @@ final class SidebarFileTree: NSObject, NSOutlineViewDataSource, NSOutlineViewDel
         if (tree.item(atRow: row) as? Item)?.isDirectory == true {
             toggleFolder(at: row, animated: true)
         } else {
+            // Native tracking can select an adjacent row while a disclosure animation is settling.
+            if !tree.selectedRowIndexes.contains(row) {
+                tree.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
+            }
             openFile(at: row)
         }
     }
@@ -1029,7 +1044,7 @@ final class SidebarFileTree: NSObject, NSOutlineViewDataSource, NSOutlineViewDel
                     rowToReveal = .fileURL(url)
                     let stillEditing = document.window.firstResponder === editor
                     finishNameEdit(edit)
-                    if case .create(_, false) = request, stillEditing { await app.openFiles([url], in: document) }
+                    if case .create(_, false) = request, stillEditing { await app.openFiles([url], in: document, filesOnly: true) }
                 }
             } catch {
                 guard nameEdit === edit else { return }

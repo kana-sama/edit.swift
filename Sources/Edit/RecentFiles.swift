@@ -22,6 +22,13 @@ struct FileIdentity: Codable, Equatable, Hashable, Sendable {
         at(url, type: S_IFDIR)
     }
 
+    static func openTarget(at url: URL) -> (file: Self?, isDirectory: Bool) {
+        var status = stat()
+        guard statusAt(url, &status) == 0 else { return (nil, false) }
+        let type = status.st_mode & S_IFMT
+        return (type == S_IFREG ? Self(status) : nil, type == S_IFDIR)
+    }
+
     fileprivate func isMissing(at url: URL, on volume: URL?) -> Bool {
         var status = stat()
         let error = Self.statusAt(url, &status)
@@ -66,6 +73,11 @@ struct RecentFile: Codable, Hashable, Sendable {
 
     var displayPath: String {
         (url.path as NSString).abbreviatingWithTildeInPath
+    }
+
+    func wasOpenedThroughLink(in worktree: URL) -> Bool {
+        WorktreeFileOperations.path(url) != WorktreeFileOperations.path(canonicalURL) &&
+            WorktreeFileOperations.contains(url, in: worktree)
     }
 }
 
@@ -232,8 +244,9 @@ final class RecentFiles {
             .max { $0.canonicalURL.path.count < $1.canonicalURL.path.count }?.canonicalURL
         // A known project owns files under its root, even when opened from a different window.
         // For other paths, keep the context of the explicit open instead of promoting them globally.
-        if let canonicalFolder, FolderFileSearch.relativeDirectory(of: entry.canonicalURL, in: canonicalFolder) != nil,
-           canonicalFolder.path.count > (owner?.path.count ?? 0) {
+        if let canonicalFolder, entry.wasOpenedThroughLink(in: canonicalFolder) ||
+            (FolderFileSearch.relativeDirectory(of: entry.canonicalURL, in: canonicalFolder) != nil &&
+             canonicalFolder.path.count > (owner?.path.count ?? 0)) {
             entry.project = canonicalFolder
         } else {
             entry.project = owner ?? canonicalFolder
@@ -249,9 +262,9 @@ final class RecentFiles {
             return count >= Self.fileLimit
         }
         entries.insert(entry, at: 0)
-        if rememberInFolder, let canonicalFolder, let index = folders.firstIndex(where: { $0.canonicalURL == canonicalFolder }),
-           folders[index].contains(entry.canonicalURL) {
-            folders[index].lastFileURL = entry.canonicalURL
+        if rememberInFolder, let canonicalFolder, let index = folders.firstIndex(where: { $0.canonicalURL == canonicalFolder }) {
+            if entry.wasOpenedThroughLink(in: canonicalFolder) { folders[index].lastFileURL = entry.url }
+            else if folders[index].contains(entry.canonicalURL) { folders[index].lastFileURL = entry.canonicalURL }
         }
     }
 
@@ -264,7 +277,8 @@ final class RecentFiles {
             let recordedRootLength = file.project.flatMap { project in
                 FolderFileSearch.relativeDirectory(of: file.canonicalURL, in: project).map { _ in project.path.count }
             } ?? 0
-            if let owner = roots.first(where: { $0.contains(file.canonicalURL) })?.canonicalURL,
+            if file.project.map({ file.wasOpenedThroughLink(in: $0) }) != true,
+               let owner = roots.first(where: { $0.contains(file.canonicalURL) })?.canonicalURL,
                owner.path.count > recordedRootLength {
                 entry.project = owner
             }
@@ -283,6 +297,15 @@ final class RecentFiles {
         await load()
         let canonicalFolder = await canonical.value
         return folders.first(where: { $0.canonicalURL == canonicalFolder })?.lastFileURL
+    }
+
+    func lastFileForOpening(in folder: URL) async -> (path: URL, target: URL)? {
+        guard let path = await lastFile(in: folder), WorktreeFileOperations.contains(path, in: folder) else { return nil }
+        let target = await Task.detached { FileBuffer.canonicalURL(path) }.value
+        guard WorktreeFileOperations.contains(target, in: folder) ||
+              entries.contains(where: { $0.url == path && $0.canonicalURL == target && $0.project?.path == folder.path })
+        else { return nil }
+        return (path, target)
     }
 
     @discardableResult

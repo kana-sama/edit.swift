@@ -192,7 +192,7 @@ final class DocumentSidebar: NSObject, NSMenuDelegate {
     private var worktreeVisible: Bool { isVisible && mode == .worktree }
     private var scratchesVisible: Bool { isVisible && mode == .scratches }
     private var sourceControlVisible: Bool { isVisible && mode == .sourceControl }
-    private var worktreeFile: URL? { document.scratchFile == nil ? document.displayedFileURL : nil }
+    private var worktreeFile: URL? { document.scratchFile == nil ? document.worktreeFileURL : nil }
     var scratchOutline: NSOutlineView? { scratches?.outline }
     var hasReferences: Bool { references != nil }
     var hasContent: Bool { search != nil || worktree != nil || scratches != nil || sourceControl != nil || hasReferences }

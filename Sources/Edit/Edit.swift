@@ -63,6 +63,8 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
     let isAgentCheck = CommandLine.arguments.dropFirst().first == "--agent-check"
     var holdSessionFileReadForCheck: ((URL) async -> Void)?
     var observeStartupPresentationForCheck: ((DocumentWindow) -> Void)?
+    var receivedExternalOpenForCheck = 0
+    var externalOpenIdleForCheck: Bool { externalRequests.isEmpty && !processingExternalRequests }
 #else
     let isAgentCheck = false
 #endif
@@ -98,7 +100,8 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
     private var recentHistoryURL: URL { storageFolder.appendingPathComponent("recent-files.json") }
     private var startup: Task<Void, Never>?
     private var receivedInitialSession = false
-    private var pendingFiles: [(urls: [URL], allowMissing: Bool, document: DocumentWindow?)] = []
+    private var externalRequests: [ExternalOpen] = []
+    private var processingExternalRequests = false
     private var closedFiles: [ClosedFile] = []
     private var reopeningClosedFile = false
     private var saveTargets: [URL: FileIdentity?] = [:]
@@ -113,10 +116,18 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
     private(set) var documents: [DocumentWindow] = []
     private(set) var isQuitting = false
 
-    private var activeDocument: DocumentWindow? {
+    private var focusedDocument: DocumentWindow? {
         let app = NSApplication.shared
         return documents.first { $0.window === app.keyWindow }
             ?? documents.first { $0.window === app.mainWindow }
+    }
+
+    private var activeDocument: DocumentWindow? { focusedDocument ?? documents.last }
+
+    private var externalOpenDocument: DocumentWindow? {
+        focusedDocument ?? NSApp.orderedWindows.lazy.filter(\.isVisible).compactMap { window in
+                self.documents.first { $0.window === window }
+            }.first
             ?? documents.last
     }
 
@@ -180,6 +191,7 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
                     let folderWindow = try await FolderCheck.run(in: self)
                     try checkWindow(folderWindow, screenshot: nil)
                     try await FolderCheck.checkCloseWorkspace(in: self) { _, _ in }
+                    try await ExternalOpenCheck.run(in: self)
                     try await HeaderCheck.run(in: self)
                     try await WorktreeCheck.run(in: self)
                     try await checkJJ()
@@ -203,22 +215,15 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
 #endif
         app.activate()
 
-        let arguments = CommandLine.arguments.dropFirst().filter { $0 != "--" && !$0.hasPrefix("-psn_") }
-        if !arguments.isEmpty {
-            let urls = arguments.map { URL(fileURLWithPath: $0).standardizedFileURL }
-            pendingFiles.append((urls, true, nil))
-        }
+        let arguments = CommandLine.arguments.dropFirst().filter { !$0.hasPrefix("-psn_") }
+        if !arguments.isEmpty { externalRequests.append(ExternalOpen(arguments: arguments[...])) }
 
         guard let saved else { return }
         startup = Task { @MainActor in
             await restoreStartupSession(from: saved)
             startup = nil
             receivedInitialSession = true
-            let requests = pendingFiles
-            pendingFiles.removeAll()
-            for request in requests where !isQuitting {
-                await openFiles(request.urls, allowMissing: request.allowMissing, in: request.document)
-            }
+            processExternalRequests()
         }
     }
 
@@ -264,16 +269,49 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
     }
 
     func application(_ application: NSApplication, open urls: [URL]) {
-        requestOpen(urls.filter(\.isFileURL))
-        requestOpen(urls.compactMap(Self.launcherFileURL), allowMissing: true)
+        var files: [URL] = []
+        for url in urls {
+            if url.isFileURL {
+                files.append(url)
+            } else if let request = ExternalOpen(launcherURL: url) {
+                if !files.isEmpty { externalRequests.append(ExternalOpen(urls: files)); files = [] }
+                externalRequests.append(request)
+            }
+        }
+        if !files.isEmpty { externalRequests.append(ExternalOpen(urls: files)) }
+#if EDIT_AGENT_CHECKS
+        receivedExternalOpenForCheck += 1
+#endif
+        processExternalRequests()
     }
 
-    nonisolated static func launcherFileURL(_ url: URL) -> URL? {
-        guard url.scheme == "dev-edit-swift", url.host == "open",
-              let path = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?
-                .first(where: { $0.name == "path" })?.value,
-              path.hasPrefix("/"), !path.utf8.contains(0) else { return nil }
-        return URL(fileURLWithPath: path)
+    private func processExternalRequests() {
+        guard receivedInitialSession, !externalRequests.isEmpty, !processingExternalRequests, !isQuitting else { return }
+        processingExternalRequests = true
+        Task {
+            defer { processingExternalRequests = false }
+            while !externalRequests.isEmpty && !isQuitting {
+                let request = externalRequests.removeFirst()
+                if request.urls.isEmpty {
+                    let document = request.window == .new ? makeDocument() : externalOpenDocument ?? makeDocument()
+                    presentForOpen(document)
+                    continue
+                }
+                for url in request.urls {
+                    do {
+                        let target = await OpenFileTarget.resolve(url)
+                        guard try await openRoutedTarget(target, choice: request.window,
+                                                         allowMissing: request.allowMissing) != nil else { break }
+                    } catch {
+                        await recentFiles.removeIfMissing(url)
+                        if !isQuitting && !isAgentCheck {
+                            await activeDocument?.showError("Could Not Open “\(url.lastPathComponent)”",
+                                                            detail: error.localizedDescription)
+                        }
+                    }
+                }
+            }
+        }
     }
 
     func applicationDidResignActive(_ notification: Notification) {
@@ -508,18 +546,95 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
         }
     }
 
-    func openInAnotherWindow(_ url: URL, folder: URL? = nil) async throws -> DocumentWindow? {
+    func openInWorktreeWindow(_ url: URL, from source: DocumentWindow? = nil,
+                              newWindow: Bool = false) async throws -> DocumentWindow? {
+        let target = await OpenFileTarget.resolve(url)
+        guard target.isDirectory else { throw FileBufferError.invalidPath(url) }
+        return try await openRoutedTarget(target, choice: newWindow ? .new : .automatic, from: source)
+    }
+
+    func openInAnotherWindow(_ url: URL, folder: URL? = nil, filePosition: LSPPosition? = nil,
+                             filesOnly: Bool = false) async throws -> DocumentWindow? {
+        let target = await OpenFileTarget.resolve(url)
+        guard !filesOnly || !target.isDirectory else { throw FileBufferError.invalidPath(url) }
+        return try await openRoutedTarget(target, choice: .new, folder: folder, filePosition: filePosition)
+    }
+
+    private func openRoutedTarget(_ target: OpenFileTarget, choice: OpenWindowChoice,
+                                  from source: DocumentWindow? = nil, allowMissing: Bool = false,
+                                  folder: URL? = nil, filePosition: LSPPosition? = nil) async throws -> DocumentWindow? {
         guard !isQuitting, !Task.isCancelled else { return nil }
-        let document = makeDocument()
-        if let folder { document.setFolder(folder) }
+        let existing: DocumentWindow?
+        switch choice {
+        case .automatic: existing = windowForOpening(target, preferred: source ?? externalOpenDocument)
+        case .new: existing = nil
+        case .reuse: existing = source ?? externalOpenDocument
+        }
+        if let existing, target.isDirectory, existing.folderURL?.path == target.canonical.path {
+            presentForOpen(existing, focusContent: false)
+            await recentFiles.recordFolder(target.url)
+            return existing
+        }
+        if let existing, existing.isShowingFilePreview, let displayed = existing.displayedFileURL,
+           let identity = target.identity, identity == existing.fileIdentity {
+            existing.setWorktreeFilePath(target.url, for: displayed)
+            presentForOpen(existing)
+            await recentFiles.record(target.url, in: existing.folderURL)
+            return existing
+        }
+
+        let document = existing ?? makeDocument()
+        if existing == nil, let folder { document.setFolder(folder) }
+        if let existing { presentForOpen(existing, focusContent: !target.isDirectory) }
+        guard let request = beginOpening(in: document, while: { true }) else {
+            if existing == nil { document.window.close() }
+            return nil
+        }
         var opened = false
         defer {
-            if !opened { document.window.close() }
+            if !opened, existing == nil, document.openRequestGeneration == request.generation { document.window.close() }
         }
-        guard try await openFile(url, in: document) != nil, !isQuitting, !Task.isCancelled else { return nil }
+        guard try await openFile(target.url, allowMissing: allowMissing, request: request, focusEditor: true,
+                                 filePosition: filePosition, resolvedTarget: target) != nil,
+              isCurrent(request, at: target.canonical) else { return nil }
         opened = true
-        if !isAgentCheck { document.present() }
+        if existing == nil { presentForOpen(document) }
         return document
+    }
+
+    private func windowForOpening(_ target: OpenFileTarget, preferred: DocumentWindow?) -> DocumentWindow? {
+        var candidates = Array(documents.reversed())
+        if let preferred, let index = candidates.firstIndex(where: { $0 === preferred }) {
+            candidates.insert(candidates.remove(at: index), at: 0)
+        }
+        if target.isDirectory {
+            if let same = candidates.first(where: { $0.folderURL?.path == target.canonical.path }) { return same }
+        } else {
+            if let same = candidates.first(where: { document in
+                guard let displayed = document.displayedFileURL else { return false }
+                return displayed == target.canonical || (target.identity != nil && document.fileIdentity == target.identity)
+            }) { return same }
+            func owner(of path: URL) -> DocumentWindow? {
+                var deepest: DocumentWindow?
+                for document in candidates {
+                    guard let folder = document.folderURL, WorktreeFileOperations.contains(path, in: folder),
+                          folder.path.count > (deepest?.folderURL?.path.count ?? 0) else { continue }
+                    deepest = document
+                }
+                return deepest
+            }
+            if let local = owner(of: target.url) { return local }
+            if target.url.path != target.canonical.path, let physical = owner(of: target.canonical) { return physical }
+        }
+        return candidates.first { $0.canRestoreSession }
+    }
+
+    private func presentForOpen(_ document: DocumentWindow, focusContent: Bool = true) {
+        if focusContent && document.window.attachedSheet == nil { document.focusContent() }
+        guard !isAgentCheck else { return }
+        NSApp.activate()
+        if document.window.isMiniaturized { document.window.deminiaturize(nil) }
+        document.present()
     }
 
     private var canReopenClosedFile: Bool {
@@ -549,13 +664,13 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
                     if !isAgentCheck { document.present() }
                 } else if let document = entry.document, documents.contains(where: { $0 === document }),
                    document.folderURL == entry.folder, document.showsEmptyFolder, document.canReplaceBuffer {
-                    guard try await openFile(entry.url, in: document, shouldOpen: {
+                    guard try await openFile(entry.url, in: document, filesOnly: true, shouldOpen: {
                         document.showsEmptyFolder && document.folderURL == entry.folder
                     }) != nil else { return }
                     if entry.markdown != nil { document.restoreEditorPosition(entry.markdown) }
                     if !isAgentCheck && !isQuitting { document.present() }
                 } else {
-                    guard let document = try await openInAnotherWindow(entry.url, folder: entry.folder) else { return }
+                    guard let document = try await openInAnotherWindow(entry.url, folder: entry.folder, filesOnly: true) else { return }
                     if entry.markdown != nil { document.restoreEditorPosition(entry.markdown) }
                 }
                 // New closes can append entries while the reopen is preparing the file.
@@ -749,7 +864,7 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
                     return true
                 }
                 do {
-                    guard try await openFile(url, in: document, focusEditor: false, shouldOpen: isCurrent) === document else { return false }
+                    guard try await openFile(url, in: document, focusEditor: false, filesOnly: true, shouldOpen: isCurrent) === document else { return false }
                 } catch {
                     guard isCurrent() else { return false }
                     await document.showError("Could Not Open “\(url.lastPathComponent)”", detail: error.localizedDescription)
@@ -939,7 +1054,7 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
 
     func recordClosedFile(in document: DocumentWindow) {
         let revision = document.markdownRevisionRecord
-        guard !isQuitting, let url = document.displayedFileURL ?? (revision == nil ? nil : document.fileIconURL) else { return }
+        guard !isQuitting, let url = document.worktreeFileURL ?? (revision == nil ? nil : document.fileIconURL) else { return }
         closedFiles.append(ClosedFile(url: url, folder: document.folderURL, markdown: document.markdownPositionForClose,
                                       revision: revision, syntax: document.manualSyntaxLanguage?.rawValue, document: document))
     }
@@ -1068,6 +1183,13 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
             opened = nil
         }
         let folder = record.folderPath.map { URL(fileURLWithPath: $0, isDirectory: true) }
+        if let path = record.linkedWorktreePath {
+            let link = URL(filePath: path)
+            let resolved = await Task.detached { FileBuffer.canonicalURL(link) }.value
+            if resolved != url || folder.map({ WorktreeFileOperations.contains(link, in: $0) }) != true {
+                record.linkedWorktreePath = nil
+            }
+        }
         let identity: FileIdentity?
         let syntax: SyntaxSnapshot?
         let openingConflicts: JJOpeningConflicts?
@@ -1117,6 +1239,9 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
         let folder = opening.folder
         let scratch = opening.scratch
         if let folder { document.setFolder(folder) }
+        if let path = record.linkedWorktreePath, let url = opening.url {
+            document.setWorktreeFilePath(URL(filePath: path), for: url)
+        }
         if let historical = opening.historical {
             document.restoreMarkdownRevision(historical, syntax: record.syntaxLanguage)
         } else if let draft = record.draft {
@@ -1168,7 +1293,7 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
             if let scratch = opening.scratch {
                 recent.append((index, nil, opening.folder, scratch))
             } else if !opening.isScratch, let url = opening.url, opening.record.path != nil {
-                recent.append((index, url, opening.folder, nil))
+                recent.append((index, document.worktreeFileURL ?? url, opening.folder, nil))
             }
             let key = NSApp.keyWindow
             let isRestoredKey = restored.contains { $0.document.window === key }
@@ -1204,7 +1329,7 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
         if restored.isEmpty {
             if let placeholder, documents.contains(where: { $0 === placeholder }), placeholder.canRestoreSession {
                 if let placement = previous.lastWindow { placeholder.restorePlacement(placement) }
-            } else if documents.isEmpty && !isQuitting {
+            } else if documents.isEmpty && externalRequests.isEmpty && !isQuitting {
                 let document = makeDocument(placement: previous.lastWindow)
                 presentRestoredWindow(document)
             }
@@ -1239,14 +1364,15 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
     @discardableResult
     func openFiles(
         _ urls: [URL], allowMissing: Bool = false, in sourceDocument: DocumentWindow? = nil,
-        focusEditor: Bool = true, shouldOpen: @escaping () -> Bool = { true }
+        focusEditor: Bool = true, filesOnly: Bool = false, shouldOpen: @escaping () -> Bool = { true }
     ) async -> Bool {
         guard !urls.isEmpty, let request = beginOpening(in: sourceDocument, while: shouldOpen) else { return false }
         let document = request.document
         var allOpened = true
         for url in urls {
             do {
-                guard try await openFile(url, allowMissing: allowMissing, request: request, focusEditor: focusEditor) != nil
+                guard try await openFile(url, allowMissing: allowMissing, request: request, focusEditor: focusEditor,
+                                         filesOnly: filesOnly) != nil
                 else { return false }
             } catch is CancellationError {
                 return false
@@ -1265,12 +1391,13 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
     func openFile(
         _ url: URL, allowMissing: Bool = false, in sourceDocument: DocumentWindow? = nil,
         focusEditor: Bool = true, markdownLink: MarkdownLinkOpening? = nil, matchingText: String? = nil,
-        filePosition: LSPPosition? = nil,
+        filePosition: LSPPosition? = nil, filesOnly: Bool = false,
         shouldOpen: @escaping () -> Bool = { true }
     ) async throws -> DocumentWindow? {
         guard let request = beginOpening(in: sourceDocument, while: shouldOpen) else { return nil }
         return try await openFile(url, allowMissing: allowMissing, request: request, focusEditor: focusEditor,
-                                  markdownLink: markdownLink, matchingText: matchingText, filePosition: filePosition)
+                                  markdownLink: markdownLink, matchingText: matchingText, filePosition: filePosition,
+                                  filesOnly: filesOnly)
     }
 
     func openTerminalLink(_ link: RelativeFileReference, relativeTo directory: URL, in document: DocumentWindow) {
@@ -1279,7 +1406,7 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
             guard let target = await link.resolve(in: directory), isCurrent(request, at: target.file) else { return }
             do {
                 guard try await openFile(target.file, allowMissing: false, request: request, focusEditor: true,
-                                         filePosition: target.position) != nil,
+                                         filePosition: target.position, filesOnly: true) != nil,
                       isCurrent(request, at: target.file) else { return }
                 document.focusContent()
             } catch {
@@ -1305,22 +1432,20 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
 
     private func openFile(
         _ url: URL, allowMissing: Bool, request: OpenRequest, focusEditor: Bool,
-        markdownLink: MarkdownLinkOpening? = nil, matchingText: String? = nil, filePosition: LSPPosition? = nil
+        markdownLink: MarkdownLinkOpening? = nil, matchingText: String? = nil, filePosition: LSPPosition? = nil,
+        filesOnly: Bool = false, resolvedTarget: OpenFileTarget? = nil
     ) async throws -> DocumentWindow? {
         guard isCurrent(request, at: url) else { return nil }
         let document = request.document
 
-        let (canonical, identity, isFolder) = await Task.detached {
-            let path = FileBuffer.canonicalURL(url)
-            let identity = FileIdentity.at(path)
-            var isDirectory: ObjCBool = false
-            if identity == nil { _ = FileManager.default.fileExists(atPath: path.path, isDirectory: &isDirectory) }
-            return (path, identity, isDirectory.boolValue)
-        }.value
+        let target: OpenFileTarget
+        if let resolvedTarget { target = resolvedTarget }
+        else { target = await OpenFileTarget.resolve(url) }
+        let (canonical, identity, isFolder) = (target.canonical, target.identity, target.isDirectory)
         guard isCurrent(request, at: canonical) else { return nil }
         guard matchingText == nil || canonical.path == url.path else { return nil }
         if isFolder {
-            guard matchingText == nil else { return nil }
+            guard !filesOnly, matchingText == nil, filePosition == nil, markdownLink == nil else { return nil }
             let folder = URL(filePath: canonical.path, directoryHint: .isDirectory)
             return await openFolder(url, canonical: folder, request: request, focusEditor: focusEditor)
         }
@@ -1328,6 +1453,7 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
         if document.hasTextDocument &&
             (document.fileURL == canonical || (identity != nil && identity == document.fileIdentity)) {
             if let matchingText, !document.editor.string.utf8.elementsEqual(matchingText.utf8) { return nil }
+            document.setWorktreeFilePath(url, for: document.fileURL ?? canonical)
             if let filePosition, document.hasEditableTextDocument,
                let caret = LSPRange(start: filePosition, end: filePosition).nsRange(in: document.editor.sourceString) {
                 document.revealFileCaret(caret)
@@ -1350,7 +1476,7 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
             guard case .text(let file) = opened, file.text.utf8.elementsEqual(matchingText.utf8) else { return nil }
         }
         guard await document.open(opened.destination(focusEditor: focusEditor, scratch: scratch, filePosition: filePosition),
-                                  markdownLink: markdownLink, while: {
+                                  markdownLink: markdownLink, openedFrom: url, while: {
             self.isCurrent(request, at: canonical)
         }) else { return nil }
         let folder = document.folderURL
@@ -1368,8 +1494,8 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
         _ url: URL, canonical folder: URL, request: OpenRequest, focusEditor: Bool
     ) async -> DocumentWindow? {
         var opened: OpenedFile?
-        if let last = await recentFiles.lastFile(in: folder),
-           let candidate = try? await Self.readForOpening(last, within: folder), candidate.identity != nil {
+        let last = await recentFiles.lastFileForOpening(in: folder)
+        if let last, let candidate = try? await Self.readForOpening(last.target), candidate.identity != nil {
             opened = candidate
         }
         let document = request.document
@@ -1377,14 +1503,14 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
         let destination = opened?.destination(focusEditor: focusEditor, folder: folder)
             ?? .emptyFolder(focusContent: focusEditor, folder: folder)
         let file = opened?.url ?? folder
-        guard await document.open(destination, while: {
+        guard await document.open(destination, openedFrom: last?.path, while: {
             self.isCurrent(request, at: folder) && !self.isWorktreeMutationPath(file)
         }) else { return nil }
         if previousFolder != folder {
             controlPanel?.folderDidChange(in: document)
         }
         let recent = previousFolder == folder || controlPanel == nil ? [] : recentFiles.entries(in: folder)
-        await recentFiles.recordFolder(url, opening: opened?.url)
+        await recentFiles.recordFolder(url, opening: opened == nil ? nil : last?.path)
         if previousFolder != folder, document.folderURL == folder, recentFiles.entries(in: folder) != recent {
             controlPanel?.recentFilesDidChange(in: document)
         }
@@ -1439,12 +1565,8 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
 
     private func requestOpen(_ urls: [URL], allowMissing: Bool = false, in document: DocumentWindow? = nil) {
         guard !urls.isEmpty, !isQuitting else { return }
-        if !receivedInitialSession {
-            pendingFiles.append((urls, allowMissing, document))
-        } else {
-            let document = document ?? activeDocument
-            Task { await openFiles(urls, allowMissing: allowMissing, in: document) }
-        }
+        let document = document ?? activeDocument
+        Task { await openFiles(urls, allowMissing: allowMissing, in: document) }
     }
 
     @discardableResult
@@ -1615,18 +1737,24 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
                 let target = screenshot.map { URL(fileURLWithPath: $0).deletingPathExtension().path + "-wrapped-track.png" }
                 try self.checkWindow(window, screenshot: target)
             }
-        case "files":
-            _ = try await FilesCheck.run(in: self)
-            try await FilesCheck.checkFilePreview(in: self)
-            try await HeaderCheck.run(in: self) { window in
-                let target = screenshot.map { URL(fileURLWithPath: $0).deletingPathExtension().path + "-header.png" }
-                try checkWindow(window, screenshot: target)
+        case "files", "external-open":
+            if scope == "files" {
+                _ = try await FilesCheck.run(in: self)
+                try await FilesCheck.checkFilePreview(in: self)
+                try await HeaderCheck.run(in: self) { window in
+                    let target = screenshot.map { URL(fileURLWithPath: $0).deletingPathExtension().path + "-header.png" }
+                    try checkWindow(window, screenshot: target)
+                }
+                try await FolderCheck.checkCloseWorkspace(in: self) { window, suffix in
+                    let target = screenshot.map { URL(fileURLWithPath: $0).deletingPathExtension().path + "-\(suffix).png" }
+                    try checkWindow(window, screenshot: target)
+                }
+                try await StartupRestoreCheck.run(in: self)
             }
-            try await FolderCheck.checkCloseWorkspace(in: self) { window, suffix in
+            try await ExternalOpenCheck.run(in: self) { window, suffix in
                 let target = screenshot.map { URL(fileURLWithPath: $0).deletingPathExtension().path + "-\(suffix).png" }
                 try checkWindow(window, screenshot: target)
             }
-            try await StartupRestoreCheck.run(in: self)
         case "terminal":
             try await TerminalCheck.checkFolderSessions(in: self)
             try await TerminalCheck.run(in: self)
@@ -1731,8 +1859,11 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
                 }
                 try checkWindow(window, screenshot: target)
             }
-        case "worktree" where screenshot == nil:
-            try await WorktreeCheck.run(in: self)
+        case "worktree":
+            try await WorktreeCheck.run(in: self) { window, suffix in
+                let target = screenshot.map { suffix.isEmpty ? $0 : URL(filePath: $0).deletingPathExtension().path + suffix + ".png" }
+                try checkWindow(window, screenshot: target)
+            }
         default:
             throw CheckError.unknownScope
         }

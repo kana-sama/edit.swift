@@ -25,10 +25,12 @@ enum WorktreeDirectoryCheck {
         try manager.createSymbolicLink(at: root.appending(path: "links/.gitignore"),
                                        withDestinationURL: repo.appending(path: "non-gitignore-rules"))
 
+        let dangling = root.appending(path: "Missing")
+        try manager.createSymbolicLink(at: dangling, withDestinationURL: repo.appending(path: "absent"))
         let entries = try WorktreeDirectory.read(root, within: root)
         let folders = entries.filter(\.isDirectory).map { $0.url.lastPathComponent }
-        try expect(folders == ["build", "folder2", "folder10", "inherited", "links", "src"],
-                   "real directories are listed first in natural order")
+        try expect(folders == ["build", "folder2", "folder10", "inherited", "links", "outside", "src"],
+                   "directories and directory links are listed first in natural order")
         try expect(entries.prefix(folders.count).allSatisfy(\.isDirectory), "directory rows precede file rows")
         let flags = Dictionary(uniqueKeysWithValues: entries.map { ($0.url.lastPathComponent, $0) })
         try expect(flags["build"]?.isIgnored == true && flags["inherited"]?.isIgnored == true,
@@ -38,7 +40,18 @@ enum WorktreeDirectoryCheck {
         try expect(flags["folder-only"]?.isIgnored == false, "directory-only patterns do not gray regular files")
         try expect(flags[".hidden"]?.isHidden == true && flags[".DS_Store"] == nil,
                    "dotfiles are hidden and Finder metadata is omitted")
-        try expect(flags["outside"]?.isDirectory == false, "directory symlinks are leaf entries")
+        try expect(flags["outside"]?.isDirectory == true && flags["Missing"]?.isDirectory == false,
+                   "only a link to a reachable directory has a disclosure control")
+        let linked = try WorktreeDirectory.read(link, within: root)
+        let projectAgain = linked.first { $0.url.lastPathComponent == "Project" }
+        try expect(projectAgain?.isDirectory == true && projectAgain?.url.deletingLastPathComponent().path == link.path,
+                   "linked children retain their path in the opened project")
+        let cycle = try WorktreeDirectory.read(link.appending(path: "Project"), within: root)
+        try expect(cycle.isEmpty, "a link back to the current branch cannot expand indefinitely")
+        let externalFile = link.appending(path: "non-gitignore-rules")
+        let moved = try? WorktreeFileOperations.transfer([externalFile], into: root, move: true, within: root)
+        try expect(moved == nil && manager.fileExists(atPath: externalFile.path),
+                   "dragging through a link preserves the original file outside the worktree")
 
         let src = try WorktreeDirectory.read(root.appending(path: "src"), within: root)
         let srcFlags = Dictionary(uniqueKeysWithValues: src.map { ($0.url.lastPathComponent, $0.isIgnored) })
@@ -49,14 +62,10 @@ enum WorktreeDirectoryCheck {
         let links = try WorktreeDirectory.read(root.appending(path: "links"), within: root)
         try expect(links.first { $0.url.lastPathComponent == "linked.txt" }?.isIgnored == false,
                    "rules from a symlinked .gitignore are skipped")
-        for outside in [repo, link] {
-            do {
-                _ = try WorktreeDirectory.read(outside, within: root)
-                throw Failure("directory traversal must stay within real project directories")
-            } catch is CocoaError {
-                // Either an outside path or an attempted symlink traversal must fail.
-            }
-        }
+        do {
+            _ = try WorktreeDirectory.read(repo, within: root)
+            throw Failure("listing a path without a row inside the project must fail")
+        } catch is CocoaError { }
     }
 
     private static func write(_ text: String, to url: URL) throws {

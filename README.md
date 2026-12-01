@@ -17,4 +17,4 @@ Requires macOS 27 and Apple Command Line Tools with the macOS 27 SDK and Swift 6
 
 The first build downloads the pinned SwiftTerm package and its dependencies. The app build reuses the package checkouts, build products, and SDK modules under `.local/swift-sdk` even when `.build` is recreated.
 
-When Edit is already open, `./script/run` reuses that instance.
+When Edit is already running, `edit` and `./script/run` bring an open file or worktree to its window. A file inside an open worktree opens there. A different project or an unrelated file uses an empty or new window. Pass `-n` (`--new-window`) for a new window or `-r` (`--reuse-window`) to use the active window explicitly. Use `--` before a filename that matches a flag.
