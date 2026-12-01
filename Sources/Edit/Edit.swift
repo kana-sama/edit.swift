@@ -86,6 +86,7 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
     let isAgentCheck = CommandLine.arguments.dropFirst().first == "--agent-check"
     var holdSessionFileReadForCheck: ((URL) async -> Void)?
     var observeStartupPresentationForCheck: ((DocumentWindow) -> Void)?
+    var observeOpenPresentationForCheck: ((DocumentWindow, Bool) -> Void)?
     var receivedExternalOpenForCheck = 0
     var externalOpenIdleForCheck: Bool { externalRequests.isEmpty && !processingExternalRequests }
 #else
@@ -104,6 +105,7 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
     private weak var focusJujutsuItem: NSMenuItem?
     private weak var findPreviousItem: NSMenuItem?
     private var controlPanel: ControlPanel?
+    private var pickedWindowFocusGeneration: UInt64 = 0
     private var windowEventMonitor: Any?
     private var openFilePanel: OpenFilePanel?
     private weak var openPanelDocument: DocumentWindow?
@@ -395,6 +397,7 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
     }
 
     func applicationWillResignActive(_ notification: Notification) {
+        supersedePickedWindowFocus()
         activeDocument?.requestAutosave()
     }
 
@@ -573,23 +576,39 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
         }
     }
 
+    func supersedePickedWindowFocus() { pickedWindowFocusGeneration &+= 1 }
+
+    func focusForPick(in source: DocumentWindow) -> () -> Bool {
+        supersedePickedWindowFocus()
+        let generation = pickedWindowFocusGeneration
+        let sourceGeneration = source.openRequestGeneration
+        let keyWindow = NSApp.keyWindow
+        return { [weak self, weak source, weak keyWindow] in
+            guard let self, let source, generation == pickedWindowFocusGeneration,
+                  source.openRequestGeneration == sourceGeneration, documents.contains(where: { $0 === source }),
+                  !source.window.isMiniaturized, source.window.attachedSheet == nil else { return false }
+            return isAgentCheck || (NSApp.isActive && (NSApp.keyWindow === keyWindow || NSApp.keyWindow === source.window))
+        }
+    }
+
     func openInWorktreeWindow(_ url: URL, from source: DocumentWindow? = nil,
-                              newWindow: Bool = false) async throws -> DocumentWindow? {
+                              newWindow: Bool = false, shouldFocus: () -> Bool = { true }) async throws -> DocumentWindow? {
         let target = await OpenFileTarget.resolve(url)
         guard target.isDirectory else { throw FileBufferError.invalidPath(url) }
-        return try await openRoutedTarget(target, choice: newWindow ? .new : .automatic, from: source)
+        return try await openRoutedTarget(target, choice: newWindow ? .new : .automatic, from: source, shouldFocus: shouldFocus)
     }
 
     func openInAnotherWindow(_ url: URL, folder: URL? = nil, filePosition: LSPPosition? = nil,
-                             filesOnly: Bool = false) async throws -> DocumentWindow? {
+                             filesOnly: Bool = false, shouldFocus: () -> Bool = { true }) async throws -> DocumentWindow? {
         let target = await OpenFileTarget.resolve(url)
         guard !filesOnly || !target.isDirectory else { throw FileBufferError.invalidPath(url) }
-        return try await openRoutedTarget(target, choice: .new, folder: folder, filePosition: filePosition)
+        return try await openRoutedTarget(target, choice: .new, folder: folder, filePosition: filePosition, shouldFocus: shouldFocus)
     }
 
     private func openRoutedTarget(_ target: OpenFileTarget, choice: OpenWindowChoice,
                                   from source: DocumentWindow? = nil, allowMissing: Bool = false,
-                                  folder: URL? = nil, filePosition: LSPPosition? = nil) async throws -> DocumentWindow? {
+                                  folder: URL? = nil, filePosition: LSPPosition? = nil,
+                                  shouldFocus: () -> Bool = { true }) async throws -> DocumentWindow? {
         guard !isQuitting, !Task.isCancelled else { return nil }
         let existing: DocumentWindow?
         switch choice {
@@ -598,21 +617,21 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
         case .reuse: existing = source ?? externalOpenDocument
         }
         if let existing, target.isDirectory, existing.folderURL?.path == target.canonical.path {
-            presentForOpen(existing, focusContent: false)
+            if shouldFocus() { presentForOpen(existing, focusContent: false) }
             await recentFiles.recordWorktree(target.url)
             return existing
         }
         if let existing, existing.isShowingFilePreview, let displayed = existing.displayedFileURL,
            let identity = target.identity, identity == existing.fileIdentity {
             existing.setWorktreeFilePath(target.url, for: displayed)
-            presentForOpen(existing)
+            if shouldFocus() { presentForOpen(existing) }
             await recentFiles.record(target.url, in: existing.folderURL)
             return existing
         }
 
         let document = existing ?? makeDocument()
         if existing == nil, let folder { document.setFolder(folder) }
-        if let existing { presentForOpen(existing, focusContent: !target.isDirectory) }
+        if let existing, shouldFocus() { presentForOpen(existing, focusContent: !target.isDirectory) }
         guard let request = beginOpening(in: document, while: { true }) else {
             if existing == nil { document.window.close() }
             return nil
@@ -625,7 +644,7 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
                                  filePosition: filePosition.map(FileOpeningLocation.position), resolvedTarget: target) != nil,
               isCurrent(request, at: target.canonical) else { return nil }
         opened = true
-        if existing == nil { presentForOpen(document) }
+        if existing == nil { presentForOpen(document, takingFocus: shouldFocus()) }
         return document
     }
 
@@ -656,7 +675,14 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
         return candidates.first { $0.canRestoreSession }
     }
 
-    private func presentForOpen(_ document: DocumentWindow, focusContent: Bool = true) {
+    private func presentForOpen(_ document: DocumentWindow, focusContent: Bool = true, takingFocus: Bool = true) {
+#if EDIT_AGENT_CHECKS
+        observeOpenPresentationForCheck?(document, takingFocus)
+#endif
+        if !takingFocus {
+            if !isAgentCheck { document.window.orderBack(nil) }
+            return
+        }
         if focusContent && document.window.attachedSheet == nil { document.focusContent() }
         guard !isAgentCheck else { return }
         NSApp.activate()

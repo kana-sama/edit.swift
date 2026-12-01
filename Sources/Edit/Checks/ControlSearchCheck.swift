@@ -100,6 +100,8 @@ enum ControlSearchCheck {
         try await panel.checkRecentWorktrees(in: document, other: other, file: readme) { view in
             try capture?(view, "-worktrees")
         }
+        let focusFile = try file("Editor/Window focus.txt")
+        try await panel.checkPendingPickFocus(in: document, file: focusFile, other: other)
         try FileManager.default.removeItem(at: temporary)
         await app.recentFiles.prune()
     }

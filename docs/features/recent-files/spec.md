@@ -8,6 +8,8 @@ Keep the most recent 500 entries per project and up to 500 shared entries across
 
 Read, validate and write the history off the UI thread. Keep the cached menu available during validation and drain pending writes on quit.
 
+When a chosen file or worktree takes time to open in another window, keep that window even if the owner closes the originating window. Show it in the background if the owner has since opened Go to File again, chosen another result, switched windows or applications, or started working in a sheet.
+
 ## Acceptance
 
 Open more than ten files, including aliases of one file. Verify menu order and deduplication, reopen from the menu, and check that a manual Save leaves the order alone. Create a named buffer with Save and verify it appears. Restart and check history. Delete a historical file and verify it disappears after validation.
