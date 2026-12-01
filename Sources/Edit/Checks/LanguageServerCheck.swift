@@ -83,7 +83,9 @@ enum LanguageServerCheck {
         try expect(lsp.statusIndicatorForCheck == .ready && lsp.canPerform(.stop), "keep folder controls available over a text file")
         let clipboardTitles = ["Cut", "Copy", "Paste"]
         let plainMenu = try editorMenu(in: document, at: NSRange(location: 0, length: 5))
-        try expect(plainMenu.items.map(\.title) == clipboardTitles, "plain text offers only clipboard commands")
+        try expect(plainMenu.items.map(\.title) == clipboardTitles && !plainMenu.allowsContextMenuPlugIns &&
+                   !plainMenu.automaticallyInsertsWritingToolsItems && document.editor.writingToolsBehavior == .none,
+                   "plain text keeps only editor commands when AppKit prepares the contextual menu")
         try expect(try await app.openFile(main, in: document) === document, "open the Zig fixture")
         try await wait("initialize ZLS from PATH (\(lsp.session.state.title))") { lsp.session.supportsDefinition }
         document.window.layoutIfNeeded()
@@ -169,15 +171,14 @@ enum LanguageServerCheck {
         try await wait("follow the single use without opening a new References view") {
             document.editor.selectedRange().location == last.location
         }
-        let symbolTitles = ["Go to Definition", "Find References", "Rename…"]
+        let symbolTitles = ["Go to Definition", "Find References", "", "Rename…", ""]
         let whitespace = try editorMenu(in: document, at: NSRange(location: first.location - 1, length: 1))
         try expect(whitespace.items.map(\.title) == clipboardTitles, "whitespace offers only clipboard commands")
         let offSymbol = NSRange(location: 0, length: 0)
         document.editor.setCaretSelections([offSymbol])
         let definitionMenu = try editorMenu(in: document, at: last, controlClick: true)
-        try expect(definitionMenu.items.filter { !$0.isSeparatorItem }.map(\.title) == clipboardTitles + symbolTitles &&
-                   definitionMenu.items.filter(\.isSeparatorItem).count == 1,
-                   "group the three symbol commands below the clipboard commands")
+        try expect(definitionMenu.items.map(\.title) == symbolTitles + clipboardTitles,
+                   "symbol navigation, rename and clipboard commands appear in separate groups in that order")
         definitionMenu.performActionForItem(at: definitionMenu.indexOfItem(withTitle: "Go to Definition"))
         try await wait("navigate to the clicked symbol's definition with the caret elsewhere") {
             document.editor.selectedRange().location == first.location

@@ -46,8 +46,9 @@ final class ScratchWorktreeActions {
         menu.autoenablesItems = false
         if let file {
             let files = selection.isEmpty ? [file] : selection
-            commands.addFileItems(to: menu, for: app.scratchStore.url(for: file), isDirectory: false,
-                                  copySelection: files.map(app.scratchStore.url(for:)))
+            commands.addOpenItems(to: menu, for: app.scratchStore.url(for: file), isDirectory: false)
+            menu.addItem(.separator())
+            commands.addClipboardItems(to: menu, for: files.map(app.scratchStore.url(for:)), relativeTo: document?.folderURL)
             menu.addItem(.separator())
             menu.addItem(commands.action("Rename…", enabled: canWork, body: rename))
             let moveItem = NSMenuItem(title: "Move to", action: nil, keyEquivalent: "")
@@ -56,17 +57,20 @@ final class ScratchWorktreeActions {
             menu.addItem(moveItem)
             commands.addTrashItem(to: menu, enabled: canWork, perform: remove)
         } else {
+            addCreationItems(to: menu, create: create)
+            let canPaste = !app.isAgentCheck && !SidebarFileCommands.fileURLs(on: .general).isEmpty
+            let paste = commands.action("Paste", enabled: canWork && canPaste) { [weak self] in
+                _ = self?.transfer(SidebarFileCommands.fileURLs(on: .general), to: folderPath)
+            }
             if let folderPath {
                 let directory = URL(filePath: folderPath, directoryHint: .isDirectory)
-                commands.addFileItems(to: menu, for: directory, isDirectory: true, copySelection: [directory])
+                commands.addOpenItems(to: menu, for: directory, isDirectory: true)
                 menu.addItem(.separator())
+                commands.addClipboardItems(to: menu, for: [directory], relativeTo: document?.folderURL, paste: paste)
+            } else {
+                menu.addItem(.separator())
+                menu.addItem(paste)
             }
-            let canPaste = !app.isAgentCheck && !SidebarFileCommands.fileURLs(on: .general).isEmpty
-            menu.addItem(commands.action("Paste", enabled: canWork && canPaste) { [weak self] in
-                _ = self?.transfer(SidebarFileCommands.fileURLs(on: .general), to: folderPath)
-            })
-            menu.addItem(.separator())
-            addCreationItems(to: menu, create: create)
         }
         return menu
     }

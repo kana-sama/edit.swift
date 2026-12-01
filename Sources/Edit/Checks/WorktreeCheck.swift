@@ -172,9 +172,11 @@ enum WorktreeCheck {
         }
 
         guard let sourceMenu = sidebar.menu(at: sources) else { throw Failure("a folder has a contextual menu") }
-        for title in ["New File…", "New Folder…", "Copy Path", "Hide"] {
-            try expect(sourceMenu.item(withTitle: title) != nil, "folder menu contains \(title)")
-        }
+        let folderCommands = ["New File…", "New Folder…", "Show in Finder", "", "Find Here", "", "Copy", "Paste",
+                              "", "Copy Relative Path", "Copy Absolute Path", "", "Rename…", "Move to Trash", "", "Hide"]
+        try expect(sourceMenu.items.map(\.title) == folderCommands,
+                   "the folder menu starts with creation and keeps search, clipboard, paths and rename/trash in order")
+        try checkCopyPaths(in: app, document: document, project: project, external: external)
         sourceMenu.performActionForItem(at: sourceMenu.indexOfItem(withTitle: "Hide"))
         try expect(row(named: "Sources", in: tree) == nil, "manually hidden folders are filtered")
 
@@ -678,6 +680,35 @@ enum WorktreeCheck {
             context: nil, characters: characters, charactersIgnoringModifiers: characters, isARepeat: false, keyCode: code
         ), "name editor key event")
         editor.keyDown(with: event)
+    }
+
+    private static func checkCopyPaths(in app: Edit, document: DocumentWindow, project: URL, external: URL) throws {
+        let commands = SidebarFileCommands(document: document, app: app)
+        let pasteboard = NSPasteboard.withUniqueName()
+        defer { pasteboard.releaseGlobally() }
+        let link = project.appending(path: "vendor")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: external.deletingLastPathComponent())
+        defer { try? FileManager.default.removeItem(at: link) }
+        let aliased = link.appending(path: external.lastPathComponent)
+        let menu = NSMenu()
+        let files = [aliased, external, project]
+        commands.addClipboardItems(to: menu, for: files, relativeTo: project, onto: pasteboard)
+        let relative = try require(menu.item(withTitle: "Copy Relative Path"), "relative path item")
+        let absolute = try require(menu.item(withTitle: "Copy Absolute Path"), "absolute path item")
+        try expect(!relative.isAlternate && absolute.isAlternate && absolute.keyEquivalentModifierMask == .option &&
+                   absolute.keyEquivalent == relative.keyEquivalent && menu.index(of: absolute) == menu.index(of: relative) + 1,
+                   "Option replaces the relative path item in the same native menu row")
+        menu.performActionForItem(at: menu.index(of: relative))
+        try expect(pasteboard.string(forType: .string) == "vendor/External.txt\n../External.txt\n.",
+                   "relative paths retain the selected symlink, external file, root and selection order")
+        menu.performActionForItem(at: menu.index(of: absolute))
+        try expect(pasteboard.string(forType: .string) == files.map(WorktreeFileOperations.path).joined(separator: "\n"),
+                   "the alternate copies the absolute path for every selected row")
+        let loose = NSMenu()
+        commands.addClipboardItems(to: loose, for: [external], relativeTo: nil, onto: pasteboard)
+        try expect(loose.item(withTitle: "Copy Relative Path") == nil &&
+                   loose.item(withTitle: "Copy Absolute Path")?.isAlternate == false,
+                   "a window without a worktree offers the absolute path directly")
     }
 
     private static func checkRootContextMenu(in tree: NSOutlineView) throws {

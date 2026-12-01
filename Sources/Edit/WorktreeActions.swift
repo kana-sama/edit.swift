@@ -85,25 +85,32 @@ final class WorktreeActions {
         self.toggleHidden = toggleHidden
     }
 
-    func menu(for item: URL, isDirectory: Bool, selection: [URL], root: URL, trashSelection: @escaping () -> Void) -> NSMenu {
+    func menu(for item: URL, isDirectory: Bool, selection: [URL], root: URL, findHere: NSMenuItem?,
+              trashSelection: @escaping () -> Void) -> NSMenu {
         let menu = NSMenu()
         menu.autoenablesItems = false
         let inside = WorktreeFileOperations.contains(item, in: root)
         let editable = WorktreeFileOperations.canTrash(item, within: root)
-        commands.addFileItems(to: menu, for: item, isDirectory: isDirectory, copySelection: [item])
+        var paste: NSMenuItem?
         if inside && isDirectory {
-            let canPaste = SidebarFileCommands.canPasteFiles()
-            menu.addItem(commands.action("Paste", enabled: canWork && canPaste) { [weak self] in
-                _ = self?.paste(into: item, within: root)
-            })
-            menu.addItem(.separator())
             addCreationItems(to: menu, in: item, root: root)
+            paste = commands.action("Paste", enabled: canWork && SidebarFileCommands.canPasteFiles()) { [weak self] in
+                _ = self?.paste(into: item, within: root)
+            }
         }
+        commands.addOpenItems(to: menu, for: item, isDirectory: isDirectory)
+        if let findHere {
+            menu.addItem(.separator())
+            menu.addItem(findHere)
+        }
+        menu.addItem(.separator())
+        commands.addClipboardItems(to: menu, for: selection.isEmpty ? [item] : selection, relativeTo: root, paste: paste)
         if editable {
             menu.addItem(.separator())
             menu.addItem(commands.action("Rename…", enabled: canWork) { [weak self] in self?.editName(.rename(item), root) })
-            menu.addItem(commands.action(isHidden(item) ? "Unhide" : "Hide") { [weak self] in self?.toggleHidden(item) })
             commands.addTrashItem(to: menu, enabled: canTrash(selection, in: root), perform: trashSelection)
+            menu.addItem(.separator())
+            menu.addItem(commands.action(isHidden(item) ? "Unhide" : "Hide") { [weak self] in self?.toggleHidden(item) })
         }
         return menu
     }

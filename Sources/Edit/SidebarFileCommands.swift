@@ -11,11 +11,7 @@ final class SidebarFileCommands: NSObject, NSMenuDelegate {
         self.app = app
     }
 
-    func addFileItems(to menu: NSMenu, for item: URL, isDirectory: Bool, copySelection: [URL]) {
-        menu.addItem(action("Show in Finder") { [weak self] in
-            guard let self, !app.isAgentCheck else { return }
-            NSWorkspace.shared.activateFileViewerSelecting([item])
-        })
+    func addOpenItems(to menu: NSMenu, for item: URL, isDirectory: Bool) {
         if !isDirectory {
             let openWith = NSMenuItem(title: "Open With", action: nil, keyEquivalent: "")
             let submenu = OpenWithMenu(file: item)
@@ -24,14 +20,44 @@ final class SidebarFileCommands: NSObject, NSMenuDelegate {
             openWith.submenu = submenu
             menu.addItem(openWith)
         }
-
-        menu.addItem(.separator())
-        menu.addItem(action("Copy") { Self.copy(copySelection) })
-        menu.addItem(action("Copy Path") {
-            let pasteboard = NSPasteboard.general
-            pasteboard.clearContents()
-            pasteboard.setString(item.path, forType: .string)
+        menu.addItem(action("Show in Finder") { [weak self] in
+            guard let self, !app.isAgentCheck else { return }
+            NSWorkspace.shared.activateFileViewerSelecting([item])
         })
+    }
+
+    func addClipboardItems(to menu: NSMenu, for selection: [URL], relativeTo root: URL?,
+                           paste: NSMenuItem? = nil, onto pasteboard: NSPasteboard = .general) {
+        menu.addItem(action("Copy") { Self.copy(selection, onto: pasteboard) })
+        if let paste { menu.addItem(paste) }
+        menu.addItem(.separator())
+        if let root {
+            menu.addItem(action("Copy Relative Path") {
+                Self.copyPaths(selection, relativeTo: root, onto: pasteboard)
+            })
+        }
+        let absolute = action("Copy Absolute Path") {
+            Self.copyPaths(selection, relativeTo: nil, onto: pasteboard)
+        }
+        if root != nil {
+            absolute.isAlternate = true
+            absolute.keyEquivalentModifierMask = .option
+        }
+        menu.addItem(absolute)
+    }
+
+    private static func copyPaths(_ urls: [URL], relativeTo root: URL?, onto pasteboard: NSPasteboard) {
+        let base = root.map { (WorktreeFileOperations.path($0) as NSString).pathComponents }
+        let paths = urls.map { url in
+            let path = WorktreeFileOperations.path(url)
+            guard let base else { return path }
+            let components = (path as NSString).pathComponents
+            let common = zip(base, components).prefix(while: { $0.0 == $0.1 }).count
+            let relative = Array(repeating: "..", count: base.count - common) + components.dropFirst(common)
+            return relative.isEmpty ? "." : relative.joined(separator: "/")
+        }
+        pasteboard.clearContents()
+        pasteboard.setString(paths.joined(separator: "\n"), forType: .string)
     }
 
     func addTrashItem(to menu: NSMenu, enabled: Bool, perform: @escaping () -> Void) {

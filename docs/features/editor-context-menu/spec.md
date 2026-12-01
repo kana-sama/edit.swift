@@ -1,8 +1,8 @@
 # Editor context menu
 
-Secondary-click or Control-click in the editor to open a native context menu with **Cut**, **Copy**, and **Paste**. These items use the same selection, whole-line clipboard behavior, and availability as the editor’s [Edit commands](../editor/spec.md#editing).
+Secondary-click or Control-click in the editor to open its native code-editing menu. In plain text the menu contains **Cut**, **Copy**, and **Paste**. These use the same selection, whole-line clipboard behavior, and availability as the editor’s [Edit commands](../editor/spec.md#editing). The editor supplies the menu contents and opts out of macOS context-menu plug-ins and Writing Tools.
 
-When the pointer is over a Zig symbol and ZLS is ready, add a separator and show the supported symbol commands.
+When the pointer is over a symbol and its language server is ready, show the supported navigation commands first, followed by Rename in its own group. Clipboard commands follow these groups. Available test commands appear last.
 
 - **Go to Definition** requests `textDocument/definition` and navigates to the returned location. Go Back returns to the clicked symbol.
 - **Find References** runs the [reference lookup](../lsp/spec.md#references-in-the-sidebar) directly.

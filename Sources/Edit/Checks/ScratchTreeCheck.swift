@@ -72,7 +72,7 @@ enum ScratchTreeCheck {
         tree.selectRowIndexes(IndexSet(integersIn: baselineRow...gamma), byExtendingSelection: false)
 
         let fileMenu = try require(menu(at: alpha, in: tree), "the file has a context menu")
-        for command in ["Show in Finder", "Open With", "Copy", "Copy Path", "Rename…", "Move to", "Move to Trash"] {
+        for command in ["Show in Finder", "Open With", "Copy", "Copy Relative Path", "Copy Absolute Path", "Rename…", "Move to", "Move to Trash"] {
             try expect(fileMenu.item(withTitle: command) != nil, "the file menu offers \(command)")
         }
         try expect(fileMenu.item(withTitle: "Hide") == nil && fileMenu.item(withTitle: "Unhide") == nil,

@@ -325,6 +325,7 @@ final class DocumentLanguageFeatures: NSObject, NSUserInterfaceValidations {
             items.append(symbolMenuItem("Find References", action: #selector(findSymbolReferences(_:)), target: target))
         }
         if symbolRename.canStart {
+            if !items.isEmpty { items.append(.separator()) }
             items.append(symbolMenuItem("Rename…", action: #selector(renameContextSymbol(_:)), target: target))
         }
         return items

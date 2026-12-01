@@ -164,6 +164,7 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
         editor.textContainer?.size = editor.maxSize
         editor.textContainerInset = NSSize(width: 7, height: 8)
         editor.isRichText = false
+        editor.writingToolsBehavior = .none
         editor.importsGraphics = false
         editor.allowsUndo = true
         editor.isAutomaticQuoteSubstitutionEnabled = false
@@ -491,16 +492,18 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
 
     override func menu(for event: NSEvent) -> NSMenu? {
         let menu = NSMenu()
+        menu.allowsContextMenuPlugIns = false
+        menu.automaticallyInsertsWritingToolsItems = false
+        if languageInteractionEnabled, let hit = languageInteraction.hit(at: event.locationInWindow),
+           let items = languageContextItems?(hit), !items.isEmpty {
+            items.forEach(menu.addItem)
+            menu.addItem(.separator())
+        }
         for (title, action) in [("Cut", #selector(cut(_:))), ("Copy", #selector(copy(_:))),
                                 ("Paste", #selector(paste(_:)))] {
             let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
             item.target = self
             menu.addItem(item)
-        }
-        if languageInteractionEnabled, let hit = languageInteraction.hit(at: event.locationInWindow),
-           let items = languageContextItems?(hit), !items.isEmpty {
-            menu.addItem(.separator())
-            items.forEach(menu.addItem)
         }
         if let testCodeLens {
             let offset = characterIndexForInsertion(at: convert(event.locationInWindow, from: nil))
