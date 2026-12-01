@@ -48,6 +48,15 @@ enum FocusCheck {
         try expect(clipboard.string(forType: .string) == "!prefix LOCAL suffix\nend LOCAL tail",
                    "clipboard includes complete focused lines and skips the protected gap")
 
+        clipboard.declareTypes([.string], owner: nil)
+        clipboard.setString("FIRST\nLAST", forType: .string)
+        editor.setCaretSelections([lastWord, firstWord])
+        _ = editor.pasteAtCarets(from: clipboard)
+        try expect(editor.string == "!prefix FIRST suffix\nmiddle LOCAL gap\nend LAST tail\n",
+                   "spread external clipboard lines in document order across separate Focus selections")
+        history.undo()
+        editor.selectAll(nil)
+
         editor.lowercaseWord(nil)
         let lowercased = "!prefix local suffix\nmiddle LOCAL gap\nend local tail\n"
         try expect(editor.string == lowercased, "case conversion transforms both pieces in place")

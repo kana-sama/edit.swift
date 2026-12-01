@@ -97,7 +97,7 @@ extension EditorTextView {
     }
 
     private func deleteRanges(_ ranges: [NSRange], selections: [NSRange]? = nil) {
-        let edits = MultiCaretEditing.ordered(MultiCaretEditing.merged(ranges.filter { $0.length > 0 }))
+        let edits = MultiCaretEditing.ordered(MultiCaretEditing.merged(ranges.filter { $0.length > 0 }, joiningAdjacent: true))
             .map { Replacement(range: $0, text: "") }
         applyMultiEdits(edits, selections: MultiCaretEditing.mapped(selections ?? caretSelections, after: edits))
     }
@@ -193,7 +193,7 @@ extension EditorTextView {
                     ? line.end : max(NSMaxRange(range), line.contentEnd)
                 return NSRange(location: range.location, length: end - range.location)
             }
-            changes = MultiCaretEditing.ordered(MultiCaretEditing.merged(deleted.filter { $0.length > 0 }))
+            changes = MultiCaretEditing.ordered(MultiCaretEditing.merged(deleted.filter { $0.length > 0 }, joiningAdjacent: true))
                 .map { Replacement(range: $0, text: "") }
         }
         return (changes, next ?? MultiCaretEditing.mapped(selections, after: changes))
@@ -260,17 +260,33 @@ extension EditorTextView {
             applyMultiEdits(edits, selections: MultiCaretEditing.mapped(caretSelections, after: edits))
             return true
         }
-        guard let string = pasteboard.string(forType: .string) else { return false }
-        let parts = pasteboard.propertyList(forType: Self.selectionPasteType) as? [String] ?? []
-        replaceSelections(with: parts.count == caretSelections.count ? parts : [string])
+        guard let parts = pastedSelections(from: pasteboard, count: caretSelections.count) else { return false }
+        replaceSelections(with: parts)
         return true
+    }
+
+    private func pastedSelections(from pasteboard: NSPasteboard, count: Int) -> [String]? {
+        guard let text = pasteboard.string(forType: .string) else { return nil }
+        guard count > 1 else { return [text] }
+        if let parts = pasteboard.propertyList(forType: Self.selectionPasteType) as? [String],
+           parts.count == count { return parts }
+        guard pasteboard.availableType(from: [Self.linePasteType]) == nil else { return [text] }
+
+        func isLineBreak(_ character: Character) -> Bool {
+            character == "\n" || character == "\r\n" || character == "\r"
+        }
+        // A copied list may end with a line terminator after its last item.
+        let contents = text.last.map(isLineBreak) == true ? text.dropLast() : text[...]
+        let lines = contents.split(maxSplits: count, omittingEmptySubsequences: false, whereSeparator: isLineBreak)
+        return lines.count == count ? lines.map(String.init) : [text]
     }
 
     private func replaceSelections(with texts: [String]) {
         let edits = MultiCaretEditing.ordered(caretSelections).enumerated().map { index, range in
             Replacement(range: range, text: texts.count == 1 ? texts[0] : texts[index])
         }
-        applyMultiEdits(edits, selections: MultiCaretEditing.mapped(caretSelections, after: edits))
+        let carets = caretSelections.map { NSRange(location: $0.upperBound, length: 0) }
+        applyMultiEdits(edits, selections: MultiCaretEditing.mapped(carets, after: edits))
     }
 
     func transformFocusedSelections(_ transform: (String) -> String) -> Bool {
@@ -368,7 +384,7 @@ extension EditorTextView {
             let carets = selected.isEmpty ? nil : groups.compactMap { group in
                 group.first.map { NSRange(location: $0.location, length: 0) }
             }
-            let edits = MultiCaretEditing.ordered(MultiCaretEditing.merged(removed))
+            let edits = MultiCaretEditing.ordered(MultiCaretEditing.merged(removed, joiningAdjacent: true))
                 .map { Replacement(range: $0, text: "") }
             let next = MultiCaretEditing.mapped(carets ?? caretSelections, after: edits)
             guard applyMultiEdits(edits, selections: next) else { return }
@@ -395,15 +411,14 @@ extension EditorTextView {
             applyMultiEdits(edits, selections: MultiCaretEditing.mapped(caretSelections, after: edits))
             return
         }
-        guard let text = pasteboard.string(forType: .string) else { return }
-        let parts = pasteboard.propertyList(forType: Self.selectionPasteType) as? [String] ?? []
-        if parts.count == groups.count, parts.count > 1 {
+        guard let parts = pastedSelections(from: pasteboard, count: groups.count) else { return }
+        if parts.count > 1 {
             let order = groups.indices.sorted { (groups[$0].first?.location ?? 0) < (groups[$1].first?.location ?? 0) }
             var mapped = parts
             for (index, groupIndex) in order.enumerated() { mapped[groupIndex] = parts[index] }
             replaceFocusedGroups(groups, with: mapped)
         } else {
-            replaceFocusedGroups(groups, with: [text])
+            replaceFocusedGroups(groups, with: parts)
         }
     }
 
@@ -414,7 +429,7 @@ extension EditorTextView {
             guard let start = group.first else { continue }
             edits.append(Replacement(range: start, text: texts.count == 1 ? texts[0] : texts[index]))
             edits += group.dropFirst().map { Replacement(range: $0, text: "") }
-            carets.append(NSRange(location: start.location, length: 0))
+            carets.append(NSRange(location: start.upperBound, length: 0))
         }
         edits.sort { ($0.range.location, $0.range.length) < ($1.range.location, $1.range.length) }
         applyMultiEdits(edits, selections: MultiCaretEditing.mapped(carets, after: edits))

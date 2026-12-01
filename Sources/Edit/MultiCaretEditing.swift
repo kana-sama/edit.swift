@@ -31,13 +31,15 @@ enum MultiCaretEditing {
     }
 
     // Keep selections in creation order. The last selection is the primary.
-    static func merged(_ ranges: [NSRange]) -> [NSRange] {
+    static func merged(_ ranges: [NSRange], joiningAdjacent: Bool = false) -> [NSRange] {
         let sorted = ranges.enumerated().sorted {
             ($0.element.location, $0.element.length) < ($1.element.location, $1.element.length)
         }
         var merged: [(index: Int, range: NSRange)] = []
         for (index, range) in sorted {
-            if let previous = merged.last, NSMaxRange(previous.range) >= range.location {
+            if let previous = merged.last,
+               previous.range.upperBound > range.location ||
+                (previous.range.upperBound == range.location && (joiningAdjacent || previous.range.length == 0 || range.length == 0)) {
                 merged[merged.count - 1] = (max(previous.index, index), NSUnionRange(previous.range, range))
             } else {
                 merged.append((index, range))

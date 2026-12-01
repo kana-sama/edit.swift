@@ -24,6 +24,33 @@ enum MultiCaretCheck {
         editor.selectNextOccurrence(nil)
         try expect(editor.caretSelections == [range(0, 5)], "Command-D first selects the current word")
 
+        let swatch = "let palette = [\n    \"surface\": \"#000000\"\n]"
+        let first = (swatch as NSString).range(of: "00")
+        let selectedPairs = [range(first.location + 2, 2), range(first.location + 4, 2), first]
+        for focused in [false, true] {
+            set(swatch, [first])
+            if focused {
+                editor.beginFocus()
+                editor.setCaretSelections([first], record: false)
+            }
+            editor.selectNextOccurrence(nil)
+            try expect(editor.caretSelections == [first, selectedPairs[0]], "Command-D keeps adjacent matches separate")
+            editor.setCaretSelections([first], record: false)
+            editor.selectAllOccurrences(nil)
+            edit { editor.insertText("f", replacementRange: range(NSNotFound)) }
+            edit { editor.insertText("f", replacementRange: range(NSNotFound)) }
+            let expected = swatch.replacingOccurrences(of: "00", with: "ff")
+            try expect(editor.string == expected, "type twice into three adjacent matches of 00 in a hex color")
+            undo.undo()
+            undo.undo()
+            try expect(editor.string == swatch && editor.caretSelections == selectedPairs,
+                       "Undo restores three adjacent matches and the primary selection")
+            undo.redo()
+            undo.redo()
+            try expect(editor.string == expected, "Redo restores all adjacent replacements")
+            if focused { editor.exitFocus() }
+        }
+
         set("a b a b a b", [range(0, 1)])
         editor.selectNextOccurrence(nil)
         try expect(editor.caretSelections == [range(0, 1), range(4, 1)], "select next literal match")
@@ -97,6 +124,27 @@ enum MultiCaretCheck {
         set("A B", [range(0, 1), range(2, 1)])
         edit { _ = editor.pasteAtCarets(from: pasteboard) }
         try expect(editor.string == "apple pea", "paste matching copied parts into selected spans")
+
+        let palette = "let background = Color()\nlet foreground = Color()\nlet selection  = Color()"
+        let colorCarets = [range(73), range(23), range(48)]
+        set(palette, colorCarets)
+        pasteboard.declareTypes([.string], owner: nil)
+        pasteboard.setString(".black\r\n.white\r\n.blue\r\n", forType: .string)
+        edit { _ = editor.pasteAtCarets(from: pasteboard) }
+        try expect(editor.string == "let background = Color(.black)\nlet foreground = Color(.white)\nlet selection  = Color(.blue)",
+                   "paste one external clipboard line per caret in document order")
+        undo.undo()
+        try expect(editor.string == palette && editor.caretSelections == colorCarets,
+                   "one Undo restores the palette and original caret order")
+        set("X X X", [range(0, 1), range(2, 1), range(4, 1)])
+        pasteboard.setString("A\r\rB", forType: .string)
+        edit { _ = editor.pasteAtCarets(from: pasteboard) }
+        try expect(editor.string == "A  B", "an empty clipboard row replaces just its matching selection")
+
+        set("X X", [range(0, 1), range(2, 1)])
+        pasteboard.setString("A\nB\nC\n", forType: .string)
+        edit { _ = editor.pasteAtCarets(from: pasteboard) }
+        try expect(editor.string == "A\nB\nC\n A\nB\nC\n", "paste the full original block when the counts differ")
 
         set("abc\nabc", [range(2), range(6)])
         window.layoutIfNeeded()
