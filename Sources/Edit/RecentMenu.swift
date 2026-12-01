@@ -21,7 +21,7 @@ extension Edit {
                        filePosition: LSPPosition? = nil) async throws -> DocumentWindow? {
         if isWorktree { return try await openInWorktreeWindow(url, from: document, newWindow: newWindow) }
         if newWindow { return try await openInAnotherWindow(url, filePosition: filePosition, filesOnly: true) }
-        return try await openFile(url, in: document, filePosition: filePosition, filesOnly: true)
+        return try await openFile(url, in: document, filePosition: filePosition.map(FileOpeningLocation.position), filesOnly: true)
     }
 
     func openRecentItem(_ item: NSMenuItem, isWorktree: Bool, in document: DocumentWindow?) {

@@ -650,13 +650,14 @@ final class DocumentLanguageFeatures: NSObject, NSUserInterfaceValidations {
         let target = location.url.standardizedFileURL
         if target != document.fileURL?.standardizedFileURL {
             do {
-                guard try await app.openFile(target, in: document, focusEditor: false, filesOnly: true, shouldOpen: { [weak self] in
+                try await app.openFile(target, in: document, focusEditor: false,
+                                       filePosition: .symbol(location.range, from: navigationOrigin), filesOnly: true) { [weak self] in
                     self?.navigationID == id && self?.isClosed == false
-                }) != nil else { return }
+                }
             } catch {
                 if let source, navigationID == id { document.editor.showLanguageFeedback("Could not open location", at: source) }
-                return
             }
+            return
         }
         guard navigationID == id, document.hasEditableTextDocument, document.editor.conflictEdits.isEmpty,
               let range = location.range.nsRange(in: document.editor.string) else { return }

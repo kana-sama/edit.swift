@@ -10,6 +10,29 @@ struct OpenFilePreview: Sendable {
     var allowsReveal = true
 }
 
+enum FileOpeningLocation {
+    case position(LSPPosition)
+    case symbol(LSPRange, from: NavigationHistory.Location?)
+
+    var range: LSPRange {
+        switch self {
+        case .position(let position): LSPRange(start: position, end: position)
+        case .symbol(let range, _): range
+        }
+    }
+
+    @MainActor
+    func reveal(_ caret: NSRange, in document: DocumentWindow) {
+        switch self {
+        case .position:
+            document.revealFileCaret(caret)
+        case .symbol(_, let origin):
+            guard document.hasEditableTextDocument, document.editor.conflictEdits.isEmpty else { return }
+            document.navigate(to: NSRange(location: caret.location, length: 0), from: origin)
+        }
+    }
+}
+
 enum OpenedFile: Sendable {
     case text(FileBuffer)
     case preview(OpenFilePreview)
@@ -30,7 +53,7 @@ enum OpenedFile: Sendable {
 
     @MainActor
     func destination(focusEditor: Bool, scratch: ScratchFile? = nil, folder: URL? = nil,
-                     filePosition: LSPPosition? = nil) -> DocumentWindow.CloseDestination {
+                     filePosition: FileOpeningLocation? = nil) -> DocumentWindow.CloseDestination {
         switch self {
         case .text(let file):
             .buffer(file, focusEditor: focusEditor, scratch: scratch, folder: folder, filePosition: filePosition)
@@ -599,7 +622,7 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
             if !opened, existing == nil, document.openRequestGeneration == request.generation { document.window.close() }
         }
         guard try await openFile(target.url, allowMissing: allowMissing, request: request, focusEditor: true,
-                                 filePosition: filePosition, resolvedTarget: target) != nil,
+                                 filePosition: filePosition.map(FileOpeningLocation.position), resolvedTarget: target) != nil,
               isCurrent(request, at: target.canonical) else { return nil }
         opened = true
         if existing == nil { presentForOpen(document) }
@@ -1395,7 +1418,7 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
     func openFile(
         _ url: URL, allowMissing: Bool = false, in sourceDocument: DocumentWindow? = nil,
         focusEditor: Bool = true, markdownLink: MarkdownLinkOpening? = nil, matchingText: String? = nil,
-        filePosition: LSPPosition? = nil, filesOnly: Bool = false,
+        filePosition: FileOpeningLocation? = nil, filesOnly: Bool = false,
         shouldOpen: @escaping () -> Bool = { true }
     ) async throws -> DocumentWindow? {
         guard let request = beginOpening(in: sourceDocument, while: shouldOpen) else { return nil }
@@ -1410,7 +1433,7 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
             guard let target = await link.resolve(in: directory), isCurrent(request, at: target.file) else { return }
             do {
                 guard try await openFile(target.file, allowMissing: false, request: request, focusEditor: true,
-                                         filePosition: target.position, filesOnly: true) != nil,
+                                         filePosition: target.position.map(FileOpeningLocation.position), filesOnly: true) != nil,
                       isCurrent(request, at: target.file) else { return }
                 document.focusContent()
             } catch {
@@ -1436,7 +1459,7 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
 
     private func openFile(
         _ url: URL, allowMissing: Bool, request: OpenRequest, focusEditor: Bool,
-        markdownLink: MarkdownLinkOpening? = nil, matchingText: String? = nil, filePosition: LSPPosition? = nil,
+        markdownLink: MarkdownLinkOpening? = nil, matchingText: String? = nil, filePosition: FileOpeningLocation? = nil,
         filesOnly: Bool = false, resolvedTarget: OpenFileTarget? = nil
     ) async throws -> DocumentWindow? {
         guard isCurrent(request, at: url) else { return nil }
@@ -1459,8 +1482,8 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
             if let matchingText, !document.editor.string.utf8.elementsEqual(matchingText.utf8) { return nil }
             document.setWorktreeFilePath(url, for: document.fileURL ?? canonical)
             if let filePosition, document.hasEditableTextDocument,
-               let caret = LSPRange(start: filePosition, end: filePosition).nsRange(in: document.editor.sourceString) {
-                document.revealFileCaret(caret)
+               let caret = filePosition.range.nsRange(in: document.editor.sourceString) {
+                filePosition.reveal(caret, in: document)
             }
             if let scratch = document.scratchFile { await recordScratchOpen(scratch) }
             else if !isScratch { await recentFiles.record(url, in: document.folderURL) }

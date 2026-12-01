@@ -116,16 +116,34 @@ enum LanguageServerCheck {
         try expect(document.fileURL == main && NSLocationInRange(document.editor.selectedRange().location, use),
                    "Go Back returns to the clicked symbol")
         try await wait("synchronize the caller for context-menu navigation") { lsp.session.supportsDefinition }
+        document.editor.setCaretSelections([NSRange(location: 0, length: 0)])
         let crossFileMenu = try editorMenu(in: document, at: use)
         let goToDefinition = crossFileMenu.indexOfItem(withTitle: "Go to Definition")
         try expect(goToDefinition >= 0, "offer Go to Definition on the cross-file symbol")
-        crossFileMenu.performActionForItem(at: goToDefinition)
-        try await wait("Go to Definition opens the target from the context menu") {
-            document.fileURL == helper && document.editor.selectedRange().location == declaration.location
+        var releaseRecord: CheckedContinuation<Void, Never>?
+        app.recentFiles.holdFileRecordForCheck = { url in
+            guard FileBuffer.canonicalURL(url) == helper else { return }
+            await withCheckedContinuation { releaseRecord = $0 }
         }
-        await app.navigate(.back, in: document)
+        defer {
+            app.recentFiles.holdFileRecordForCheck = nil
+            releaseRecord?.resume()
+        }
+        crossFileMenu.performActionForItem(at: goToDefinition)
+        try await wait("hold recording of the opened definition") { releaseRecord != nil }
+        try expect(document.fileURL == helper && document.editor.selectedRange().location == declaration.location,
+                   "the first presentation already selects the definition while recent-file history is pending")
+        let generation = document.openRequestGeneration
+        let back = Task { await app.navigate(.back, in: document) }
+        try await wait("Back starts from the visible definition before the recent-file update completes") {
+            document.openRequestGeneration != generation
+        }
+        app.recentFiles.holdFileRecordForCheck = nil
+        releaseRecord?.resume()
+        releaseRecord = nil
+        await back.value
         try expect(document.fileURL == main && NSLocationInRange(document.editor.selectedRange().location, use),
-                   "Go Back returns to the context-menu symbol")
+                   "immediate Back returns to the clicked symbol even when the caret was elsewhere")
         await app.navigate(.forward, in: document)
         try expect(document.fileURL == helper && document.editor.selectedRange().location == declaration.location,
                    "Go Forward restores the original definition target")

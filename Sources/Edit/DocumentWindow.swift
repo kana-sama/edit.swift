@@ -105,7 +105,7 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
         case window
         case workspace
         case buffer(FileBuffer?, focusEditor: Bool = true, scratch: ScratchFile? = nil, folder: URL? = nil,
-                    filePosition: LSPPosition? = nil)
+                    filePosition: FileOpeningLocation? = nil)
         case preview(OpenFilePreview, focusEditor: Bool, folder: URL? = nil)
         case sourceControlPreview(SourceControlRevisionPreview, selection: SourceControlFile)
         case emptyFolder(focusContent: Bool, folder: URL? = nil)
@@ -2224,12 +2224,13 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
             var preparedSyntax: SyntaxSnapshot?
             var openingConflicts: JJOpeningConflicts?
             var preparedMarkdown: PreparedMarkdownOpening?
-            let caret: NSRange?
+            var caret: NSRange?
             if let filePosition, let file = incoming {
-                caret = await Self.fileCaret(filePosition, in: file.text)
+                caret = await Self.fileCaret(filePosition.range, in: file.text)
                 guard isCurrent(), !Task.isCancelled else { return false }
             } else if let filePosition, file != nil {
-                caret = LSPRange(start: filePosition, end: filePosition).nsRange(in: editor.sourceString)
+                caret = filePosition.range.nsRange(in: editor.sourceString)
+                if case .symbol = filePosition, !editor.conflictEdits.isEmpty { caret = nil }
             } else {
                 caret = nil
             }
@@ -2251,6 +2252,7 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
                 async let conflicts = JJOpeningConflicts.prepare(file.text, at: scratch == nil ? file.url : nil)
                 (preparedSyntax, openingConflicts) = await (syntax, conflicts)
                 guard isCurrent(), !Task.isCancelled else { return false }
+                if case .symbol = filePosition, openingConflicts != nil { caret = nil }
                 let language = app.syntaxOverrides.language(for: file.url) ?? .detected(at: scratch?.filenameURL ?? file.url)
                 if language == .markdown, caret == nil, (markdownLink?.showsPreview ?? position?.markdown?.showsPreview) == true {
                     let source = JJConflictEdit.project(openingConflicts?.blocks ?? [], in: file.text).text
@@ -2287,7 +2289,7 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
                 autosave.clearFailure()
                 finishOpeningPresentation(preparedMarkdown, position: caret == nil ? position : nil,
                                           focus: restoreFocus && caret == nil, markdownLink: markdownLink)
-                if let caret { revealFileCaret(caret) }
+                if let caret { filePosition?.reveal(caret, in: self) }
             }
             if let undoHistory, let focusHistory = undoHistory.focusHistory, editor.focusRanges == undoHistory.focusRanges,
                editor.focusRanges != nil {
@@ -2343,8 +2345,8 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
     }
 
     @concurrent
-    private static func fileCaret(_ position: LSPPosition, in text: String) async -> NSRange? {
-        LSPRange(start: position, end: position).nsRange(in: text)
+    private static func fileCaret(_ range: LSPRange, in text: String) async -> NSRange? {
+        range.nsRange(in: text).map { NSRange(location: $0.location, length: 0) }
     }
 
     private func changeFolder(to folder: URL?, _ install: () -> Void) {

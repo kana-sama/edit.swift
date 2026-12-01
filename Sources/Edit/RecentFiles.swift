@@ -156,6 +156,9 @@ final class RecentFiles {
     private let url: URL
     private let initialRead: Task<History, Never>
     private var loaded = false
+    #if EDIT_AGENT_CHECKS
+    var holdFileRecordForCheck: ((URL) async -> Void)?
+    #endif
     private var recording: Task<Void, Never>?
     private var writing: Task<Void, Never>?
     private(set) var entries: [RecentFile] = []
@@ -202,6 +205,9 @@ final class RecentFiles {
         await enqueueRecording {
             let (entry, canonicalFolder) = await metadata.value
             guard let entry else { return }
+            #if EDIT_AGENT_CHECKS
+            await self.holdFileRecordForCheck?(url)
+            #endif
             self.promote(entry, in: canonicalFolder, rememberInFolder: rememberInFolder)
             self.persist()
         }.value

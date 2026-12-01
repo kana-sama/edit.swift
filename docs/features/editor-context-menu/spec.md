@@ -4,7 +4,7 @@ Secondary-click or Control-click in the editor to open its native code-editing m
 
 When the pointer is over a symbol and its language server is ready, show the supported navigation commands first, followed by Rename in its own group. Clipboard commands follow these groups. Available test commands appear last.
 
-- **Go to Definition** requests `textDocument/definition` and navigates to the returned location. Go Back returns to the clicked symbol.
+- **Go to Definition** requests `textDocument/definition` and navigates to the returned location. Go Back returns to the clicked symbol as soon as the destination is visible, including while recent-file history is being saved.
 - **Find References** runs the [reference lookup](../lsp/spec.md#references-in-the-sidebar) directly.
 - **Rename…** opens the [inline symbol name field](../lsp-rename/spec.md) also available with F2. Return submits the new name and Escape cancels.
 
