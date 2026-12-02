@@ -509,10 +509,9 @@ enum JJInlineDiffCheck {
             let documentFrame = editor.frame
             let x = edge == "left" ? documentFrame.minX - 24 : documentFrame.maxX + 24 - clip.bounds.width
             // Install an intermediate rubber-band position without sending input to the user's desktop.
-            var viewport = clip.bounds
-            viewport.origin.x = x
-            clip.bounds = viewport
+            clip.scroll(to: NSPoint(x: x, y: clip.bounds.minY))
             scroll.reflectScrolledClipView(clip)
+            guard abs(clip.bounds.minX - x) < 1 else { throw Failure("reach the \(edge) rubber-band position") }
 
             let sampleX = edge == "left" ? clip.bounds.minX : clip.bounds.maxX - 1
             func color(_ row: NSRect) throws -> NSColor {

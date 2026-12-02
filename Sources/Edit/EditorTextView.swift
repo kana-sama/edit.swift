@@ -143,6 +143,7 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
 
     static func scrollingEditor(in frame: NSRect) -> (NSScrollView, EditorTextView) {
         let scrollView = EditorScrollView(frame: frame)
+        scrollView.contentView = EditorClipView(frame: scrollView.contentView.frame)
         scrollView.hasVerticalScroller = true
         scrollView.hasHorizontalScroller = true
         scrollView.autohidesScrollers = true
@@ -2104,6 +2105,21 @@ private final class EditorOverscrollBackground: NSView {
         context.translateBy(x: -origin.x, y: -origin.y)
         editor.drawOverscrollBackground(in: rect.offsetBy(dx: origin.x, dy: origin.y))
         context.restoreGState()
+    }
+}
+
+@MainActor
+private final class EditorClipView: NSClipView {
+    override var contentInsets: NSEdgeInsets {
+        get { super.contentInsets }
+        set {
+            var insets = newValue
+            // The text container supplies the margin at the exposed leading edge.
+            if let scroll = superview as? NSScrollView {
+                insets.left = min(insets.left, scroll.contentInsets.left)
+            }
+            super.contentInsets = insets
+        }
     }
 }
 

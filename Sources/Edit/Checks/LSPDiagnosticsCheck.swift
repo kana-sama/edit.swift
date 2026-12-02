@@ -585,10 +585,10 @@ enum LSPDiagnosticsCheck {
         let clip = scroll.contentView
         var edgeColors: [NSColor] = []
         for left in [true, false] {
-            var viewport = clip.bounds
-            viewport.origin.x = left ? editor.frame.minX - 24 : editor.frame.maxX + 24 - viewport.width
-            clip.bounds = viewport
+            let originX = left ? editor.frame.minX - 24 : editor.frame.maxX + 24 - clip.bounds.width
+            clip.scroll(to: NSPoint(x: originX, y: clip.bounds.minY))
             scroll.reflectScrolledClipView(clip)
+            try require(abs(clip.bounds.minX - originX) < 1, "reach the requested horizontal overscroll position")
             let x = left ? clip.bounds.minX : clip.bounds.maxX - 1
             let point = editor.convert(NSPoint(x: 0, y: row.midY), to: clip)
             let sample = NSRect(x: x, y: point.y, width: 1, height: 1)

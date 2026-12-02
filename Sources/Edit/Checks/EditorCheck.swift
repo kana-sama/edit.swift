@@ -291,6 +291,13 @@ enum EditorCheck {
         let scroll = document.scrollView
         defer { window.close() }
 
+        let preferredStyle = scroll.scrollerStyle
+        for style: NSScroller.Style in [.overlay, .legacy] {
+            scroll.scrollerStyle = style
+            try checkFirstColumnWithInspector(in: document)
+        }
+        scroll.scrollerStyle = preferredStyle
+
         let line = "Prefix " + String(repeating: "0123456789 ", count: 45)
         editor.string = Array(repeating: line, count: 70).joined(separator: "\n")
         window.makeFirstResponder(editor)
@@ -333,6 +340,53 @@ enum EditorCheck {
                 try await Task.sleep(for: .milliseconds(20))
                 try checkPosition("after layout settles")
             }
+        }
+    }
+
+    private static func checkFirstColumnWithInspector(in document: DocumentWindow) throws {
+        let (window, editor, scroll) = (document.window, document.editor, document.scrollView)
+        window.setFrame(NSRect(x: -10_000, y: -10_000, width: 910, height: 610), display: false)
+        try expect(window.alphaValue == 0 && window.ignoresMouseEvents && !NSApp.isActive, "isolate the scrolling window")
+        window.orderBack(nil)
+        defer { window.orderOut(nil) }
+        let line = String(repeating: "0123456789", count: 9)
+        editor.string = "first column\n" + line
+        editor.setSelectedRange(NSRange(location: editor.string.utf16.count, length: 0))
+
+        func firstColumnInset() throws -> CGFloat {
+            window.layoutIfNeeded()
+            editor.textLayoutManager?.textViewportLayoutController.layoutViewport()
+            let first = editor.firstRect(forCharacterRange: NSRange(location: 0, length: 1), actualRange: nil)
+            try expect(first.height > 0, "lay out the first character")
+            return window.convertFromScreen(first).minX - scroll.convert(scroll.safeAreaRect, to: nil).minX
+        }
+
+        let initial = try firstColumnInset()
+        for sidebar in [false, true] {
+            if sidebar { document.performFind(.toggleSidebar) }
+            document.togglePanel(.right)
+            document.focusContent()
+            for width: CGFloat in [820, 940] {
+                window.setContentSize(NSSize(width: width, height: 610))
+                let inset = try firstColumnInset()
+                try expect(abs(inset - initial) < 1, "keep the first column in place while resizing with the inspector")
+            }
+
+            let clip = scroll.contentView
+            scroll.scrollToVisibleContentOrigin(NSPoint(x: 100, y: scroll.visibleContentOrigin.y))
+            try expect(scroll.visibleContentOrigin.x > 1, "scroll the long line horizontally")
+            // Return to the resting edge chosen by AppKit for horizontal scrolling.
+            let left = clip.constrainBoundsRect(clip.bounds.offsetBy(dx: -1000, dy: 0))
+            clip.scroll(to: left.origin)
+            scroll.reflectScrolledClipView(clip)
+            let returned = try firstColumnInset()
+            try expect(abs(returned - initial) < 1,
+                       "return to the same first column after horizontal scrolling, sidebar \(sidebar), \(initial) → \(returned)")
+
+            document.togglePanel(.right)
+            let closed = try firstColumnInset()
+            try expect(abs(closed - initial) < 1, "keep the first column in place after closing the inspector")
+            if sidebar { document.performFind(.toggleSidebar) }
         }
     }
 
