@@ -851,7 +851,7 @@ enum LanguageServerCheck {
         }
     }
 
-    private static func hoverBody(_ kind: EditorHoverPresentation.Section.Kind, in view: NSView) -> NSTextView? {
+    static func hoverBody(_ kind: EditorHoverPresentation.Section.Kind, in view: NSView) -> NSTextView? {
         descend(view, matching: { $0.identifier?.rawValue == "EditorLanguageHover.\(kind.rawValue).body" }) as? NSTextView
     }
 

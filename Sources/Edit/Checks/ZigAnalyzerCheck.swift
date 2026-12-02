@@ -17,6 +17,12 @@ extension LanguageServerCheck {
         var keepDefaults = false
         defer { if !keepDefaults { defaults.removePersistentDomain(forName: suite) } }
         let text = """
+            /// A point in screen coordinates.
+            pub const PixelPoint = extern struct {
+                horizontal: i32,
+                vertical: i32,
+            };
+
             /// Adds two coordinates.
             pub fn addPoint(x: i32, y: i32) i32 {
                 return x + y;
@@ -80,11 +86,19 @@ extension LanguageServerCheck {
         let call = buffer.range(of: "addPoint", options: .backwards)
         let declaration = buffer.range(of: "addPoint")
         let offset = call.location + 2
-        guard let hover = await lsp.hover(at: offset, word: call), case .markdown = hover.presentation else {
-            throw Failure("use the generic renderer for a live analyzer hover")
+        guard let hover = await lsp.hover(at: offset, word: call), case .structured(let function) = hover.presentation else {
+            throw Failure("structure a live analyzer function hover")
         }
         try expect(hover.text.contains("addPoint") && hover.text.contains("Adds two pixel offsets."),
                    "preserve the analyzer's signature and current documentation")
+        try expect(function.filter { $0.kind != .note }.map(\.kind) == [.declaration, .documentation],
+                   "show only the signature and documentation supplied for a function")
+        let field = buffer.range(of: "vertical")
+        guard let fieldHover = await lsp.hover(at: field.location + 1, word: field),
+              case .structured(let fieldSections) = fieldHover.presentation else { throw Failure("hover a live struct field") }
+        try expect(fieldSections.first { $0.kind == .offset }?.content.attributedText().string == "4 bytes",
+                   "show the field's actual byte offset")
+        try checkAnalyzerHoverFields()
         // Both servers can return the same fenced Zig declaration.
         let shared = "```zig\nconst n: u8 = 7\n```\n```zig\n(u8)\n```"
         guard case .structured = EditorHoverPresentation(text: shared, isMarkdown: true, server: .zls),
@@ -122,16 +136,21 @@ extension LanguageServerCheck {
         try expect(try await !zig.formatting(tabSize: 4, insertSpaces: true).isEmpty, "format the unspaced call")
 
         document.window.makeFirstResponder(editor)
-        editor.scrollRangeToVisible(call)
+        let typeName = buffer.range(of: "PixelPoint")
+        editor.scrollRangeToVisible(typeName)
         document.window.layoutIfNeeded()
         if let layout = editor.textLayoutManager { layout.ensureLayout(for: layout.documentRange) }
-        guard let rect = editor.highlightRects(for: [call]).first else { throw Failure("lay out the hover target") }
+        guard let rect = editor.highlightRects(for: [typeName]).first else { throw Failure("lay out the hover target") }
         let point = editor.convert(NSPoint(x: rect.midX, y: rect.midY), to: nil)
         editor.mouseMoved(with: try hoverMouseEvent(.mouseMoved, at: point, in: document.window))
-        try await wait("display the analyzer hover over the call") { editor.languageHoverWindowForCheck != nil }
+        try await wait("display the analyzer hover over the struct") { editor.languageHoverWindowForCheck != nil }
         guard let panel = editor.languageHoverWindowForCheck, !panel.isVisible, let view = panel.contentView else {
             throw Failure("capture the isolated native hover")
         }
+        try expect(hoverBody(.declaration, in: view)?.string.contains("PixelPoint") == true &&
+                   hoverBody(.documentation, in: view)?.string == "A point in screen coordinates." &&
+                   hoverBody(.size, in: view)?.string == "8 bytes" && hoverBody(.alignment, in: view)?.string == "4 bytes",
+                   "display the live struct's signature, documentation and aligned layout rows")
         try capture(view)
         editor.cancelOperation(nil)
 
@@ -164,6 +183,84 @@ extension LanguageServerCheck {
                    "format the ZON struct literal")
         try Data("{}".utf8).write(to: config, options: .atomic)
         keepDefaults = true
+    }
+
+    private static func checkAnalyzerHoverFields() throws {
+        let source = "[main.zig:4](file:///tmp/main.zig#L4)"
+        let sample = """
+            ```zig
+            fn load() !void
+            ```
+
+            fqn: `main.load`
+
+            errors: `error{Missing}`
+
+            inferred from the call at \(source)
+
+            Loads a resource.
+
+            ```text
+            size: 12 · align: 4
+            ```
+
+            Refers to 2 other declarations under other instances; go to definition lists them
+            """
+        guard let rows = ZigAnalyzerHover.sections(in: sample),
+              rows.map(\.kind) == [.declaration, .documentation, .fullName, .errors, .source, .instances] else {
+            throw Failure("group optional analyzer fields after the full documentation")
+        }
+        let origin = rows[4].content.attributedText()
+        let link = (origin.string as NSString).range(of: "main.zig:4")
+        try expect(link.location != NSNotFound && (origin.attribute(.link, at: link.location, effectiveRange: nil) as? URL)?
+                   .absoluteString == "file:///tmp/main.zig#L4", "retain the inference link and its line")
+        try expect(rows[1].content.attributedText().string.contains("size: 12 · align: 4"), "keep the documentation example")
+
+        let compound = """
+            ```zig
+            @embedFile(comptime path: []const u8) *const [N:0]u8
+            ```
+
+            Reads a file.
+
+            Inferred result:
+
+            ```zig
+            *const [20:0]u8
+            ```
+
+            Embedded file `note.txt`: 20 bytes
+
+            ````text
+            ```
+
+            ---
+
+            offset: 4
+            ````
+
+            ---
+
+            ```zig
+            *const [2:0]u8
+            ```
+
+            at \(source), inferred from the exit at \(source)
+
+            ---
+
+            _The project is still loading, so this result may be incomplete._
+            """
+        guard let blocks = ZigAnalyzerHover.sections(in: compound),
+              blocks.map(\.kind) == [.declaration, .documentation, .inferredResult, .embeddedFile, .instance, .source, .note]
+        else { throw Failure("keep the inferred result and each alternative with its own fields") }
+        let preview = blocks[3].content.attributedText().string
+        try expect(preview.contains("note.txt") && preview.contains("```\n\n---\n\noffset: 4"), "preserve literal embedded text")
+
+        let config = "Order within a group.\n\n- `.name`: By name.\n\nDefault: `.path`\n\nExample:\n\n```zig\n.sort = .name,\n```"
+        try expect(ZigAnalyzerHover.sections(in: config)?.map(\.kind) == [.documentation, .defaultValue, .example],
+                   "present a setting's documentation, default and example")
+        try expect(ZigAnalyzerHover.sections(in: "Ordinary **Markdown**.") == nil, "preserve ordinary Markdown hovers")
     }
 
     private static func zigPicker(in features: DocumentLanguageFeatures) throws -> NSPopUpButton {

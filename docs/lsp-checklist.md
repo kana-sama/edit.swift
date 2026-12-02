@@ -158,7 +158,7 @@ Update this checklist in the same change as an Edit LSP feature or server integr
 
 ## zig-analyzer
 
-The [Zig server selector](features/zig-analyzer/spec.md) connects Edit to zig-analyzer. The shared client supports definitions, references, document highlights, document and workspace symbols, prepare/rename, completion and resolve, signature help, and formatting. The hover displays the original server Markdown. Diagnostics use published errors, and semantic highlighting uses the advertised range, full and delta methods. [Server capabilities](https://github.com/jinzhongjia/zig-analyzer/blob/v0.5.2/src/server/Server.zig)
+The [Zig server selector](features/zig-analyzer/spec.md) connects Edit to zig-analyzer. The shared client supports definitions, references, document highlights, document and workspace symbols, prepare/rename, completion and resolve, signature help, and formatting. Recognized hovers use the Zig layout for declarations, documentation and analyzer fields such as size, alignment, offset, error sets and linked inference sources. Diagnostics use published errors, and semantic highlighting uses the advertised range, full and delta methods. [Server capabilities](https://github.com/jinzhongjia/zig-analyzer/blob/v0.5.2/src/server/Server.zig)
 
 ## Solar
 

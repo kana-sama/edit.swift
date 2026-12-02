@@ -37,6 +37,25 @@ enum HoverLink {
     }
 }
 
+struct HoverMarkdownFence {
+    private var delimiter: Substring?
+
+    mutating func contains(_ line: Substring) -> Bool {
+        let trimmed = line.drop(while: \.isWhitespace)
+        if let open = delimiter {
+            if trimmed.hasPrefix(open), trimmed.drop(while: { $0 == open.first }).allSatisfy(\.isWhitespace) {
+                delimiter = nil
+            }
+            return true
+        }
+        guard let marker = trimmed.first, marker == "`" || marker == "~" else { return false }
+        let opening = trimmed.prefix { $0 == marker }
+        guard opening.count >= 3 else { return false }
+        delimiter = opening
+        return true
+    }
+}
+
 struct EditorHoverContent: Sendable {
     struct NatSpecLayout {
         let labelFont: NSFont

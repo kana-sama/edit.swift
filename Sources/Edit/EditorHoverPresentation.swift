@@ -10,9 +10,31 @@ enum EditorHoverPresentation: Sendable {
             case references = "Links"
             case parameters = "Parameters"
             case returns = "Returns"
+            case size = "Size"
+            case alignment = "Alignment"
+            case offset = "Offset"
+            case fullName = "Full name"
+            case errors = "Errors"
+            case embeddedFile = "Embedded file"
+            case source = "Source"
+            case instances = "Instances"
+            case instance = "Instance"
+            case inferredResult = "Inferred result"
+            case defaultValue = "Default"
+            case example = "Example"
 
-            var isCode: Bool { self == .declaration || self == .type }
-            var showsLabel: Bool { self == .type || self == .references }
+            var isCode: Bool {
+                switch self {
+                case .declaration, .type, .fullName, .errors, .instance, .inferredResult, .defaultValue, .example: true
+                default: false
+                }
+            }
+            var showsLabel: Bool {
+                switch self {
+                case .declaration, .documentation, .note, .parameters, .returns: false
+                default: true
+                }
+            }
             var showsHeading: Bool { self == .parameters || self == .returns }
             var followsDivider: Bool { showsLabel || showsHeading }
         }
@@ -47,6 +69,10 @@ enum EditorHoverPresentation: Sendable {
                 sections.append(Section(kind: .documentation, content: EditorHoverContent(
                     text: documentation, isMarkdown: true, preservesSoftBreaks: true)))
             }
+            self = .structured(sections)
+            return
+        }
+        if isMarkdown, server == .zigAnalyzer, let sections = ZigAnalyzerHover.sections(in: text) {
             self = .structured(sections)
             return
         }
@@ -237,7 +263,7 @@ private final class HoverSectionsView: NSView {
         var top = inset
         for (index, row) in rows.enumerated() {
             let kind = sections[index].kind
-            if index > 0, kind.followsDivider, kind.showsHeading || !sections[index - 1].kind.followsDivider {
+            if index > 0, kind.followsDivider, kind.showsHeading || kind == .instance || !sections[index - 1].kind.followsDivider {
                 let separator = NSBox(frame: NSRect(x: inset, y: top, width: width - 2 * inset, height: 1))
                 let name = kind.showsHeading ? "\(kind.rawValue).separator" : "separator"
                 separator.identifier = .init("EditorLanguageHover.\(name)")
