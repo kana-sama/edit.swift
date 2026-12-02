@@ -71,19 +71,24 @@ enum HeaderCheck {
                    "the folder appears before the file name")
         try expect(folderStack(in: document.window)?.edgeInsets.left == 8,
                    "the folder title starts with an 8-point inset")
+        document.editor.setSelectedRange(NSRange(location: 26, length: 0))
+        document.window.layoutIfNeeded()
         let folderFrame = folderTitle.convert(folderTitle.bounds, to: nil)
         let iconFrame = icon.convert(icon.bounds, to: nil)
         let pathFrame = path.convert(path.bounds, to: nil)
         let nameFrame = fileTitle.convert(fileTitle.bounds, to: nil)
         let caretFrame = caret.convert(caret.bounds, to: nil)
-        let iconGap = pathFrame.minX - iconFrame.maxX
+        let iconGap = nameFrame.minX - iconFrame.maxX
         try expect(iconFrame.minX - folderFrame.maxX >= 3 && (-1...4).contains(iconGap),
-                   "separate the folder and file hit regions with a compact gap after the icon (\(folderFrame), \(iconFrame), \(pathFrame))")
-        document.editor.setSelectedRange(NSRange(location: 26, length: 0))
+                   "separate the folder and file hit regions with a compact gap after the icon (\(folderFrame), \(iconFrame), \(nameFrame))")
         try capture(document.window)
         try expect(!path.isHidden && path.stringValue == "Sources/" && path.toolTip == FileBuffer.canonicalURL(source).path &&
-                   pathFrame.maxX <= nameFrame.minX + 2.5 && caretFrame.minX > nameFrame.maxX,
-                   "place the relative path before the filename and the caret after it (\(path.stringValue), \(pathFrame), \(nameFrame), \(caretFrame), tooltip \(path.toolTip ?? "none"))")
+                   pathFrame.minX > nameFrame.maxX && caretFrame.minX > pathFrame.maxX,
+                   "place the directory after the filename and the caret after the directory (\(nameFrame), \(pathFrame), \(caretFrame))")
+        let pathBaseline = pathFrame.minY + path.lastBaselineOffsetFromBottom
+        let caretBaseline = caretFrame.minY + caret.lastBaselineOffsetFromBottom
+        try expect(path.font == caret.font && abs(pathBaseline - caretBaseline) < 0.5,
+                   "the directory and caret use the same face and share a baseline (\(pathBaseline), \(caretBaseline))")
         try expect(caret.stringValue == "2:13" && !caret.isHidden,
                    "show the one-based caret position in the source (\(caret.stringValue))")
         try expect(folderTitle.mouseDownCanMoveWindow && icon.mouseDownCanMoveWindow,

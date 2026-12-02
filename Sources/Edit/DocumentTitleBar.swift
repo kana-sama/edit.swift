@@ -187,19 +187,13 @@ final class DocumentTitleBar: NSObject, NSToolbarDelegate {
             let label = makeLabel()
             label.identifier = .init("Edit.DocumentHeader.Filename")
             fileWidth = constrainWidth(of: label)
-            let path = makeLabel()
+            let path = makeMetadataLabel()
             path.identifier = .init("Edit.DocumentHeader.Path")
-            path.font = .systemFont(ofSize: 11)
-            path.textColor = .secondaryLabelColor
             path.lineBreakMode = .byTruncatingHead
-            path.isHidden = true
             pathWidth = constrainWidth(of: path)
             pathLabel = path
-            let caret = makeLabel()
+            let caret = makeMetadataLabel()
             caret.identifier = .init("Edit.DocumentHeader.Caret")
-            caret.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
-            caret.textColor = .secondaryLabelColor
-            caret.isHidden = true
             caretLabel = caret
             let icon = TitleBarIcon()
             icon.imageScaling = .scaleProportionallyDown
@@ -213,13 +207,12 @@ final class DocumentTitleBar: NSObject, NSToolbarDelegate {
 
             let title = FileTitleView()
             title.addArrangedSubview(icon)
-            title.addArrangedSubview(path)
             title.addArrangedSubview(label)
+            title.addArrangedSubview(path)
             title.addArrangedSubview(caret)
             title.alignment = .centerY
-            title.spacing = 2
-            title.setCustomSpacing(Self.metadataSpacing, after: label)
-            title.setCustomSpacing(Self.metadataSpacing, after: caret)
+            title.spacing = Self.metadataSpacing
+            title.setCustomSpacing(2, after: icon)
             title.setVisibilityPriority(.detachOnlyIfNecessary, for: label)
             title.onLayout = { [weak self] in self?.updateDividerContinuation() }
             fileTitle = title
@@ -236,6 +229,14 @@ final class DocumentTitleBar: NSObject, NSToolbarDelegate {
         label.font = .titleBarFont(ofSize: 0)
         label.lineBreakMode = .byTruncatingMiddle
         label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        return label
+    }
+
+    private func makeMetadataLabel() -> TitleBarLabel {
+        let label = makeLabel()
+        label.font = .systemFont(ofSize: 11)
+        label.textColor = .secondaryLabelColor
+        label.isHidden = true
         return label
     }
 
@@ -338,10 +339,10 @@ final class DocumentTitleBar: NSObject, NSToolbarDelegate {
         let extra = room - folder - file
         let caretIdeal = caretLabel.flatMap { $0.stringValue.isEmpty ? nil : ceil($0.intrinsicContentSize.width) } ?? 0
         let showCaret = caretIdeal > 0 && extra >= caretIdeal + Self.metadataSpacing
-        // Reserve room for typical coordinates so a digit change does not move the filename in a tight pane.
+        // Keep the displayed path width stable as typical coordinates change.
         let caretRoom = caretIdeal > 0 ? max(60, caretIdeal) + Self.metadataSpacing : 0
         let pathIdeal = pathLabel.flatMap { $0.stringValue.isEmpty ? nil : ceil($0.intrinsicContentSize.width) } ?? 0
-        let pathRoom = min(200, extra - caretRoom - (fileTitle?.spacing ?? 0))
+        let pathRoom = min(200, extra - caretRoom - Self.metadataSpacing)
         let path = pathRoom >= min(28, pathIdeal) ? min(pathIdeal, pathRoom) : 0
 
         revisionStatus?.presentation = revision
