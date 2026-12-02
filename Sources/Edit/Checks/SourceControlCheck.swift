@@ -2170,7 +2170,7 @@ enum SourceControlCheck {
         guard let title = window.toolbar?.items.first(where: { $0.itemIdentifier == DocumentTitleBar.fileItemIdentifier })?.view,
               let file: NSTextField = descendant(of: title, where: { $0.stringValue == document.displayName }),
               let folderItem = window.toolbar?.items.first(where: { $0.itemIdentifier == DocumentTitleBar.folderItemIdentifier }),
-              let project: NSTextField = folderItem.view.flatMap({ descendant(of: $0, where: { _ in true }) }) else {
+              let project: NSButton = folderItem.view.flatMap({ descendant(of: $0, where: { _ in true }) }) else {
             throw Failure("find the document names for header compaction")
         }
         var observed: [Int] = []

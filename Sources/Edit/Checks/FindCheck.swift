@@ -1090,8 +1090,8 @@ enum FindCheck {
         let folderStack = try require(window.toolbar?.items.first {
             $0.itemIdentifier == DocumentTitleBar.folderItemIdentifier
         }?.view as? NSStackView, "the collapsed sidebar leaves the folder title in the toolbar")
-        let folderLabel = try require(folderStack.arrangedSubviews.first, "the folder title label")
-        let folderLeading = folderLabel.convert(folderLabel.bounds, to: nil).minX
+        let folderButton = try require(folderStack.arrangedSubviews.first as? NSButton, "the project button")
+        let folderLeading = folderButton.convert(folderButton.bounds, to: nil).minX
         try expect(abs(folderLeading - worktreeLeading) < 0.5,
                    "the folder and sidebar titles share a leading edge (\(folderLeading) and \(worktreeLeading) pt)")
         app.toggleSidebar(nil)

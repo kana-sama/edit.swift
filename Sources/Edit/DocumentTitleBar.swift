@@ -12,15 +12,14 @@ final class DocumentTitleBar: NSObject, NSToolbarDelegate {
     private static let sidebarItemIdentifiers: [NSToolbarItem.Identifier] = [sidebarItemIdentifier, .sidebarTrackingSeparator]
     private static let itemIdentifiers = [folderItemIdentifier, fileItemIdentifier]
     private static let leadingInset: CGFloat = 8
-    private static let metadataSpacing: CGFloat = 7
+    private static let titleFontSize = NSFont.titleBarFont(ofSize: 0).pointSize
 
     private unowned let document: DocumentWindow
     private unowned let app: Edit
-    private weak var folderLabel: TitleBarLabel?
+    private weak var folderButton: NSButton?
     private weak var fileLabel: TitleBarLabel?
     private weak var pathLabel: TitleBarLabel?
     private weak var caretLabel: TitleBarLabel?
-    private weak var metadataColumn: NSStackView?
     private weak var fileTitle: NSStackView?
     private weak var languageIcon: TitleBarIcon?
     private weak var folderItem: NSToolbarItem?
@@ -171,36 +170,34 @@ final class DocumentTitleBar: NSObject, NSToolbarDelegate {
 
         if identifier == Self.folderItemIdentifier {
             item.label = "Folder"
-            let label = makeLabel()
-            label.textColor = .secondaryLabelColor
-            folderWidth = constrainWidth(of: label)
-            folderLabel = label
+            let button = ProjectButton(title: "", target: self, action: #selector(showFolderMenu(_:)))
+            button.isBordered = false
+            button.controlSize = .small
+            button.font = .systemFont(ofSize: Self.titleFontSize, weight: .light)
+            button.contentTintColor = .secondaryLabelColor
+            button.cell?.lineBreakMode = .byTruncatingMiddle
+            button.setAccessibilityHelp("Show recent worktrees")
+            folderWidth = constrainWidth(of: button)
+            folderButton = button
             folderItem = item
-            let title = NSStackView(views: [label])
+            let title = NSStackView(views: [button])
             title.alignment = .centerY
-            // AppKit measures the item even when the folder label is empty and hidden.
+            // AppKit measures the item even when the folder is hidden.
             title.widthAnchor.constraint(greaterThanOrEqualToConstant: 1).isActive = true
-            title.edgeInsets.left = Self.leadingInset
+            // Align the button bezel with the sidebar title when the sidebar collapses.
+            title.edgeInsets.left = 6
             item.view = title
         } else {
             item.label = "File"
             item.visibilityPriority = .high
-            let label = makeLabel()
-            label.identifier = .init("Edit.DocumentHeader.Filename")
+            let label = makeLabel("Filename", weight: .bold, color: .textColor)
             fileWidth = constrainWidth(of: label)
-            let path = makeMetadataLabel()
-            path.identifier = .init("Edit.DocumentHeader.Path")
+            let path = makeLabel("Path", weight: .light, color: .secondaryLabelColor)
             path.lineBreakMode = .byTruncatingHead
             pathWidth = constrainWidth(of: path)
             pathLabel = path
-            let caret = makeMetadataLabel()
-            caret.identifier = .init("Edit.DocumentHeader.Caret")
+            let caret = makeLabel("Caret", weight: .light, color: .secondaryLabelColor)
             caretLabel = caret
-            let metadata = NSStackView(views: [path, caret])
-            metadata.orientation = .vertical
-            metadata.alignment = .leading
-            metadata.spacing = 0
-            metadataColumn = metadata
             let icon = TitleBarIcon()
             icon.imageScaling = .scaleProportionallyDown
             icon.setAccessibilityLabel("Change Language Mode")
@@ -212,12 +209,13 @@ final class DocumentTitleBar: NSObject, NSToolbarDelegate {
             languageIcon = icon
 
             let title = FileTitleView()
+            title.addArrangedSubview(path)
             title.addArrangedSubview(icon)
             title.addArrangedSubview(label)
-            title.addArrangedSubview(metadata)
+            title.addArrangedSubview(caret)
             title.alignment = .centerY
-            title.spacing = Self.metadataSpacing
-            title.setCustomSpacing(2, after: icon)
+            title.spacing = 0
+            title.setCustomSpacing(7, after: caret)
             title.setVisibilityPriority(.detachOnlyIfNecessary, for: label)
             title.onLayout = { [weak self] in self?.updateDividerContinuation() }
             fileTitle = title
@@ -229,24 +227,18 @@ final class DocumentTitleBar: NSObject, NSToolbarDelegate {
         return item
     }
 
-    private func makeLabel() -> TitleBarLabel {
+    private func makeLabel(_ name: String, weight: NSFont.Weight, color: NSColor) -> TitleBarLabel {
         let label = TitleBarLabel(labelWithString: "")
-        label.font = .titleBarFont(ofSize: 0)
+        label.identifier = .init("Edit.DocumentHeader.\(name)")
+        label.font = .systemFont(ofSize: Self.titleFontSize, weight: weight)
+        label.textColor = color
         label.lineBreakMode = .byTruncatingMiddle
         label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         return label
     }
 
-    private func makeMetadataLabel() -> TitleBarLabel {
-        let label = makeLabel()
-        label.font = .systemFont(ofSize: 9)
-        label.textColor = .secondaryLabelColor
-        label.isHidden = true
-        return label
-    }
-
-    private func constrainWidth(of label: NSTextField) -> NSLayoutConstraint {
-        let width = label.widthAnchor.constraint(equalToConstant: 0)
+    private func constrainWidth(of view: NSView) -> NSLayoutConstraint {
+        let width = view.widthAnchor.constraint(equalToConstant: 0)
         width.isActive = true
         return width
     }
@@ -323,7 +315,7 @@ final class DocumentTitleBar: NSObject, NSToolbarDelegate {
         // Leave room for native toolbar item spacing and the language icon.
         let width = max(0, floor(exposed.maxX - max(exposed.minX, controls) - 40 - serverWidth))
         let fileIdeal = document.showsEmptyFolder ? 0 : fileLabel?.intrinsicContentSize.width ?? 0
-        let folderIdeal = document.folderURL == nil ? 0 : min(folderLabel?.intrinsicContentSize.width ?? 0, 160)
+        let folderIdeal = document.folderURL == nil ? 0 : min(folderButton?.intrinsicContentSize.width ?? 0, 160)
 
         var format = JJConflictPanel.Presentation.segments
         var revision = SourceControlRevisionBanner.Presentation.full
@@ -339,13 +331,13 @@ final class DocumentTitleBar: NSObject, NSToolbarDelegate {
         if conflictControls != nil, titleWidth() < min(fileIdeal, 20) { format = .compactMenu }
         let room = max(0, titleWidth())
         let truncatedFolder = min(folderIdeal, max(0, room - fileIdeal))
-        let folder = truncatedFolder >= 13 ? truncatedFolder : 0
+        let folder = truncatedFolder >= min(32, folderIdeal) ? truncatedFolder : 0
         let file = min(fileIdeal, room - folder)
-        let metadataRoom = max(0, room - folder - file - Self.metadataSpacing)
+        let metadataRoom = room - folder - file
         let caretIdeal = caretLabel.flatMap { $0.stringValue.isEmpty ? nil : ceil($0.intrinsicContentSize.width) } ?? 0
         let showCaret = caretIdeal > 0 && caretIdeal <= metadataRoom
         let pathIdeal = pathLabel.flatMap { $0.stringValue.isEmpty ? nil : ceil($0.intrinsicContentSize.width) } ?? 0
-        let pathRoom = min(200, metadataRoom)
+        let pathRoom = metadataRoom - (showCaret ? caretIdeal : 0)
         let path = pathRoom >= min(28, pathIdeal) ? min(pathIdeal, pathRoom) : 0
 
         revisionStatus?.presentation = revision
@@ -358,9 +350,10 @@ final class DocumentTitleBar: NSObject, NSToolbarDelegate {
         if fileWidth?.constant != file { fileWidth?.constant = file }
         if pathWidth?.constant != path { pathWidth?.constant = path }
         if let pathLabel, pathLabel.isHidden != (path == 0) { pathLabel.isHidden = path == 0 }
-        if let caretLabel, caretLabel.isHidden == showCaret { caretLabel.isHidden = !showCaret }
-        let hideMetadata = path == 0 && !showCaret
-        if let metadataColumn, metadataColumn.isHidden != hideMetadata { metadataColumn.isHidden = hideMetadata }
+        if let caretLabel, caretLabel.isHidden == showCaret {
+            caretLabel.isHidden = !showCaret
+            if let fileLabel { fileTitle?.setCustomSpacing(showCaret ? 0 : 7, after: fileLabel) }
+        }
     }
 
     func setDocumentStatus(revision: SourceControlRevisionBanner?, conflict: JJConflictPanel?) {
@@ -417,8 +410,8 @@ final class DocumentTitleBar: NSObject, NSToolbarDelegate {
     func update() {
         if let folder = document.folderURL {
             let name = folder.lastPathComponent
-            folderLabel?.stringValue = name.isEmpty ? folder.path : name
-            folderLabel?.toolTip = folder.path
+            folderButton?.title = name.isEmpty ? folder.path : name
+            folderButton?.toolTip = folder.path
         }
         fileItem?.isHidden = document.showsEmptyFolder
         fileLabel?.stringValue = document.displayName
@@ -483,7 +476,7 @@ final class DocumentTitleBar: NSObject, NSToolbarDelegate {
         caretLineAnchor = .init(offset: line.start, number: number)
         let prefix = NSRange(location: line.start, length: min(offset, line.contentEnd) - line.start)
         let column = text.substring(with: prefix).count + 1
-        let value = "\(number + 1):\(column)"
+        let value = ":\(number + 1):\(column)"
         guard caretLabel.stringValue != value else { return }
         caretLabel.stringValue = value
         let description = "Line \(number + 1), Column \(column)"
@@ -562,8 +555,9 @@ final class DocumentTitleBar: NSObject, NSToolbarDelegate {
     func handleSecondaryClick(at location: NSPoint, in window: NSWindow) -> Bool {
         guard document.window.attachedSheet == nil else { return false }
         let show: () -> Void
-        if let folderLabel, document.folderURL != nil, hits(folderLabel, at: location, in: window) {
-            show = { self.showFolderMenu(from: folderLabel) }
+        if let folderButton, hits(folderButton, at: location, in: window) {
+            showFolderMenu(folderButton)
+            return true
         } else if let languageIcon, document.hasTextDocument, hits(languageIcon, at: location, in: window) {
             show = { self.showLanguagePicker() }
         } else if let fileLabel, document.displayedFileURL != nil, hits(fileLabel, at: location, in: window) {
@@ -578,6 +572,10 @@ final class DocumentTitleBar: NSObject, NSToolbarDelegate {
     }
 
     func handlePrimaryClick(at location: NSPoint, in window: NSWindow) -> Bool {
+        if let folderButton, hits(folderButton, at: location, in: window) {
+            showFolderMenu(folderButton)
+            return true
+        }
         guard let fileLabel, hits(fileLabel, at: location, in: window) else { return false }
         return showIndentationPopover()
     }
@@ -612,10 +610,14 @@ final class DocumentTitleBar: NSObject, NSToolbarDelegate {
     var indentationPopoverForCheck: NSView? { indentationPopover?.contentForCheck }
 #endif
 
-    private func showFolderMenu(from label: TitleBarLabel) {
+    @objc private func showFolderMenu(_ button: NSButton) {
+        guard document.folderURL != nil, document.canReplaceBuffer else { return }
         siblingRequest?.cancel()
-        guard document.canReplaceBuffer else { return }
-        popUp(recentWorktreesMenu(), from: label)
+        closeIndentationPopover()
+        app.dismissControlForTitleClick()
+        button.highlight(true)
+        defer { button.highlight(false) }
+        popUp(recentWorktreesMenu(), from: button)
     }
 
     private func showSiblingMenu(from label: TitleBarLabel) {
@@ -635,14 +637,28 @@ final class DocumentTitleBar: NSObject, NSToolbarDelegate {
         app.showLanguageModes(in: document)
     }
 
-    private func popUp(_ menu: NSMenu, from label: TitleBarLabel) {
-        guard let first = menu.items.first, label.window != nil, !label.isHiddenOrHasHiddenAncestor else { return }
+    private func popUp(_ menu: NSMenu, from anchor: NSView) {
+        guard let first = menu.items.first, anchor.window != nil, !anchor.isHiddenOrHasHiddenAncestor else { return }
         if app.isAgentCheck {
             agentContextMenu = menu
             return
         }
-        let top = label.isFlipped ? label.bounds.minY : label.bounds.maxY
-        menu.popUp(positioning: first, at: NSPoint(x: label.bounds.minX, y: top), in: label)
+        let top = anchor.isFlipped ? anchor.bounds.minY : anchor.bounds.maxY
+        menu.popUp(positioning: first, at: NSPoint(x: anchor.bounds.minX, y: top), in: anchor)
+    }
+}
+
+@MainActor
+private final class ProjectButton: NSButton {
+    override var intrinsicContentSize: NSSize {
+        NSSize(width: super.intrinsicContentSize.width + 16, height: ModeSelector.height)
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let opacity = ModeSelector.trackOpacity + (isHighlighted ? 0.12 : 0)
+        NSColor.labelColor.withAlphaComponent(opacity).setFill()
+        NSBezierPath(roundedRect: bounds, xRadius: ModeSelector.cornerRadius, yRadius: ModeSelector.cornerRadius).fill()
+        super.draw(dirtyRect)
     }
 }
 

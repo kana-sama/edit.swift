@@ -14,8 +14,8 @@ enum HeaderCheck {
         window.toolbar?.items.first { $0.itemIdentifier == DocumentTitleBar.folderItemIdentifier }?.view as? NSStackView
     }
 
-    private static func folderLabel(in window: NSWindow) -> NSTextField? {
-        folderStack(in: window)?.arrangedSubviews.compactMap { $0 as? NSTextField }.first
+    private static func folderButton(in window: NSWindow) -> NSButton? {
+        folderStack(in: window)?.arrangedSubviews.compactMap { $0 as? NSButton }.first
     }
 
     private static func fileLabel(in window: NSWindow) -> NSTextField? {
@@ -23,17 +23,13 @@ enum HeaderCheck {
     }
 
     private static func fileField(_ name: String, in window: NSWindow) -> NSTextField? {
-        func find(in view: NSView) -> NSTextField? {
-            if view.identifier?.rawValue == "Edit.DocumentHeader.\(name)" { return view as? NSTextField }
-            return (view as? NSStackView)?.arrangedSubviews.lazy.compactMap(find).first
-        }
-        return fileTitle(in: window).flatMap(find)
+        fileTitle(in: window)?.arrangedSubviews.first { $0.identifier?.rawValue == "Edit.DocumentHeader.\(name)" } as? NSTextField
     }
 
     static func run(in app: Edit, capture: (NSWindow) throws -> Void = { _ in }) async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: "Header check \(UUID())")
         let folder = root.appending(path: "Project")
-        let another = root.appending(path: "Another folder")
+        let another = root.appending(path: "A")
         let sourceDirectory = folder.appending(path: "Sources")
         try FileManager.default.createDirectory(at: sourceDirectory, withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: another, withIntermediateDirectories: true)
@@ -69,13 +65,11 @@ enum HeaderCheck {
         _ = try await app.openFile(source, in: document)
 
         document.window.layoutIfNeeded()
-        guard let folderTitle = folderLabel(in: document.window), let fileTitle = fileLabel(in: document.window),
+        guard let folderTitle = folderButton(in: document.window), let fileTitle = fileLabel(in: document.window),
               let path = fileField("Path", in: document.window), let caret = fileField("Caret", in: document.window),
               let icon = fileIcon(in: document) else { throw Failure("the header shows the folder, icon, path, and caret") }
-        try expect(folderTitle.stringValue == "Project" && fileTitle.stringValue == "Main.swift",
+        try expect(folderTitle.title == "Project" && fileTitle.stringValue == "Main.swift",
                    "the folder appears before the file name")
-        try expect(folderStack(in: document.window)?.edgeInsets.left == 8,
-                   "the folder title starts with an 8-point inset")
         document.editor.setSelectedRange(NSRange(location: 26, length: 0))
         document.window.layoutIfNeeded()
         let folderFrame = folderTitle.convert(folderTitle.bounds, to: nil)
@@ -84,20 +78,22 @@ enum HeaderCheck {
         let nameFrame = fileTitle.convert(fileTitle.bounds, to: nil)
         let caretFrame = caret.convert(caret.bounds, to: nil)
         let iconGap = nameFrame.minX - iconFrame.maxX
-        try expect(iconFrame.minX - folderFrame.maxX >= 3 && (-1...4).contains(iconGap),
-                   "separate the folder and file hit regions with a compact gap after the icon (\(folderFrame), \(iconFrame), \(nameFrame))")
+        try expect(pathFrame.minX > folderFrame.maxX && pathFrame.maxX <= iconFrame.minX + 2 && (-2...3).contains(iconGap),
+                   "place the directory between the project button and the file icon (\(folderFrame), \(pathFrame), \(iconFrame), \(nameFrame))")
         try capture(document.window)
         try expect(!path.isHidden && path.stringValue == "Sources/" && path.toolTip == FileBuffer.canonicalURL(source).path &&
-                   pathFrame.minX > nameFrame.maxX && abs(pathFrame.minX - caretFrame.minX) <= 0.5 &&
-                   pathFrame.minY >= caretFrame.maxY - 1,
-                   "stack the directory above the caret to the right of the filename (\(nameFrame), \(pathFrame), \(caretFrame))")
+                   abs(caretFrame.minX - nameFrame.maxX) <= 4 && caret.stringValue == ":2:13" && !caret.isHidden,
+                   "join the filename and caret suffix after the directory and icon (\(nameFrame), \(caretFrame))")
         let headerHeight = document.window.frame.height - document.window.contentLayoutRect.maxY
-        try expect(abs(headerHeight - initialHeaderHeight) <= 0.5 && abs(pathFrame.union(caretFrame).midY - nameFrame.midY) <= 1,
-                   "center both lines beside the filename within the original toolbar height")
-        try expect(caret.stringValue == "2:13" && !caret.isHidden,
-                   "show the one-based caret position in the source (\(caret.stringValue))")
-        try expect(folderTitle.mouseDownCanMoveWindow && icon.mouseDownCanMoveWindow,
-                   "the folder and icon leave primary mouse events available for moving the window")
+        let textFrames = [pathFrame, nameFrame, caretFrame]
+        try expect(abs(headerHeight - initialHeaderHeight) <= 0.5 && textFrames.allSatisfy { abs($0.midY - nameFrame.midY) <= 1 },
+                   "keep the document address on one line within the original toolbar height")
+        let buttonCenter = folderTitle.convert(NSPoint(x: folderTitle.bounds.midX, y: folderTitle.bounds.midY), to: nil)
+        try expect(EditApplication.clickCursor(in: document.window, at: buttonCenter) === NSCursor.pointingHand,
+                   "the project button shows a pointing hand")
+        try titleClick(folderTitle, in: document.window, type: .leftMouseDown)
+        try expect(document.titleBar.agentContextMenu?.title == "Recent Worktrees",
+                   "activating the project button opens recent worktrees")
         guard let frameView = document.window.contentView?.superview else { throw Failure("the title is in a window frame") }
         for view in [folderTitle, icon, fileTitle] as [NSView] {
             let center = NSPoint(x: view.bounds.midX, y: view.bounds.midY)
@@ -105,16 +101,17 @@ enum HeaderCheck {
             try expect(hit === view || hit?.isDescendant(of: view) == true,
                        "AppKit routes pointer events to the visible part of the title")
         }
-        try secondaryClick(folderTitle, in: document.window)
-        guard let recentWorktrees = document.titleBar.agentContextMenu else {
+        let primaryMenu = document.titleBar.agentContextMenu
+        try titleClick(folderTitle, in: document.window)
+        guard let recentWorktrees = document.titleBar.agentContextMenu, recentWorktrees !== primaryMenu else {
             throw Failure("a secondary click on the folder title opens recent worktrees")
         }
         let folderPaths = recentWorktrees.items.filter { !$0.isAlternate }.compactMap { ($0.representedObject as? URL)?.lastPathComponent }
-        try expect(Array(folderPaths.prefix(2)) == ["Project", "Another folder"], "folder menu shows recent worktrees")
+        try expect(Array(folderPaths.prefix(2)) == ["Project", "A"], "folder menu shows recent worktrees")
         try expect(recentWorktrees.items.first?.state == .on, "the folder menu marks the current project")
         try expect(recentWorktrees.items.allSatisfy { $0.image != nil && $0.preferredImageVisibility == .visible },
                    "all recent worktrees show icons on macOS 27")
-        try secondaryClick(fileTitle, in: document.window)
+        try titleClick(fileTitle, in: document.window)
         try await waitFor("a secondary click on the file title opens sibling files") {
             document.titleBar.agentContextMenu?.title == "Files in This Folder"
         }
@@ -134,7 +131,7 @@ enum HeaderCheck {
             document.fileURL?.lastPathComponent == "Notes.txt" && app.documents.count == count
         }
         guard let otherItem = recentWorktrees.items.first(where: {
-            !$0.isAlternate && ($0.representedObject as? URL)?.lastPathComponent == "Another folder"
+            !$0.isAlternate && ($0.representedObject as? URL)?.lastPathComponent == "A"
         }) else { throw Failure("the other worktree is available in the header") }
         recentWorktrees.performActionForItem(at: recentWorktrees.index(of: otherItem))
         let otherRoot = FileBuffer.canonicalURL(another)
@@ -153,12 +150,12 @@ enum HeaderCheck {
         document.window.layoutIfNeeded()
 
         guard let icon = fileIcon(in: document) else { throw Failure("the file shows a language icon") }
-        try secondaryClick(icon, in: document.window)
+        try titleClick(icon, in: document.window)
         try app.checkHeaderLanguagePicker(in: document)
 
         document.performFind(.toggleSidebar)
         document.window.layoutIfNeeded()
-        try expect(folderLabel(in: document.window)?.stringValue == "Another folder"
+        try expect(folderButton(in: document.window)?.title == "A" && folderButton(in: document.window)?.window === document.window
                    && fileLabel(in: document.window)?.stringValue == "Untitled" && fileIcon(in: document)?.image != nil,
                    "the folder, file and language icon remain in the toolbar alongside the sidebar")
 
@@ -166,20 +163,18 @@ enum HeaderCheck {
         document.window.layoutIfNeeded()
         guard let split = document.window.contentViewController as? NSSplitViewController,
               let sidebar = split.splitViewItems.first?.viewController.view,
-              let visibleFolder = folderLabel(in: document.window) else { throw Failure("the folder title sits next to the sidebar") }
+              let visibleFolder = folderButton(in: document.window) else { throw Failure("the folder title sits next to the sidebar") }
         let divider = sidebar.convert(sidebar.bounds, to: nil).maxX
         let gutter = visibleFolder.convert(visibleFolder.bounds, to: nil).minX - divider
-        try expect(folderStack(in: document.window)?.edgeInsets.left == 8,
-                   "the open sidebar keeps the folder title inset")
         try expect((10...18).contains(gutter), "the folder title clears the sidebar divider (\(gutter) pt)")
-        try secondaryClick(visibleFolder, in: document.window, controlClick: true)
+        try titleClick(visibleFolder, in: document.window, controlClick: true)
         try expect(document.titleBar.agentContextMenu?.title == "Recent Worktrees",
                    "Control-click opens recent worktrees beside Worktree")
 
         document.performFind(.toggleSidebar)
         document.window.layoutIfNeeded()
-        try expect(!document.isSidebarVisible && folderStack(in: document.window)?.edgeInsets.left == 8,
-                   "closing the sidebar keeps the folder title inset")
+        try expect(!document.isSidebarVisible && visibleFolder.window === document.window && !visibleFolder.isHiddenOrHasHiddenAncestor,
+                   "the project button remains visible after closing the sidebar")
         document.performFind(.toggleSidebar)
 
         let longFolder = root.appending(path: String(repeating: "Long folder name ", count: 7) + "project")
@@ -275,7 +270,7 @@ enum HeaderCheck {
         let right = NSRange(location: ("First\r\n👍🏽e\u{301}\t" as NSString).length, length: 1)
         editor.setCaretSelections([left, right], primaryAffinity: .upstream)
         let prefix = FileBuffer.canonicalURL(root).path + "/"
-        try expect(fileField("Path", in: window)?.stringValue == prefix && fileField("Caret", in: window)?.stringValue == "2:4",
+        try expect(fileField("Path", in: window)?.stringValue == prefix && fileField("Caret", in: window)?.stringValue == ":2:4",
                    "an external file uses its directory and the active end of the primary selection counts characters")
         editor.setCaretSelections([NSRange(location: right.upperBound, length: 0)])
         _ = try await app.openFile(source, in: document)
@@ -295,19 +290,19 @@ enum HeaderCheck {
         try await waitFor("hold an incoming file before presentation") { staged }
         window.layoutIfNeeded()
         try expect(editor.string == text && fileLabel(in: window)?.stringValue == "Main.swift" &&
-                   fileField("Path", in: window)?.stringValue == "Sources/" && fileField("Caret", in: window)?.stringValue == "4:1" &&
+                   fileField("Path", in: window)?.stringValue == "Sources/" && fileField("Caret", in: window)?.stringValue == ":4:1" &&
                    editor.indentationSettings == Indentation(style: .spaces, width: 4),
                    "the pending switch keeps the previous text, path, filename, and caret together")
         release.finish()
         _ = try await opening.value
         window.layoutIfNeeded()
         try expect(editor.string == outsideText && fileLabel(in: window)?.stringValue == "Outside.txt" &&
-                   fileField("Path", in: window)?.stringValue == prefix && fileField("Caret", in: window)?.stringValue == "2:5" &&
+                   fileField("Path", in: window)?.stringValue == prefix && fileField("Caret", in: window)?.stringValue == ":2:5" &&
                    editor.indentationSettings == Indentation(style: .tabs, width: 8),
                    "the destination shows its own path and restored position (\(fileField("Caret", in: window)?.stringValue ?? "none"))")
         editor.insertNewline(nil)
         let afterEdit = fileField("Caret", in: window)?.stringValue
-        try expect(afterEdit == "3:1", "inserting a newline updates the caret position (\(afterEdit ?? "none"))")
+        try expect(afterEdit == ":3:1", "inserting a newline updates the caret position (\(afterEdit ?? "none"))")
 
         document.beforeInstallFileForCheck = nil
         _ = try await app.openFile(folder.appending(path: "README.md"), in: document)
@@ -322,7 +317,7 @@ enum HeaderCheck {
         document.setMarkdownPreview(true, focus: false)
         try expect(fileField("Caret", in: window)?.isHidden == true, "the rendered Markdown header hides the source caret")
         document.setMarkdownPreview(false, focus: false)
-        try expect(fileField("Caret", in: window)?.stringValue == "1:4" && fileField("Caret", in: window)?.isHidden == false,
+        try expect(fileField("Caret", in: window)?.stringValue == ":1:4" && fileField("Caret", in: window)?.isHidden == false,
                    "returning to Markdown source shows its caret position again")
     }
 
@@ -429,7 +424,7 @@ enum HeaderCheck {
         }
 
         host.layoutIfNeeded()
-        guard let folder = folderLabel(in: host), let file = fileLabel(in: host),
+        guard let folder = folderButton(in: host), let file = fileLabel(in: host),
               let icon = fileTitle(in: host)?.arrangedSubviews.compactMap({ $0 as? NSImageView }).first,
               [folder, file, icon].allSatisfy({ $0.window === host }) else {
             throw Failure("the detached toolbar hosts the real folder, file, and language icon")
@@ -437,29 +432,36 @@ enum HeaderCheck {
 
         for controlClick in [false, true] {
             let previous = document.titleBar.agentContextMenu
-            try secondaryClick(folder, in: host, controlClick: controlClick)
+            try titleClick(folder, in: host, controlClick: controlClick)
             let recent = document.titleBar.agentContextMenu
             try expect(recent !== previous && recent?.title == "Recent Worktrees",
                        "opening recent worktrees from the detached toolbar")
-            try secondaryClick(file, in: host, controlClick: controlClick)
+            try titleClick(file, in: host, controlClick: controlClick)
             try await waitFor("opening sibling files from the detached toolbar") {
                 document.titleBar.agentContextMenu !== recent &&
                     document.titleBar.agentContextMenu?.items.map(\.title) == ["Main.swift", "Notes.txt"]
             }
-            try secondaryClick(icon, in: host, controlClick: controlClick)
+            try titleClick(icon, in: host, controlClick: controlClick)
             try app.checkHeaderLanguagePicker(in: document)
         }
     }
 
-    private static func secondaryClick(_ view: NSView, in window: NSWindow, controlClick: Bool = false) throws {
+    private static func titleClick(_ view: NSView, in window: NSWindow, type: NSEvent.EventType = .rightMouseDown,
+                                   controlClick: Bool = false) throws {
         let location = view.convert(NSPoint(x: view.bounds.midX, y: view.bounds.midY), to: nil)
-        guard let click = NSEvent.mouseEvent(with: controlClick ? .leftMouseDown : .rightMouseDown,
-                                             location: location, modifierFlags: controlClick ? .control : [],
-                                             timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
-                                             context: nil, eventNumber: 1, clickCount: 1, pressure: 1) else {
-            throw Failure("create a secondary click in the window")
+        func mouse(_ type: NSEvent.EventType) throws -> NSEvent {
+            guard let event = NSEvent.mouseEvent(with: type, location: location, modifierFlags: controlClick ? .control : [],
+                                                 timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                                                 context: nil, eventNumber: 1, clickCount: 1, pressure: type == .leftMouseUp ? 0 : 1)
+            else { throw Failure("create a click in the title bar") }
+            return event
         }
-        NSApp.sendEvent(click)
+        if type == .leftMouseDown { NSApp.postEvent(try mouse(.leftMouseUp), atStart: true) }
+        NSApp.sendEvent(try mouse(controlClick ? .leftMouseDown : type))
+        if type == .leftMouseDown,
+           let up = NSApp.nextEvent(matching: .leftMouseUp, until: .distantPast, inMode: .default, dequeue: true) {
+            NSApp.sendEvent(up)
+        }
     }
 
     private static func waitFor(_ detail: String, condition: () -> Bool) async throws {
