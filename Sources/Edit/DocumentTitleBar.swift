@@ -688,8 +688,9 @@ final class DocumentTitleBar: NSObject, NSToolbarDelegate {
         }
     }
 
-    private func showLanguagePicker() {
+    @objc func showLanguagePicker() {
         siblingRequest?.cancel()
+        closeFileSettingsPopover()
         app.showLanguageModes(in: document)
     }
 

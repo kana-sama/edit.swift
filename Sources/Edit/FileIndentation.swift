@@ -70,29 +70,41 @@ struct Indentation: Codable, Equatable, Sendable {
     }
 }
 
+struct IndentationOverride: Codable, Equatable, Sendable {
+    var style: Indentation.Style? = nil
+    var width: Int? = nil
+
+    func applied(to detected: Indentation) -> Indentation {
+        Indentation(style: style ?? detected.style, width: width ?? detected.width)
+    }
+}
+
 @MainActor
 final class FileIndentationOverrides {
     private static let key = "fileIndentationOverrides"
     private let defaults: UserDefaults?
-    private var values: [String: Indentation]
+    private var values: [String: IndentationOverride]
 
     init(defaults: UserDefaults?) {
         self.defaults = defaults
-        let decoded = defaults?.data(forKey: Self.key).flatMap { try? JSONDecoder().decode([String: Indentation].self, from: $0) }
-        values = decoded?.filter { Indentation.widths.contains($0.value.width) } ?? [:]
+        let decoded = defaults?.data(forKey: Self.key).flatMap {
+            try? JSONDecoder().decode([String: IndentationOverride].self, from: $0)
+        }
+        values = decoded?.filter { _, settings in settings.width.map(Indentation.widths.contains) ?? true } ?? [:]
     }
 
-    subscript(file: URL) -> Indentation? {
-        get { values[file.path] }
+    subscript(file: URL) -> IndentationOverride {
+        get { values[file.path] ?? .init() }
         set {
-            guard values[file.path] != newValue else { return }
-            values[file.path] = newValue
+            let stored = newValue == .init() ? nil : newValue
+            guard values[file.path] != stored else { return }
+            values[file.path] = stored
             persist()
         }
     }
 
     func move(from source: URL, to destination: URL) {
-        let moved = values.compactMap { path, indentation -> (String, String, Indentation)? in
+        let moved = values.compactMap { path, indentation -> (String, String, IndentationOverride)? in
             guard let suffix = DocumentWindow.worktreePathSuffix(from: source, to: URL(fileURLWithPath: path)) else { return nil }
             return (path, suffix.isEmpty ? destination.path : destination.appending(path: suffix).path, indentation)
         }

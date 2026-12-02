@@ -159,7 +159,7 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
     private var navigationSelectionAnchor: LineEditing.LineAnchor?
     private var restoringNavigationSelection = false
     private(set) var detectedIndentation = Indentation.standard
-    private var untitledIndentation: Indentation?
+    private var untitledIndentation = IndentationOverride()
 
     private unowned let app: Edit
     private(set) var fileURL: URL? {
@@ -388,10 +388,7 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
         guard hasTextDocument, manualSyntaxLanguage != language else { return }
         let wasLean = resolvedSyntaxLanguage == .lean
         manualSyntaxLanguage = language
-        if wasLean != (resolvedSyntaxLanguage == .lean) {
-            detectedIndentation = Indentation.detect(in: editor.string as NSString, language: resolvedSyntaxLanguage)
-            updateIndentation()
-        }
+        if wasLean != (resolvedSyntaxLanguage == .lean) { updateIndentation(resample: true) }
         app.syntaxOverrides.set(language, for: fileURL)
         titleBar.updateFileSettingsPopover()
         updateTitle()
@@ -446,28 +443,29 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
 
     var canChooseIndentation: Bool { hasEditableTextDocument && !isShowingMarkdownPreview && window.attachedSheet == nil }
 
-    var indentationOverride: Indentation? {
+    var indentationOverride: IndentationOverride {
         if let fileURL { return app.fileIndentation[fileURL] }
         return untitledIndentation
     }
 
-    func chooseIndentation(_ settings: Indentation?) {
+    func chooseIndentation(_ settings: IndentationOverride, resample: Bool = false) {
         guard canChooseIndentation else { return }
         if let fileURL {
             app.fileIndentation[fileURL] = settings
             for document in app.documents where document.fileURL == fileURL {
-                if settings == nil { document.detectedIndentation = Indentation.detect(in: document.editor.string as NSString, language: document.resolvedSyntaxLanguage) }
-                document.updateIndentation()
+                document.updateIndentation(resample: resample)
             }
         } else {
             untitledIndentation = settings
-            if settings == nil { detectedIndentation = Indentation.detect(in: editor.string as NSString, language: resolvedSyntaxLanguage) }
-            updateIndentation()
+            updateIndentation(resample: resample)
         }
     }
 
-    private func updateIndentation(preservingViewport: Bool = true) {
-        editor.setIndentation(indentationOverride ?? detectedIndentation, preservingViewport: preservingViewport)
+    private func updateIndentation(resample: Bool = false, preservingViewport: Bool = true) {
+        if resample {
+            detectedIndentation = Indentation.detect(in: editor.string as NSString, language: resolvedSyntaxLanguage)
+        }
+        editor.setIndentation(indentationOverride.applied(to: detectedIndentation), preservingViewport: preservingViewport)
         titleBar.updateFileSettingsPopover()
     }
 
@@ -1815,10 +1813,9 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
             app.syntaxOverrides.set(manualSyntaxLanguage, for: fileURL)
             if wasUntitled && editor.wrapsWords { app.fileWordWrap.set(true, for: file.url) }
             editor.setWordWrap(app.fileWordWrap.isEnabled(for: file.url), preservingViewport: true)
-            if wasUntitled, let untitledIndentation { app.fileIndentation[file.url] = untitledIndentation }
-            untitledIndentation = nil
-            detectedIndentation = Indentation.detect(in: editor.string as NSString, language: resolvedSyntaxLanguage)
-            updateIndentation()
+            if wasUntitled && untitledIndentation != .init() { app.fileIndentation[file.url] = untitledIndentation }
+            untitledIndentation = .init()
+            updateIndentation(resample: true)
         }
         if resolvedSyntaxLanguage != previousLanguage {
             refreshSyntax(immediate: true)
@@ -2632,7 +2629,7 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
         preservingConflictPresentation: Bool = false
     ) {
         titleBar.closeFileSettingsPopover()
-        untitledIndentation = nil
+        untitledIndentation = .init()
         if editor.renameRange != nil { _ = editor.onCancelSymbolRename?() }
         navigationSelectionAnchor = nil
         titleBar.invalidateCaretLine(from: 0)

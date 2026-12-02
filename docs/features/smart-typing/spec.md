@@ -10,9 +10,9 @@
 
 ## File indentation
 
-Click the filename in the [document header](../document-header/spec.md) to open the file settings. **Indent using** offers Automatic, Spaces, and Tabs. **Tab width** uses the same segmented control as the Search scope, with two equal buttons labeled **2** and **4**. Highlight the effective width. If the detected or previously saved width falls outside those choices, show its value beside the label and leave both buttons unselected until the user chooses one.
+Click the filename in the [document header](../document-header/spec.md) to open the file settings. **Indent using** offers **Auto**, **Tabs**, and **Spaces**. **Tab width** offers **Auto**, **2**, and **4**. Both use the same segmented control as the Search scope. The two choices are independent and default to Auto. For example, choosing Tabs can keep the detected width, and choosing 2 can keep the detected style.
 
-Automatic samples the opened file for tabs and common space indentation widths, with four spaces as the fallback and two for Lean. Choose Automatic again to resample the current contents. Choosing a width keeps the effective indentation style and saves an explicit override. Changing indentation preserves the buffer and selection. Save overrides per file, share them across windows showing the same file, and move them when relocating files through Edit. Untitled overrides apply to their current buffer and carry over on the first save.
+Auto samples the opened file for tabs and common space indentation widths, with four spaces as the fallback and two for Lean. Choosing Auto again resamples the current contents and preserves any explicit choice in the other control. Show a detected or previously saved width outside the current choices beside the label. A previously saved explicit width keeps its value until changed. Changing indentation preserves the buffer and selection. Save overrides per file, share them across windows showing the same file, and move them when relocating files through Edit. Untitled overrides apply to their current buffer and carry over on the first save.
 
 ## Acceptance
 
@@ -20,4 +20,4 @@ Automatic samples the opened file for tabs and common space indentation widths, 
 - On an indented line inside a Zig `addInstallDirectory(.{` initializer, type `}` and check that it aligns with the call's line. Check an auto-inserted closer, mixed nested brackets, tab indentation, strings and comments, and several carets in editable Focus blocks. Undo and redo the keystroke.
 - Wrap multiline Unicode with a quote and undo the wrap. Check closing brackets, whitespace-only selections, mixed selections and carets, and JavaScript backtick pairs. Verify that typing `(` before an unmatched `)` reuses it and typing inside a matched `()` makes a nested pair.
 - Use Tab at different starting columns and on a blank line inside a block. Backspace through a leading indent and a fresh auto-pair, including Undo. Split pairs across two Focus blocks in a CRLF buffer, and check Return after a Python block header.
-- Click the filename and change the width and style in the popover. Reopen the file, switch to another file with detected tabs, and return to Automatic. Hold a file switch and verify that the indentation settings, title and text change together.
+- Click the filename and change the width and style independently. Return each to Auto while the other is explicit. Reopen the file and switch to another file with detected tabs. Hold a file switch and verify that the indentation settings, title and text change together.

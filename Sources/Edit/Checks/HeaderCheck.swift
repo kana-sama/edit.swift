@@ -216,8 +216,8 @@ enum HeaderCheck {
         let sample = "root\n  child\n    grandchild\n"
         try sample.write(to: spaces, atomically: true, encoding: .utf8)
         try "root\n\tchild\n\t\tgrandchild\n".write(to: tabs, atomically: true, encoding: .utf8)
-        let legacy = Indentation(style: .tabs, width: 3)
-        app.fileIndentation[FileBuffer.canonicalURL(tabs)] = legacy
+        let tabFile = FileBuffer.canonicalURL(tabs)
+        app.fileIndentation[tabFile] = try checkStoredIndentation(for: tabFile)
         let document = app.makeDocument()
         defer { document.window.close() }
         _ = try await app.openFile(spaces, in: document)
@@ -235,31 +235,41 @@ enum HeaderCheck {
             return view.subviews.lazy.compactMap { find(identifier, in: $0) }.first
         }
         guard let content = document.titleBar.fileSettingsPopoverForCheck,
-              let language = find("Edit.FileSettings.LanguageMode", in: content) as? NSPopUpButton,
-              let json = language.item(withTitle: SyntaxLanguage.json.displayName),
-              let style = find("Edit.FileSettings.IndentStyle", in: content) as? NSPopUpButton,
+              let language = find("Edit.FileSettings.LanguageMode", in: content) as? NSButton,
+              let style = find("Edit.FileSettings.IndentStyle", in: content) as? ModeSelector,
               let width = find("Edit.FileSettings.TabWidth", in: content) as? ModeSelector,
-              let wrap = find("Edit.FileSettings.WordWrap", in: content) as? NSButton,
+              let wrap = find("Edit.FileSettings.WordWrap", in: content) as? NSSwitch,
               let wrapMenuItem = NSApp.mainMenu?.item(withTitle: "View")?.submenu?.item(withTitle: "Toggle Word Wrap"),
               let wrapMenuAction = wrapMenuItem.action else {
             throw Failure("clicking the filename opens file settings")
         }
-        let choices = width.subviews.compactMap { $0 as? NSButton }
-        try expect(!window.isVisible && language.indexOfSelectedItem == 0 &&
-                   style.indexOfSelectedItem == 0 && choices.map(\.title) == ["2", "4"] &&
-                   width.selectedSegment == 0 && wrap.state == .off, "show the detected file settings on first open")
+        func choices(_ selector: ModeSelector) -> [String] {
+            selector.subviews.compactMap { ($0 as? NSButton)?.title }
+        }
+        try expect(!window.isVisible && language.title == SyntaxLanguage.plainText.displayName &&
+                   choices(style) == ["Auto", "Tabs", "Spaces"] && choices(width) == ["Auto", "2", "4"] &&
+                   style.selectedSegment == 0 && width.selectedSegment == 0 && wrap.state == .off,
+                   "show both automatic settings, the current language, and wrap mode on first open")
         content.layoutSubtreeIfNeeded()
         let controls: [NSView] = [language, style, width, wrap]
         let rows = controls.reduce(NSRect.null) { $0.union($1.convert($1.bounds, to: content)) }
         try expect(!rows.isEmpty && rows.minY > content.bounds.minY && rows.maxY < content.bounds.maxY,
                    "leave space above and below the controls on first open (\(rows) in \(content.bounds))")
-        width.buttonForCheck(at: 1).performClick(nil)
-        style.selectItem(at: 2)
-        _ = style.sendAction(style.action, to: style.target)
-        language.select(json)
-        _ = language.sendAction(language.action, to: language.target)
-        wrap.performClick(nil)
-        try expect(document.resolvedSyntaxLanguage == .json &&
+        let wrapFrame = wrap.convert(wrap.alignmentRect(forFrame: wrap.bounds), to: content)
+        let widthFrame = width.convert(width.bounds, to: content)
+        try expect(wrapFrame.midX > widthFrame.midX && abs(wrapFrame.maxX - widthFrame.maxX) < 1,
+                   "the word wrap switch sits at the trailing edge of the settings column")
+        width.buttonForCheck(at: 2).performClick(nil)
+        try expect(style.selectedSegment == 0 && document.indentationOverride == .init(width: 4) &&
+                   editor.indentationSettings == .init(style: .spaces, width: 4),
+                   "choosing a tab width leaves indentation style automatic")
+        style.buttonForCheck(at: 1).performClick(nil)
+        language.performClick(nil)
+        try app.checkHeaderLanguagePicker(in: document)
+        try titleClick(filename, in: window, type: .leftMouseDown)
+        wrap.state = .on
+        _ = wrap.sendAction(wrap.action, to: wrap.target)
+        try expect(document.resolvedSyntaxLanguage == .rust && language.title == SyntaxLanguage.rust.displayName &&
                    editor.indentationSettings == Indentation(style: .tabs, width: 4) && editor.wrapsWords &&
                    editor.string == sample && !window.isDocumentEdited,
                    "changing file settings applies them without rewriting the file")
@@ -267,31 +277,56 @@ enum HeaderCheck {
                    NSApp.sendAction(wrapMenuAction, to: wrapMenuItem.target, from: wrapMenuItem),
                    "the View menu reflects the popover setting and switches wrapping off")
         try expect(!editor.wrapsWords && wrap.state == .off, "the popover reflects a change from the View menu")
-        wrap.performClick(nil)
+        wrap.state = .on
+        _ = wrap.sendAction(wrap.action, to: wrap.target)
         _ = try await app.openFile(tabs, in: document)
         try titleClick(filename, in: window, type: .leftMouseDown)
-        try expect(document.resolvedSyntaxLanguage == .plainText && language.indexOfSelectedItem == 0 &&
+        try expect(document.resolvedSyntaxLanguage == .plainText && language.title == SyntaxLanguage.plainText.displayName &&
                    document.detectedIndentation == Indentation(style: .tabs, width: 4) &&
                    !editor.wrapsWords && wrap.state == .off, "a different file keeps its own settings")
-        try expect(editor.indentationSettings == legacy && width.selectedSegment == -1,
+        try expect(editor.indentationSettings == .init(style: .tabs, width: 3) && width.selectedSegment == -1,
                    "opening settings preserves a three-column file without selecting another width")
-        width.buttonForCheck(at: 0).performClick(nil)
-        try expect(editor.indentationSettings == Indentation(style: .tabs, width: 2) && width.selectedSegment == 0,
+        width.buttonForCheck(at: 1).performClick(nil)
+        try expect(editor.indentationSettings == Indentation(style: .tabs, width: 2) && width.selectedSegment == 1,
                    "choosing two columns replaces the legacy width")
         _ = try await app.openFile(spaces, in: document)
         try titleClick(filename, in: window, type: .leftMouseDown)
-        try expect(language.titleOfSelectedItem == SyntaxLanguage.json.displayName && document.resolvedSyntaxLanguage == .json &&
-                   style.indexOfSelectedItem == 2 && width.selectedSegment == 1 && wrap.state == .on &&
+        try expect(language.title == SyntaxLanguage.rust.displayName && document.resolvedSyntaxLanguage == .rust &&
+                   style.selectedSegment == 1 && width.selectedSegment == 2 && wrap.state == .on &&
                    editor.indentationSettings == Indentation(style: .tabs, width: 4) && editor.wrapsWords,
                    "reopening the file restores its settings in the editor and popover")
-        style.selectItem(at: 0)
-        _ = style.sendAction(style.action, to: style.target)
-        try expect(document.indentationOverride == nil && editor.indentationSettings == Indentation(style: .spaces, width: 2),
-                   "reset a manual override to automatic indentation")
-        language.selectItem(at: 0)
-        _ = language.sendAction(language.action, to: language.target)
-        try expect(document.manualSyntaxLanguage == nil && document.resolvedSyntaxLanguage == .plainText,
-                   "Auto Detect restores the file's detected language")
+        width.buttonForCheck(at: 0).performClick(nil)
+        try expect(document.indentationOverride == .init(style: .tabs) && style.selectedSegment == 1 &&
+                   editor.indentationSettings == .init(style: .tabs, width: 2),
+                   "automatic width uses the file's detected two columns and keeps explicit tabs")
+        style.buttonForCheck(at: 2).performClick(nil)
+        try expect(document.indentationOverride == .init(style: .spaces) && width.selectedSegment == 0,
+                   "the Spaces segment preserves automatic width")
+        width.buttonForCheck(at: 2).performClick(nil)
+        style.buttonForCheck(at: 0).performClick(nil)
+        try expect(document.indentationOverride == .init(width: 4) && width.selectedSegment == 2 &&
+                   editor.indentationSettings == .init(style: .spaces, width: 4),
+                   "automatic style restores detected spaces and keeps an explicit width")
+        width.buttonForCheck(at: 0).performClick(nil)
+        try expect(document.indentationOverride == .init() && editor.indentationSettings == .init(style: .spaces, width: 2),
+                   "both Auto segments restore the file's detected indentation")
+    }
+
+    private static func checkStoredIndentation(for file: URL) throws -> IndentationOverride {
+        let suite = "dev.edit-swift.indentation-check.\(UUID())"
+        guard let defaults = UserDefaults(suiteName: suite) else { throw Failure("create isolated file settings") }
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let archive = [file.path: Indentation(style: .tabs, width: 3)]
+        defaults.set(try JSONEncoder().encode(archive), forKey: "fileIndentationOverrides")
+        let store = FileIndentationOverrides(defaults: defaults)
+        let legacy = store[file]
+        try expect(legacy == .init(style: .tabs, width: 3), "read the previously saved three-column override")
+        for partial in [IndentationOverride(style: .tabs), .init(width: 4), .init()] {
+            store[file] = partial
+            try expect(FileIndentationOverrides(defaults: defaults)[file] == partial,
+                       "reloading settings preserves which indentation options are automatic")
+        }
+        return legacy
     }
 
     private static func checkMetadataTransition(in app: Edit, folder: URL, source: URL, text: String, root: URL) async throws {
@@ -304,7 +339,7 @@ enum HeaderCheck {
         _ = try await app.openFile(folder, in: document)
         _ = try await app.openFile(outside, in: document)
         let editor = document.editor
-        document.chooseIndentation(Indentation(style: .tabs, width: 8))
+        document.chooseIndentation(.init(style: .tabs, width: 8))
         let left = NSRange(location: 1, length: 0)
         let right = NSRange(location: ("First\r\n👍🏽e\u{301}\t" as NSString).length, length: 1)
         editor.setCaretSelections([left, right], primaryAffinity: .upstream)
