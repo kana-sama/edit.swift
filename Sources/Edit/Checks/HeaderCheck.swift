@@ -197,6 +197,7 @@ enum HeaderCheck {
         let widthFolder = root.appending(path: "Title width/Project")
         try FileManager.default.createDirectory(at: widthFolder, withIntermediateDirectories: true)
         try await checkFileTitleWidth(in: app, folder: widthFolder)
+        try await checkProjectButtonDuringResize(in: app, root: root)
         try await checkMetadataTransition(in: app, folder: folder, source: source, text: sourceText, root: root)
         try await checkIndentationSettings(in: app, root: root)
     }
@@ -319,6 +320,55 @@ enum HeaderCheck {
         document.setMarkdownPreview(false, focus: false)
         try expect(fileField("Caret", in: window)?.stringValue == ":1:4" && fileField("Caret", in: window)?.isHidden == false,
                    "returning to Markdown source shows its caret position again")
+    }
+
+    private static func checkProjectButtonDuringResize(in app: Edit, root: URL) async throws {
+        let folder = root.appending(path: "pdtest")
+        let directory = folder.appending(path: "lib/playdate/graphics")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let source = directory.appending(path: "tilemap.zig")
+        try Data("const std = @import(\"std\");\n".utf8).write(to: source)
+        let document = app.makeDocument()
+        let window = document.window
+        defer { window.close() }
+        var frame = NSRect(x: -10_000, y: -10_000, width: 676, height: 480)
+        window.setFrame(frame, display: false)
+        _ = try await app.openFile(folder, in: document)
+        _ = try await app.openFile(source, in: document)
+        document.toggleSidebarFocus(.worktree)
+        document.documentSplitView.setPosition(279, ofDividerAt: 0)
+        window.layoutIfNeeded()
+        guard window.alphaValue == 0, window.ignoresMouseEvents, !NSApp.isActive,
+              let toolbar = window.toolbar,
+              let project = toolbar.items.first(where: { $0.itemIdentifier == DocumentTitleBar.folderItemIdentifier }),
+              let file = toolbar.items.first(where: { $0.itemIdentifier == DocumentTitleBar.fileItemIdentifier }),
+              let button = folderButton(in: window), let path = fileField("Path", in: window) else {
+            throw Failure("prepare an isolated project window for live toolbar layout")
+        }
+        window.orderBack(nil)
+        defer { window.orderOut(nil) }
+        CATransaction.flush()
+        try await waitFor("the project button appears at its natural size") {
+            guard let layer = button.layer?.presentation() else { return false }
+            return abs(layer.convert(layer.bounds, to: nil).width - button.intrinsicContentSize.width) <= 1
+        }
+        var truncated = false
+        let full = button.bounds.size
+        for width in [650, 632, 613, 579, 550, 595, 644, 545, 676, 535, 520, 510, 500, 490, 480, 676] {
+            frame.size.width = CGFloat(width)
+            window.setFrame(frame, display: true)
+            // Inspect the first toolbar layout, before the resize notification can restore an overflowed item.
+            try expect(project.isVisible && file.isVisible, "keep both title items visible during resize to \(width) pt")
+            CATransaction.flush()
+            try await Task.sleep(for: .milliseconds(10))
+            truncated = truncated || (!path.isHidden && path.bounds.width + 1 < path.intrinsicContentSize.width)
+            guard let layer = button.layer?.presentation() else { throw Failure("the project button lost its backing layer") }
+            let rendered = layer.convert(layer.bounds, to: nil)
+            let expectedWidth = width >= 510 ? full.width : button.bounds.width
+            try expect(abs(rendered.width - expectedWidth) <= 1 && abs(rendered.height - full.height) <= 1,
+                       "keep the project button at its fitted size during resize to \(width) pt (\(rendered.size), expected \(expectedWidth) x \(full.height))")
+        }
+        try expect(truncated, "resize through the path truncation threshold")
     }
 
     private static func checkFileTitleWidth(in app: Edit, folder: URL) async throws {

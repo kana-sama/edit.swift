@@ -177,7 +177,7 @@ final class DocumentTitleBar: NSObject, NSToolbarDelegate {
             button.contentTintColor = .secondaryLabelColor
             button.cell?.lineBreakMode = .byTruncatingMiddle
             button.setAccessibilityHelp("Show recent worktrees")
-            folderWidth = constrainWidth(of: button)
+            folderWidth = limitWidth(of: button)
             folderButton = button
             folderItem = item
             let title = NSStackView(views: [button])
@@ -194,7 +194,7 @@ final class DocumentTitleBar: NSObject, NSToolbarDelegate {
             fileWidth = constrainWidth(of: label)
             let path = makeLabel("Path", weight: .light, color: .secondaryLabelColor)
             path.lineBreakMode = .byTruncatingHead
-            pathWidth = constrainWidth(of: path)
+            pathWidth = limitWidth(of: path)
             pathLabel = path
             let caret = makeLabel("Caret", weight: .light, color: .secondaryLabelColor)
             caretLabel = caret
@@ -216,7 +216,7 @@ final class DocumentTitleBar: NSObject, NSToolbarDelegate {
             title.alignment = .centerY
             title.spacing = 0
             title.setCustomSpacing(7, after: caret)
-            title.setVisibilityPriority(.detachOnlyIfNecessary, for: label)
+            title.setVisibilityPriority(.detachOnlyIfNecessary, for: path)
             title.onLayout = { [weak self] in self?.updateDividerContinuation() }
             fileTitle = title
             item.view = title
@@ -235,6 +235,15 @@ final class DocumentTitleBar: NSObject, NSToolbarDelegate {
         label.lineBreakMode = .byTruncatingMiddle
         label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         return label
+    }
+
+    // During resize AppKit fits the toolbar before fitLabels receives the new pane width.
+    // A required width here would send the project button into overflow and animate it back in.
+    private func limitWidth(of view: NSView) -> NSLayoutConstraint {
+        view.setContentCompressionResistancePriority(.fittingSizeCompression, for: .horizontal)
+        let limit = view.widthAnchor.constraint(lessThanOrEqualToConstant: 0)
+        limit.isActive = true
+        return limit
     }
 
     private func constrainWidth(of view: NSView) -> NSLayoutConstraint {
