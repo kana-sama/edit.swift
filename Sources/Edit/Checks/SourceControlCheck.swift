@@ -345,10 +345,7 @@ enum SourceControlCheck {
         let document = app.makeDocument()
         defer { document.window.close() }
         var wideFrame = document.window.frame
-        guard let toggles = document.window.toolbar?.items.first(where: {
-            $0.itemIdentifier == DocumentTitleBar.panelButtonsItemIdentifier
-        })?.view else { throw Failure("find the panel buttons beside conflict controls") }
-        wideFrame.size.width = 1040 + ceil(toggles.fittingSize.width) + 8
+        wideFrame.size.width = 1040 + (try HeaderCheck.panelControlWidth(in: document.window)) + 8
         document.window.setFrame(wideFrame, display: false)
         _ = try await app.openFile(folder, in: document)
         document.toggleSidebarFocus(.sourceControl)

@@ -14,6 +14,15 @@ enum HeaderCheck {
         fileTitle(in: window)?.views.compactMap { $0 as? NSButton }.first
     }
 
+    static func panelControlWidth(in window: NSWindow) throws -> CGFloat {
+        window.layoutIfNeeded()
+        let items = window.toolbar?.items ?? []
+        guard let bottom = items.first(where: { $0.itemIdentifier == DocumentTitleBar.panelButtonsItemIdentifier })?.view,
+              let right = items.first(where: { $0.itemIdentifier == DocumentTitleBar.rightPanelItemIdentifier })?.view,
+              bottom.window === window, right.window === window else { throw Failure("measure both panel controls in the header") }
+        return ceil(bottom.convert(bottom.bounds, to: nil).union(right.convert(right.bounds, to: nil)).width)
+    }
+
     private static func fileLabel(in window: NSWindow) -> NSTextField? {
         fileField("Filename", in: window)
     }
@@ -369,14 +378,11 @@ enum HeaderCheck {
         guard let initialLayer = button.layer?.presentation() else { throw Failure("measure the rendered project button") }
         let renderedLeading = initialLayer.convert(initialLayer.bounds, to: nil).minX
         let tolerance = 0.5 / window.backingScaleFactor
-        guard let toggles = toolbar.items.first(where: { $0.itemIdentifier == DocumentTitleBar.panelButtonsItemIdentifier })?.view else {
-            throw Failure("measure the panel controls before resizing the title")
-        }
-        let panelControlWidth = Int(ceil(toggles.fittingSize.width)) + 8
+        let controlsWidth = Int(try panelControlWidth(in: window)) + 8
         let widths = sidebarOpen ? [650, 632, 613, 579, 550, 595, 644, 545, 676, 535, 520, 510, 500, 490, 480, 676]
             : Array(stride(from: 430, through: 320, by: -2)) + Array(stride(from: 320, through: 430, by: 3))
         for titleAreaWidth in widths {
-            let width = titleAreaWidth + panelControlWidth
+            let width = titleAreaWidth + controlsWidth
             let previousWidth = button.bounds.width
             frame.size.width = CGFloat(width)
             window.setFrame(frame, display: true)
@@ -476,12 +482,11 @@ enum HeaderCheck {
         try FileManager.default.createDirectory(at: nestedFolder, withIntermediateDirectories: true)
         let nestedFile = nestedFolder.appending(path: "Brewfile")
         try Data("Sample\n".utf8).write(to: nestedFile)
-        guard let toggles = window.toolbar?.items.first(where: { $0.itemIdentifier == DocumentTitleBar.panelButtonsItemIdentifier })?.view,
-              toggles.window === window, toggles.visibleRect.contains(toggles.bounds) else {
-            throw Failure("keep the two panel controls visible alongside the file title")
+        guard let bottom = window.toolbar?.items.first(where: { $0.itemIdentifier == DocumentTitleBar.panelButtonsItemIdentifier })?.view,
+              bottom.window === window, bottom.visibleRect.contains(bottom.bounds) else {
+            throw Failure("keep the bottom panel control visible alongside the file title")
         }
-        // Keep the former wide-title allowance alongside the two panel buttons.
-        let widePosition = terminalDivider + 65 + toggles.bounds.width
+        let widePosition = terminalDivider + 65 + bottom.bounds.width
         split.setPosition(widePosition, ofDividerAt: divider)
         _ = try await app.openFile(nestedFile, in: document)
         try expectTitle(nestedFile, fits: true)

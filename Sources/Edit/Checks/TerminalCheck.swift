@@ -549,7 +549,7 @@ enum TerminalCheck {
             let controller = try panelController(in: PanelSessionCheck.panelView(side, in: window))
             if side == .right {
                 try checkTitleButtonHover(in: window)
-                try checkInspectorOverviewClick(in: window, panel: controller)
+                try checkInspectorToolbar(in: window, document: document, panel: controller)
             }
             let settled = windowPosition(of: controller.view)
             for _ in 0..<3 {
@@ -564,23 +564,46 @@ enum TerminalCheck {
         }
     }
 
-    private static func checkInspectorOverviewClick(in window: NSWindow, panel: TerminalPanel) throws {
-        let item = window.toolbar?.items.first { $0.itemIdentifier == DocumentTitleBar.inspectorSpacesItemIdentifier }
-        let button = try require(item?.view as? NSButton, "find the right panel's Spaces toolbar button")
-        let point = button.convert(NSPoint(x: button.bounds.midX, y: button.bounds.midY), to: nil)
-        func event(_ type: NSEvent.EventType) throws -> NSEvent {
-            try require(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
-                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil,
-                eventNumber: 0, clickCount: 1, pressure: type == .leftMouseDown ? 1 : 0), "click the inspector toolbar")
-        }
-        for open in [true, false] {
+    private static func spacesButton(in window: NSWindow) -> NSButton? {
+        window.toolbar?.items.first { $0.itemIdentifier == DocumentTitleBar.inspectorSpacesItemIdentifier }?.view as? NSButton
+    }
+
+    private static func checkInspectorToolbar(in host: NSWindow, document: DocumentWindow, panel: TerminalPanel) throws {
+        func click(at point: NSPoint) throws {
+            func event(_ type: NSEvent.EventType) throws -> NSEvent {
+                try require(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
+                    timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: host.windowNumber, context: nil,
+                    eventNumber: 0, clickCount: 1, pressure: type == .leftMouseDown ? 1 : 0), "click the inspector toolbar")
+            }
             let down = try event(.leftMouseDown)
             NSApp.postEvent(try event(.leftMouseUp), atStart: true)
-            window.sendEvent(down)
+            host.sendEvent(down)
             if let up = NSApp.nextEvent(matching: .leftMouseUp, until: .distantPast, inMode: .default, dequeue: true) {
-                window.sendEvent(up)
+                host.sendEvent(up)
             }
-            try expect((panel.overviewForCheck != nil) == open, "toggle the right overview by clicking the window's native toolbar")
+        }
+        let spaces = try require(spacesButton(in: host), "find All spaces in the inspector toolbar")
+        try expect(spaces.title == "All spaces" && spaces.image == nil, "label the overview with plain All spaces text")
+        let spacesFrame = windowPosition(of: spaces)
+        for open in [true, false] {
+            try click(at: NSPoint(x: spacesFrame.midX, y: spacesFrame.midY))
+            try expect((panel.overviewForCheck != nil) == open, "open and close the overview through All spaces")
+        }
+
+        let right = try panelToggle(.right, in: host)
+        let openFrame = windowPosition(of: right)
+        let inset = host.frame.width - openFrame.maxX
+        try expect(right.window === host && (0...22).contains(inset), "keep the sidebar toggle at the window edge (inset \(inset))")
+        let point = NSPoint(x: openFrame.midX, y: openFrame.midY)
+        for open in [false, true] {
+            try click(at: point)
+            host.layoutIfNeeded()
+            let toggle = try panelToggle(.right, in: host)
+            let bounds = windowPosition(of: toggle)
+            try expect(document.isPanelVisible(.right) == open && toggle.state == (open ? .on : .off) &&
+                       abs(bounds.midX - point.x) <= 1 && abs(bounds.midY - point.y) <= 1,
+                       "open and close the sidebar from the same toolbar position (open \(openFrame), now \(bounds))")
+            try expect((spacesButton(in: host) != nil) == open, "show All spaces only in the open inspector")
         }
     }
 
@@ -666,7 +689,7 @@ enum TerminalCheck {
         companion.layoutIfNeeded()
         try expect(companion.isVisible && !NSApp.isActive && document.titleBar.toolbarWindow === companion,
                    "host the toolbar in a transparent, inactive companion window")
-        try checkInspectorOverviewClick(in: companion, panel: panelController(in: inspector))
+        try checkInspectorToolbar(in: companion, document: document, panel: panelController(in: inspector))
         document.titleBar.fullScreenTransitionDidFinish()
         let continuation = try require(view("Edit.TitleBar.Dividers", in: companion.contentView?.superview) as? TitleBarDividers,
                                        "continue the sidebar edges in a detached toolbar")
@@ -981,11 +1004,14 @@ enum TerminalCheck {
         let divider = try require(items.firstIndex { $0.itemIdentifier == .inspectorTrackingSeparator },
                                   "continue the inspector divider through the toolbar")
         let tracking = try require(items[divider] as? NSTrackingSeparatorToolbarItem, "use a native inspector separator")
-        let spaces = try require(items.last?.view as? NSButton, "keep the Spaces button in the inspector toolbar")
+        let spaces = try require(spacesButton(in: window), "find All spaces in the inspector toolbar")
+        let right = windowPosition(of: try panelToggle(.right, in: window))
+        let bottom = windowPosition(of: try panelToggle(.below, in: window))
+        let overview = windowPosition(of: spaces)
         try expect(tracking.splitView === split.splitView && tracking.dividerIndex == split.splitViewItems.count - 2 &&
-                   divider == items.count - 2 && items.last?.itemIdentifier == DocumentTitleBar.inspectorSpacesItemIdentifier &&
-                   windowPosition(of: spaces).minX >= sidebar.minX && windowPosition(of: spaces).maxX <= sidebar.maxX,
-                   "place the Spaces button on the inspector side of its tracking separator")
+                   bottom.maxX <= sidebar.minX + 1 && overview.minX >= sidebar.minX - 1 &&
+                   overview.maxX <= right.minX && right.maxX <= sidebar.maxX + 1,
+                   "keep the bottom toggle in the editor, with All spaces and the right toggle inside the inspector")
         try expect(window.titlebarAccessoryViewControllers.isEmpty, "keep the right sidebar in the same title bar layout as the editor")
         let editor = document.editorContentView
         let exposedEditor = editor.convert(editor.safeAreaRect, to: nil)
@@ -1486,8 +1512,9 @@ enum TerminalCheck {
 
     private static func panelToggle(_ dock: TerminalDock, in window: NSWindow) throws -> NSButton {
         let id = dock == .right ? "Edit.Panel.ToggleRight" : "Edit.Panel.ToggleBottom"
-        let buttons = window.toolbar?.items.compactMap { view(id, in: $0.view) as? NSButton }
-        return try require(buttons?.first, "find the document header toggle " + id)
+        let buttons = window.toolbar?.items.compactMap { view(id, in: $0.view) as? NSButton } ?? []
+        try expect(buttons.count == 1, "show exactly one document header toggle " + id)
+        return try require(buttons.first, "find the document header toggle " + id)
     }
 
     private static func panelController(in host: NSView) throws -> TerminalPanel {

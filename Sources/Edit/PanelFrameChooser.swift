@@ -110,6 +110,21 @@ final class PanelFrameChooser: NSView {
         window?.makeFirstResponder(buttons[index + offset])
     }
 
+    private final class ContentButtonCell: NSButtonCell {
+        // Keep the group centered while adding six points between symbol and caption.
+        private let halfGap: CGFloat = 3
+
+        override func drawImage(_ image: NSImage, withFrame frame: NSRect, in controlView: NSView) {
+            let raised = frame.offsetBy(dx: 0, dy: controlView.isFlipped ? -halfGap : halfGap)
+            super.drawImage(image, withFrame: raised, in: controlView)
+        }
+
+        override func drawTitle(_ title: NSAttributedString, withFrame frame: NSRect, in controlView: NSView) -> NSRect {
+            let lowered = frame.offsetBy(dx: 0, dy: controlView.isFlipped ? halfGap : -halfGap)
+            return super.drawTitle(title, withFrame: lowered, in: controlView)
+        }
+    }
+
     private final class ContentButton: NSButton {
         private struct MetricKey: Hashable {
             let kind: PanelFrameKind
@@ -127,6 +142,7 @@ final class PanelFrameChooser: NSView {
         init(_ kind: PanelFrameKind) {
             self.kind = kind
             super.init(frame: .zero)
+            cell = ContentButtonCell(textCell: "")
             identifier = .init("Edit.Panel.Choose.\(kind.rawValue)")
             bezelStyle = .flexiblePush
             font = .systemFont(ofSize: NSFont.smallSystemFontSize, weight: .medium)
