@@ -603,7 +603,10 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
 
     override func deleteToBeginningOfLine(_ sender: Any?) {
         if let range = renameRange, !hasMarkedText() {
-            replace(range, with: "")
+            let end = selectedRange().upperBound
+            if end > range.location {
+                replace(NSRange(location: range.location, length: end - range.location), with: "")
+            }
             return
         }
         if replaceProjectedSelection(with: "") { return }
