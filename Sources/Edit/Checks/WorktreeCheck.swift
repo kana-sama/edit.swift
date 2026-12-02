@@ -151,6 +151,7 @@ enum WorktreeCheck {
         let namePoint = rename.convert(NSPoint(x: nameArea.midX, y: nameArea.midY), to: nil)
         try expect(!nameArea.isEmpty && EditApplication.clickCursor(in: document.window, at: namePoint) == nil,
                    "keep the text cursor while editing a name in a Worktree row")
+        try await checkNameShortcuts(in: document.window, field: rename)
         try pressNameKey(53, characters: "\u{1B}", in: document.window)
         try expect(document.window.firstResponder === tree && tree.selectedRow == log &&
                    document.fileURL?.lastPathComponent == "Build.log",
@@ -687,6 +688,35 @@ enum WorktreeCheck {
         try expect(tree.tryToPerform(action, with: item), "dispatch the Edit menu's undo or redo selector")
     }
 
+    private static func checkNameShortcuts(in window: NSWindow, field: NSTextView) async throws {
+        let items = NSApp.mainMenu?.items.compactMap(\.submenu).flatMap(\.items) ?? []
+        let undo = try require(items.first { $0.action == Selector(("undo:")) }, "Edit menu Undo")
+        let redo = try require(items.first { $0.action == Selector(("redo:")) }, "Edit menu Redo")
+        // An inactive test app has no key window for targetless menu items.
+        undo.target = window.firstResponder
+        redo.target = window.firstResponder
+        defer { undo.target = nil; redo.target = nil }
+        func historyKey(redo: Bool) throws -> NSEvent {
+            let key = try require(CGEvent(keyboardEventSource: nil, virtualKey: 6, keyDown: true), "Z key")
+            key.flags = redo ? [.maskCommand, .maskShift] : .maskCommand
+            return try require(NSEvent(cgEvent: key), "native Undo or Redo shortcut")
+        }
+        func send(_ event: NSEvent, expecting name: String) async throws {
+            NSApp.postEvent(event, atStart: false)
+            try await waitFor("keyboard input leaves '\(name)' in the focused file name field") {
+                window.firstResponder === field && field.string == name
+            }
+        }
+        try pressNameKey(7, characters: "x", in: window)
+        try expect(field.string == "x.log", "typing replaces just the selected file stem")
+        try await send(historyKey(redo: false), expecting: "Build.log")
+        try await send(historyKey(redo: true), expecting: "x.log")
+        field.setSelectedRange(NSRange(location: 1, length: 0))
+        try pressNameKey(51, characters: "\u{7f}", in: window, modifiers: .command)
+        try expect(field.string.isEmpty, "Command-Backspace clears the entire name including its extension")
+        try await send(historyKey(redo: false), expecting: "x.log")
+    }
+
     private static func fieldEditor(in window: NSWindow) throws -> NSTextView {
         let editor = try require(window.firstResponder as? NSTextView, "the Worktree name editor")
         try expect(editor.isFieldEditor && window.attachedSheet == nil, "Worktree names use an inline AppKit field editor")
@@ -698,10 +728,10 @@ enum WorktreeCheck {
         editor.insertText(value, replacementRange: NSRange(location: 0, length: editor.string.utf16.count))
     }
 
-    private static func pressNameKey(_ code: UInt16, characters: String, in window: NSWindow) throws {
+    private static func pressNameKey(_ code: UInt16, characters: String, in window: NSWindow, modifiers: NSEvent.ModifierFlags = []) throws {
         let editor = try fieldEditor(in: window)
         let event = try require(NSEvent.keyEvent(
-            with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber,
+            with: .keyDown, location: .zero, modifierFlags: modifiers, timestamp: 0, windowNumber: window.windowNumber,
             context: nil, characters: characters, charactersIgnoringModifiers: characters, isARepeat: false, keyCode: code
         ), "name editor key event")
         editor.keyDown(with: event)

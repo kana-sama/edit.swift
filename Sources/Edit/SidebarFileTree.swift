@@ -72,6 +72,10 @@ final class SidebarFileTree: NSObject, NSOutlineViewDataSource, NSOutlineViewDel
         case scratch(file: ScratchFile?, category: String?)
     }
 
+    final class NameField: NSTextField {
+        let nameEditor = InputFieldEditor.make()
+    }
+
     private enum OpenTarget: Equatable {
         case file(URL)
         case scratch(UUID)
@@ -90,7 +94,7 @@ final class SidebarFileTree: NSObject, NSOutlineViewDataSource, NSOutlineViewDel
         let entry: Item
         let draftParent: Item?
         let selection: [RowID]
-        let field = NSTextField()
+        let field = NameField()
         var submitting = false
         var error: NSPopover?
 
@@ -974,6 +978,7 @@ final class SidebarFileTree: NSObject, NSOutlineViewDataSource, NSOutlineViewDel
         }
         let field = edit.field
         field.stringValue = entry.name
+        field.cell?.allowsUndo = true
         field.delegate = self
         field.setAccessibilityLabel(entry.isDirectory ? "Folder Name" : "File Name")
         cell.installNameField(field)
@@ -990,6 +995,9 @@ final class SidebarFileTree: NSObject, NSOutlineViewDataSource, NSOutlineViewDel
     func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
         guard let edit = nameEdit, edit.field === control, !textView.hasMarkedText() else { return false }
         switch commandSelector {
+        case #selector(NSResponder.deleteToBeginningOfLine(_:)):
+            if !edit.submitting { textView.replaceAllTextUndoably(with: "") }
+            return true
         case #selector(NSResponder.insertNewline(_:)):
             submitName(edit, from: textView)
             return true
