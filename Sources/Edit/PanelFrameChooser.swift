@@ -107,6 +107,15 @@ final class PanelFrameChooser: NSView {
     }
 
     private final class ContentButton: NSButton {
+        private struct MetricKey: Hashable {
+            let kind: PanelFrameKind
+            let appearance: NSAppearance.Name
+            let font: NSFont?
+        }
+
+        // Native flexible-push sizing lays out the complete bezel and symbol.
+        // Every chooser uses the same style and symbol configuration.
+        private static var widths: [MetricKey: (single: CGFloat, wrapped: CGFloat)] = [:]
         let kind: PanelFrameKind
         private(set) var singleLineWidth: CGFloat = 0
         private(set) var wrappedWidth: CGFloat = 0
@@ -124,10 +133,22 @@ final class PanelFrameChooser: NSView {
             symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 22, weight: .regular)
             cell?.usesSingleLineMode = false
             cell?.wraps = true
-            title = kind.title.replacingOccurrences(of: " ", with: "\n")
-            wrappedWidth = ceil(intrinsicContentSize.width)
-            title = kind.title
-            singleLineWidth = ceil(intrinsicContentSize.width)
+            let key = MetricKey(kind: kind, appearance: effectiveAppearance.name, font: font)
+            if let cached = Self.widths[key] {
+                singleLineWidth = cached.single
+                wrappedWidth = cached.wrapped
+            } else {
+                singleLineWidth = ceil(intrinsicContentSize.width)
+                let wrapped = kind.title.replacingOccurrences(of: " ", with: "\n")
+                if wrapped == kind.title {
+                    wrappedWidth = singleLineWidth
+                } else {
+                    title = wrapped
+                    wrappedWidth = ceil(intrinsicContentSize.width)
+                    title = kind.title
+                }
+                Self.widths[key] = (singleLineWidth, wrappedWidth)
+            }
             toolTip = kind.title
             setAccessibilityLabel(kind.title)
         }

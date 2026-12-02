@@ -131,6 +131,15 @@ struct PlaydateDisk: Sendable {
     }
 }
 
+struct PlaydateStatus: Equatable {
+    enum Activity {
+        case ready, disconnected, connecting, uploading, downloading, starting, warning
+    }
+    static let waiting = Self(message: "Waiting for Playdate", activity: .disconnected)
+    let message: String
+    let activity: Activity
+}
+
 @MainActor
 final class PlaydateGameDeployment {
     private enum CrashReconnect {
@@ -144,7 +153,7 @@ final class PlaydateGameDeployment {
     }
 
     private let device: PlaydateDevice
-    private let onStatus: (String) -> Void
+    private let onStatus: (PlaydateStatus) -> Void
     private let onLog: (String) -> Void
     private var active = true
     private var watcher: PlaydateBuildWatcher?
@@ -162,7 +171,8 @@ final class PlaydateGameDeployment {
     private var observedMedia: UInt64?
     private var crashReports: PlaydateCrashReports?
     private var deploymentError: String?
-    private var status = ""
+    private var connectionStatus = PlaydateStatus.waiting
+    private var status = PlaydateStatus.waiting
     private var selection = UUID()
     private(set) var isDeploying = false
 
@@ -177,7 +187,7 @@ final class PlaydateGameDeployment {
         start(installed)
     }
 
-    init(device: PlaydateDevice, onLog: @escaping (String) -> Void, onStatus: @escaping (String) -> Void) {
+    init(device: PlaydateDevice, onLog: @escaping (String) -> Void, onStatus: @escaping (PlaydateStatus) -> Void) {
         self.device = device
         self.onLog = onLog
         self.onStatus = onStatus
@@ -185,9 +195,14 @@ final class PlaydateGameDeployment {
 
     deinit { diskMonitor?.cancel() }
 
-    private func report(_ message: String) {
-        status = message
-        onStatus(message)
+    private func report(_ message: String, _ activity: PlaydateStatus.Activity) {
+        status = PlaydateStatus(message: message, activity: activity)
+        onStatus(status)
+    }
+
+    private func reportResult() {
+        if let deploymentError { report(deploymentError, .warning) }
+        else { onStatus(status) }
     }
 
     func select(_ gameURL: URL?) {
@@ -204,11 +219,12 @@ final class PlaydateGameDeployment {
         crashReconnect = .none
         deploymentError = nil
         guard let gameURL else {
-            report(device.connected ? "Connected" : "Waiting for Playdate…")
+            report(connectionStatus.message, connectionStatus.activity)
             return
         }
         let selection = self.selection
-        report("Watching \(gameURL.lastPathComponent)…")
+        if device.ready { report("Watching \(gameURL.lastPathComponent)…", .starting) }
+        else { report(connectionStatus.message, connectionStatus.activity) }
         watcher = PlaydateBuildWatcher(source: gameURL) { [weak self] result in
             guard let self, self.selection == selection else { return }
             switch result {
@@ -221,11 +237,12 @@ final class PlaydateGameDeployment {
                 }
                 if self.device.ready { self.startIfReady() }
                 else if !self.isDeploying, !self.device.connected, self.observedMedia == nil {
-                    self.report(self.deploymentError ?? "Waiting for Playdate…")
+                    if let error = self.deploymentError { self.report(error, .warning) }
+                    else { self.report(self.connectionStatus.message, self.connectionStatus.activity) }
                 }
             case .failure(let error):
                 self.build = nil
-                self.report(self.deploymentError ?? error.localizedDescription)
+                self.report(self.deploymentError ?? error.localizedDescription, .warning)
             }
         }
     }
@@ -247,6 +264,13 @@ final class PlaydateGameDeployment {
     }
 
     func deviceConnectionChanged(_ connected: Bool, status: String) {
+        let activity: PlaydateStatus.Activity
+        switch device.usbStatus {
+        case .ready: activity = .ready
+        case .unresponsive, .crashed: activity = .warning
+        case nil: activity = connected ? .connecting : .disconnected
+        }
+        connectionStatus = .init(message: status, activity: activity)
         if let identity = device.identity, let port = device.portPath { observeDisk(for: identity, port: port) }
         if device.ready {
             requestedCrashDisk = false
@@ -262,11 +286,12 @@ final class PlaydateGameDeployment {
             if observedMedia != nil { return }
         }
         if device.usbStatus == .crashed || (device.ready && crashReconnect == .disconnected) {
-            if device.identity == nil { report("Playdate reported a crash. Hold Left + Lock + Menu on the device.") }
+            if device.identity == nil { report("Playdate reported a crash. Hold Left + Lock + Menu on the device.", .warning) }
             else { recoverCrashIfReady() }
         } else {
             if device.ready { observedMedia = nil }
-            report(deploymentError ?? status)
+            if let deploymentError { report(deploymentError, .warning) }
+            else { report(status, activity) }
             startIfReady()
         }
     }
@@ -285,13 +310,13 @@ final class PlaydateGameDeployment {
         func stillCurrent() -> Bool { selection == revision && self.build?.signature == watchedSignature }
         deploymentError = nil
         isDeploying = true
-        report(build == nil ? "Starting \(key.name)…" : "Uploading \(key.name)…")
+        report(build == nil ? "Starting \(key.name)…" : "Uploading \(key.name)…", build == nil ? .starting : .uploading)
         Task {
             do {
                 if let build {
                     try await upload(build, port: key.port, revision: revision)
                     if selection == revision { installed = key }
-                    if stillCurrent() { report("Starting \(key.name)…") }
+                    if stillCurrent() { report("Starting \(key.name)…", .starting) }
                 }
                 if stillCurrent() {
                     try await waitForSerial(key.port)
@@ -301,8 +326,8 @@ final class PlaydateGameDeployment {
                             running = key
                             lastLaunch = key
                             if failed == key { failed = nil }
+                            status = PlaydateStatus(message: "Running \(key.name)", activity: .ready)
                         }
-                        status = "Running \(key.name)"
                     }
                 }
             } catch {
@@ -312,7 +337,7 @@ final class PlaydateGameDeployment {
                 }
             }
             isDeploying = false
-            if active { report(deploymentError ?? status) }
+            if active { reportResult() }
             recoverCrashIfReady()
             if !stillCurrent() { startIfReady() }
         }
@@ -334,13 +359,13 @@ final class PlaydateGameDeployment {
         // Once disk mode has been requested, finish ejection even if the panel closes or another game is selected.
         defer { if active { device.start(expectedPort: port) } }
         try await device.enterDataDisk()
-        if selection == revision { report("Waiting for Playdate’s data disk…") }
+        if selection == revision { report("Waiting for Playdate’s data disk…", .connecting) }
         let disk = try await Task.detached(priority: .utility) { try await PlaydateDisk.wait(for: identity) }.value
         _ = readReports(await Task.detached(priority: .utility) { PlaydateCrashReports(at: disk.mount) }.value, showFirst: false)
         let installation: Result<Void, Error>
         do {
             guard selection == revision, self.build?.signature == build.signature else { throw CancellationError() }
-            report("Copying \(build.bundle.lastPathComponent)…")
+            report("Copying \(build.bundle.lastPathComponent)…", .uploading)
             try await Task.detached(priority: .utility) {
                 try build.install(in: disk.mount.appendingPathComponent("Games", isDirectory: true), checkMount: disk.checkMount)
             }.value
@@ -348,7 +373,7 @@ final class PlaydateGameDeployment {
         } catch {
             installation = .failure(error)
         }
-        if selection == revision { report("Ejecting Playdate…") }
+        if selection == revision { report("Ejecting Playdate…", .connecting) }
         do { try await disk.eject() }
         catch {
             deploymentError = error.localizedDescription
@@ -384,7 +409,7 @@ final class PlaydateGameDeployment {
         requestedCrashDisk = true
         if confirmedCrash { markCrashedBuild() }
         isDeploying = true
-        report("Reading Playdate crash logs…")
+        report("Reading Playdate crash logs…", .downloading)
         Task {
             do {
                 try await device.requestCrashDataDisk()
@@ -395,7 +420,7 @@ final class PlaydateGameDeployment {
                 let found = active && readReports(reports, showFirst: true)
                 if found && restartedAfterHang { markCrashedBuild() }
                 observedMedia = disk.mediaID
-                if active { report("Ejecting Playdate…") }
+                if active { report("Ejecting Playdate…", .connecting) }
                 try await disk.eject()
                 observedMedia = nil
                 deploymentError = found ? "Playdate crash log collected" : "No new Playdate crash report was found."
@@ -406,7 +431,7 @@ final class PlaydateGameDeployment {
                 }
             }
             isDeploying = false
-            if active { report(deploymentError ?? status) }
+            if active { reportResult() }
             startIfReady()
         }
     }
@@ -437,7 +462,7 @@ final class PlaydateGameDeployment {
                 if self.readReports(reports, showFirst: true) {
                     self.markCrashedBuild()
                     self.deploymentError = "Playdate crash log collected"
-                    self.report("Playdate crash log collected")
+                    self.report("Playdate crash log collected", .warning)
                 }
             }
         }

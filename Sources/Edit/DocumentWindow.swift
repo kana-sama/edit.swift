@@ -915,6 +915,11 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
         }
     }
 
+    @objc func toggleInspectorOverview(_ sender: Any?) {
+        guard isTerminalDockedRight, window.attachedSheet == nil else { return }
+        panels[.right]?.toggleOverview()
+    }
+
     @objc func showAllSpacesFromControl(_ item: NSMenuItem) {
         guard !app.isQuitting, window.attachedSheet == nil else { return }
         panel(containing: window.firstResponder)?.showAllSpaces()

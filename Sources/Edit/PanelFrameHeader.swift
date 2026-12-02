@@ -11,6 +11,19 @@ enum PanelFrameAction: Int, CaseIterable {
         case .close: ("Close Frame", "xmark", "Edit.Panel.FrameClose")
         }
     }
+
+    @MainActor static func splitRow(right: NSMenuItem, down: NSMenuItem) -> NSMenuItem {
+        let row = NSMenuItem(title: "Split Frame", action: nil, keyEquivalent: "")
+        let palette = NSMenu(title: row.title)
+        palette.presentationStyle = .palette
+        for (item, action) in [(right, Self.splitRight), (down, Self.splitDown)] {
+            item.image = NSImage(systemSymbolName: action.presentation.symbol, accessibilityDescription: item.title)
+            item.toolTip = item.title
+            palette.addItem(item)
+        }
+        row.submenu = palette
+        return row
+    }
 }
 
 @MainActor
@@ -19,6 +32,7 @@ final class PanelFrameHeader: NSView, NSDraggingSource, NSMenuDelegate {
     private let icon = NSImageView()
     private let title = NSTextField(labelWithString: "")
     private let options = NSButton()
+    private let chooseGame = NSButton()
     private let buttons = PanelFrameAction.allCases.map { (action: $0, button: NSButton()) }
     private static let buttonWidth: CGFloat = 24
     private static let trailingInset: CGFloat = 2
@@ -29,7 +43,7 @@ final class PanelFrameHeader: NSView, NSDraggingSource, NSMenuDelegate {
     override init(frame: NSRect) {
         super.init(frame: frame)
         identifier = .init("Edit.Panel.FrameHeader")
-        icon.imageScaling = .scaleProportionallyDown
+        icon.imageScaling = .scaleNone
         icon.contentTintColor = .secondaryLabelColor
         icon.setAccessibilityElement(false)
         addSubview(icon)
@@ -38,6 +52,8 @@ final class PanelFrameHeader: NSView, NSDraggingSource, NSMenuDelegate {
         title.textColor = .secondaryLabelColor
         title.setAccessibilityElement(false)
         addSubview(title)
+        configure(chooseGame, title: "Choose Playdate Game…", symbol: "folder", identifier: "Edit.Playdate.ChooseGame", action: #selector(browseGame))
+        chooseGame.isHidden = true
         for (action, button) in buttons {
             let item = action.presentation
             configure(button, title: item.title, symbol: item.symbol, identifier: item.identifier, action: #selector(performAction(_:)))
@@ -67,15 +83,18 @@ final class PanelFrameHeader: NSView, NSDraggingSource, NSMenuDelegate {
         addSubview(button)
     }
 
-    func update(kind: PanelFrameKind, title: String) {
+    func update(kind: PanelFrameKind, title: String, fullPath: String?) {
         if self.kind != kind || icon.image == nil {
             self.kind = kind
+            appearance = kind == .preview ? NSAppearance(named: .aqua) : nil
+            self.title.lineBreakMode = kind == .preview ? .byTruncatingMiddle : .byTruncatingTail
             icon.image = NSImage(systemSymbolName: kind.symbolName, accessibilityDescription: nil)?
                 .withSymbolConfiguration(.init(pointSize: 11, weight: .medium))
+            needsDisplay = true
+            needsLayout = true
         }
-        guard self.title.stringValue != title else { return }
-        self.title.stringValue = title
-        toolTip = "\(title) — Drag to move frame"
+        if self.title.stringValue != title { self.title.stringValue = title }
+        toolTip = "\(fullPath ?? title) — Drag to move frame"
     }
 
     func setTitleHidden(_ hidden: Bool) {
@@ -83,21 +102,30 @@ final class PanelFrameHeader: NSView, NSDraggingSource, NSMenuDelegate {
         title.isHidden = hidden || bounds.width < 86
     }
 
+    var showsGameButton: Bool { kind == .preview && bounds.width >= Self.trailingInset + 2 * Self.buttonWidth }
+
+    private var fixedButtonsWidth: CGFloat { Self.buttonWidth * (showsGameButton ? 2 : 1) }
+
     private var availableSlots: Int {
         // Reserve the leading part for the type, title and drag target. In a shallow
         // empty frame the same space holds the content chooser.
-        let space = max(0, bounds.width - Self.trailingInset - Self.buttonWidth - 88)
+        let space = max(0, bounds.width - Self.trailingInset - fixedButtonsWidth - 88)
         return Int(min(CGFloat(buttons.count), space / Self.buttonWidth))
     }
 
     var leadingWidth: CGFloat {
-        max(0, bounds.width - Self.trailingInset - Self.buttonWidth * CGFloat(availableSlots + 1))
+        max(0, bounds.width - Self.trailingInset - fixedButtonsWidth - Self.buttonWidth * CGFloat(availableSlots))
     }
 
     override func layout() {
         super.layout()
         let slots = availableSlots
         var x = leadingWidth
+        chooseGame.isHidden = !showsGameButton
+        if showsGameButton {
+            chooseGame.frame = NSRect(x: x, y: 0, width: Self.buttonWidth, height: bounds.height)
+            x += Self.buttonWidth
+        }
         for (action, button) in buttons {
             let hidden = action.rawValue > slots
             if button.isHidden != hidden {
@@ -110,7 +138,8 @@ final class PanelFrameHeader: NSView, NSDraggingSource, NSMenuDelegate {
             }
         }
         options.frame = NSRect(x: x, y: 0, width: min(Self.buttonWidth, bounds.width), height: bounds.height)
-        icon.frame = NSRect(x: 7, y: floor((bounds.height - 14) / 2), width: 14, height: 14)
+        // Draw the unscaled symbol on the same optical center as the native button glyphs.
+        icon.frame = NSRect(x: 3, y: 0.5, width: min(22, max(0, leadingWidth - 3)), height: bounds.height)
         title.frame = NSRect(x: 24, y: floor((bounds.height - 16) / 2), width: max(0, leadingWidth - 26), height: 16)
     }
 
@@ -123,6 +152,8 @@ final class PanelFrameHeader: NSView, NSDraggingSource, NSMenuDelegate {
         guard let action = PanelFrameAction(rawValue: sender.tag) else { return }
         owner?.onAction?(action)
     }
+
+    @objc private func browseGame() { (owner?.body as? PlaydatePreviewView)?.chooseGame() }
 
     override func draw(_ dirtyRect: NSRect) {
         NSColor.labelColor.withAlphaComponent(0.035).setFill()

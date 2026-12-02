@@ -1,12 +1,18 @@
 import AppKit
 import Carbon
+import UniformTypeIdentifiers
 
 @MainActor
 enum PlaydateDevicePanelCheck {
     static func run(in window: NSWindow) async throws {
         guard let host = window.contentView else { throw Failure("Missing test window") }
         let originalResponder = window.firstResponder
-        let directory = URL(filePath: "/tmp/playdate-panel-project", directoryHint: .isDirectory)
+        let directory = FileManager.default.temporaryDirectory.appending(path: "Playdate Panel-\(UUID())", directoryHint: .isDirectory)
+        let game = directory.appending(path: "out/test.pdx", directoryHint: .isDirectory)
+        let file = directory.appending(path: "file.pdx", directoryHint: .notDirectory)
+        try FileManager.default.createDirectory(at: game, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try Data().write(to: file)
         let device = PlaydateDevice(availablePorts: { [] })
         let session = PlaydatePanelSession(device: device, directory: directory)
         guard let panel = session.makeView(for: .preview) as? PlaydatePreviewView else {
@@ -27,27 +33,54 @@ enum PlaydateDevicePanelCheck {
         var transitions: [String] = []
         panel.onButton = { transitions.append("\($0.rawValue) \($1)") }
         let views = descendants(panel)
-        let buttons = views.compactMap { $0 as? NSButton }
-        guard let restart = buttons.first(where: { $0.accessibilityLabel() == "Restart Game" }),
-              !restart.isEnabled, buttons.count == 2,
-              let field = views.compactMap({ $0 as? NSTextField }).first(where: { $0.isEditable }),
+        guard !panel.canRestart, !views.contains(where: { $0 is NSButton || ($0 as? NSTextField)?.isEditable == true }),
+              let status = views.compactMap({ $0 as? NSTextField }).first(where: { $0.identifier?.rawValue == "Edit.Playdate.Status" }),
+              let indicator = views.compactMap({ $0 as? NSImageView }).first(where: { $0.identifier?.rawValue == "Edit.Playdate.Activity" }),
               let logs = descendants(log).compactMap({ $0 as? NSTextView }).first(where: { $0.accessibilityLabel() == "Playdate device logs" }),
               let lcd = views.first(where: { $0.identifier?.rawValue == "Edit.Playdate.LCD" }) else {
-            throw Failure("Show the game controls in the preview and the transcript in its own frame")
+            throw Failure("Give the preview body to the LCD and leave the transcript in its own frame")
+        }
+        guard !indicator.isHidden, indicator.image != nil, !status.isHiddenOrHasHiddenAncestor else {
+            throw Failure("Show the disconnected state on the LCD")
+        }
+        let picker = panel.makeGamePanel()
+        guard picker.delegate === panel, picker.canChooseFiles, picker.canChooseDirectories, !picker.treatsFilePackagesAsDirectories,
+              picker.allowedContentTypes.isEmpty || picker.allowedContentTypes.contains(.item),
+              panel.panel(picker, shouldEnable: game), panel.panel(picker, shouldEnable: directory),
+              !panel.panel(picker, shouldEnable: file) else { throw Failure("Browse folders and enable the compiled PDX package") }
+        try panel.panel(picker, validate: game)
+        for other in [directory, file] {
+            do {
+                try panel.panel(picker, validate: other)
+                throw Failure("Accept only compiled game directories when confirming a selection")
+            } catch is PlaydateBuildError { }
+        }
+        let key = PlaydatePreviewView.scalingPreference
+        let original = UserDefaults.standard.object(forKey: key)
+        defer {
+            PlaydatePreviewView.integerScaling = original as? Bool ?? true
+            if original == nil { UserDefaults.standard.removeObject(forKey: key) }
         }
         let sizes = [NSSize(width: 240, height: 510), NSSize(width: 610, height: 186),
                      NSSize(width: 420, height: 430), NSSize(width: 610, height: 220), NSSize(width: 360, height: 72)]
         for size in sizes {
             panel.setFrameSize(size)
-            panel.needsLayout = true
-            panel.layoutSubtreeIfNeeded()
-            for view in [restart, field, lcd] {
-                let rect = panel.convert(view.bounds, from: view)
-                guard !rect.isEmpty, panel.bounds.contains(rect) else {
-                    throw Failure("Show the controls and display at \(size)")
+            for integer in [true, false] {
+                PlaydatePreviewView.integerScaling = integer
+                panel.layoutSubtreeIfNeeded()
+                let label = status.alignmentRect(forFrame: status.frame)
+                guard label.width >= status.intrinsicContentSize.width else {
+                    throw Failure("Show the whole short device status when there is room")
                 }
+                let backing = window.backingScaleFactor
+                let fit = min((size.width - 8) / 400, (size.height - 8) / 240) * backing
+                let scale = integer && fit >= 1 ? floor(fit) : fit
+                guard panel.bounds.contains(lcd.frame), abs(lcd.frame.width * backing - 400 * scale) < 0.01,
+                      abs(lcd.frame.height * backing - 240 * scale) < 0.01,
+                      lcd.frame.contains(indicator.frame) else { throw Failure("Fit the display at \(size) using the selected scaling") }
             }
         }
+        guard UserDefaults.standard.object(forKey: key) as? Bool == false else { throw Failure("Persist the selected LCD scaling") }
         log.layoutSubtreeIfNeeded()
         guard let scroll = logs.enclosingScrollView, log.bounds == log.convert(scroll.bounds, from: scroll) else {
             throw Failure("Let the log scroll throughout its own frame")
@@ -61,15 +94,15 @@ enum PlaydateDevicePanelCheck {
         guard image.width == 400, image.height == 240, image.dataProvider?.data as Data? == pattern else {
             throw Failure("Show the original one-bit LCD pixels")
         }
-        var picked: [URL?] = []
-        panel.onGameChange = { picked.append($0) }
-        field.stringValue = "out/test.pdx"
-        field.sendAction(field.action, to: field.target)
-        guard picked.count == 1, picked[0]?.path == "/tmp/playdate-panel-project/out/test.pdx" else {
-            throw Failure("Resolve a build path relative to the selected folder")
+        var titleUpdates = 0
+        panel.onGameTitleChange = { titleUpdates += 1 }
+        session.select(game)
+        guard titleUpdates == 1, panel.gameTitle == "out/test.pdx", panel.gamePath == game.path else {
+            throw Failure("Present the chosen game path relative to its project")
         }
 
-        panel.setStatus("Running test.pdx", ready: true, canRestart: true)
+        panel.setStatus(.init(message: "Running test.pdx", activity: .ready), ready: true, canRestart: true)
+        guard indicator.isHidden, status.isHiddenOrHasHiddenAncestor else { throw Failure("Leave a healthy display clear") }
         let keys: [(Int, String)] = [(kVK_UpArrow, "up"), (kVK_DownArrow, "down"), (kVK_LeftArrow, "left"),
                                      (kVK_RightArrow, "right"), (kVK_ANSI_A, "b"), (kVK_ANSI_S, "a"), (kVK_Escape, "menu")]
         func event(_ type: NSEvent.EventType, _ code: Int, repeat repeated: Bool = false) -> NSEvent {
@@ -94,10 +127,15 @@ enum PlaydateDevicePanelCheck {
 
         var restarts = 0
         panel.onRestart = { restarts += 1 }
-        restart.performClick(nil)
+        panel.restartGame()
         guard restarts == 1, window.firstResponder === panel else { throw Failure("Restart once and return focus to the game") }
-        panel.setStatus("Uploading test.pdx…", ready: false, canRestart: false)
-        restart.performClick(nil)
+        for activity: PlaydateStatus.Activity in [.connecting, .uploading, .downloading, .starting, .warning] {
+            panel.setStatus(.init(message: "Device status", activity: activity), ready: false, canRestart: false)
+            guard !indicator.isHidden, indicator.image != nil, !status.isHiddenOrHasHiddenAncestor else {
+                throw Failure("Give each transfer, connection or problem its own visible LCD status")
+            }
+        }
+        panel.restartGame()
         guard restarts == 1 else { throw Failure("Keep restart disabled during upload") }
 
         device.onLog?(String(repeating: "x", count: 140_000))
@@ -121,6 +159,17 @@ enum PlaydateDevicePanelCheck {
         guard let otherLCD = descendants(anotherPreview).first(where: { $0.identifier?.rawValue == "Edit.Playdate.LCD" }),
               let lastImage = otherLCD.layer?.sublayers?.first?.contents as? NSObject,
               lastImage === image else { throw Failure("Open a preview with the last complete device frame") }
+        host.addSubview(anotherPreview)
+        defer { anotherPreview.removeFromSuperview() }
+        for preview in [panel, anotherPreview] { preview.setFrameSize(NSSize(width: 540, height: 430)) }
+        var widths: [CGFloat] = []
+        for integer in [false, true] {
+            PlaydatePreviewView.integerScaling = integer
+            for preview in [panel, anotherPreview] { preview.layoutSubtreeIfNeeded() }
+            guard lcd.frame.size == otherLCD.frame.size else { throw Failure("Share the selected scaling across previews") }
+            widths.append(lcd.frame.width)
+        }
+        guard widths[0] > widths[1] else { throw Failure("Switch two existing LCDs between continuous and integer scale") }
     }
 
     private static func descendants(_ view: NSView) -> [NSView] {

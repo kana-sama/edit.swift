@@ -14,7 +14,7 @@ final class PlaydatePanelSession {
     private(set) var previewRevision: UInt64 = 0
     private(set) var logRevision: UInt64 = 0
     var overviewLogLines: [String] { PanelSpacePreview.recentLines(in: log.string) }
-    private var status = ""
+    private var status = PlaydateStatus.waiting
     private var started = false
     private var closed = false
     private var pendingStop: Task<Void, Never>?

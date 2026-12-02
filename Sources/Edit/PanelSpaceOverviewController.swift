@@ -6,7 +6,7 @@ final class PanelSpaceOverviewController: NSViewController {
     private(set) var spaces: [PanelSpacePreview]
     private var selected: UUID?
     private var transitionSpace: UUID?
-    private let onSelect: (UUID) -> Void
+    let selectSpace: (UUID) -> Void
     private let onCreate: () -> Void
     private let onDelete: (UUID) -> Void
     private let onDismiss: () -> Void
@@ -22,7 +22,7 @@ final class PanelSpaceOverviewController: NSViewController {
          onCreate: @escaping () -> Void, onDelete: @escaping (UUID) -> Void, onDismiss: @escaping () -> Void) {
         self.spaces = spaces
         self.selected = selected
-        self.onSelect = onSelect
+        selectSpace = onSelect
         self.onCreate = onCreate
         self.onDelete = onDelete
         self.onDismiss = onDismiss
@@ -255,7 +255,7 @@ final class PanelSpaceOverviewController: NSViewController {
     }
 
     @objc private func create() { onCreate() }
-    @objc private func openSpace(_ sender: ThumbnailButton) { onSelect(sender.space.id) }
+    @objc private func openSpace(_ sender: ThumbnailButton) { selectSpace(sender.space.id) }
     @objc private func deleteSpace(_ sender: NSButton) {
         if spaces.indices.contains(sender.tag), sender.isEnabled { onDelete(spaces[sender.tag].id) }
     }
@@ -389,7 +389,9 @@ final class PanelSpaceOverviewController: NSViewController {
         required init?(coder: NSCoder) { nil }
 
         func update(_ space: PanelSpacePreview, number: Int, current: Bool) {
-            if space.snapshot == nil || space.snapshot !== self.space.snapshot { preparedPixels = nil }
+            if space.snapshot !== self.space.snapshot || (space.snapshot == nil && space.layout != self.space.layout) {
+                preparedPixels = nil
+            }
             self.space = space
             self.current = current
             needsLayout = true

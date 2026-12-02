@@ -399,6 +399,7 @@ private final class PlaydateSerial: @unchecked Sendable {
             Self.owners[path] = owner
             selectedPort = path
             identity = try? PlaydateDisk.identity(ofPort: path)
+            report(path, "Connecting to Playdate…")
             lastReply = .now()
             nextVersion = .now()
         }

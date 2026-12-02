@@ -547,7 +547,10 @@ enum TerminalCheck {
         for side in [TerminalDock.below, .right] {
             document.togglePanel(side)
             let controller = try panelController(in: PanelSessionCheck.panelView(side, in: window))
-            if side == .right { try checkTitleButtonHover(in: window) }
+            if side == .right {
+                try checkTitleButtonHover(in: window)
+                try checkInspectorOverviewClick(in: window, panel: controller)
+            }
             let settled = windowPosition(of: controller.view)
             for _ in 0..<3 {
                 document.togglePanel(side)
@@ -558,6 +561,26 @@ enum TerminalCheck {
                            windowPosition(of: controller.view) == settled, "restore the panel at its saved dimensions")
             }
             document.togglePanel(side)
+        }
+    }
+
+    private static func checkInspectorOverviewClick(in window: NSWindow, panel: TerminalPanel) throws {
+        let item = window.toolbar?.items.first { $0.itemIdentifier == DocumentTitleBar.inspectorSpacesItemIdentifier }
+        let button = try require(item?.view as? NSButton, "find the right panel's Spaces toolbar button")
+        let point = button.convert(NSPoint(x: button.bounds.midX, y: button.bounds.midY), to: nil)
+        func event(_ type: NSEvent.EventType) throws -> NSEvent {
+            try require(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil,
+                eventNumber: 0, clickCount: 1, pressure: type == .leftMouseDown ? 1 : 0), "click the inspector toolbar")
+        }
+        for open in [true, false] {
+            let down = try event(.leftMouseDown)
+            NSApp.postEvent(try event(.leftMouseUp), atStart: true)
+            window.sendEvent(down)
+            if let up = NSApp.nextEvent(matching: .leftMouseUp, until: .distantPast, inMode: .default, dequeue: true) {
+                window.sendEvent(up)
+            }
+            try expect((panel.overviewForCheck != nil) == open, "toggle the right overview by clicking the window's native toolbar")
         }
     }
 
@@ -643,6 +666,7 @@ enum TerminalCheck {
         companion.layoutIfNeeded()
         try expect(companion.isVisible && !NSApp.isActive && document.titleBar.toolbarWindow === companion,
                    "host the toolbar in a transparent, inactive companion window")
+        try checkInspectorOverviewClick(in: companion, panel: panelController(in: inspector))
         document.titleBar.fullScreenTransitionDidFinish()
         let continuation = try require(view("Edit.TitleBar.Dividers", in: companion.contentView?.superview) as? TitleBarDividers,
                                        "continue the sidebar edges in a detached toolbar")
@@ -957,8 +981,11 @@ enum TerminalCheck {
         let divider = try require(items.firstIndex { $0.itemIdentifier == .inspectorTrackingSeparator },
                                   "continue the inspector divider through the toolbar")
         let tracking = try require(items[divider] as? NSTrackingSeparatorToolbarItem, "use a native inspector separator")
+        let spaces = try require(items.last?.view as? NSButton, "keep the Spaces button in the inspector toolbar")
         try expect(tracking.splitView === split.splitView && tracking.dividerIndex == split.splitViewItems.count - 2 &&
-                   divider == items.count - 1, "track the inspector edge without a panel toolbar item")
+                   divider == items.count - 2 && items.last?.itemIdentifier == DocumentTitleBar.inspectorSpacesItemIdentifier &&
+                   windowPosition(of: spaces).minX >= sidebar.minX && windowPosition(of: spaces).maxX <= sidebar.maxX,
+                   "place the Spaces button on the inspector side of its tracking separator")
         try expect(window.titlebarAccessoryViewControllers.isEmpty, "keep the right sidebar in the same title bar layout as the editor")
         let editor = document.editorContentView
         let exposedEditor = editor.convert(editor.safeAreaRect, to: nil)
@@ -1108,14 +1135,17 @@ enum TerminalCheck {
                    "keep the terminal icon visible and draggable while the pointer is over it")
         let overflow = try actions(in: frame)
         let promoted = ["Split Right", "Split Down", "Close Frame"]
-        try expect(promoted.allSatisfy { overflow.item(withTitle: $0) == nil },
+        try expect(promoted.allSatisfy { PanelSessionCheck.menuCommand($0, in: overflow) == nil },
                    "keep direct header actions out of the wide frame's overflow")
         let click = try require(NSEvent.mouseEvent(with: .rightMouseDown, location: hover.locationInWindow,
             modifierFlags: [], timestamp: 0, windowNumber: document.window.windowNumber, context: nil,
             eventNumber: 0, clickCount: 1, pressure: 1), "secondary-click the frame title")
         let context = try require(header.menu(for: click), "find the frame context menu")
         context.delegate?.menuNeedsUpdate?(context)
-        try expect(promoted.allSatisfy { context.item(withTitle: $0) != nil },
+        let row = try require(context.item(withTitle: "Split Frame")?.submenu, "show a native inline split row")
+        try expect(row.presentationStyle == .palette && row.items.map(\.title) == ["Split Right", "Split Down"] &&
+                   row.items.allSatisfy { $0.image != nil && $0.toolTip == $0.title }, "show both split directions as labeled symbols")
+        try expect(promoted.allSatisfy { PanelSessionCheck.menuCommand($0, in: context) != nil },
                    "keep every action in the title's context menu")
         try press("Edit.Panel.FrameSplitRight", in: header)
         let right = try require(PanelFrameView.containing(document.window.firstResponder), "focus the new right frame")
@@ -1129,7 +1159,7 @@ enum TerminalCheck {
             outer.setPosition(position, ofDividerAt: 0)
             document.window.layoutIfNeeded()
             let menu = try actions(in: header)
-            let hidden = promoted.filter { menu.item(withTitle: $0) != nil }
+            let hidden = promoted.filter { PanelSessionCheck.menuCommand($0, in: menu) != nil }
             try expect(hidden == expected,
                        "move only the actions that cannot fit into the overflow at \(position) points")
             if hidden == promoted {
@@ -1440,7 +1470,7 @@ enum TerminalCheck {
     }
 
     private static func menuAction(_ title: String, in menu: NSMenu) -> Bool {
-        guard let item = menu.item(withTitle: title), let action = item.action else { return false }
+        guard let item = PanelSessionCheck.menuCommand(title, in: menu), let action = item.action else { return false }
         return NSApp.sendAction(action, to: item.target, from: item)
     }
 

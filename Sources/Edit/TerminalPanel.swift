@@ -299,7 +299,6 @@ final class TerminalPanel: NSObject {
         canvas.install(content)
         canvas.selectedID = { [weak self] in self?.selectedSpace?.id }
         canvas.makeOverview = { [weak self] reusable, presenting in self?.makeOverview(reusing: reusable, presenting: presenting) }
-        canvas.returnToSpace = { [weak self] id in self?.openSpace(id) }
         NSLayoutConstraint.activate([
             canvas.topAnchor.constraint(equalTo: view.topAnchor),
             canvas.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor),
@@ -344,6 +343,13 @@ final class TerminalPanel: NSObject {
         case .preview, .log:
             let body = playdateSession().makeView(for: kind == .preview ? .preview : .log)
             frame.display(body, kind: kind, title: kind.title)
+            if let preview = body as? PlaydatePreviewView {
+                preview.onGameTitleChange = { [weak frame, weak preview] in
+                    guard let frame, let preview, frame.body === preview else { return }
+                    frame.updateTitle(preview.gameTitle, fullPath: preview.gamePath)
+                }
+                preview.onGameTitleChange?()
+            }
             updatePresentedDevices()
         }
         refreshOverview()
@@ -398,7 +404,7 @@ final class TerminalPanel: NSObject {
                                  pane.terminal.font.pointSize, pane.terminal.scrollPosition)
             }
             switch frame.kind {
-            case .preview: return .device(frame.id, playdateSession().previewRevision)
+            case .preview: return .preview(frame.id, playdateSession().previewRevision, PlaydatePreviewView.integerScaling)
             case .log: return .device(frame.id, playdateSession().logRevision)
             default: return .empty(frame.id)
             }
@@ -414,7 +420,7 @@ final class TerminalPanel: NSObject {
             switch frame.kind {
             case .preview:
                 let session = playdateSession()
-                return .frame(kind: .preview, title: session.game?.lastPathComponent ?? frame.kind.title,
+                return .frame(kind: .preview, title: (frame.body as? PlaydatePreviewView)?.gameTitle ?? frame.kind.title,
                               image: session.latestFrame)
             case .log:
                 return .frame(kind: .log, title: frame.kind.title, lines: playdateSession().overviewLogLines)
@@ -521,13 +527,18 @@ final class TerminalPanel: NSObject {
         gallery.updatePreview(preview)
     }
 
-    private func openSpace(_ id: UUID) {
-        guard let space = spaces.first(where: { $0.id == id }) else { return }
-        select(space)
-        focusPanel()
+    @objc func showAllSpaces() { canvas.open() }
+
+    func toggleOverview() {
+        if canvas.overview == nil { showAllSpaces() }
+        else { dismissOverview() }
     }
 
-    @objc func showAllSpaces() { canvas.open() }
+    private func dismissOverview() {
+        canvas.close(to: selectedSpace?.id, focus: { if self.visible { self.focusPanel() } }) {
+            self.updatePresentedDevices()
+        }
+    }
 
     private func makeOverview(reusing reusable: PanelSpaceOverviewController?, presenting: Bool) -> PanelSpaceOverviewController? {
         guard !closed, visible, selectedSpace != nil else { return nil }
@@ -553,18 +564,13 @@ final class TerminalPanel: NSObject {
             }
         } onCreate: { [weak self] in
             guard let self else { return }
-            canvas.close(to: nil) {
+            canvas.close(to: nil, focus: { if self.visible { self.focusPanel() } }) {
                 self.addSpace()
-                self.focusPanel()
             }
         } onDelete: { [weak self] id in
             self?.confirmDeleteSpace(id)
         } onDismiss: { [weak self] in
-            guard let self else { return }
-            canvas.close(to: selectedSpace?.id) {
-                self.updatePresentedDevices()
-                self.focusPanel()
-            }
+            self?.dismissOverview()
         }
         if presenting { followVisiblePreviews(in: gallery) }
         return gallery
@@ -659,14 +665,34 @@ final class TerminalPanel: NSObject {
             if let symbol { item.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil) }
             return item
         }
-        func addAction(_ action: PanelFrameAction) {
+        func frameAction(_ action: PanelFrameAction) -> NSMenuItem {
             let command = action.presentation
             let entry = item(command.title, #selector(performFrameAction(_:)), symbol: command.symbol)
             entry.tag = action.rawValue
-            menu.addItem(entry)
+            return entry
         }
-        if !visible.contains(.splitRight) { addAction(.splitRight) }
-        if !visible.contains(.splitDown) { addAction(.splitDown) }
+        if !visible.contains(.splitRight), !visible.contains(.splitDown) {
+            menu.addItem(PanelFrameAction.splitRow(right: frameAction(.splitRight), down: frameAction(.splitDown)))
+        } else if !visible.contains(.splitDown) {
+            menu.addItem(frameAction(.splitDown))
+        }
+        if let preview = frame.body as? PlaydatePreviewView {
+            if !frame.header.showsGameButton {
+                let choose = item("Choose Game…", #selector(PlaydatePreviewView.chooseGame), symbol: "folder")
+                choose.target = preview
+                menu.addItem(choose)
+            }
+            let scaling = item("Integer Scaling", #selector(togglePlaydateScaling(_:)))
+            scaling.state = PlaydatePreviewView.integerScaling ? .on : .off
+            menu.addItem(scaling)
+            let restart = item("Restart Game", #selector(PlaydatePreviewView.restartGame), symbol: "arrow.clockwise")
+            restart.target = preview.canRestart ? preview : nil
+            restart.isEnabled = preview.canRestart
+            if !preview.canRestart { restart.action = nil }
+            menu.addItem(restart)
+            if preview.gamePath != nil { menu.addItem(item("Clear Game Selection", #selector(clearPlaydateGame(_:)))) }
+            menu.addItem(.separator())
+        }
         let types = NSMenu()
         for kind in PanelFrameKind.allCases where kind != .empty {
             let choice = item(kind.title, #selector(changeFrameType(_:)), symbol: kind.symbolName)
@@ -694,8 +720,18 @@ final class TerminalPanel: NSObject {
         menu.addItem(move)
         if !visible.contains(.close) {
             menu.addItem(.separator())
-            addAction(.close)
+            menu.addItem(frameAction(.close))
         }
+    }
+
+    @objc private func togglePlaydateScaling(_ item: NSMenuItem) {
+        guard menuFrame(item)?.body is PlaydatePreviewView else { return }
+        PlaydatePreviewView.integerScaling.toggle()
+    }
+
+    @objc private func clearPlaydateGame(_ item: NSMenuItem) {
+        guard let preview = menuFrame(item)?.body as? PlaydatePreviewView else { return }
+        preview.onGameChange?(nil)
     }
 
     @objc private func changeFrameType(_ item: NSMenuItem) {
@@ -890,6 +926,7 @@ private final class PanelFrame: PanelFrameView {
 private struct SpacePreviewRevision: Equatable {
     enum Content: Equatable {
         case terminal(UUID, String, Int, CGFloat, Double)
+        case preview(UUID, UInt64, Bool)
         case device(UUID, UInt64)
         case empty(UUID)
     }
@@ -1559,7 +1596,8 @@ private final class TerminalPane: NSView, LocalProcessTerminalViewDelegate {
         clear.target = self
         let kill = NSMenuItem(title: "Kill Terminal", action: #selector(killFromMenu(_:)), keyEquivalent: "")
         kill.target = self
-        for item in [copy, paste, .separator(), splitRight, splitDown, .separator(), wrap, clear, .separator(), kill] {
+        let split = PanelFrameAction.splitRow(right: splitRight, down: splitDown)
+        for item in [copy, paste, .separator(), split, .separator(), wrap, clear, .separator(), kill] {
             menu.addItem(item)
         }
         return menu

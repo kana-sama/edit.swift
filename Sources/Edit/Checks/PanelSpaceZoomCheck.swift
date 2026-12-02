@@ -13,6 +13,10 @@ enum PanelSpaceZoomCheck {
         override func keyDown(with event: NSEvent) { received += event.characters ?? "" }
     }
 
+    private final class ChooserButton: NSButton {
+        override var acceptsFirstResponder: Bool { true }
+    }
+
     static func run() async throws {
         for size in [NSSize(width: 960, height: 190), NSSize(width: 310, height: 650)] {
             try await run(size: size)
@@ -29,6 +33,10 @@ enum PanelSpaceZoomCheck {
         let live = NSView(frame: canvas.bounds)
         let destination = Input()
         live.addSubview(destination)
+        let chooser = ChooserButton(title: "Terminal", target: nil, action: nil)
+        chooser.focusRingType = .exterior
+        chooser.frame = NSRect(x: 10, y: 20, width: 95, height: 58)
+        live.addSubview(chooser)
         canvas.install(live)
         let outside = Input()
         canvas.addSubview(outside)
@@ -49,10 +57,11 @@ enum PanelSpaceZoomCheck {
             }
             builds += 1
             return PanelSpaceOverviewController(spaces: spaces, selected: selected) { id in
+                let responder: NSView = id == selected ? chooser : destination
                 canvas?.close(to: id, select: { selected = id },
-                              focus: { window?.makeFirstResponder(destination) }) { mounted = id }
+                              focus: { window?.makeFirstResponder(responder) }) { mounted = id }
             } onCreate: {
-                canvas?.close(to: nil) {
+                canvas?.close(to: nil, focus: { window?.makeFirstResponder(chooser) }) {
                     let created = PanelSpacePreview(id: UUID(), layout: .frame(kind: .empty, title: "Empty Frame"))
                     spaces.append(created)
                     selected = created.id
@@ -115,8 +124,10 @@ enum PanelSpaceZoomCheck {
         canvas.open()
         try await waitForMotion()
         if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
-            canvas.close(to: selected) {}
-            guard !canvas.isTransitioning, canvas.overview == nil else { throw Failure("Switch directly with Reduce Motion.") }
+            canvas.close(to: selected, focus: { window.makeFirstResponder(chooser) }) {}
+            guard !canvas.isTransitioning, canvas.overview == nil, window.firstResponder === chooser else {
+                throw Failure("Switch and focus directly with Reduce Motion.")
+            }
             return
         }
         for step in 0..<3 {
@@ -157,12 +168,32 @@ enum PanelSpaceZoomCheck {
                 }
             } else if step == 1 {
                 window.makeFirstResponder(outside)
+            } else if window.firstResponder !== canvas {
+                throw Failure("Keep the chooser's window-space focus ring off the moving new-space tile.")
             }
             try await waitForMotion()
             if step == 1, mounted != selected || window.firstResponder !== outside {
                 throw Failure("Mount the selected space without taking keyboard focus back from the editor.")
             }
+            if isNew, window.firstResponder !== chooser {
+                throw Failure("Focus the chooser once its buttons reach their final positions.")
+            }
         }
+
+        canvas.open()
+        try await waitForMotion()
+        guard let tile = canvas.overview?.thumbnailRect(for: selected, in: canvas) else {
+            throw Failure("Find the selected tile for a return gesture.")
+        }
+        let point = NSPoint(x: tile.midX, y: tile.midY)
+        canvas.magnify(state: .began, amount: 0, at: point)
+        canvas.magnify(state: .changed, amount: 0.28, at: point)
+        canvas.magnify(state: .ended, amount: 0.28, at: point)
+        guard canvas.isTransitioning, window.firstResponder === canvas else {
+            throw Failure("Restore native focus after the gesture's final zoom has settled.")
+        }
+        try await waitForMotion()
+        guard window.firstResponder === chooser else { throw Failure("Focus the chooser at its final position after a pinch.") }
 
         canvas.open()
         let deadline = ContinuousClock.now + .seconds(1)

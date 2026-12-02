@@ -4,7 +4,6 @@ import AppKit
 final class PanelSpaceCanvas: NSView {
     var makeOverview: ((_ reusable: PanelSpaceOverviewController?, _ presenting: Bool) -> PanelSpaceOverviewController?)?
     var selectedID: (() -> UUID?)?
-    var returnToSpace: ((UUID) -> Void)?
     private(set) var overview: PanelSpaceOverviewController?
     private weak var liveLayout: NSView?
     private let plane = NSView()
@@ -12,7 +11,7 @@ final class PanelSpaceCanvas: NSView {
     private var warmup: Task<Void, Never>?
     private var needsPreparation = false
     private var resizedAt = ContinuousClock.now
-    private var pendingMount: ((_ focusDestination: Bool) -> Void)?
+    private var pendingReturn: (mount: (() -> Void)?, focus: () -> Void)?
     private var motion: Zoom?
     private var pinchOpening: Bool?
     private var pinchID: UUID?
@@ -161,7 +160,7 @@ final class PanelSpaceCanvas: NSView {
     }
 
     func open() {
-        finishPendingMount()
+        finishPendingMount(restoringFocus: false)
         guard overview == nil, let id = selectedID?() else { return }
         if let zoom = motion, zoom.id == id {
             _ = makeOverview?(zoom.gallery, true)
@@ -189,45 +188,51 @@ final class PanelSpaceCanvas: NSView {
         if reused == nil { finishMotion() }
         overview = nil
         gallery.view.setAccessibilityHidden(true)
-        if let id, id != selectedID?(), let tile, let window, window.isVisible,
+        let mountAtRest: (() -> Void)?
+        let zoom: Zoom?
+        if let id, id != selectedID?(), let tile, window?.isVisible == true,
            gallery.thumbnailPixels(for: id) != nil,
-           let zoom = reused ?? prepare(in: gallery, id: id, tile: tile) {
-            // The rendered tile covers the panel through the entire zoom. Attach the
-            // live space at handoff, or immediately if the user starts typing.
+           let prepared = reused ?? prepare(in: gallery, id: id, tile: tile) {
+            // The cached tile covers the panel until its live space is mounted.
             select()
-            pendingMount = { focusDestination in
-                perform()
-                if focusDestination { focus() }
-            }
-            window.makeFirstResponder(self)
-            if reused == nil { set(zoom, transform: transform) }
-            settle(zoom, at: 0)
-            return
+            mountAtRest = perform
+            zoom = prepared
+        } else {
+            showLiveLayout(true)
+            select()
+            perform()
+            mountAtRest = nil
+            zoom = reused ?? tile.flatMap { prepare(in: gallery, id: id, tile: $0) }
         }
-        showLiveLayout(true)
-        select()
-        perform()
-        focus()
-        if let zoom = reused { settle(zoom, at: 0); return }
-        guard let tile, let zoom = prepare(in: gallery, id: id, tile: tile) else { retireGallery(); return }
-        set(zoom, transform: transform)
+        guard let zoom else { retireGallery(); focus(); return }
+        // AppKit draws the first responder's ring in window coordinates, outside
+        // our composited zoom. Hand it to the control only at its final position.
+        pendingReturn = (mountAtRest, focus)
+        window?.makeFirstResponder(self)
+        if reused == nil { set(zoom, transform: transform) }
         settle(zoom, at: 0)
     }
 
-    override var acceptsFirstResponder: Bool { pendingMount != nil }
+    override var acceptsFirstResponder: Bool { pendingReturn != nil }
 
     override func keyDown(with event: NSEvent) {
-        guard pendingMount != nil else { super.keyDown(with: event); return }
+        guard pendingReturn != nil else { super.keyDown(with: event); return }
         let window = self.window
-        finishPendingMount()
+        finishMotion()
         if let responder = window?.firstResponder, responder !== self { responder.keyDown(with: event) }
     }
 
-    func finishPendingMount() {
-        guard let mount = pendingMount else { return }
-        pendingMount = nil
-        showLiveLayout(true)
-        mount(window?.firstResponder === self)
+    func finishPendingMount(restoringFocus: Bool = true) {
+        let focus = mountDestination()
+        if restoringFocus { focus?() }
+    }
+
+    private func mountDestination() -> (() -> Void)? {
+        guard let pendingReturn else { return nil }
+        self.pendingReturn = nil
+        let focus = window?.firstResponder === self ? pendingReturn.focus : nil
+        pendingReturn.mount?()
+        return focus
     }
 
     func dismissImmediately() {
@@ -309,8 +314,7 @@ final class PanelSpaceCanvas: NSView {
             image.backgroundColor = NSColor.textBackgroundColor.cgColor
             layer.addSublayer(image)
             previewImage = image
-            // Early keyboard input can mount the destination before the bitmap
-            // finishes expanding. Only the tile should cover the glass during zoom.
+            // Only the tile should cover the glass during zoom.
             layout.alphaValue = 0
         } else { return nil }
         gallery.setTransitionSpace(id)
@@ -369,7 +373,6 @@ final class PanelSpaceCanvas: NSView {
     }
 
     private func finishMotion() {
-        finishPendingMount()
         guard let zoom = motion else { return }
         motion = nil
         CATransaction.begin()
@@ -381,10 +384,14 @@ final class PanelSpaceCanvas: NSView {
         liveLayout?.layer?.zPosition = 0
         liveLayout?.layer?.removeAnimation(forKey: "newSpace")
         if zoom.filledLiveBackground { liveLayout?.layer?.backgroundColor = nil }
+        // Commit the destination with the retiring thumbnail. Revealing the old
+        // space first would redraw both live hierarchies in the handoff frame.
+        let focus = mountDestination()
         showLiveLayout(overview == nil)
         zoom.gallery.setTransitionSpace(nil)
         if overview !== zoom.gallery { retireGallery() }
         CATransaction.commit()
+        focus?()
         if overview == nil, needsPreparation { prepareOverviewWhenIdle() }
     }
 
@@ -394,7 +401,6 @@ final class PanelSpaceCanvas: NSView {
 
     func magnify(state: NSGestureRecognizer.State, amount: CGFloat, at point: NSPoint) {
         if state == .began {
-            finishPendingMount()
             pinchOpening = overview == nil
             pinchID = motion?.id ?? overview?.spaceID(at: point, in: self) ?? selectedID?()
             pinchAmount = 0
@@ -408,6 +414,7 @@ final class PanelSpaceCanvas: NSView {
             if !pinchStarted {
                 if let zoom = motion, zoom.id == id {
                     if overview == nil {
+                        finishPendingMount(restoringFocus: false)
                         _ = makeOverview?(zoom.gallery, true)
                         zoom.gallery.view.setAccessibilityHidden(false)
                         zoom.gallery.focusSelection()
@@ -433,13 +440,8 @@ final class PanelSpaceCanvas: NSView {
             let commit = state == .ended && pinchAmount >= 0.45
             if opening ? commit : !commit {
                 if let motion { settle(motion, at: 1) }
-            } else if let gallery = overview {
-                overview = nil
-                gallery.view.setAccessibilityHidden(true)
-                showLiveLayout(true)
-                returnToSpace?(id)
-                if let motion { settle(motion, at: 0) }
-                else { retireGallery() }
+            } else {
+                overview?.selectSpace(id)
             }
         default: break
         }

@@ -1,6 +1,5 @@
 import AppKit
 import Carbon
-import UniformTypeIdentifiers
 
 @MainActor
 class PlaydateDevicePanelView: NSView {
@@ -18,68 +17,52 @@ class PlaydateDevicePanelView: NSView {
 }
 
 @MainActor
-final class PlaydatePreviewView: PlaydateDevicePanelView, NSTextFieldDelegate {
+final class PlaydatePreviewView: PlaydateDevicePanelView, NSOpenSavePanelDelegate {
+    static let caseColor = NSColor(srgbRed: 1, green: 0.77, blue: 0.18, alpha: 1)
+    static let scalingPreference = "playdate.preview.integerScaling"
+    private static let scalingChanged = Notification.Name("Edit.Playdate.IntegerScalingChanged")
+    static var integerScaling: Bool {
+        get { UserDefaults.standard.object(forKey: scalingPreference) as? Bool ?? true }
+        set {
+            guard newValue != integerScaling else { return }
+            UserDefaults.standard.set(newValue, forKey: scalingPreference)
+            NotificationCenter.default.post(name: scalingChanged, object: nil)
+        }
+    }
+
     var onGameChange: ((URL?) -> Void)?
+    var onGameTitleChange: (() -> Void)?
     var onButton: ((PlaydateDeviceButton, Bool) -> Void)?
     var onRestart: (() -> Void)?
     var projectDirectory: URL?
+    var gamePath: String? { selectedGame?.path }
+    var gameTitle: String {
+        guard let selectedGame else { return "No Game Selected" }
+        if let projectDirectory, let relative = DocumentWindow.worktreePathSuffix(from: projectDirectory, to: selectedGame),
+           !relative.isEmpty { return relative }
+        return (selectedGame.path as NSString).abbreviatingWithTildeInPath
+    }
 
-    private let scroller = NSScrollView()
-    private let body = FlippedView()
-    private let path = NSTextField()
-    private let browse = NSButton()
-    private let restart = NSButton()
-    private let status = NSTextField(labelWithString: "")
     private let lcd = LCDView()
+    private let indicator = NSImageView()
+    private let statusBadge = NSView()
+    private let status = NSTextField(labelWithString: "")
     private var held = Set<PlaydateDeviceButton>()
+    private var usesIntegerScaling = PlaydatePreviewView.integerScaling
     private var selectedGame: URL?
     private var openPanel: NSOpenPanel?
-    private var deviceStatus = ""
+    private var deviceStatus: PlaydateStatus?
     private var ready = false
-    private var invalidPath = false
+    private(set) var canRestart = false
 
     override var acceptsFirstResponder: Bool { true }
 
     init() {
         super.init(kind: .preview)
         identifier = .init("Edit.Playdate.Preview")
+        wantsLayer = true
+        layer?.backgroundColor = Self.caseColor.cgColor
         focusRingType = .exterior
-        scroller.drawsBackground = false
-        scroller.hasVerticalScroller = true
-        scroller.autohidesScrollers = true
-        scroller.scrollerStyle = .overlay
-        scroller.automaticallyAdjustsContentInsets = false
-        scroller.documentView = body
-        addSubview(scroller)
-
-        path.placeholderString = "Path to .pdx"
-        path.setAccessibilityLabel("Playdate game path")
-        path.lineBreakMode = .byTruncatingMiddle
-        path.delegate = self
-        path.target = self
-        path.action = #selector(submitPath)
-        path.bezelStyle = .roundedBezel
-        path.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
-        browse.image = NSImage(systemSymbolName: "folder", accessibilityDescription: "Choose Playdate Game")
-        browse.imagePosition = .imageOnly
-        browse.bezelStyle = .accessoryBarAction
-        browse.toolTip = "Choose Playdate Game…"
-        browse.target = self
-        browse.action = #selector(chooseGame)
-        restart.image = NSImage(systemSymbolName: "arrow.clockwise", accessibilityDescription: "Restart Game")
-        restart.imagePosition = .imageOnly
-        restart.bezelStyle = .accessoryBarAction
-        restart.setAccessibilityLabel("Restart Game")
-        restart.toolTip = "Restart the installed game"
-        restart.isEnabled = false
-        restart.target = self
-        restart.action = #selector(restartGame)
-        status.identifier = .init("Edit.Playdate.Status")
-        status.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
-        status.textColor = .secondaryLabelColor
-        status.lineBreakMode = .byTruncatingTail
-        status.maximumNumberOfLines = 1
-
         lcd.identifier = .init("Edit.Playdate.LCD")
         lcd.onClick = { [weak self] in self?.focusControls() }
         lcd.setAccessibilityElement(true)
@@ -87,48 +70,65 @@ final class PlaydatePreviewView: PlaydateDevicePanelView, NSTextFieldDelegate {
         lcd.toolTip = "Arrow keys · A → B · S → A · Esc → Menu"
         lcd.setAccessibilityHelp(lcd.toolTip)
         lcd.setAccessibilityLabel("Playdate display")
-        for view in [lcd, path, browse, restart, status] { body.addSubview(view) }
+        addSubview(lcd)
+
+        indicator.identifier = .init("Edit.Playdate.Activity")
+        indicator.imageScaling = .scaleProportionallyDown
+        indicator.symbolConfiguration = .init(pointSize: 18, weight: .medium)
+        indicator.contentTintColor = .white
+        indicator.setAccessibilityElement(false)
+        let badgeColor = NSColor(white: 0.10, alpha: 0.88).cgColor
+        for badge in [indicator, statusBadge] {
+            badge.wantsLayer = true
+            badge.layer?.backgroundColor = badgeColor
+            badge.layer?.cornerRadius = 5
+            badge.isHidden = true
+            addSubview(badge)
+        }
+        status.identifier = .init("Edit.Playdate.Status")
+        status.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+        status.textColor = .white
+        status.lineBreakMode = .byTruncatingTail
+        status.maximumNumberOfLines = 1
+        statusBadge.addSubview(status)
+        NotificationCenter.default.addObserver(self, selector: #selector(scalingDidChange),
+                                               name: Self.scalingChanged, object: nil)
+        NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(updateIndicatorMotion),
+            name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil)
     }
 
     required init?(coder: NSCoder) { nil }
 
+    @objc private func scalingDidChange() {
+        usesIntegerScaling = Self.integerScaling
+        needsLayout = true
+    }
+
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        needsLayout = true
+    }
+
     override func layout() {
         super.layout()
-        scroller.frame = bounds
-        let width = scroller.contentSize.width
-        guard width > 0 else { return }
-        let height = max(scroller.contentSize.height, 60)
-        body.frame.size = NSSize(width: width, height: height)
-        let inset: CGFloat = 6
         let backing = window?.backingScaleFactor ?? 2
-        let controlsHeight: CGFloat = status.stringValue.isEmpty ? 24 : 44
-        func displaySize(in area: NSSize) -> NSSize {
-            let fit = max(0, min(area.width / 400, area.height / 240)) * backing
-            let scale = (fit >= 1 ? floor(fit) : fit) / backing
-            return NSSize(width: 400 * scale, height: 240 * scale)
+        let fit = max(0, min((bounds.width - 8) / 400, (bounds.height - 8) / 240)) * backing
+        let scale = (usesIntegerScaling && fit >= 1 ? floor(fit) : fit) / backing
+        let size = NSSize(width: 400 * scale, height: 240 * scale)
+        let screen = CGRect(x: ((bounds.midX - size.width / 2) * backing).rounded() / backing,
+                            y: ((bounds.midY - size.height / 2) * backing).rounded() / backing,
+                            width: size.width, height: size.height)
+        if lcd.frame != screen {
+            lcd.frame = screen
+            noteFocusRingMaskChanged()
         }
-        let stacked = displaySize(in: NSSize(width: width - 2 * inset, height: height - controlsHeight - 3 * inset))
-        let beside = displaySize(in: NSSize(width: width - 170 - 3 * inset, height: height - 2 * inset))
-        let pathBox: NSRect
-        let display: NSSize
-        let center: NSPoint
-        if beside.width > stacked.width {
-            display = beside
-            center = NSPoint(x: inset + display.width / 2, y: height / 2)
-            let left = 2 * inset + display.width
-            pathBox = NSRect(x: left, y: (height - controlsHeight) / 2, width: width - left - inset, height: 24)
-        } else {
-            display = stacked
-            pathBox = NSRect(x: inset, y: inset, width: max(0, width - 2 * inset), height: 24)
-            center = NSPoint(x: width / 2, y: (height + controlsHeight + inset) / 2)
-        }
-        restart.frame = CGRect(x: pathBox.maxX - 27, y: pathBox.minY, width: 27, height: pathBox.height)
-        browse.frame = restart.frame.offsetBy(dx: -30, dy: 0)
-        path.frame = CGRect(x: pathBox.minX, y: pathBox.minY, width: max(0, browse.frame.minX - pathBox.minX - 3), height: pathBox.height)
-        status.frame = CGRect(x: pathBox.minX + 2, y: pathBox.maxY + 2, width: max(0, pathBox.width - 4), height: 18)
-        lcd.frame = CGRect(x: ((center.x - display.width / 2) * backing).rounded() / backing,
-                           y: ((center.y - display.height / 2) * backing).rounded() / backing,
-                           width: display.width, height: display.height)
+        let side = min(32, screen.width, screen.height)
+        indicator.frame = NSRect(x: screen.midX - side / 2, y: screen.midY - side / 2, width: side, height: side)
+        let text = status.frame(forAlignmentRect: NSRect(origin: .zero, size: status.intrinsicContentSize)).size
+        let width = min(text.width + 10, max(0, bounds.width - 8))
+        let height = min(text.height + 4, max(0, bounds.height - 8))
+        statusBadge.frame = NSRect(x: bounds.maxX - width - 4, y: bounds.minY + 4, width: width, height: height)
+        status.frame = statusBadge.bounds.insetBy(dx: min(5, width / 2), dy: min(2, height / 2))
     }
 
     func showFrame(_ image: CGImage?) {
@@ -138,81 +138,102 @@ final class PlaydatePreviewView: PlaydateDevicePanelView, NSTextFieldDelegate {
         CATransaction.commit()
     }
 
-    func setStatus(_ text: String, ready: Bool, canRestart: Bool) {
-        deviceStatus = text
+    func setStatus(_ value: PlaydateStatus, ready: Bool, canRestart: Bool) {
         if self.ready && !ready { releaseButtons() }
         self.ready = ready
-        restart.isEnabled = canRestart
-        updateStatus()
-    }
-
-    private func updateStatus() {
-        status.stringValue = invalidPath ? "Choose a .pdx game or enter its path." : deviceStatus
-        status.toolTip = status.stringValue
+        self.canRestart = canRestart
+        guard deviceStatus != value else { return }
+        deviceStatus = value
+        status.stringValue = value.message
+        status.toolTip = value.message
+        let symbol: String?
+        switch value.activity {
+        case .ready: symbol = nil
+        case .disconnected: symbol = "cable.connector.slash"
+        case .connecting: symbol = "cable.connector"
+        case .uploading: symbol = "arrow.up.to.line"
+        case .downloading: symbol = "arrow.down.to.line"
+        case .starting: symbol = "play.fill"
+        case .warning: symbol = "exclamationmark.triangle"
+        }
+        indicator.image = symbol.flatMap { NSImage(systemSymbolName: $0, accessibilityDescription: nil) }
+        indicator.isHidden = symbol == nil
+        statusBadge.isHidden = symbol == nil
+        updateIndicatorMotion()
         needsLayout = true
     }
 
+    @objc private func updateIndicatorMotion() {
+        let moving: Bool
+        switch deviceStatus?.activity {
+        case .connecting, .uploading, .downloading, .starting: moving = true
+        default: moving = false
+        }
+        let key = "playdate.activity"
+        guard moving, window != nil, !isHiddenOrHasHiddenAncestor,
+              !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else {
+            indicator.layer?.removeAnimation(forKey: key)
+            return
+        }
+        guard indicator.layer?.animation(forKey: key) == nil else { return }
+        let pulse = CABasicAnimation(keyPath: "opacity")
+        pulse.fromValue = 1
+        pulse.toValue = 0.52
+        pulse.duration = 0.8
+        pulse.autoreverses = true
+        pulse.repeatCount = .infinity
+        pulse.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+        indicator.layer?.add(pulse, forKey: key)
+    }
+
     func setGame(_ url: URL?) {
+        guard url != selectedGame else { return }
         selectedGame = url
-        path.stringValue = url?.path ?? ""
-        path.toolTip = url?.path
-        invalidPath = false
-        updateStatus()
+        onGameTitleChange?()
     }
 
-    func controlTextDidEndEditing(_ notification: Notification) {
-        if let movement = notification.userInfo?["NSTextMovement"] as? Int,
-           movement == NSTextMovement.cancel.rawValue {
-            setGame(selectedGame)
-        } else {
-            commitPath()
-        }
-    }
-
-    @objc private func submitPath() {
-        if commitPath() { focusControls() }
-    }
-
-    @discardableResult
-    private func commitPath() -> Bool {
-        let value = path.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        let expanded = (value as NSString).expandingTildeInPath
-        let url = value.isEmpty ? nil : URL(fileURLWithPath: expanded, relativeTo: projectDirectory).standardizedFileURL
-        return acceptGame(url)
-    }
-
-    @discardableResult
-    private func acceptGame(_ url: URL?) -> Bool {
-        if let url, url.pathExtension.lowercased() != "pdx" {
-            invalidPath = true
-            updateStatus()
-            return false
-        }
-        let changed = url?.path != selectedGame?.path
-        setGame(url)
-        if changed { onGameChange?(url) }
-        return true
-    }
-
-    @objc private func chooseGame() {
-        guard let window, openPanel == nil else { return }
+    func makeGamePanel() -> NSOpenPanel {
         let panel = NSOpenPanel()
         panel.prompt = "Choose Game"
         panel.canChooseDirectories = true
         panel.canChooseFiles = true
         panel.canCreateDirectories = false
         panel.treatsFilePackagesAsDirectories = false
-        if let type = UTType(filenameExtension: "pdx") { panel.allowedContentTypes = [type] }
+        // A PDX can be a Finder package or an ordinary directory depending on SDK registration.
+        panel.delegate = self
         panel.directoryURL = selectedGame?.deletingLastPathComponent() ?? projectDirectory
+        return panel
+    }
+
+    func panel(_ sender: Any, shouldEnable url: URL) -> Bool {
+        guard let flags = try? url.resourceValues(forKeys: [.isDirectoryKey, .isPackageKey]),
+              flags.isDirectory == true else { return false }
+        return url.pathExtension.lowercased() == "pdx" || flags.isPackage != true
+    }
+
+    func panel(_ sender: Any, validate url: URL) throws {
+        guard url.pathExtension.lowercased() == "pdx",
+              (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true else {
+            throw PlaydateBuildError("Choose a compiled .pdx game.")
+        }
+    }
+
+    @objc func chooseGame() {
+        guard let window, openPanel == nil, window.attachedSheet == nil else { return }
+        let panel = makeGamePanel()
         openPanel = panel
         panel.beginSheetModal(for: window) { [weak self] response in
             guard let self else { return }
             openPanel = nil
-            if response == .OK, let url = panel.url, acceptGame(url.standardizedFileURL) { focusControls() }
+            if response == .OK, let url = panel.url {
+                onGameChange?(url.standardizedFileURL)
+                focusControls()
+            }
         }
     }
 
-    @objc private func restartGame() {
+    @objc func restartGame() {
+        guard canRestart else { return }
         focusControls()
         onRestart?()
     }
@@ -261,6 +282,7 @@ final class PlaydatePreviewView: PlaydateDevicePanelView, NSTextFieldDelegate {
     override func viewDidHide() {
         super.viewDidHide()
         releaseButtons()
+        updateIndicatorMotion()
     }
 
     override func viewWillMove(toWindow newWindow: NSWindow?) {
@@ -276,8 +298,14 @@ final class PlaydatePreviewView: PlaydateDevicePanelView, NSTextFieldDelegate {
         super.viewWillMove(toWindow: newWindow)
     }
 
-    private final class FlippedView: NSView {
-        override var isFlipped: Bool { true }
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        updateIndicatorMotion()
+    }
+
+    override func viewDidUnhide() {
+        super.viewDidUnhide()
+        updateIndicatorMotion()
     }
 
     private final class LCDView: NSView {
@@ -287,6 +315,7 @@ final class PlaydatePreviewView: PlaydateDevicePanelView, NSTextFieldDelegate {
         override init(frame: NSRect) {
             super.init(frame: frame)
             wantsLayer = true
+            pixels.actions = ["bounds": NSNull(), "position": NSNull(), "contents": NSNull()]
             pixels.magnificationFilter = .nearest
             pixels.minificationFilter = .nearest
             pixels.backgroundColor = NSColor.black.cgColor

@@ -32,6 +32,7 @@ enum PanelSessionCheck {
         try fill(.preview, in: document)
         let game = first.appending(path: "First.pdx")
         document.playdateSession?.select(game)
+        try checkPlaydateHeader(in: bottom, game: game)
         document.togglePanel(.right)
         let right = try panelView(.right, in: document.window)
         try fill(.log, in: document)
@@ -271,6 +272,35 @@ enum PanelSessionCheck {
         return frame
     }
 
+    private static func checkPlaydateHeader(in host: NSView, game: URL) throws {
+        let frame = try frame(in: host)
+        host.window?.layoutIfNeeded()
+        guard frame.kind == .preview, frame.accessibilityLabel() == game.lastPathComponent,
+              frame.header.toolTip?.contains(game.path) == true,
+              let browse = find("Edit.Playdate.ChooseGame", in: frame.header) as? NSButton,
+              !browse.isHiddenOrHasHiddenAncestor, browse.image != nil, browse.action != nil,
+              let options = find("Edit.Panel.FrameMenu", in: frame.header) as? NSButton,
+              let menu = options.menu else {
+            throw Failure("Show the selected game path and folder button in the Playdate frame header.")
+        }
+        menu.delegate?.menuNeedsUpdate?(menu)
+        let original = PlaydatePreviewView.integerScaling
+        let savedSetting = UserDefaults.standard.object(forKey: PlaydatePreviewView.scalingPreference)
+        defer {
+            PlaydatePreviewView.integerScaling = original
+            if savedSetting == nil { UserDefaults.standard.removeObject(forKey: PlaydatePreviewView.scalingPreference) }
+        }
+        guard let scaling = menu.item(withTitle: "Integer Scaling"), scaling.state == (original ? .on : .off),
+              let action = scaling.action, NSApp.sendAction(action, to: scaling.target, from: scaling),
+              PlaydatePreviewView.integerScaling != original else {
+            throw Failure("Toggle global LCD scaling directly from the frame actions.")
+        }
+        menu.delegate?.menuNeedsUpdate?(menu)
+        guard menu.item(withTitle: "Integer Scaling")?.state == (original ? .off : .on) else {
+            throw Failure("Reflect the selected LCD scaling when reopening the frame menu.")
+        }
+    }
+
     static func frameAction(_ title: String, in host: NSView) throws {
         let frame = try frame(in: host)
         guard let event = NSEvent.mouseEvent(with: .rightMouseDown, location: frame.header.convert(.zero, to: nil),
@@ -278,8 +308,13 @@ enum PanelSessionCheck {
                                              context: nil, eventNumber: 0, clickCount: 1, pressure: 1),
               let menu = frame.header.menu(for: event) else { throw Failure("Find the contextual frame actions.") }
         menu.delegate?.menuNeedsUpdate?(menu)
-        guard let item = menu.item(withTitle: title), let action = item.action,
+        guard let item = menuCommand(title, in: menu), let action = item.action,
               NSApp.sendAction(action, to: item.target, from: item) else { throw Failure("Perform \(title) from the frame menu.") }
+    }
+
+    static func menuCommand(_ title: String, in menu: NSMenu) -> NSMenuItem? {
+        if let item = menu.item(withTitle: title) { return item }
+        return menu.items.lazy.compactMap(\.submenu).first { $0.presentationStyle == .palette }?.item(withTitle: title)
     }
 
     static func openOverview(in host: NSView) throws -> PanelSpaceOverviewController {

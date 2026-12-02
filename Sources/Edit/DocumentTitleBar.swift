@@ -6,8 +6,10 @@ final class DocumentTitleBar: NSObject, NSToolbarDelegate {
     static let sidebarItemIdentifier = NSToolbarItem.Identifier("Edit.SidebarTitle")
     static let languageServerItemIdentifier = NSToolbarItem.Identifier("Edit.LanguageServer")
     static let panelButtonsItemIdentifier = NSToolbarItem.Identifier("Edit.Panel.Buttons")
+    static let inspectorSpacesItemIdentifier = NSToolbarItem.Identifier("Edit.Inspector.Spaces")
     static let conflictsItemIdentifier = NSToolbarItem.Identifier("Edit.Conflicts")
     private static let sidebarItemIdentifiers: [NSToolbarItem.Identifier] = [sidebarItemIdentifier, .sidebarTrackingSeparator]
+    private static let inspectorItemIdentifiers: [NSToolbarItem.Identifier] = [.inspectorTrackingSeparator, inspectorSpacesItemIdentifier]
     private static let leadingInset: CGFloat = 8
     private static let itemSpacing: CGFloat = 7
     private static let iconWidth: CGFloat = 17
@@ -77,7 +79,9 @@ final class DocumentTitleBar: NSObject, NSToolbarDelegate {
         guard terminalDocked != docked else { return }
         terminalDocked = docked
         updateItems {
-            changeItem(.inspectorTrackingSeparator, in: toolbar, visible: docked, at: toolbar.items.count)
+            for id in Self.inspectorItemIdentifiers {
+                changeItem(id, in: toolbar, visible: docked, at: toolbar.items.count)
+            }
         }
     }
 
@@ -113,7 +117,7 @@ final class DocumentTitleBar: NSObject, NSToolbarDelegate {
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
         let leading: [NSToolbarItem.Identifier] = sidebar == nil ? [] :
             sidebarHeaderVisible ? Self.sidebarItemIdentifiers : [.sidebarTrackingSeparator]
-        let trailing: [NSToolbarItem.Identifier] = terminalDocked ? [.inspectorTrackingSeparator] : []
+        let trailing = terminalDocked ? Self.inspectorItemIdentifiers : []
         let conflicts = conflictControls == nil ? [] : [Self.conflictsItemIdentifier]
         let server = languageServerVisible ? [Self.languageServerItemIdentifier] : []
         return leading + [Self.fileItemIdentifier] + [.flexibleSpace] + conflicts + server + [Self.panelButtonsItemIdentifier] + trailing
@@ -121,13 +125,30 @@ final class DocumentTitleBar: NSObject, NSToolbarDelegate {
 
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
         Self.sidebarItemIdentifiers + [Self.fileItemIdentifier, .flexibleSpace, Self.conflictsItemIdentifier, Self.languageServerItemIdentifier, Self.panelButtonsItemIdentifier]
-            + [.inspectorTrackingSeparator]
+            + Self.inspectorItemIdentifiers
     }
 
     func toolbar(_ toolbar: NSToolbar, itemForItemIdentifier identifier: NSToolbarItem.Identifier,
                  willBeInsertedIntoToolbar flag: Bool) -> NSToolbarItem? {
         if identifier == Self.sidebarItemIdentifier { return sidebar?.makeSidebarHeader() }
         if identifier == Self.panelButtonsItemIdentifier { return makePanelButtonsItem() }
+        if identifier == Self.inspectorSpacesItemIdentifier {
+            let button = NSButton(title: "Spaces", target: document, action: #selector(DocumentWindow.toggleInspectorOverview(_:)))
+            button.image = NSImage(systemSymbolName: "square.grid.2x2", accessibilityDescription: nil)
+            button.imagePosition = .imageLeading
+            button.controlSize = .small
+            button.bezelStyle = .accessoryBarAction
+            button.showsBorderOnlyWhileMouseInside = true
+            button.toolTip = "Toggle Right Panel Space Overview"
+            button.setAccessibilityLabel("Right Panel Spaces")
+            let item = NSToolbarItem(itemIdentifier: identifier)
+            item.label = "Spaces"
+            item.isBordered = false
+            item.autovalidates = false
+            item.visibilityPriority = .high
+            item.view = button
+            return item
+        }
         if identifier == Self.conflictsItemIdentifier {
             let item = NSToolbarItem(itemIdentifier: identifier)
             item.label = "Conflicts"

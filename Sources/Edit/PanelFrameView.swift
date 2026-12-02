@@ -58,15 +58,23 @@ class PanelFrameView: NSView {
         body?.removeFromSuperview()
         body = view
         self.kind = kind
+        needsDisplay = true
         if let view { addSubview(view, positioned: .below, relativeTo: header) }
         chooser.isHidden = view != nil
         updateTitle(title)
         needsLayout = true
     }
 
-    func updateTitle(_ title: String) {
-        header.update(kind: kind, title: title)
+    func updateTitle(_ title: String, fullPath: String? = nil) {
+        header.update(kind: kind, title: title, fullPath: fullPath)
         setAccessibilityLabel(title)
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        if kind == .preview {
+            PlaydatePreviewView.caseColor.setFill()
+            dirtyRect.fill()
+        }
     }
 
     static func containing(_ responder: NSResponder?) -> PanelFrameView? {

@@ -24,12 +24,6 @@ enum PlaydateCheck {
         return nil
     }
 
-    private static func activate(_ control: NSControl) throws {
-        guard let action = control.action, control.sendAction(action, to: control.target) else {
-            throw Failure("The panel control has no working action.")
-        }
-    }
-
     private static func split(_ action: String, choosing kind: PanelFrameKind, in panel: TerminalPanel) throws {
         try PanelSessionCheck.frameAction(action, in: panel.view)
         guard let empty = find(PanelFrameView.self, in: panel.view, where: { $0.kind == .empty }) else {
@@ -67,7 +61,15 @@ enum PlaydateCheck {
         try await PlaydateDevicePanelCheck.run(in: document.window)
         try PlaydateSerialCheck.run()
         try await PlaydateDeploymentCheck.run()
-        let shell = FileManager.default.temporaryDirectory.appending(path: "playdate-shell-\(UUID())")
+        let root = FileManager.default.temporaryDirectory.appending(path: "Playdate-check-\(UUID())", directoryHint: .isDirectory)
+        let folder = root.appending(path: "Orbit", directoryHint: .isDirectory)
+        let path = folder.appending(path: "build/Orbit.pdx", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: path, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try "name=Orbit\nbundleID=dev.edit.orbit\n".write(to: path.appending(path: "pdxinfo"), atomically: true, encoding: .utf8)
+        try Data("test build".utf8).write(to: path.appending(path: "pdex.bin"))
+        document.setFolder(folder)
+        let shell = folder.appending(path: "build-shell")
         try """
         #!/bin/sh
         export PS1='$ '
@@ -79,29 +81,26 @@ enum PlaydateCheck {
         defer {
             TerminalPanel.shellForCheck = nil
             document.closeTerminalSessions()
-            try? FileManager.default.removeItem(at: shell)
+            document.setFolder(nil)
         }
         let layout = try open(in: document)
+        layout.shell.suspendsRenderingWhenNotVisible = false
         try PanelFrameOutlineCheck.run(in: document, responder: layout.preview)
-        guard let gamePath = find(NSTextField.self, in: layout.preview, where: { $0.accessibilityLabel() == "Playdate game path" }) else {
-            throw Failure("Find the editable path in the preview frame.")
-        }
-        try PanelFrameOutlineCheck.run(in: document, responder: gamePath)
         try PanelFrameOutlineCheck.run(in: document, responder: layout.logs)
         try await wait("Start the shell beside both device frames.", timeout: .seconds(8)) { layout.shell.process.running }
         let pid = layout.shell.process.shellPid
-        let path = FileManager.default.temporaryDirectory.appending(path: "future-build.pdx", directoryHint: .isDirectory)
         layout.session.select(path)
-        layout.session.device.onLog?("before hiding")
+        guard layout.preview.gameTitle == "build/Orbit.pdx" else { throw Failure("Show the selected project-relative path.") }
+        layout.session.device.onLog?("Game started: Orbit")
         document.togglePanel(layout.panel.dock)
         guard layout.preview.window == nil, layout.logs.window == nil, layout.shell.process.running else {
             throw Failure("Hide all three frames while keeping the shell alive.")
         }
-        layout.session.device.onLog?("while hidden")
+        layout.session.device.onLog?("Display ready")
         document.togglePanel(layout.panel.dock)
         guard layout.preview.window === document.window, layout.logs.window === document.window,
               layout.shell.process.shellPid == pid, layout.session.game == path,
-              layout.logs.string.contains("before hiding\nwhile hidden") else {
+              layout.logs.string.contains("Game started: Orbit\nDisplay ready") else {
             throw Failure("Restore the same shell, chosen build, and device log after revealing the panel.")
         }
         guard document.sessionDocument().terminal?.playdateGame == path else {
@@ -113,11 +112,12 @@ enum PlaydateCheck {
                 pixels[y * 50 + byte] = ((byte / 3) + (y / 24)).isMultiple(of: 2) ? 0 : 255
             }
         }
-        layout.shell.send(txt: "printf '\\033[2J\\033[HPanel check: shell ready\\n'\r")
+        layout.shell.send(txt: "printf '\\033[2J\\033[HBuilt build/Orbit.pdx\\n'\r")
         try await wait("Draw the shell's check output.", timeout: .seconds(5)) {
-            layout.shell.terminalStateSnapshot().visibleRows.contains { $0.text.hasPrefix("Panel check: shell ready") }
+            layout.shell.terminalStateSnapshot().visibleRows.contains { $0.text.hasPrefix("Built build/Orbit.pdx") }
         }
         layout.session.device.onFrame?(pixels)
+        layout.preview.setStatus(.init(message: "Running Orbit.pdx", activity: .ready), ready: true, canRestart: true)
         document.window.layoutIfNeeded()
         layout.shell.needsDisplay = true
         document.window.contentView?.displayIfNeeded()
@@ -157,10 +157,6 @@ enum PlaydateCheck {
         let session = layout.session
         let preview = layout.preview
         let logs = layout.logs
-        guard let field = find(NSTextField.self, in: preview, where: { $0.isEditable }),
-              let restart = find(NSButton.self, in: preview, where: { $0.accessibilityLabel() == "Restart Game" }) else {
-            throw Failure("Find the path, controls and console in the active panel.")
-        }
         func status() -> String {
             let label = find(NSTextField.self, in: preview) { !$0.isEditable && $0.identifier?.rawValue == "Edit.Playdate.Status" }
             return [label?.stringValue ?? "", String(logs.string.suffix(300))].joined(separator: " ")
@@ -186,9 +182,9 @@ enum PlaydateCheck {
             try? await Task.sleep(for: .milliseconds(70))
             send(.keyUp)
         }
-        field.stringValue = game.path
-        try activate(field)
-        try await wait("Start the selected C build on Playdate.", details: status) { logs.string.contains("EDIT_USB_C start hz=50") && restart.isEnabled && showsMarker(0) }
+        session.select(game)
+        preview.focusControls()
+        try await wait("Start the selected C build on Playdate.", details: status) { logs.string.contains("EDIT_USB_C start hz=50") && preview.canRestart && showsMarker(0) }
         await press(kVK_ANSI_S, "s")
         try await wait("Receive the log and updated marker for S on the keyboard.", details: status) { logs.string.contains("EDIT_USB_C A seq=1") && showsMarker(1) }
         await press(kVK_ANSI_A, "a")
@@ -197,9 +193,9 @@ enum PlaydateCheck {
         func portNumber() throws -> NSNumber? { try fm.attributesOfItem(atPath: port)[.systemFileNumber] as? NSNumber }
         guard let originalPort = try portNumber() else { throw Failure("Identify the current USB connection") }
         let start = ContinuousClock.now
-        try activate(restart)
+        preview.restartGame()
         try await wait("Restart the installed game and reset its framebuffer.", details: status) {
-            logs.string.components(separatedBy: "EDIT_USB_C start hz=50").count == 3 && restart.isEnabled && showsMarker(0)
+            logs.string.components(separatedBy: "EDIT_USB_C start hz=50").count == 3 && preview.canRestart && showsMarker(0)
         }
         guard try portNumber() == originalPort else { throw Failure("Restart must keep the same USB serial connection") }
         print("Restart to startup log and reset framebuffer: \(start.duration(to: .now))")
@@ -209,7 +205,7 @@ enum PlaydateCheck {
         func quote(_ url: URL) -> String { "'" + url.path.replacingOccurrences(of: "'", with: "'\\''") + "'" }
         terminal.send(txt: "sleep 0.4 && mv \(quote(game)) \(quote(root.appending(path: "previous"))) && mv \(quote(replacement)) \(quote(game))\r")
         preview.focusControls()
-        try await wait("Launch the replacement build from a terminal-only change.", details: status) { logs.string.contains("EDIT_USB_C rebuilt hz=50") && restart.isEnabled && showsMarker(0) }
+        try await wait("Launch the replacement build from a terminal-only change.", details: status) { logs.string.contains("EDIT_USB_C rebuilt hz=50") && preview.canRestart && showsMarker(0) }
         await press(kVK_ANSI_S, "s")
         try await wait("Accept input after the automatic relaunch.", details: status) { logs.string.components(separatedBy: "EDIT_USB_C A seq=1").count >= 3 && showsMarker(1) }
         guard document.window.firstResponder === preview else { throw Failure("Keep focus on the device after a rebuild.") }
@@ -223,10 +219,10 @@ enum PlaydateCheck {
             let source = URL(filePath: path, directoryHint: .isDirectory)
             let fixture = root.appending(path: source.lastPathComponent, directoryHint: .isDirectory)
             try fm.copyItem(at: source, to: fixture)
-            field.stringValue = fixture.path
-            try activate(field)
+            session.select(fixture)
+            preview.focusControls()
             try await wait("Launch the crash fixture.", details: status) {
-                status().contains("Running " + fixture.lastPathComponent) && restart.isEnabled && showsMarker(0)
+                status().contains("Running " + fixture.lastPathComponent) && preview.canRestart && showsMarker(0)
             }
             guard let identity = session.device.identity else { throw Failure("Identify the device before reboot.") }
             let reports = logs.string.components(separatedBy: "Playdate · errorlog.txt").count
@@ -248,7 +244,7 @@ enum PlaydateCheck {
                 }
                 try await disk.eject()
             }
-            try await wait("Return to serial with the crashed build stopped.", details: status) { restart.isEnabled }
+            try await wait("Return to serial with the crashed build stopped.", details: status) { preview.canRestart }
             guard await Task.detached(operation: { PlaydateDisk.mounted(for: identity) }).value == nil,
                   status().contains("crash log collected") else { throw Failure("Finish recovery without launching the crashed build.") }
         }
