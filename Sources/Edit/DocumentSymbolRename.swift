@@ -163,7 +163,8 @@ final class DocumentSymbolRename {
                     editor.showLanguageFeedback("Select a Swift symbol name to rename", at: anchor)
                     return
                 }
-                if source.language != .swift, source.language != .zig, !ClangRenameName.isIdentifier(sourceName) {
+                if source.language != .swift, source.language != .zig,
+                   !IdentifierRenameName.isIdentifier(sourceName, language: source.language) {
                     finish()
                     editor.showLanguageFeedback("Select a single identifier to rename", at: anchor)
                     return
@@ -223,7 +224,7 @@ final class DocumentSymbolRename {
         let name = submission.name
         guard !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               language != .swift || SwiftRenameName.isValid(name),
-              language == .swift || language == .zig || ClangRenameName.isIdentifier(name),
+              language == .swift || language == .zig || IdentifierRenameName.isIdentifier(name, language: language),
               !name.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }) else {
             NSSound.beep()
             return
@@ -362,8 +363,8 @@ final class DocumentSymbolRename {
                     continue
                 }
                 if source.language != .zig {
-                    guard ClangRenameName.matchesEdit(in: text, range: range, replacement: edit.newText,
-                                                       oldName: oldName, newName: newName) else {
+                    guard IdentifierRenameName.matchesEdit(in: text, range: range, replacement: edit.newText,
+                                                         oldName: oldName, newName: newName, language: source.language) else {
                         throw RenameFailure("The rename no longer matches the symbol in “\(url.lastPathComponent)”.")
                     }
                     edits.append(EditorTextEdit(range: range, text: edit.newText))
@@ -426,26 +427,68 @@ final class DocumentSymbolRename {
     }
 }
 
-private enum ClangRenameName {
-    static func isIdentifier(_ name: String) -> Bool {
+private enum IdentifierRenameName {
+    static func isIdentifier(_ name: String, language: SyntaxLanguage) -> Bool {
+        if language == .lean { return LeanRenameName.identifier(in: name) != nil }
         guard let first = name.unicodeScalars.first,
               first == "_" || first == "$" || first.properties.isXIDStart else { return false }
-        return name.unicodeScalars.dropFirst().allSatisfy(isIdentifierContinuation)
+        return name.unicodeScalars.dropFirst().allSatisfy { continuesIdentifier($0, language: language) }
     }
 
     static func matchesEdit(in text: NSString, range: NSRange, replacement: String,
-                            oldName: String, newName: String) -> Bool {
-        guard text.substring(with: range).utf8.elementsEqual(oldName.utf8),
-              replacement.utf8.elementsEqual(newName.utf8) else { return false }
+                            oldName: String, newName: String, language: SyntaxLanguage) -> Bool {
+        guard replacement.utf8.elementsEqual(newName.utf8) else { return false }
+        let spelling = text.substring(with: range)
+        if language == .lean {
+            // Lean can refer to the same name with or without guillemets.
+            guard let identifier = LeanRenameName.identifier(in: spelling),
+                  let expected = LeanRenameName.identifier(in: oldName),
+                  identifier.utf8.elementsEqual(expected.utf8) else { return false }
+        } else if !spelling.utf8.elementsEqual(oldName.utf8) {
+            return false
+        }
         for offset in [range.location - 1, range.upperBound] where offset >= 0 && offset < text.length {
             let neighbor = text.substring(with: text.rangeOfComposedCharacterSequence(at: offset))
-            if neighbor.unicodeScalars.contains(where: isIdentifierContinuation) { return false }
+            if neighbor.unicodeScalars.contains(where: { continuesIdentifier($0, language: language) }) { return false }
         }
         return true
     }
 
-    private static func isIdentifierContinuation(_ scalar: Unicode.Scalar) -> Bool {
-        scalar == "$" || scalar.properties.isXIDContinue
+    private static func continuesIdentifier(_ scalar: Unicode.Scalar, language: SyntaxLanguage) -> Bool {
+        if language == .lean { return LeanRenameName.isContinuation(scalar) }
+        return scalar == "$" || scalar.properties.isXIDContinue
+    }
+}
+
+private enum LeanRenameName {
+    static func identifier(in spelling: String) -> String? {
+        let scalars = spelling.unicodeScalars
+        guard let first = scalars.first else { return nil }
+        if first == "«", scalars.last == "»" {
+            let interior = scalars.dropFirst().dropLast()
+            return interior.contains("»") ? nil : String(interior)
+        }
+        guard isStart(first), scalars.dropFirst().allSatisfy(isContinuation) else { return nil }
+        return spelling
+    }
+
+    static func isContinuation(_ scalar: Unicode.Scalar) -> Bool {
+        switch scalar.value {
+        case 0x30...0x39, 0x2080...0x2089, 0x2090...0x209C, 0x1D62...0x1D6A, 0x2C7C: return true
+        default: return scalar == "'" || scalar == "!" || scalar == "?" || isStart(scalar)
+        }
+    }
+
+    // Lean.Init.Meta.Defs limits unquoted names to ASCII and these letter-like blocks.
+    private static func isStart(_ scalar: Unicode.Scalar) -> Bool {
+        switch scalar.value {
+        case 0x41...0x5A, 0x61...0x7A, 0x5F, 0x0100...0x017F, 0x03CA...0x03FB,
+             0x1F00...0x1FFE, 0x2100...0x214F, 0x1D49C...0x1D59F: return true
+        case 0x03B1...0x03C9: return scalar != "λ"
+        case 0x0391...0x03A9: return scalar != "Π" && scalar != "Σ"
+        case 0x00C0...0x00FF: return scalar != "×" && scalar != "÷"
+        default: return false
+        }
     }
 }
 

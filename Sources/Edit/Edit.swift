@@ -1955,6 +1955,7 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
         case "lsp-lean":
             try PanelSessionCheck.checkLeanFrame(in: self)
             try await LeanLSPCheck.run(in: self, document: document)
+            try await LanguageServerRenameCheck.checkLean(in: self, document: makeDocument())
             try await LeanInfoviewCheck.run(in: self, document: makeDocument()) { window in
                 try checkWindow(window, screenshot: screenshot)
             } captureHover: { view in

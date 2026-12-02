@@ -4,7 +4,7 @@ import AppKit
 enum LanguageServerRenameCheck {
     private struct Failure: LocalizedError {
         let errorDescription: String?
-        init(_ message: String) { errorDescription = "ZLS rename check: \(message)" }
+        init(_ message: String) { errorDescription = "Rename check: \(message)" }
     }
 
     static func run(in app: Edit, document: DocumentWindow, capture: (NSView, String) throws -> Void) async throws {
@@ -204,6 +204,52 @@ enum LanguageServerRenameCheck {
         await secondary.flushAutosave()
     }
 
+    static func checkLean(in app: Edit, document: DocumentWindow) async throws {
+        let directory = FileManager.default.temporaryDirectory.appending(path: "Lean Rename \(UUID())")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer {
+            document.window.close()
+            try? FileManager.default.removeItem(at: directory)
+        }
+        let file = directory.appending(path: "Proof.lean")
+        let source = """
+        example : Nat :=
+          let ⟨t₂, _, _⟩ := ((1, 2, 3) : Nat × Nat × Nat)
+          let t₂₀ := 20
+          t₂ + «t₂» + t₂₀
+        """
+        try source.write(to: file, atomically: true, encoding: .utf8)
+        guard try await app.openFile(file, in: document) === document else { throw Failure("open the Lean proof") }
+        let session = document.languageFeatures.session
+        try await wait("start Lean for Rename Symbol") { session.supportsRename }
+        let editor = document.editor
+        let name = (source as NSString).range(of: "t₂")
+        let offset = name.location + 1
+        let deadline = ContinuousClock.now + .seconds(10)
+        while try await session.prepareRename(at: offset) == nil {
+            guard ContinuousClock.now < deadline else { throw Failure("index the Lean destructuring binding") }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        document.window.makeFirstResponder(editor)
+        editor.setSelectedRange(NSRange(location: offset, length: 0))
+        editor.keyDown(with: try keyEvent(120, characters: "\u{F705}", in: document.window))
+        try await waitForRename(in: document, range: name, phase: "F2 on Lean's t₂")
+        editor.insertText("renamed₃'", replacementRange: editor.selectedRange())
+        editor.keyDown(with: try keyEvent(36, characters: "\r", modifiers: [], in: document.window))
+        let expected = """
+        example : Nat :=
+          let ⟨renamed₃', _, _⟩ := ((1, 2, 3) : Nat × Nat × Nat)
+          let t₂₀ := 20
+          renamed₃' + renamed₃' + t₂₀
+        """
+        try await wait("rename the Lean binding and both references without changing t₂₀") {
+            editor.renameRange == nil && editor.string == expected
+        }
+        editor.undoManager?.undo()
+        guard editor.string == source else { throw Failure("undo the Lean rename as one edit") }
+        await document.flushAutosave()
+    }
+
     private static func waitForRename(in document: DocumentWindow, range: NSRange, phase: String) async throws {
         let editor = document.editor
         do {
@@ -211,8 +257,8 @@ enum LanguageServerRenameCheck {
                 document.window.firstResponder === editor && editor.renameRange == range && editor.selectedRange() == range
             }
         } catch is Failure {
-            let state = document.languageFeatures.session.state.title
-            throw Failure("focus \(range) after \(phase) (rename range \(String(describing: editor.renameRange)), selection \(editor.selectedRange()), editing \(editor.isRenamingSymbol), focus \(document.window.firstResponder === editor), ZLS \(state))")
+            let session = document.languageFeatures.session
+            throw Failure("focus \(range) after \(phase) (rename range \(String(describing: editor.renameRange)), selection \(editor.selectedRange()), editing \(editor.isRenamingSymbol), focus \(document.window.firstResponder === editor), \(session.server.name) \(session.state.title))")
         }
     }
 

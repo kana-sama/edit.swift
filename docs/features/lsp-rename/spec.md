@@ -2,6 +2,8 @@
 
 Use **Rename Symbol** (`textDocument/prepareRename`, `textDocument/rename`) to change a Zig declaration and its references to a new name. The command is available in editable Zig buffers when ZLS is ready.
 
+In an editable Lean buffer, use the range supplied by Lean and accept Lean identifier spellings, including subscript suffixes such as `t₂`, primes and names in guillemets.
+
 ## Interaction
 
 - Press F2 with the caret on a symbol. Select the name returned by ZLS in the editor. The name keeps its normal background within a slightly rounded opening that follows its exact text bounds. Dim the surrounding code. As the name grows or shrinks, the rest of the line follows its normal layout and the opening follows the name.
@@ -24,5 +26,6 @@ Apply open-buffer changes through the editor's normal edit and autosave path, pr
 - Submit a longer name with the caret at its end. Repeat with the caret inside the name, including a name that requires Zig quoting. Verify that Return keeps the caret at the corresponding position.
 - Collapse the selected name with an arrow and verify the caret is visible. After Escape, Return with the same name, and a completed rename, move Down from a long line to a closing brace and Up again. Verify that the caret returns to the column on the long line.
 - Rename with unsaved changes in the origin, then repeat with conflicting unsaved changes in a secondary buffer. Verify that the first uses the live text and the second reports the conflict without edits.
+- Run `./script/check --only lsp-lean` to rename a destructured `t₂` through F2, including its quoted use, then undo the rename.
 
 [ZLS rename implementation](https://github.com/zigtools/zls/blob/0.17.0/src/features/references.zig#L737-L755)
