@@ -1,15 +1,30 @@
 import AppKit
 
+enum PanelFrameAction: Int, CaseIterable {
+    // The raw value is the number of free button slots needed to show this action.
+    case splitRight = 2, splitDown = 3, close = 1
+
+    var presentation: (title: String, symbol: String, identifier: String) {
+        switch self {
+        case .splitRight: ("Split Right", "rectangle.split.2x1", "Edit.Panel.FrameSplitRight")
+        case .splitDown: ("Split Down", "rectangle.split.1x2", "Edit.Panel.FrameSplitDown")
+        case .close: ("Close Frame", "xmark", "Edit.Panel.FrameClose")
+        }
+    }
+}
+
 @MainActor
 final class PanelFrameHeader: NSView, NSDraggingSource, NSMenuDelegate {
     weak var owner: PanelFrameView?
     private let icon = NSImageView()
     private let title = NSTextField(labelWithString: "")
     private let options = NSButton()
+    private let buttons = PanelFrameAction.allCases.map { (action: $0, button: NSButton()) }
+    private static let buttonWidth: CGFloat = 24
+    private static let trailingInset: CGFloat = 2
     private var kind: PanelFrameKind = .empty
     private var down: NSEvent?
     private weak var dragOrigin: TerminalPanel?
-    private var hovering = false
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -23,31 +38,40 @@ final class PanelFrameHeader: NSView, NSDraggingSource, NSMenuDelegate {
         title.textColor = .secondaryLabelColor
         title.setAccessibilityElement(false)
         addSubview(title)
-        options.identifier = .init("Edit.Panel.FrameMenu")
-        options.bezelStyle = .accessoryBarAction
-        options.showsBorderOnlyWhileMouseInside = true
-        options.image = NSImage(systemSymbolName: "ellipsis.circle", accessibilityDescription: nil)?
-            .withSymbolConfiguration(.init(pointSize: 12, weight: .regular))
-        options.contentTintColor = .secondaryLabelColor
-        options.imagePosition = .imageOnly
-        options.controlSize = .small
-        options.toolTip = "Frame Actions"
-        options.setAccessibilityLabel("Frame Actions")
-        options.target = self
-        options.action = #selector(showMenu)
+        for (action, button) in buttons {
+            let item = action.presentation
+            configure(button, title: item.title, symbol: item.symbol, identifier: item.identifier, action: #selector(performAction(_:)))
+            button.tag = action.rawValue
+        }
+        configure(options, title: "Frame Actions", symbol: "ellipsis.circle", identifier: "Edit.Panel.FrameMenu", action: #selector(showMenu))
         options.menu = NSMenu()
         options.menu?.delegate = self
-        addSubview(options)
-        addTrackingArea(NSTrackingArea(rect: .zero, options: [.activeInKeyWindow, .mouseEnteredAndExited, .inVisibleRect],
-                                       owner: self, userInfo: nil))
     }
 
     required init?(coder: NSCoder) { nil }
 
+    private func configure(_ button: NSButton, title: String, symbol: String, identifier: String, action: Selector) {
+        button.identifier = .init(identifier)
+        button.title = ""
+        button.bezelStyle = .accessoryBarAction
+        button.showsBorderOnlyWhileMouseInside = true
+        button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(pointSize: 12, weight: .regular))
+        button.contentTintColor = .secondaryLabelColor
+        button.imagePosition = .imageOnly
+        button.controlSize = .small
+        button.toolTip = title
+        button.setAccessibilityLabel(title)
+        button.target = self
+        button.action = action
+        addSubview(button)
+    }
+
     func update(kind: PanelFrameKind, title: String) {
         if self.kind != kind || icon.image == nil {
             self.kind = kind
-            updateIcon()
+            icon.image = NSImage(systemSymbolName: kind.symbolName, accessibilityDescription: nil)?
+                .withSymbolConfiguration(.init(pointSize: 11, weight: .medium))
         }
         guard self.title.stringValue != title else { return }
         self.title.stringValue = title
@@ -59,11 +83,35 @@ final class PanelFrameHeader: NSView, NSDraggingSource, NSMenuDelegate {
         title.isHidden = hidden || bounds.width < 86
     }
 
+    private var availableSlots: Int {
+        // Reserve the leading part for the type, title and drag target. In a shallow
+        // empty frame the same space holds the content chooser.
+        let space = max(0, bounds.width - Self.trailingInset - Self.buttonWidth - 88)
+        return Int(min(CGFloat(buttons.count), space / Self.buttonWidth))
+    }
+
+    var leadingWidth: CGFloat {
+        max(0, bounds.width - Self.trailingInset - Self.buttonWidth * CGFloat(availableSlots + 1))
+    }
+
     override func layout() {
         super.layout()
-        options.frame = NSRect(x: max(0, bounds.width - 26), y: 0, width: min(24, bounds.width), height: bounds.height)
+        let slots = availableSlots
+        var x = leadingWidth
+        for (action, button) in buttons {
+            let hidden = action.rawValue > slots
+            if button.isHidden != hidden {
+                if hidden, window?.firstResponder === button { window?.makeFirstResponder(options) }
+                button.isHidden = hidden
+            }
+            if !hidden {
+                button.frame = NSRect(x: x, y: 0, width: Self.buttonWidth, height: bounds.height)
+                x += Self.buttonWidth
+            }
+        }
+        options.frame = NSRect(x: x, y: 0, width: min(Self.buttonWidth, bounds.width), height: bounds.height)
         icon.frame = NSRect(x: 7, y: floor((bounds.height - 14) / 2), width: 14, height: 14)
-        title.frame = NSRect(x: 24, y: floor((bounds.height - 16) / 2), width: max(0, options.frame.minX - 26), height: 16)
+        title.frame = NSRect(x: 24, y: floor((bounds.height - 16) / 2), width: max(0, leadingWidth - 26), height: 16)
     }
 
     override func hitTest(_ point: NSPoint) -> NSView? {
@@ -71,13 +119,9 @@ final class PanelFrameHeader: NSView, NSDraggingSource, NSMenuDelegate {
         return hit === title || hit === icon ? self : hit
     }
 
-    override func mouseEntered(with event: NSEvent) { hovering = true; updateIcon() }
-    override func mouseExited(with event: NSEvent) { hovering = false; updateIcon() }
-
-    private func updateIcon() {
-        let name = hovering ? "circle.grid.2x3.fill" : kind.symbolName
-        icon.image = NSImage(systemSymbolName: name, accessibilityDescription: nil)?
-            .withSymbolConfiguration(.init(pointSize: 11, weight: .medium))
+    @objc private func performAction(_ sender: NSButton) {
+        guard let action = PanelFrameAction(rawValue: sender.tag) else { return }
+        owner?.onAction?(action)
     }
 
     override func draw(_ dirtyRect: NSRect) {
@@ -94,12 +138,15 @@ final class PanelFrameHeader: NSView, NSDraggingSource, NSMenuDelegate {
 
     override func menu(for event: NSEvent) -> NSMenu? {
         owner?.onFocus?()
-        return options.menu
+        let menu = NSMenu()
+        menu.delegate = self
+        return menu
     }
 
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
-        owner?.onMenu?(menu)
+        let visible = menu === options.menu ? Set(buttons.compactMap { $0.button.isHidden ? nil : $0.action }) : []
+        owner?.onMenu?(menu, visible)
     }
 
     override func mouseDown(with event: NSEvent) {

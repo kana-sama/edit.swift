@@ -170,16 +170,17 @@ enum PanelSessionCheck {
         try activate(buttons[1])
         guard chosen == kinds[1] else { throw Failure("Open the selected frame type.") }
 
-        for height in [48, 32] {
-            window.setContentSize(NSSize(width: 72, height: height))
+        for (width, height) in [(72, 48), (72, 32), (150, 32), (400, 32)] {
+            window.setContentSize(NSSize(width: width, height: height))
             window.layoutIfNeeded()
             let rect = compact.convert(compact.bounds, to: frame)
-            guard let actions = find("Edit.Panel.FrameMenu", in: frame) else { throw Failure("Keep the frame actions reachable.") }
-            let menu = actions.convert(actions.bounds, to: frame)
+            let controls = frame.header.subviews.compactMap { $0 as? NSButton }.filter { !$0.isHiddenOrHasHiddenAncestor }
+            let center = compact.convert(NSPoint(x: compact.bounds.midX, y: compact.bounds.midY), to: frame.superview)
             guard window.firstResponder === compact, !compact.isHiddenOrHasHiddenAncestor,
-                  frame.bounds.contains(rect), !rect.intersects(menu), rect.width >= 24, rect.height >= 18,
+                  controls.allSatisfy({ !rect.intersects($0.convert($0.bounds, to: frame)) }),
+                  frame.hitTest(center) === compact, frame.bounds.contains(rect), rect.width >= 24, rect.height >= 18,
                   (height == 32 || rect.maxY <= frame.header.frame.minY) else {
-                throw Failure("Keep the content menu visible, focused and clear of the frame actions at minimum size.")
+                throw Failure("Keep the compact content menu clickable and clear of the header controls at \(width) × \(height).")
             }
             guard let item = compact.itemArray.last, item.title == kinds.last?.title,
                   let action = item.action, NSApp.sendAction(action, to: item.target, from: item),
@@ -272,8 +273,10 @@ enum PanelSessionCheck {
 
     static func frameAction(_ title: String, in host: NSView) throws {
         let frame = try frame(in: host)
-        guard let button = find("Edit.Panel.FrameMenu", in: frame) as? NSButton,
-              let menu = button.menu else { throw Failure("Find the frame action menu.") }
+        guard let event = NSEvent.mouseEvent(with: .rightMouseDown, location: frame.header.convert(.zero, to: nil),
+                                             modifierFlags: [], timestamp: 0, windowNumber: host.window?.windowNumber ?? 0,
+                                             context: nil, eventNumber: 0, clickCount: 1, pressure: 1),
+              let menu = frame.header.menu(for: event) else { throw Failure("Find the contextual frame actions.") }
         menu.delegate?.menuNeedsUpdate?(menu)
         guard let item = menu.item(withTitle: title), let action = item.action,
               NSApp.sendAction(action, to: item.target, from: item) else { throw Failure("Perform \(title) from the frame menu.") }

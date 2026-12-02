@@ -325,9 +325,13 @@ final class TerminalPanel: NSObject {
             guard let frame else { return }
             frame.panel?.remember(frame)
         }
-        frame.onMenu = { [weak frame] menu in
+        frame.onAction = { [weak frame] action in
             guard let frame else { return }
-            frame.panel?.populate(menu, for: frame)
+            frame.panel?.perform(action, on: frame)
+        }
+        frame.onMenu = { [weak frame] menu, visibleActions in
+            guard let frame else { return }
+            frame.panel?.populate(menu, for: frame, excluding: visibleActions)
         }
         return frame
     }
@@ -647,7 +651,7 @@ final class TerminalPanel: NSObject {
         else { refreshOverview() }
     }
 
-    private func populate(_ menu: NSMenu, for frame: PanelFrame) {
+    private func populate(_ menu: NSMenu, for frame: PanelFrame, excluding visible: Set<PanelFrameAction>) {
         func item(_ title: String, _ action: Selector, symbol: String? = nil) -> NSMenuItem {
             let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
             item.target = self
@@ -655,8 +659,14 @@ final class TerminalPanel: NSObject {
             if let symbol { item.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil) }
             return item
         }
-        menu.addItem(item("Split Right", #selector(splitFrameRight(_:)), symbol: "rectangle.split.2x1"))
-        menu.addItem(item("Split Down", #selector(splitFrameDown(_:)), symbol: "rectangle.split.1x2"))
+        func addAction(_ action: PanelFrameAction) {
+            let command = action.presentation
+            let entry = item(command.title, #selector(performFrameAction(_:)), symbol: command.symbol)
+            entry.tag = action.rawValue
+            menu.addItem(entry)
+        }
+        if !visible.contains(.splitRight) { addAction(.splitRight) }
+        if !visible.contains(.splitDown) { addAction(.splitDown) }
         let types = NSMenu()
         for kind in PanelFrameKind.allCases where kind != .empty {
             let choice = item(kind.title, #selector(changeFrameType(_:)), symbol: kind.symbolName)
@@ -682,8 +692,10 @@ final class TerminalPanel: NSObject {
         destinations.addItem(item("New Space", #selector(moveToNewSpace(_:)), symbol: "plus"))
         move.submenu = destinations
         menu.addItem(move)
-        menu.addItem(.separator())
-        menu.addItem(item("Close Frame", #selector(closeFrame(_:)), symbol: "xmark"))
+        if !visible.contains(.close) {
+            menu.addItem(.separator())
+            addAction(.close)
+        }
     }
 
     @objc private func changeFrameType(_ item: NSMenuItem) {
@@ -726,12 +738,22 @@ final class TerminalPanel: NSObject {
         return selectedSpace?.frames.first(where: { $0.id == id })
     }
 
-    @objc private func splitFrameRight(_ item: NSMenuItem) {
-        if let frame = menuFrame(item) { focus(split(frame, direction: .right)) }
+    @objc private func performFrameAction(_ item: NSMenuItem) {
+        guard let action = PanelFrameAction(rawValue: item.tag), let frame = menuFrame(item) else { return }
+        perform(action, on: frame)
     }
 
-    @objc private func splitFrameDown(_ item: NSMenuItem) {
-        if let frame = menuFrame(item) { focus(split(frame, direction: .down)) }
+    private func perform(_ action: PanelFrameAction, on frame: PanelFrame) {
+        guard let space = selectedSpace, space.frames.contains(frame), view.window?.attachedSheet == nil else { return }
+        switch action {
+        case .splitRight: focus(split(frame, direction: .right))
+        case .splitDown: focus(split(frame, direction: .down))
+        case .close:
+            dispose(frame)
+            detach(frame, from: space)
+            refreshOverview()
+            focusPanel()
+        }
     }
 
     private func detach(_ frame: PanelFrame, from space: TerminalSpace) {
@@ -746,15 +768,6 @@ final class TerminalPanel: NSObject {
             if space.last === frame, let next = space.frames.first { space.last = next }
         }
         if space.lastTerminal == frame.id { space.lastTerminal = nil }
-    }
-
-    @objc private func closeFrame(_ item: NSMenuItem) {
-        guard let frame = menuFrame(item), let space = selectedSpace,
-              space.frames.contains(frame) else { return }
-        dispose(frame)
-        detach(frame, from: space)
-        refreshOverview()
-        focusPanel()
     }
 
     @objc private func moveToSpace(_ item: NSMenuItem) {

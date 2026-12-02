@@ -29,7 +29,8 @@ class PanelFrameView: NSView {
     var onChoose: ((PanelFrameKind) -> Void)?
     var onFocus: (() -> Void)?
     var onContentFocus: (() -> Void)?
-    var onMenu: ((NSMenu) -> Void)?
+    var onAction: ((PanelFrameAction) -> Void)?
+    var onMenu: ((NSMenu, Set<PanelFrameAction>) -> Void)?
 
     init(id: UUID) {
         self.id = id
@@ -103,7 +104,7 @@ class PanelFrameView: NSView {
         header.frame = NSRect(x: 0, y: bounds.height - height, width: bounds.width, height: height)
         let area = NSRect(x: 0, y: 0, width: bounds.width, height: header.frame.minY)
         body?.frame = area
-        let headerArea = NSRect(x: 4, y: header.frame.minY, width: max(0, bounds.width - 36), height: height)
+        let headerArea = NSRect(x: 4, y: header.frame.minY, width: max(0, header.leadingWidth - 10), height: height)
         let usesHeader = !chooser.isHidden && chooser.arrange(in: area, headerArea: headerArea)
         header.setTitleHidden(usesHeader)
     }

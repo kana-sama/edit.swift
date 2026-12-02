@@ -1073,6 +1073,7 @@ enum TerminalCheck {
     private static func checkFrameMenu(in app: Edit) throws {
         let document = app.makeDocument()
         defer { document.window.close() }
+        document.window.setContentSize(NSSize(width: 900, height: 600))
         document.togglePanel(.below)
         let host = try bottomDock(in: document)
         func actions(in host: NSView) throws -> NSMenu {
@@ -1093,13 +1094,64 @@ enum TerminalCheck {
         try PanelSessionCheck.select(1, in: host)
         try expect(shell.window === document.window && containsText("FrameMoveMarker", in: shell),
                    "show the original terminal with its transcript in the other space")
-        try expect(menuAction("Split Down", in: actions(in: host)), "split from the frame header")
-        let chooser = try require(view("Edit.Panel.ChooseContent", in: host), "show the new empty frame")
-        let added = try require(chooser.superview, "find its frame")
-        try expect(menuAction("Close Frame", in: actions(in: added)) &&
-                   view("Edit.Terminal.Split", in: host) == nil && shell.window === document.window,
+        let frame = try require(PanelFrameView.containing(shell), "find the moved terminal frame")
+        let header = frame.header
+        let icon = try require(header.subviews.compactMap { $0 as? NSImageView }.first, "find the frame's type icon")
+        let pixels = try require(icon.image?.tiffRepresentation, "render the terminal symbol")
+        let position = NSPoint(x: icon.bounds.midX, y: icon.bounds.midY)
+        let hover = try require(NSEvent.enterExitEvent(with: .mouseEntered, location: icon.convert(position, to: nil),
+            modifierFlags: [], timestamp: 0, windowNumber: document.window.windowNumber, context: nil,
+            eventNumber: 0, trackingNumber: 0, userData: nil), "enter the frame header")
+        header.mouseEntered(with: hover)
+        try expect(!icon.isHidden && icon.image?.tiffRepresentation == pixels &&
+                   header.hitTest(icon.convert(position, to: header.superview)) === header,
+                   "keep the terminal icon visible and draggable while the pointer is over it")
+        let overflow = try actions(in: frame)
+        let promoted = ["Split Right", "Split Down", "Close Frame"]
+        try expect(promoted.allSatisfy { overflow.item(withTitle: $0) == nil },
+                   "keep direct header actions out of the wide frame's overflow")
+        let click = try require(NSEvent.mouseEvent(with: .rightMouseDown, location: hover.locationInWindow,
+            modifierFlags: [], timestamp: 0, windowNumber: document.window.windowNumber, context: nil,
+            eventNumber: 0, clickCount: 1, pressure: 1), "secondary-click the frame title")
+        let context = try require(header.menu(for: click), "find the frame context menu")
+        context.delegate?.menuNeedsUpdate?(context)
+        try expect(promoted.allSatisfy { context.item(withTitle: $0) != nil },
+                   "keep every action in the title's context menu")
+        try press("Edit.Panel.FrameSplitRight", in: header)
+        let right = try require(PanelFrameView.containing(document.window.firstResponder), "focus the new right frame")
+        let outer = try require(view("Edit.Terminal.Split", in: host) as? NSSplitView, "keep the outer split")
+        document.window.layoutIfNeeded()
+        let originalSplit = outer.arrangedSubviews[0].frame.maxX
+        let close = try require(view("Edit.Panel.FrameClose", in: header) as? NSButton, "find the direct close button")
+        try expect(document.window.makeFirstResponder(close), "focus a visible header control")
+        for (position, expected) in [(CGFloat(72), promoted), (150, ["Split Right", "Split Down"]),
+                                     (175, ["Split Down"]), (originalSplit, [])] {
+            outer.setPosition(position, ofDividerAt: 0)
+            document.window.layoutIfNeeded()
+            let menu = try actions(in: header)
+            let hidden = promoted.filter { menu.item(withTitle: $0) != nil }
+            try expect(hidden == expected,
+                       "move only the actions that cannot fit into the overflow at \(position) points")
+            if hidden == promoted {
+                try expect(document.window.firstResponder === view("Edit.Panel.FrameMenu", in: header),
+                           "keep keyboard access to an action when its button disappears")
+            }
+        }
+        right.focusChooser()
+        try press("Edit.Panel.FrameSplitDown", in: header)
+        document.window.layoutIfNeeded()
+        let lower = try require(PanelFrameView.containing(document.window.firstResponder), "focus the new lower frame")
+        try expect(right.isDescendant(of: outer.arrangedSubviews[1]) && lower.isDescendant(of: outer.arrangedSubviews[0]),
+                   "split the clicked terminal even while its right sibling is focused")
+        right.focusChooser()
+        try press("Edit.Panel.FrameClose", in: lower.header)
+        try expect(lower.window == nil && right.window === document.window && shell.window === document.window,
+                   "close the clicked frame while preserving its focused sibling")
+        try press("Edit.Panel.FrameClose", in: right.header)
+        try expect(view("Edit.Terminal.Split", in: host) == nil && shell.window === document.window,
                    "remove an empty frame and expand its sibling")
-        try expect(menuAction("Close Frame", in: actions(in: host)) && shell.window == nil &&
+        try press("Edit.Panel.FrameClose", in: header)
+        try expect(shell.window == nil &&
                    view("Edit.Panel.ChooseContent", in: host) != nil && document.isPanelVisible(.below),
                    "keep a usable root after closing the last frame")
     }
