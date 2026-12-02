@@ -405,9 +405,30 @@ final class DocumentLanguageFeatures: NSObject, NSUserInterfaceValidations {
 
     func probe(at offset: Int, word: NSRange) async -> NSRange? {
         guard session.supportsDefinition, let query = query(),
-              let matches = try? await session.definition(at: offset), isCurrent(query), let first = matches.first,
+              let matches = try? await definitionsUnderPointer(at: offset, in: query), isCurrent(query), let first = matches.first,
               matches.count > 1 || !isCurrentLocation(first, at: offset, word: word, in: query) || session.supportsReferences else { return nil }
-        return first.originRange?.nsRange(in: query.text) ?? word
+        guard let origin = first.originRange?.nsRange(in: query.text) else { return word }
+        if query.server == .lean, LeanIdentifier.identifier(in: (query.text as NSString).substring(with: word)) == nil {
+            // Lean can give an entire application as the source of a notation link.
+            return NSIntersectionRange(word, origin)
+        }
+        return origin
+    }
+
+    private func definitionsUnderPointer(at offset: Int, in query: Query) async throws -> [LSPLocation] {
+        let leading = try await session.definition(at: offset)
+        guard query.server == .lean, isCurrent(query) else { return leading }
+        func coversGlyph(_ location: LSPLocation) -> Bool {
+            guard let range = location.originRange?.nsRange(in: query.text) else { return false }
+            return NSLocationInRange(offset, range)
+        }
+        let matches = leading.filter { $0.originRange == nil || coversGlyph($0) }
+        let text = query.text as NSString
+        guard matches.isEmpty, offset < text.length else { return matches }
+        // A Lean position is between characters. At the start of a postfix
+        // operator, Lean can still answer for the identifier which ends there.
+        let trailing = text.rangeOfComposedCharacterSequence(at: offset).upperBound
+        return try await session.definition(at: trailing).filter(coversGlyph)
     }
 
     func hover(at offset: Int, word: NSRange) async -> EditorLanguageHover? {
@@ -471,7 +492,7 @@ final class DocumentLanguageFeatures: NSObject, NSUserInterfaceValidations {
                     try await findReferences(at: offset, word: word, query: query, id: id, navigationOrigin: origin)
                     return
                 }
-                let locations = try await session.definition(at: offset)
+                let locations = try await definitionsUnderPointer(at: offset, in: query)
                 guard isCurrent(query) else { return }
                 switch locations.count {
                 case 0:

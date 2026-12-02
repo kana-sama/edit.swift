@@ -212,21 +212,62 @@ final class EditorLanguageInteraction: NSObject {
         let lower = max(line.start, offset - 512)
         let upper = min(line.contentEnd, offset + 512)
         guard lower < upper else { return nil }
-        let slice = source.substring(with: NSRange(location: lower, length: upper - lower))
-        var target: Hit?
-        OccurrenceSearch.zigIdentifierPattern.enumerateMatches(in: slice, range: NSRange(location: 0, length: upper - lower)) { match, _, stop in
-            guard let match else { return }
-            let range = NSRange(location: lower + match.range.location, length: match.range.length)
-            if range.location > offset { stop.pointee = true; return }
-            if offset <= NSMaxRange(range), editor.highlightRects(for: [range]).contains(where: { $0.contains(point) }) {
-                let character = source.rangeOfComposedCharacterSequence(at: min(offset, NSMaxRange(range) - 1))
-                target = Hit(offset: character.location, word: range)
-                stop.pointee = true
+        let target: Hit?
+        if editor.syntaxLanguage == .lean {
+            target = leanHit(at: point, near: offset, source: source, bounds: lower..<upper, editor: editor)
+        } else {
+            let slice = source.substring(with: NSRange(location: lower, length: upper - lower))
+            var symbol: Hit?
+            OccurrenceSearch.zigIdentifierPattern.enumerateMatches(in: slice, range: NSRange(location: 0, length: upper - lower)) { match, _, stop in
+                guard let match else { return }
+                let range = NSRange(location: lower + match.range.location, length: match.range.length)
+                if range.location > offset { stop.pointee = true; return }
+                if offset <= NSMaxRange(range), editor.highlightRects(for: [range]).contains(where: { $0.contains(point) }) {
+                    let character = source.rangeOfComposedCharacterSequence(at: min(offset, NSMaxRange(range) - 1))
+                    symbol = Hit(offset: character.location, word: range)
+                    stop.pointee = true
+                }
             }
+            target = symbol
         }
         if let target, let focus = editor.focusRanges,
            !focus.contains(where: { NSIntersectionRange($0, target.word) == target.word }) { return nil }
         return target
+    }
+
+    private func leanHit(at point: NSPoint, near offset: Int, source: NSString, bounds: Range<Int>, editor: EditorTextView) -> Hit? {
+        // An insertion index identifies the gap between glyphs. Check both sides
+        // so the right half of an operator resolves to the same glyph as its left half.
+        let character = [offset, offset - 1].lazy.filter { bounds.contains($0) }.map {
+            source.rangeOfComposedCharacterSequence(at: $0)
+        }.first { range in
+            editor.highlightRects(for: [range]).contains { $0.contains(point) }
+        }
+        guard let character else { return nil }
+        let glyph = source.substring(with: character)
+        guard let first = glyph.first, !first.isWhitespace else { return nil }
+        if let word = OccurrenceSearch.leanWord(at: character.location, in: source), NSLocationInRange(character.location, word),
+           LeanIdentifier.identifier(in: source.substring(with: word)) != nil {
+            return Hit(offset: character.location, word: word)
+        }
+        if !glyph.unicodeScalars.allSatisfy(LeanIdentifier.isContinuation) {
+            return Hit(offset: character.location, word: character)
+        }
+        // VS Code-style word selection can group an identifier and adjacent notation.
+        // Use the actual identifier run for the probe so moving from R to ⋆ probes again.
+        var start = character.location
+        var end = character.upperBound
+        while start > bounds.lowerBound {
+            let previous = source.rangeOfComposedCharacterSequence(at: start - 1)
+            guard source.substring(with: previous).unicodeScalars.allSatisfy(LeanIdentifier.isContinuation) else { break }
+            start = previous.location
+        }
+        while end < bounds.upperBound {
+            let next = source.rangeOfComposedCharacterSequence(at: end)
+            guard source.substring(with: next).unicodeScalars.allSatisfy(LeanIdentifier.isContinuation) else { break }
+            end = next.upperBound
+        }
+        return Hit(offset: character.location, word: NSRange(location: start, length: end - start))
     }
 
     private func updateProbe(for target: Hit?) {
@@ -262,9 +303,13 @@ final class EditorLanguageInteraction: NSObject {
         linkRange = range
         if afterTextEdit {
             // Do not begin an attribute transaction from TextStorage's editing callback.
-            Task { [weak editor] in editor?.syntaxHighlighting?.refreshColors() }
+            Task { [weak editor] in
+                editor?.syntaxHighlighting?.refreshColors()
+                editor?.refreshTextForeground(redraw: true)
+            }
         } else {
             editor.syntaxHighlighting?.refreshColors()
+            editor.refreshTextForeground(redraw: true)
         }
         if let window = editor.window { (NSApp as? EditApplication)?.updatePointerCursor(in: window) }
     }

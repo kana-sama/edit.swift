@@ -1954,7 +1954,10 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
             }
         case "lsp-lean":
             try PanelSessionCheck.checkLeanFrame(in: self)
-            try await LeanLSPCheck.run(in: self, document: document)
+            try await LeanLSPCheck.run(in: self, document: document) { window in
+                let target = screenshot.map { URL(fileURLWithPath: $0).deletingPathExtension().path + "-definition.png" }
+                try checkWindow(window, screenshot: target)
+            }
             try await LanguageServerRenameCheck.checkLean(in: self, document: makeDocument())
             try await LeanInfoviewCheck.run(in: self, document: makeDocument()) { window in
                 try checkWindow(window, screenshot: screenshot)

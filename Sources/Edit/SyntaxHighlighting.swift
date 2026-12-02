@@ -959,7 +959,6 @@ final class SyntaxHighlighting {
         hasRenderingColors = false
         if let manager = editor?.textLayoutManager {
             manager.removeRenderingAttribute(.foregroundColor, for: manager.documentRange)
-            manager.removeRenderingAttribute(.underlineStyle, for: manager.documentRange)
         }
     }
 
@@ -990,12 +989,9 @@ final class SyntaxHighlighting {
         for (range, color) in editor?.jjConflictDecorations?.foregrounds(in: visible) ?? [] {
             paintColor(color, in: range)
         }
-        if let editor, let link {
+        if let link {
             let linked = NSIntersectionRange(visible, link)
-            if linked.length > 0, let target = editor.textRange(linked, in: manager) {
-                paintColor(.linkColor, in: linked)
-                manager.addRenderingAttribute(.underlineStyle, value: NSUnderlineStyle.single.rawValue, for: target)
-            }
+            if linked.length > 0 { paintColor(.linkColor, in: linked) }
         }
     }
 

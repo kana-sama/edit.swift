@@ -7,7 +7,7 @@ enum LeanLSPCheck {
         var errorDescription: String? { "Lean LSP check: \(detail)" }
     }
 
-    static func run(in app: Edit, document: DocumentWindow) async throws {
+    static func run(in app: Edit, document: DocumentWindow, captureDefinition: (NSWindow) throws -> Void) async throws {
         let temporary = FileManager.default.temporaryDirectory.appending(path: "Lean # café \(UUID())", directoryHint: .isDirectory)
         let root = FileBuffer.canonicalURL(temporary)
         let sources = root.appending(path: "Proofs", directoryHint: .isDirectory)
@@ -109,7 +109,94 @@ enum LeanLSPCheck {
             session.leanMessages.contains { $0.severity == 3 } && !session.leanMessages.contains { $0.severity == 1 }
         }
         try await LeanInlineOutputCheck.run(in: document, source: text)
+        try await checkPostfixLink(in: app, document: document, file: sources.appending(path: "Definition.lean"),
+                                   capture: captureDefinition)
         try require(!document.window.isVisible && document.window.alphaValue == 0 && !NSApp.isActive, "keep the check hidden")
+    }
+
+    private static func checkPostfixLink(in app: Edit, document: DocumentWindow, file: URL,
+                                        capture: (NSWindow) throws -> Void) async throws {
+        let source = """
+            def Star (n : Nat) : Nat := n + 1
+            postfix:max "⋆" => Star
+
+            def sample (R : Nat) := (R, R⋆)
+            """
+        try source.write(to: file, atomically: true, encoding: .utf8)
+        try require(try await app.openFile(file, in: document) === document, "open the postfix link fixture")
+        let session = document.languageFeatures.session
+        document.languageFeatures.perform(.start)
+        try await wait(for: "the postfix definition server", session: session) { session.supportsDefinition }
+        let text = source as NSString
+        let use = text.range(of: "R⋆")
+        let variable = NSRange(location: use.location, length: 1)
+        let star = NSRange(location: variable.upperBound, length: 1)
+        let target = text.range(of: "postfix:max")
+        let editor = document.editor
+        let window = document.window
+        window.layoutIfNeeded()
+        if let layout = editor.textLayoutManager { layout.ensureLayout(for: layout.documentRange) }
+        guard let starRect = editor.highlightRects(for: [star]).first,
+              let variableRect = editor.highlightRects(for: [variable]).first else {
+            throw Failure(detail: "lay out the two neighboring link targets")
+        }
+        func mouse(_ type: NSEvent.EventType, in rect: NSRect, fraction: CGFloat = 0.5, command: Bool = true) throws -> NSEvent {
+            let location = editor.convert(NSPoint(x: rect.minX + rect.width * fraction, y: rect.midY), to: nil)
+            guard let event = NSEvent.mouseEvent(with: type, location: location, modifierFlags: command ? .command : [],
+                                                 timestamp: 0, windowNumber: window.windowNumber, context: nil,
+                                                 eventNumber: 0, clickCount: type == .mouseMoved ? 0 : 1, pressure: 0) else {
+                throw Failure(detail: "create an isolated link event")
+            }
+            return event
+        }
+        editor.mouseMoved(with: try mouse(.mouseMoved, in: variableRect))
+        try await wait(for: "the variable link beside the operator", session: session) { editor.languageDefinitionLinkRange == variable }
+        for side: CGFloat in [0.25, 0.75] {
+            editor.mouseMoved(with: try mouse(.mouseMoved, in: starRect, fraction: side))
+            try await wait(for: "the link covering only ⋆", session: session) { editor.languageDefinitionLinkRange == star }
+        }
+        try capture(window)
+        try require(try hasLinkUnderline(in: starRect, document: document), "draw a visible underline below ⋆")
+        editor.mouseMoved(with: try mouse(.mouseMoved, in: starRect, command: false))
+        try require(editor.languageDefinitionLinkRange == nil, "remove the link on Command release")
+        try require(try !hasLinkUnderline(in: starRect, document: document), "remove the underline on Command release")
+        editor.mouseMoved(with: try mouse(.mouseMoved, in: starRect))
+        try await wait(for: "the link before Cmd-click", session: session) { editor.languageDefinitionLinkRange == star }
+        NSApp.postEvent(try mouse(.leftMouseUp, in: starRect), atStart: true)
+        editor.mouseDown(with: try mouse(.leftMouseDown, in: starRect))
+        try await wait(for: "Cmd-click to reach the postfix declaration", session: session) {
+            editor.selectedRange().location == target.location
+        }
+        editor.setSelectedRange(NSRange(location: use.location, length: 0))
+        guard let menu = editor.menu(for: try mouse(.rightMouseDown, in: starRect, command: false)),
+              let definition = menu.item(withTitle: "Go to Definition"), let action = definition.action,
+              NSApp.sendAction(action, to: definition.target, from: definition) else {
+            throw Failure(detail: "use the notation's context menu to go to its definition")
+        }
+        try await wait(for: "the context menu to reach the same postfix declaration", session: session) {
+            editor.selectedRange().location == target.location
+        }
+    }
+
+    private static func hasLinkUnderline(in glyph: NSRect, document: DocumentWindow) throws -> Bool {
+        let clip = document.scrollView.contentView
+        let bounds = clip.bounds
+        let rect = clip.convert(glyph, from: document.editor)
+        guard let bitmap = clip.bitmapImageRepForCachingDisplay(in: bounds) else {
+            throw Failure(detail: "capture the definition link")
+        }
+        clip.cacheDisplay(in: bounds, to: bitmap)
+        let scale = CGFloat(bitmap.pixelsWide) / bounds.width
+        let x = Int(((rect.minX - bounds.minX) * scale).rounded())..<Int(((rect.maxX - bounds.minX) * scale).rounded())
+        let y = Int(((rect.midY - bounds.minY) * scale).rounded())..<Int(((rect.maxY - bounds.minY) * scale).rounded())
+        return y.contains { row in
+            let colored = x.filter { column in
+                guard (0..<bitmap.pixelsWide).contains(column), (0..<bitmap.pixelsHigh).contains(row),
+                      let color = bitmap.colorAt(x: column, y: row)?.usingColorSpace(.sRGB) else { return false }
+                return color.blueComponent > color.redComponent + 0.25 && color.blueComponent > color.greenComponent + 0.12
+            }
+            return colored.count >= x.count * 3 / 4
+        }
     }
 
     private static func checkHighlighting(in document: DocumentWindow, text: String) async throws {

@@ -26,6 +26,8 @@ Follow VS Code’s definition link gesture on macOS. When the pointer rests on a
 
 Cmd-click on the link sends a fresh `textDocument/definition` request at the clicked position. Accept both `Location` and `LocationLink`, using `targetSelectionRange` for a link’s destination. Treat the sole definition as the current location when it is in the same file and its selection range contains the clicked position. This also applies when the click is inside the name rather than at its first character. [VS Code navigation and fallback](https://github.com/microsoft/vscode/blob/main/src/vs/editor/contrib/gotoSymbol/browser/goToCommands.ts#L111-L201)
 
+In Lean, probe notation next to an identifier as its own link. If Lean resolves only the preceding identifier at the shared boundary, try the other edge of the pointed glyph. Use a returned definition whose source range covers the glyph and underline the notation itself. For example, Command-clicking `⋆` in `R⋆` opens the postfix declaration.
+
 - A single definition elsewhere opens directly. Use the normal file-opening and save flow for a destination in another file. Place the caret at the start of the returned selection range and reveal the line if it is outside the viewport.
 - A sole definition at the clicked location invokes **Find All References** if the server advertises it.
 - Several distinct definitions offer a source-anchored **Peek Definition** choice, following VS Code. Open the selected destination using the same file-opening and caret rules.

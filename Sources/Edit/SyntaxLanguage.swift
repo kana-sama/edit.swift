@@ -180,3 +180,35 @@ final class SyntaxLanguageOverrides {
         }
     }
 }
+
+enum LeanIdentifier {
+    static func identifier(in spelling: String) -> String? {
+        let scalars = spelling.unicodeScalars
+        guard let first = scalars.first else { return nil }
+        if first == "«", scalars.last == "»" {
+            let interior = scalars.dropFirst().dropLast()
+            return interior.contains("»") ? nil : String(interior)
+        }
+        guard isStart(first), scalars.dropFirst().allSatisfy(isContinuation) else { return nil }
+        return spelling
+    }
+
+    static func isContinuation(_ scalar: Unicode.Scalar) -> Bool {
+        switch scalar.value {
+        case 0x30...0x39, 0x2080...0x2089, 0x2090...0x209C, 0x1D62...0x1D6A, 0x2C7C: return true
+        default: return scalar == "'" || scalar == "!" || scalar == "?" || isStart(scalar)
+        }
+    }
+
+    // Lean.Init.Meta.Defs limits unquoted names to ASCII and these letter-like blocks.
+    private static func isStart(_ scalar: Unicode.Scalar) -> Bool {
+        switch scalar.value {
+        case 0x41...0x5A, 0x61...0x7A, 0x5F, 0x0100...0x017F, 0x03CA...0x03FB,
+             0x1F00...0x1FFE, 0x2100...0x214F, 0x1D49C...0x1D59F: return true
+        case 0x03B1...0x03C9: return scalar != "λ"
+        case 0x0391...0x03A9: return scalar != "Π" && scalar != "Σ"
+        case 0x00C0...0x00FF: return scalar != "×" && scalar != "÷"
+        default: return false
+        }
+    }
+}

@@ -1714,10 +1714,8 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
     override func textViewportLayoutControllerDidLayout(_ controller: NSTextViewportLayoutController) {
         defer { layingOutViewport = false }
         super.textViewportLayoutControllerDidLayout(controller)
-        if hasDiagnosticDecorations {
-            refreshDiagnosticForeground(redraw: true)
-            invalidateOverscrollBackground()
-        }
+        if hasTextForeground { refreshTextForeground(redraw: true) }
+        if hasDiagnosticDecorations { invalidateOverscrollBackground() }
         bracketNavigation.layoutHighlights()
         if let range = renameRange, range.length > 0 { renameShade?.update() }
         requestLineRefresh()
@@ -1778,7 +1776,7 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
             self.jjInlineDiff?.layout()
             self.jjConflictDecorations?.layout()
             self.testCodeLens?.layout()
-            if self.testCodeLens != nil, self.hasDiagnosticDecorations { self.refreshDiagnosticForeground(redraw: true) }
+            if self.testCodeLens != nil, self.hasTextForeground { self.refreshTextForeground(redraw: true) }
             if let scroll = self.enclosingScrollView { self.jjDecorations?.layout(in: scroll) }
             self.renameShade?.update()
             self.updateMarkdownToolTips()
@@ -1998,12 +1996,13 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
     private(set) var diagnostics: [LSPError] = []
     private(set) var leanInlineOutputs: [LeanInlineOutput] = []
     var hasDiagnosticDecorations: Bool { !diagnostics.isEmpty || !leanInlineOutputs.isEmpty }
+    fileprivate var hasTextForeground: Bool { hasDiagnosticDecorations || languageDefinitionLinkRange != nil }
     private var editedDiagnostics: (errors: [LSPError], outputs: [LeanInlineOutput], firstEdit: Int)?
     private var diagnosticExpiry: Task<Void, Never>?
     var diagnosticsArePending: Bool { diagnosticExpiry != nil }
     var diagnosticMessagesByLineEnd: [Int: DiagnosticMessage] = [:]
     var diagnosticMinimumWidth: CGFloat = 0
-    private var diagnosticForeground: EditorDiagnosticForeground?
+    private var textForeground: EditorTextForeground?
 
     func setDiagnostics(_ errors: [LSPError], leanOutputs: [LeanInlineOutput] = []) {
         diagnosticExpiry?.cancel()
@@ -2040,25 +2039,25 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
         leanInlineOutputs = leanOutputs
         rebuildDiagnosticMessages()
         languageInteraction.diagnosticsDidChange()
-        refreshDiagnosticForeground(redraw: true)
+        refreshTextForeground(redraw: true)
         setNeedsDisplay(visibleRect)
         invalidateOverscrollBackground()
     }
 
-    fileprivate func refreshDiagnosticForeground(redraw: Bool = false) {
-        guard hasDiagnosticDecorations else {
-            diagnosticForeground?.removeFromSuperview()
-            diagnosticForeground = nil
+    func refreshTextForeground(redraw: Bool = false) {
+        guard hasTextForeground else {
+            textForeground?.removeFromSuperview()
+            textForeground = nil
             return
         }
         let viewport = visibleRect
-        let foreground: EditorDiagnosticForeground
-        if let existing = diagnosticForeground {
+        let foreground: EditorTextForeground
+        if let existing = textForeground {
             foreground = existing
         } else {
-            foreground = EditorDiagnosticForeground(frame: viewport)
+            foreground = EditorTextForeground(frame: viewport)
             addSubview(foreground, positioned: .above, relativeTo: nil)
-            diagnosticForeground = foreground
+            textForeground = foreground
         }
         let moved = foreground.frame != viewport
         if moved { foreground.frame = viewport }
@@ -2066,9 +2065,9 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
     }
 }
 
-/// TextKit draws its selection above the editor background.
+/// Keep diagnostic decorations and link underlines visible over the text and selection.
 @MainActor
-private final class EditorDiagnosticForeground: NSView {
+private final class EditorTextForeground: NSView {
     override init(frame: NSRect) {
         super.init(frame: frame)
         setAccessibilityElement(false)
@@ -2077,7 +2076,7 @@ private final class EditorDiagnosticForeground: NSView {
         layer?.zPosition = 1
     }
 
-    required init?(coder: NSCoder) { fatalError("Diagnostic decorations are created in code.") }
+    required init?(coder: NSCoder) { fatalError("Foreground decorations are created in code.") }
 
     override var isFlipped: Bool { true }
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
@@ -2091,7 +2090,16 @@ private final class EditorDiagnosticForeground: NSView {
         guard let editor = superview as? EditorTextView, let context = NSGraphicsContext.current?.cgContext else { return }
         context.saveGState()
         context.translateBy(x: -frame.minX, y: -frame.minY)
-        editor.drawDiagnosticForeground(in: dirtyRect.offsetBy(dx: frame.minX, dy: frame.minY))
+        let damage = dirtyRect.offsetBy(dx: frame.minX, dy: frame.minY)
+        if editor.hasDiagnosticDecorations { editor.drawDiagnosticForeground(in: damage) }
+        if let link = editor.languageDefinitionLinkRange {
+            NSColor.linkColor.setFill()
+            let scale = window?.backingScaleFactor ?? 1
+            for rect in editor.highlightRects(for: [link]) where rect.intersects(damage) {
+                let y = floor((rect.maxY - 2) * scale) / scale
+                NSRect(x: rect.minX, y: y, width: rect.width, height: 1).fill()
+            }
+        }
         context.restoreGState()
     }
 }
@@ -2228,7 +2236,7 @@ private final class EditorScrollView: NSScrollView {
 
     private func refreshScrollDecorations() {
         guard let editor = documentView as? EditorTextView else { return }
-        if editor.hasDiagnosticDecorations { editor.refreshDiagnosticForeground() }
+        if editor.hasTextForeground { editor.refreshTextForeground() }
         if editor.renameRange != nil { editor.requestLineRefresh() }
         editor.jjDecorations?.layout(in: self)
         editor.jjConflictDecorations?.alignActionsHorizontally(in: self)
