@@ -40,6 +40,17 @@ enum FileIcons {
 
     static func image(for url: URL?, appearance: NSAppearance, language: String? = nil) -> NSImage? {
         let dark = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+        let isLean = language.map { $0 == SyntaxLanguage.lean.iconIdentifier } ?? (url?.pathExtension.lowercased() == "lean")
+        if isLean {
+            let name = dark ? "lean-file-icon-dark" : "lean-file-icon-light"
+            if let image = images[name] { return image }
+            if let url = Bundle.main.url(forResource: name, withExtension: "svg", subdirectory: "lean"),
+               let image = NSImage(contentsOf: url) {
+                image.size = NSSize(width: 17, height: 17)
+                images[name] = image
+                return image
+            }
+        }
         guard let assets, let key = iconKey(for: url, dark: dark, language: language),
               let icon = assets.theme.iconDefinitions[key],
               let number = UInt32(icon.fontCharacter.dropFirst(), radix: 16), let glyph = UnicodeScalar(number)

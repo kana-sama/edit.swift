@@ -102,6 +102,8 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
     lazy var workspaceFormatOnSave = WorkspaceFormatOnSave(defaults: isAgentCheck ? nil : .standard)
     lazy var workspaceFindPreferences = WorkspaceFindPreferences(defaults: isAgentCheck ? nil : .standard)
     private weak var recentMenu: NSMenu?
+    private weak var insertLineAboveItem: NSMenuItem?
+    private weak var leanInfoviewItem: NSMenuItem?
     private weak var focusJujutsuItem: NSMenuItem?
     private weak var findPreviousItem: NSMenuItem?
     private var controlPanel: ControlPanel?
@@ -373,6 +375,12 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
                 updateJujutsuShortcut()
             }
             let document = documents.first { $0.window === event.window }
+            // AppKit can match the earlier Command-Return line command in another submenu.
+            if modifiers == [.command, .shift], event.keyCode == 36,
+               let document, document.resolvedSyntaxLanguage == .lean, document.window.attachedSheet == nil {
+                if !event.isARepeat { document.toggleLeanInfoview() }
+                return nil
+            }
             if modifiers.isEmpty, event.keyCode == 53, document?.handleMarkdownEscape() == true { return nil }
             if (modifiers == .command || modifiers == [.command, .shift]),
                event.charactersIgnoringModifiers?.lowercased() == "z",
@@ -791,6 +799,11 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
         document.togglePanel(.below)
     }
 
+    @objc func toggleLeanInfoview(_ sender: Any?) {
+        controlPanel?.dismiss(restoreFocus: true)
+        activeDocument?.toggleLeanInfoview()
+    }
+
     @objc func toggleRightPanel(_ sender: Any?) {
         guard let document = activeDocument else { return }
         controlPanel?.dismiss(restoreFocus: true)
@@ -811,6 +824,12 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
 
     @objc func focusJujutsu(_ sender: Any?) {
         focusSidebar(.sourceControl)
+    }
+
+    func updateLeanShortcut() {
+        let lean = activeDocument?.resolvedSyntaxLanguage == .lean
+        leanInfoviewItem?.keyEquivalent = lean ? "\r" : ""
+        insertLineAboveItem?.keyEquivalent = lean ? "" : "\r"
     }
 
     func updateJujutsuShortcut() {
@@ -1004,6 +1023,9 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
         case #selector(toggleSidebar(_:)), #selector(focusScratches(_:)), #selector(toggleBottomPanel(_:)),
              #selector(toggleRightPanel(_:)):
             return activeDocument.map { $0.window.attachedSheet == nil } ?? false
+        case #selector(toggleLeanInfoview(_:)):
+            return activeDocument.map { ($0.resolvedSyntaxLanguage == .lean || $0.leanInfoview.model.isPresented)
+                && $0.window.attachedSheet == nil } ?? false
         case #selector(toggleWorktreeSidebar(_:)):
             return activeDocument.map { $0.folderURL != nil && $0.window.attachedSheet == nil } ?? false
         case #selector(focusJujutsu(_:)):
@@ -1127,6 +1149,7 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
         pendingFullScreen.removeAll { $0 === document }
         didFinishFullScreenRestore(for: document)
         documents.removeAll { $0 === document }
+        updateLeanShortcut()
         updateJujutsuShortcut()
     }
 
@@ -1699,7 +1722,7 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
         let lines = NSMenu(title: "Lines")
         lines.addCommand("Move Line Up", #selector(EditorTextView.moveLinesUp(_:)), "\u{F700}", [.option])
         lines.addCommand("Move Line Down", #selector(EditorTextView.moveLinesDown(_:)), "\u{F701}", [.option])
-        lines.addCommand("Insert Line Above", #selector(EditorTextView.insertLineAbove(_:)), "\r", [.command, .shift])
+        insertLineAboveItem = lines.addCommand("Insert Line Above", #selector(EditorTextView.insertLineAbove(_:)), "\r", [.command, .shift])
         lines.addCommand("Insert Line Below", #selector(EditorTextView.insertLineBelow(_:)), "\r")
         lines.addCommand("Indent Lines", #selector(EditorTextView.indentLines(_:)), "]")
         lines.addCommand("Outdent Lines", #selector(EditorTextView.outdentLines(_:)), "[")
@@ -1737,6 +1760,9 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
         jujutsuItem.target = self
         focusJujutsuItem = jujutsuItem
         view.addCommand("Toggle Bottom Panel", #selector(toggleBottomPanel(_:))).target = self
+        let infoview = view.addCommand("Toggle Lean Infoview", #selector(toggleLeanInfoview(_:)), "", [.command, .shift])
+        infoview.target = self
+        leanInfoviewItem = infoview
         view.addCommand("Toggle Right Panel", #selector(toggleRightPanel(_:))).target = self
         view.addCommand("Command Mode…", #selector(showCommandMode(_:)), "p", [.command, .shift]).target = self
         view.addCommand("Change Language Mode…", #selector(showLanguageModes(_:))).target = self
@@ -1764,6 +1790,7 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
         app.mainMenu = menuBar
         app.windowsMenu = window
         app.helpMenu = help
+        updateLeanShortcut()
         updateJujutsuShortcut()
     }
 
@@ -1923,6 +1950,11 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
                     suffix.map { URL(filePath: file).deletingPathExtension().path + "-\($0).png" } ?? file
                 }
                 try self.checkWindow(window, screenshot: target)
+            }
+        case "lsp-lean":
+            try await LeanLSPCheck.run(in: self, document: document)
+            try await LeanInfoviewCheck.run(in: self, document: makeDocument()) { window in
+                try checkWindow(window, screenshot: screenshot)
             }
         case "lsp-odin":
             try await OdinLSPCheck.run(in: self, document: document) { view, suffix in

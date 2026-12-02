@@ -114,7 +114,7 @@ struct LSPSemanticTokens: Sendable {
              "concept", "union", "opaque", "errorTag": .type
         case "function", "method", "builtin": .function
         case "macro", "label", "keywordLiteral": .control
-        case "keyword", "modifier", "operator": .keyword
+        case "keyword", "modifier", "operator", "leanSorryLike": .keyword
         case "comment": .comment
         case "string", "regexp", "character": .string
         case "number": .number

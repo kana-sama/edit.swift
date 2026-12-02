@@ -31,6 +31,7 @@ final class TerminalPanel: NSObject {
     private let directory: () -> URL
     private let onFileLink: (RelativeFileReference) -> Void
     private let playdateSession: () -> PlaydatePanelSession
+    private let leanInfoview: LeanInfoviewModel
     private let shell: String?
     private var spaces: [TerminalSpace] = []
     private var selectedSpace: TerminalSpace?
@@ -42,12 +43,14 @@ final class TerminalPanel: NSObject {
     private var closed = false
 
     init(dock: TerminalDock, directory: @escaping () -> URL, onFileLink: @escaping (RelativeFileReference) -> Void,
-         shell: String?, restoredState: TerminalPanelState? = nil, playdateSession: @escaping () -> PlaydatePanelSession) {
+         shell: String?, restoredState: TerminalPanelState? = nil, leanInfoview: LeanInfoviewModel,
+         playdateSession: @escaping () -> PlaydatePanelSession) {
         self.dock = dock
         self.directory = directory
         self.onFileLink = onFileLink
         self.shell = shell
         self.playdateSession = playdateSession
+        self.leanInfoview = leanInfoview
         super.init()
         configureView()
         if let restoredState { restore(restoredState) }
@@ -144,6 +147,32 @@ final class TerminalPanel: NSObject {
     var hasTestFrame: Bool { spaces.contains { $0.testFrame != nil } }
     var hasVisibleTestFrame: Bool { visible && canvas.overview == nil && selectedSpace?.testFrame != nil }
     var hasVisibleTerminal: Bool { canvas.overview == nil && selectedSpace?.interactiveTerminal != nil }
+
+    var hasLeanInfoview: Bool { spaces.contains { $0.leanFrame != nil } }
+    var hasVisibleLeanInfoview: Bool { visible && canvas.overview == nil && selectedSpace?.leanFrame != nil }
+
+    func revealLeanInfoview() {
+        guard !closed else { return }
+        canvas.dismissImmediately()
+        if let space = selectedSpace, space.leanFrame != nil {
+            updatePresentedFrames()
+            return
+        }
+        if let space = spaces.first(where: { $0.leanFrame != nil }) {
+            select(space)
+            return
+        }
+        prepareSpace()
+        if let frame = selectedSpace?.frames.first(where: { $0.kind == .empty }) {
+            fill(frame, with: .leanInfoview)
+        } else {
+            let frame = makeFrame()
+            fill(frame, with: .leanInfoview)
+            let space = TerminalSpace(frame)
+            spaces.append(space)
+            select(space)
+        }
+    }
 
     func focusLastTerminal() {
         canvas.dismissImmediately()
@@ -245,13 +274,14 @@ final class TerminalPanel: NSObject {
         remember(frame)
         if let pane = frame.terminalPane { pane.focus() }
         else if let device = frame.deviceView { device.focusControls() }
+        else if let info = frame.leanView { info.focus() }
         else { frame.focusChooser() }
     }
 
     func setVisible(_ visible: Bool) {
         guard self.visible != visible else { return }
         self.visible = visible
-        updatePresentedDevices()
+        updatePresentedFrames()
         if visible {
             canvas.prepareOverviewWhenIdle()
             foregroundProcessTask = Task { @MainActor [weak self] in
@@ -268,14 +298,17 @@ final class TerminalPanel: NSObject {
         }
     }
 
-    private func updatePresentedDevices() {
+    private func updatePresentedFrames() {
         let inGallery = canvas.overview.map { Set($0.visibleSpaceIDs) }
+        var infoViews: [LeanInfoviewView] = []
         for space in spaces {
             let presented = visible && (inGallery?.contains(space.id) ?? (space === selectedSpace))
             for frame in space.frames {
                 if let device = frame.deviceView { playdateSession().setPresented(device, presented, inOverview: inGallery != nil) }
+                if presented, let info = frame.leanView { infoViews.append(info) }
             }
         }
+        leanInfoview.present(infoViews, in: dock)
     }
 
     func close() {
@@ -339,6 +372,7 @@ final class TerminalPanel: NSObject {
         invalidateThumbnail(containing: frame)
         switch kind {
         case .empty: frame.display(nil, kind: .empty, title: kind.title)
+        case .leanInfoview: frame.display(LeanInfoviewView(model: leanInfoview), kind: kind, title: kind.title)
         case .terminal, .tests: installTerminal(in: frame, isTestOutput: kind == .tests)
         case .preview, .log:
             let body = playdateSession().makeView(for: kind == .preview ? .preview : .log)
@@ -350,8 +384,8 @@ final class TerminalPanel: NSObject {
                 }
                 preview.onGameTitleChange?()
             }
-            updatePresentedDevices()
         }
+        updatePresentedFrames()
         refreshOverview()
     }
 
@@ -390,7 +424,7 @@ final class TerminalPanel: NSObject {
         selectedSpace = space
         content.display(space?.root)
         refreshOverview()
-        updatePresentedDevices()
+        updatePresentedFrames()
     }
 
     fileprivate func invalidateThumbnail(containing frame: PanelFrame) {
@@ -406,6 +440,7 @@ final class TerminalPanel: NSObject {
             switch frame.kind {
             case .preview: return .preview(frame.id, playdateSession().previewRevision, PlaydatePreviewView.integerScaling)
             case .log: return .device(frame.id, playdateSession().logRevision)
+            case .leanInfoview: return .lean(frame.id, frame.leanView?.revision ?? 0)
             default: return .empty(frame.id)
             }
         }
@@ -422,6 +457,8 @@ final class TerminalPanel: NSObject {
                 let session = playdateSession()
                 return .frame(kind: .preview, title: (frame.body as? PlaydatePreviewView)?.gameTitle ?? frame.kind.title,
                               image: session.latestFrame)
+            case .leanInfoview:
+                return .frame(kind: frame.kind, title: frame.kind.title, lines: frame.leanView?.previewLines ?? [])
             case .log:
                 return .frame(kind: .log, title: frame.kind.title, lines: playdateSession().overviewLogLines)
             default:
@@ -461,14 +498,14 @@ final class TerminalPanel: NSObject {
                 guard !Task.isCancelled else { return }
                 guard let self else { return }
                 guard let gallery, canvas.overview === gallery, !closed else {
-                    if !closed { updatePresentedDevices() }
+                    if !closed { updatePresentedFrames() }
                     return
                 }
                 guard !canvas.isTransitioning, gallery.readyToRefresh else { continue }
                 let ids = gallery.visibleSpaceIDs
                 if ids != presentedIDs {
                     presentedIDs = ids
-                    updatePresentedDevices()
+                    updatePresentedFrames()
                     guard await nextPreviewFrame(in: gallery), ids == gallery.visibleSpaceIDs else { continue }
                 }
                 if nextEmptySpace?.root.frame.size != canvas.bounds.size {
@@ -536,7 +573,7 @@ final class TerminalPanel: NSObject {
 
     private func dismissOverview() {
         canvas.close(to: selectedSpace?.id, focus: { if self.visible { self.focusPanel() } }) {
-            self.updatePresentedDevices()
+            self.updatePresentedFrames()
         }
     }
 
@@ -654,7 +691,10 @@ final class TerminalPanel: NSObject {
         spaces.remove(at: index)
         if spaces.isEmpty { addSpace() }
         else if space === selectedSpace { select(spaces[min(index, spaces.count - 1)]) }
-        else { refreshOverview() }
+        else {
+            updatePresentedFrames()
+            refreshOverview()
+        }
     }
 
     private func populate(_ menu: NSMenu, for frame: PanelFrame, excluding visible: Set<PanelFrameAction>) {
@@ -691,6 +731,13 @@ final class TerminalPanel: NSObject {
             if !preview.canRestart { restart.action = nil }
             menu.addItem(restart)
             if preview.gamePath != nil { menu.addItem(item("Clear Game Selection", #selector(clearPlaydateGame(_:)))) }
+            menu.addItem(.separator())
+        }
+        if let info = frame.leanView {
+            let pause = item(info.isPaused ? "Resume Updating" : "Pause Updating",
+                             #selector(LeanInfoviewView.togglePause), symbol: info.isPaused ? "play" : "pause")
+            if info.canPause { pause.target = info } else { pause.action = nil }
+            menu.addItem(pause)
             menu.addItem(.separator())
         }
         let types = NSMenu()
@@ -787,6 +834,7 @@ final class TerminalPanel: NSObject {
         case .close:
             dispose(frame)
             detach(frame, from: space)
+            updatePresentedFrames()
             refreshOverview()
             focusPanel()
         }
@@ -815,7 +863,7 @@ final class TerminalPanel: NSObject {
         insert(frame, beside: target, edge: target.kind == .empty ? .center : .right)
         space.last = frame
         refreshOverview()
-        updatePresentedDevices()
+        updatePresentedFrames()
         focusPanel()
     }
 
@@ -899,9 +947,12 @@ final class TerminalPanel: NSObject {
         source.detach(frame, from: sourceSpace)
         frame.panel = self
         insert(frame, beside: target, edge: edge)
-        if source !== self { source.refreshOverview() }
+        if source !== self {
+            source.refreshOverview()
+            source.updatePresentedFrames()
+        }
         refreshOverview()
-        updatePresentedDevices()
+        updatePresentedFrames()
         focus(frame)
         return true
     }
@@ -916,6 +967,7 @@ final class TerminalPanel: NSObject {
 private final class PanelFrame: PanelFrameView {
     var startDirectory: URL?
     var terminalPane: TerminalPane? { body as? TerminalPane }
+    var leanView: LeanInfoviewView? { body as? LeanInfoviewView }
     var deviceView: PlaydateDevicePanelView? { body as? PlaydateDevicePanelView }
     func snapshot() -> TerminalLayoutState {
         if let terminalPane { return .pane(terminalPane.snapshot()) }
@@ -928,6 +980,7 @@ private struct SpacePreviewRevision: Equatable {
         case terminal(UUID, String, Int, CGFloat, Double)
         case preview(UUID, UInt64, Bool)
         case device(UUID, UInt64)
+        case lean(UUID, Int)
         case empty(UUID)
     }
     let size: NSSize
@@ -944,6 +997,8 @@ private final class TerminalSpace {
     var last: PanelFrame
     var lastTerminal: UUID?
     var frames: [PanelFrame] { root.frames }
+
+    var leanFrame: PanelFrame? { frames.first { $0.kind == .leanInfoview } }
 
     var testFrame: PanelFrame? {
         last.kind == .tests ? last : frames.first { $0.kind == .tests }

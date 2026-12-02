@@ -129,6 +129,7 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
     var languageDefinitionLinkRange: NSRange? { languageInteractionEnabled ? languageInteraction.linkRange : nil }
     var preferredLineEnding = "\n"
     private(set) var indentationSettings = Indentation.standard
+    var leanUnicodeInput: LeanUnicodeInput?
     var syntaxLanguage: SyntaxLanguage = .plainText
 
     var hasBufferFocus: Bool { window?.isKeyWindow == true && window?.firstResponder === self }
@@ -394,6 +395,7 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
     override func insertTab(_ sender: Any?) {
         if renameDraft != nil { return }
         guard prepareProjectedLineCommand() else { return }
+        if leanUnicodeInput != nil, convertLeanInput() { return }
         if editMultipleLines(.tab) { return }
         guard !hasMarkedText(), let text = textStorage?.mutableString else {
             super.insertTab(sender)
@@ -424,6 +426,7 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
             return
         }
         guard prepareProjectedLineCommand() else { return }
+        if leanUnicodeInput != nil { convertLeanInput() }
         if editMultipleLines(.newline) { return }
         guard !hasMarkedText(), let text = textStorage?.mutableString else {
             super.insertNewline(sender)
@@ -728,8 +731,12 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
             return
         }
         let character = typed.flatMap { $0.count == 1 && $0 != "\n" && $0 != "\r" && $0 != "\t" ? $0 : nil }
-        trackLanguageTyping(character, enabled: character != nil) {
-            if let delimiter, replacementRange.location == NSNotFound || replacementRange == selectedRange(),
+        let implicitTyping = replacementRange.location == NSNotFound || (nativeKeyInput != nil && replacementRange == selectedRange())
+        let abbreviation = syntaxLanguage == .lean && implicitTyping
+            ? character.flatMap { beginLeanInput(typing: $0) } : nil
+        defer { if let abbreviation { trackLeanInput(abbreviation) } }
+        trackLanguageTyping(character, enabled: character != nil && abbreviation == nil) {
+            if abbreviation == nil, let delimiter, replacementRange.location == NSNotFound || replacementRange == selectedRange(),
                applyTypedDelimiter(delimiter, to: focusedSelectionGroups?.flatMap { $0 } ?? caretSelections) { return }
             if !insertAtCarets(string, replacementRange: replacementRange) {
                 if focusSession != nil { return }
@@ -759,7 +766,7 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
         if ranges.contains(where: { $0.length > 0 }),
            !zip(ranges, smart).allSatisfy({ $0.0.length > 0 && $0.1 != nil }) { return false }
         guard smart.contains(where: { $0 != nil }) else { return false }
-        if let opening = key.utf16.first, TypingDelimiters.brackets[opening] != nil,
+        if let opening = key.utf16.first, TypingDelimiters.closingBracket(for: opening, in: syntaxLanguage) != nil,
            smart.contains(where: { $0?.tracksPair == true }),
            bracketNavigation.hasUnmatchedCloser(for: opening, at: ranges.map(\.location), in: text) { return false }
         let localEdits = zip(ranges, smart).map { range, result in
@@ -971,9 +978,11 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
     override func deleteBackward(_ sender: Any?) {
         if renameDraft != nil { super.deleteBackward(sender); return }
         if replaceProjectedSelection(with: "") { return }
-        trackLanguageTyping(nil, enabled: true) {
+        let input = leanUnicodeInput
+        trackLanguageTyping(nil, enabled: input == nil) {
             if !deleteAtCarets(backward: true, word: false) { super.deleteBackward(sender) }
         }
+        if let input, !input.prefix.isEmpty { trackLeanInput(String(input.prefix.dropLast())) }
     }
 
     override func deleteForward(_ sender: Any?) {
@@ -1115,6 +1124,7 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
             if isRenamingSymbol || (!event.isARepeat && onRenameSymbol?() == true) { return }
         }
         if renameDraft == nil {
+            if event.keyCode == 48, modifiers.isEmpty, leanUnicodeInput != nil, convertLeanInput() { return }
             if !hasMarkedText(), languageAssistance?.handleKey(event) == true { return }
             if handleMultiCaretKey(event) { return }
         }
@@ -1125,7 +1135,7 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
         if renameDraft != nil { super.keyDown(with: event); return }
         // Let AppKit dispatch text input, including keyboard layouts and IME, before applying a delimiter edit.
         var delimiter: String?
-        if !hasMarkedText(), let characters = event.characters, TypingDelimiters.contains(characters) { delimiter = characters }
+        if !hasMarkedText(), let characters = event.characters, TypingDelimiters.contains(characters, in: syntaxLanguage) { delimiter = characters }
         let previous = nativeKeyInput
         nativeKeyInput = NativeKeyInput(delimiter: delimiter)
         defer { nativeKeyInput = previous }
@@ -1539,6 +1549,7 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
 
     func textViewDidChangeSelection(_ notification: Notification) {
         invalidateSelectionContinuation()
+        if let input = leanUnicodeInput, input.carets != caretSelections { leanUnicodeInput = nil }
         if !isTypingForLanguageAssistance { languageAssistance?.selectionChanged() }
         if renameDraft != nil {
             multiCaret.restartBlink = true
@@ -1572,6 +1583,7 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
 
     @objc private func storageDidEdit(_ notification: Notification) {
         guard let storage = notification.object as? NSTextStorage, storage.editedMask.contains(.editedCharacters) else { return }
+        leanUnicodeInput = nil
         (enclosingScrollView as? EditorScrollView)?.liveResizeRow = nil
         let delta = storage.changeInLength
         let edited = storage.editedRange

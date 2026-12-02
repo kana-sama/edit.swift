@@ -229,7 +229,7 @@ enum LineEditing {
         let indent = text.substring(with: NSRange(location: current.start, length: indentEnd - current.start))
         let end = trailingContentEnd(in: text, from: indentEnd, to: selection.location)
         let closer = end > indentEnd ? TypingDelimiters.brackets[text.character(at: end - 1)] : nil
-        let deepens = closer != nil || isPythonHeader(in: text, from: indentEnd, to: end, language: language)
+        let deepens = closer != nil || opensLanguageBlock(in: text, from: indentEnd, to: end, language: language)
         let column = settings.column(after: indent)
         let insertion = separator + (deepens ? settings.whitespace(to: settings.nextStop(after: column)) : indent)
         var suffix = ""
@@ -262,10 +262,14 @@ enum LineEditing {
         let end = trailingContentEnd(in: text, from: start, to: limit)
         guard end > start else { return false }
         return TypingDelimiters.brackets[text.character(at: end - 1)] != nil ||
-            isPythonHeader(in: text, from: start, to: end, language: language)
+            opensLanguageBlock(in: text, from: start, to: end, language: language)
     }
 
-    private static func isPythonHeader(in text: NSString, from start: Int, to end: Int, language: SyntaxLanguage) -> Bool {
+    private static func opensLanguageBlock(in text: NSString, from start: Int, to end: Int, language: SyntaxLanguage) -> Bool {
+        if language == .lean, end > start + 1 {
+            let bullet = text.character(at: start)
+            return (bullet == 0x00B7 || bullet == 0x2E) && isIndentation(text.character(at: start + 1))
+        }
         guard language == .python, end > start, text.character(at: end - 1) == 0x3A else { return false }
         let header = /(?:async\s+)?(?:def|class|for|if|elif|else|while|try|with|finally|except)\b.*?:/
         return text.substring(with: NSRange(start..<end)).wholeMatch(of: header) != nil

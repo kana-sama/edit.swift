@@ -8,6 +8,7 @@ extension PanelFrameKind {
         case .preview: "gamecontroller"
         case .log: "list.bullet.rectangle"
         case .tests: "testtube.2"
+        case .leanInfoview: "function"
         }
     }
 }
@@ -53,8 +54,11 @@ final class PanelFrameChooser: NSView {
         let gap: CGFloat = 8
         let singleLineWidth = buttons.map(\.singleLineWidth).max() ?? 0
         let wrappedWidth = buttons.map(\.wrappedWidth).max() ?? 0
-        for count in [2, 4, 1] {
-            let rows = buttons.count / count
+        // Prefer two rows, then one row in shallow panels. Narrow frames can fit more rows.
+        let twoRowColumns = (buttons.count + 1) / 2
+        let columnCounts = [twoRowColumns, buttons.count] + (1..<twoRowColumns).reversed()
+        for count in columnCounts {
+            let rows = (buttons.count + count - 1) / count
             let columnGap = CGFloat(count - 1) * gap
             let rowGap = CGFloat(rows - 1) * gap
             let buttonWidth = min(max(108, singleLineWidth), floor((area.width - 16 - columnGap) / CGFloat(count)))

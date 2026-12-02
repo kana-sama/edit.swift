@@ -182,7 +182,7 @@ final class BracketNavigation {
         }
         // A small freshly loaded or edited buffer can answer before the background index arrives.
         guard text.length <= 4_096, let start = positions.min(), start < text.length,
-              let closing = TypingDelimiters.brackets[opening],
+              let closing = TypingDelimiters.closingBracket(for: opening, in: language),
               text.range(of: String(decoding: [closing], as: UTF16.self), options: .literal,
                          range: NSRange(start..<text.length)).location != NSNotFound else { return false }
         let source = editor.string

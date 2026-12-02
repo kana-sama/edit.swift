@@ -25,7 +25,8 @@ struct Indentation: Codable, Equatable, Sendable {
         }
     }
 
-    static func detect(in text: NSString) -> Self {
+    static func detect(in text: NSString, language: SyntaxLanguage = .plainText) -> Self {
+        let defaultWidth = language == .lean ? 2 : standard.width
         let length = min(text.length, 64 * 1_024)
         var counts: [Int: Int] = [:]
         var tabs = 0
@@ -63,9 +64,9 @@ struct Indentation: Codable, Equatable, Sendable {
             if offset < length, text.character(at: offset) == 0x0A { offset += 1 }
             lines += 1
         }
-        if tabs > spaces { return Indentation(style: .tabs, width: standard.width) }
-        let width = detectableWidths.max { counts[$0, default: 0] < counts[$1, default: 0] } ?? standard.width
-        return Indentation(style: .spaces, width: counts[width] == nil ? standard.width : width)
+        if tabs > spaces { return Indentation(style: .tabs, width: defaultWidth) }
+        let width = detectableWidths.max { counts[$0, default: 0] < counts[$1, default: 0] } ?? defaultWidth
+        return Indentation(style: .spaces, width: counts[width] == nil ? defaultWidth : width)
     }
 }
 

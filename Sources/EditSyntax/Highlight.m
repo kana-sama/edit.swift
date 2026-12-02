@@ -22,6 +22,7 @@ DECLARE(erlang);
 DECLARE(go);
 DECLARE(html);
 DECLARE(json);
+DECLARE(lean);
 DECLARE(lua);
 DECLARE(make);
 DECLARE(markdown);
@@ -51,7 +52,7 @@ static const struct Grammar grammars[] = {
     {"c", tree_sitter_c}, {"cpp", tree_sitter_cpp}, {"clojure", tree_sitter_clojure},
     {"css", tree_sitter_css}, {"erlang", tree_sitter_erlang}, {"go", tree_sitter_go},
     {"html", tree_sitter_html}, {"javascript", tree_sitter_tsx}, {"javascript-jsx", tree_sitter_tsx},
-    {"json", tree_sitter_json}, {"lua", tree_sitter_lua}, {"makefile", tree_sitter_make}, {"markdown", tree_sitter_markdown},
+    {"json", tree_sitter_json}, {"lean", tree_sitter_lean}, {"lua", tree_sitter_lua}, {"makefile", tree_sitter_make}, {"markdown", tree_sitter_markdown},
     {"markdown-inline", tree_sitter_markdown_inline}, {"objective-c", tree_sitter_objcpp},
     {"objective-cpp", tree_sitter_objcpp}, {"odin", tree_sitter_odin}, {"python", tree_sitter_python},
     {"ruby", tree_sitter_ruby}, {"rust", tree_sitter_rust}, {"shell", tree_sitter_bash},
@@ -76,7 +77,7 @@ static const char *grammarName(NSString *name) {
         @"ts": @"typescript", @"cts": @"typescript", @"mts": @"typescript", @"yml": @"yaml",
         @"clj": @"clojure", @"cljs": @"clojure", @"edn": @"clojure", @"erl": @"erlang",
         @"sol": @"solidity", @"zon": @"zig", @"jsonc": @"json", @"htm": @"html",
-        @"make": @"makefile", @"mk": @"makefile"
+        @"make": @"makefile", @"mk": @"makefile", @"lean4": @"lean"
     };
     NSString *canonical = aliases[key];
     if (canonical) return grammarName(canonical);
@@ -398,6 +399,7 @@ static void readBracketContext(Input *input, TSNode root, const TSLanguage *lang
                                uint32_t offset, int depth) {
     bool interpolation = strcmp(name, "python") == 0 || strcmp(name, "ruby") == 0 || strcmp(name, "shell") == 0;
     bool swift = strcmp(name, "swift") == 0;
+    bool lean = strcmp(name, "lean") == 0;
     bool tsx = strcmp(name, "tsx") == 0;
     bool angleTokens = strcmp(name, "typescript") == 0 || tsx;
     bool js = strcmp(name, "javascript") == 0 || strcmp(name, "javascript-jsx") == 0;
@@ -411,7 +413,8 @@ static void readBracketContext(Input *input, TSNode root, const TSLanguage *lang
     for (uint32_t symbol = 0; symbol < symbols; ++symbol) {
         const char *type = ts_language_symbol_name(language, (TSSymbol) symbol);
         if (!type) continue;
-        ignored[symbol] = bracketTextNode(type, interpolation) && !(swift && strcmp(type, "raw_string_literal") == 0);
+        ignored[symbol] = (bracketTextNode(type, interpolation) && !(swift && strcmp(type, "raw_string_literal") == 0)) ||
+            (lean && (strcmp(type, "doc_comment") == 0 || strcmp(type, "module_doc_comment") == 0));
     }
 
     TSTreeCursor cursor = ts_tree_cursor_new(root);

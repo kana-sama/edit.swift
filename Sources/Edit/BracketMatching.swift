@@ -8,6 +8,7 @@ struct BracketMatching: Sendable {
 
     private enum Kind: Hashable, Sendable {
         case round, square, curly, angle, htmlComment
+        case lean(String)
     }
 
     private struct Delimiter: Sendable {
@@ -32,10 +33,18 @@ struct BracketMatching: Sendable {
         private static let script = group(round + square + curly + [substitution])
         private static let typedScript = group(round + square + curly + angles + [substitution])
 
+        private static let lean: [UInt16: [Self]] = {
+            let quoted = ["`(", "``("].map { Self($0, .round, opens: true) }
+            let indexed = ["#[", "@[", "%["].map { Self($0, .square, opens: true) }
+            let unicode = TypingDelimiters.leanUnicodePairs.flatMap { pair($0.key, $0.value, .lean($0.key)) }
+            return group(round + square + curly + quoted + indexed + unicode)
+        }()
+
         static func byFirstUnit(for language: SyntaxLanguage) -> [UInt16: [Self]] {
             switch language {
             case .html: html
             case .json: json
+            case .lean: lean
             case .javascript, .javascriptJSX: script
             case .typescript, .tsx: typedScript
             default: common

@@ -469,13 +469,12 @@ extension EditorTextView {
             breakUndoCoalescing()
         }
 
-        // A named editor action remains separate from pending typing and other toolbar actions.
-        let isolatesAction = actionName != nil && manager?.groupsByEvent == true
-        if isolatesAction, let manager {
-            while manager.groupingLevel > 0 { manager.endUndoGrouping() }
-            manager.groupsByEvent = false
+        // AppKit will close the event group at the end of the run-loop turn.
+        // Replace an open group to separate this action from the typing that preceded it.
+        if actionName != nil, let manager, manager.groupsByEvent, manager.groupingLevel == 1 {
+            manager.endUndoGrouping()
+            manager.beginUndoGrouping()
         }
-        defer { if isolatesAction { manager?.groupsByEvent = true } }
 
         var delta = 0
         let inverse = edits.map { replacement in

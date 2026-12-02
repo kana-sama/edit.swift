@@ -22,6 +22,7 @@ enum SyntaxCheck {
         try await checkSwiftDrawing(in: app, requiresFirstFrame: false)
         try await checkModeRepaint(in: app)
         try await checkSharedAnalysis()
+        try checkLeanDelimiters(in: app)
         try await Task.detached { try checkGrammars() }.value
         let document = app.makeDocument()
         defer { document.window.close() }
@@ -103,6 +104,12 @@ enum SyntaxCheck {
                     suffix: " />;\n", typed: ["-", "x"], color: .markup, comment: ("// ", 17)),
             Fixture(filename: "Key.jsonc", language: .json, prefix: "{\n  \"", initial: "café",
                     suffix: "\": 42\n}\n", typed: ["s", "2"], color: .property, comment: ("// ", 1)),
+            Fixture(filename: "Proof.LEAN", language: .lean, prefix: "theorem ", initial: "café",
+                    suffix: " : True := by trivial\n", typed: ["_", "2"], color: .function, comment: ("-- ", 8)),
+            Fixture(filename: "Nested.lean", language: .lean, prefix: "/- outer /- inner -/\n", initial: "café",
+                    suffix: " -/\n#check Nat\n", typed: ["s", "!"], color: .comment, comment: nil),
+            Fixture(filename: "Interpolation.lean", language: .lean, prefix: "def message (n : Nat) := s!\"", initial: "café",
+                    suffix: " {n + 3}\"\n", typed: ["s", "!"], color: .string, comment: nil, nearbyToken: ("3", .number)),
             Fixture(filename: "Function.lua", language: .lua, prefix: "local function ", initial: "greet",
                     suffix: "() return 1 end\n", typed: ["_", "x"], color: .function, comment: ("-- ", 15)),
             Fixture(filename: "Fence.md", language: .markdown, prefix: "# Demo\n\n```rs\nfn ", initial: "greet",
@@ -250,6 +257,16 @@ enum SyntaxCheck {
                                     typed: ["1", "2"], color: .number, comment: nil, typingOffset: 0))
         }
 
+        // Standalone fixtures use their containing directory as the workspace.
+        // Keep server work and decorations out of the Tree-sitter frame samples.
+        for server in LanguageServer.defaultServers {
+            app.workspaceLanguageServers.setStopped(true, for: server, in: directory)
+        }
+        defer {
+            for server in LanguageServer.defaultServers {
+                app.workspaceLanguageServers.setStopped(false, for: server, in: directory)
+            }
+        }
         for fixture in fixtures {
             let file = directory.appendingPathComponent(fixture.filename)
             let source = fixture.prefix + fixture.initial + fixture.suffix
@@ -523,6 +540,44 @@ enum SyntaxCheck {
         guard let analysis = SyntaxEngine.analysis(in: odin, language: .odin),
               analysis.brackets.ignoredRanges.contains(where: { NSIntersectionRange($0, quote) == quote }) else {
             throw Failure("An unfinished Odin calling convention exposed its contents to bracket matching.")
+        }
+    }
+
+    private static func checkLeanDelimiters(in app: Edit) throws {
+        let source = "def f := s!\"literal ⟨⟩ {⟨1, 2⟩}\""
+        let text = source as NSString
+        let literal = text.range(of: "⟨⟩")
+        let inner = text.range(of: "⟨1, 2⟩")
+        guard let context = SyntaxEngine.bracketContext(in: source, language: .lean, deadline: .now + .seconds(2)) else {
+            throw Failure("Missing Lean bracket context.")
+        }
+        let index = BracketMatching(text: source, language: .lean, ignoredRanges: context.ignoredRanges)
+        guard index.pair(at: literal.location) == nil,
+              index.jump(from: inner.location) == inner.upperBound - 1 else {
+            throw Failure("Match Lean's Unicode brackets inside the interpolation and exclude its literal text.")
+        }
+
+        let document = app.makeDocument()
+        defer { document.window.close() }
+        document.setSyntaxLanguage(.lean)
+        let editor = document.editor
+        editor.string = "Nat"
+        editor.didChangeText()
+        editor.setSelectedRange(NSRange(location: 0, length: 3))
+        guard let key = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+                                         timestamp: 0, windowNumber: document.window.windowNumber, context: nil,
+                                         characters: "⟨", charactersIgnoringModifiers: "⟨", isARepeat: false, keyCode: 0)
+        else { throw Failure("Create the Lean delimiter input.") }
+        editor.keyDown(with: key)
+        guard editor.string == "⟨Nat⟩", editor.selectedRange() == NSRange(location: 1, length: 3) else {
+            throw Failure("Surround the native Lean selection with matching Unicode delimiters.")
+        }
+        editor.string = "⟩"
+        editor.didChangeText()
+        editor.setSelectedRange(NSRange(location: 0, length: 0))
+        editor.keyDown(with: key)
+        guard editor.string == "⟨⟩", editor.selectedRange().location == 1 else {
+            throw Failure("Reuse an existing Lean closer.")
         }
     }
 
@@ -853,6 +908,13 @@ enum SyntaxCheck {
             (.javascript, "const name = \"Edit\";", "\"Edit\"", .string),
             (.javascriptJSX, "const card = <section />;", "section", .markup),
             (.json, "{ /* comment */ \"name\": \"Edit\" }", "\"name\"", .property),
+            (.lean, "theorem café : True := by trivial", "café", .function),
+            (.lean, "example : True := by trivial", "trivial", .keyword),
+            (.lean, "def identity (α : Type) := α", "identity", .function),
+            (.lean, "def text := \"∃ café 🦜\"", "\"∃ café 🦜\"", .string),
+            (.lean, "def n := 0x2A", "0x2A", .number),
+            (.lean, "/- a /- b -/ still a comment -/\n#check Nat", "still a comment", .comment),
+            (.markdown, "```lean4\ntheorem café : True := by trivial\n```", "café", .function),
             (.lua, "local function greet() return 1 end", "greet", .function),
             (.makefile, ".PHONY: all\n", ".PHONY", .function),
             (.makefile, "%.o: %.c | build\n", "%.c", .string),
@@ -1040,6 +1102,7 @@ enum SyntaxCheck {
             ("rules.MK", .makefile), ("project.mak", .makefile), ("build.make", .makefile),
             ("Emakefile", .erlang), ("CMakeLists.txt", .plainText),
             ("widget.c", .c), ("widget.cc", .cpp), ("widget.M", .objectiveC), ("widget.mm", .objectiveCPP),
+            ("lakefile.lean", .lean), ("Proof.LEAN", .lean),
             ("build.zig.zon", .zig), ("main.odin", .odin), ("example.ODIN", .odin),
             ("app.app.src", .erlang), ("rebar.config", .erlang),
             ("deps.edn", .clojure), ("extensionless", .plainText)

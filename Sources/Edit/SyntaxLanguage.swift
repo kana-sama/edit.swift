@@ -12,6 +12,7 @@ enum SyntaxLanguage: String, CaseIterable, Sendable {
     case javascript
     case javascriptJSX = "javascript-jsx"
     case json
+    case lean
     case lua
     case makefile
     case markdown
@@ -43,6 +44,7 @@ enum SyntaxLanguage: String, CaseIterable, Sendable {
         case .javascript: "JavaScript"
         case .javascriptJSX: "JavaScript JSX"
         case .json: "JSON"
+        case .lean: "Lean 4"
         case .lua: "Lua"
         case .makefile: "Makefile"
         case .markdown: "Markdown"
@@ -79,7 +81,7 @@ enum SyntaxLanguage: String, CaseIterable, Sendable {
         case .makefile, .python, .ruby, .shell, .toml, .yaml: "#"
         case .clojure: ";"
         case .erlang: "%"
-        case .lua: "--"
+        case .lean, .lua: "--"
         case .plainText, .css, .html, .json, .markdown: nil
         }
     }
@@ -116,6 +118,7 @@ enum SyntaxLanguage: String, CaseIterable, Sendable {
             (.javascript, ["cjs", "js", "mjs"]),
             (.javascriptJSX, ["jsx"]),
             (.json, ["code-workspace", "geojson", "json", "jsonc", "jsonld", "webmanifest"]),
+            (.lean, ["lean"]),
             (.lua, ["lua"]),
             (.makefile, ["mk", "mak", "make"]),
             (.markdown, ["markdown", "md", "mdown", "mkd"]),

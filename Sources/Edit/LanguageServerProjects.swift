@@ -8,6 +8,7 @@ extension LanguageServer {
         case .sourceKit: ["Package.swift", "buildServer.json", "compile_commands.json", "compile_flags.txt"]
         case .odin: ["ols.json"]
         case .solidity: ["foundry.toml", "remappings.txt"]
+        case .lean: ["lean-toolchain", "lakefile.lean", "lakefile.toml"]
         }
     }
 
@@ -95,6 +96,16 @@ extension LanguageServer {
     }
 
     private func nearestManifest(from directory: URL, within limit: URL?) -> URL? {
+        if self == .lean {
+            // A Lake dependency can declare a different standalone toolchain.
+            // Opening its source through the parent project's imports keeps that project's Lake environment.
+            let parts = directory.pathComponents
+            if let packages = parts.indices.dropFirst().first(where: { parts[$0] == "packages" && parts[$0 - 1] == ".lake" }) {
+                let path = NSString.path(withComponents: Array(parts.prefix(packages - 1)))
+                let owner = URL(filePath: path, directoryHint: .isDirectory)
+                if hasManifest(in: owner) { return owner }
+            }
+        }
         var current = directory
         while !Task.isCancelled {
             if hasManifest(in: current) { return current }

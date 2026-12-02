@@ -14,6 +14,7 @@ enum PanelSessionCheck {
         try await PanelPreviewFreshnessCheck.run(in: app)
         try await checkInlineOverview(in: app, capture: captureOverview)
         try checkContentButtons()
+        try checkLeanFrame(in: app)
         try checkSpaceManagement(in: app)
         let root = FileManager.default.temporaryDirectory.appending(path: "panel-spaces-\(UUID())", directoryHint: .isDirectory)
         let first = root.appending(path: "First", directoryHint: .isDirectory)
@@ -145,7 +146,7 @@ enum PanelSessionCheck {
         }
         var chosen: PanelFrameKind?
         frame.onChoose = { chosen = $0 }
-        for (width, height, rows) in [(800, 110, 1), (800, 200, 2), (280, 160, 2), (180, 219, 2), (160, 340, 4)] {
+        for (width, height, rows) in [(800, 110, 1), (800, 200, 2), (310, 200, 2), (180, 280, 3), (160, 420, 5)] {
             window.setContentSize(NSSize(width: width, height: height))
             window.layoutIfNeeded()
             let rects = buttons.map { $0.convert($0.bounds, to: frame) }
@@ -155,7 +156,7 @@ enum PanelSessionCheck {
                   rects.allSatisfy({ area.contains($0) && $0.size == rects[0].size }),
                   Set(rects.map(\.midY)).count == rows,
                   rects.indices.allSatisfy({ index in rects.dropFirst(index + 1).allSatisfy { !rects[index].intersects($0) } })
-            else { throw Failure("Fit four legible, separate choices in \(rows) rows.") }
+            else { throw Failure("Fit all content choices in \(rows) rows.") }
             let grid = rects.reduce(NSRect.null) { $0.union($1) }
             guard abs(grid.midX - area.midX) <= 1, abs(grid.midY - area.midY) <= 1 else {
                 throw Failure("Center the content tiles in the available pane.")
@@ -185,11 +186,72 @@ enum PanelSessionCheck {
             }
             guard let item = compact.itemArray.last, item.title == kinds.last?.title,
                   let action = item.action, NSApp.sendAction(action, to: item.target, from: item),
-                  chosen == kinds.last else { throw Failure("Choose Tests through the compact native menu.") }
+                  chosen == kinds.last else { throw Failure("Choose the last frame type through the compact native menu.") }
         }
         window.setContentSize(NSSize(width: 800, height: 150))
         window.layoutIfNeeded()
         guard window.firstResponder === buttons[0] else { throw Failure("Restore keyboard access as the frame grows.") }
+    }
+
+    private static func checkLeanFrame(in app: Edit) throws {
+        let document = app.makeDocument()
+        defer { document.window.close() }
+        document.togglePanel(.right)
+        try fill(.leanInfoview, in: document)
+        guard let text = document.window.firstResponder as? NSTextView,
+              let frame = PanelFrameView.containing(text), let panel = frame.panel,
+              let info = frame.body as? LeanInfoviewView, panel.hasVisibleLeanInfoview,
+              text.string.contains("Open a Lean file") else {
+            throw Failure("Choose a Lean Infoview in the inspector and focus its selectable text.")
+        }
+        let saved = document.sessionDocument().terminal
+        let restored = app.makeDocument()
+        defer { restored.window.close() }
+        restored.restoreTerminal(saved)
+        guard let otherText = restored.window.firstResponder as? NSTextView,
+              PanelFrameView.containing(otherText)?.kind == .leanInfoview else {
+            throw Failure("Restore the Lean frame and its keyboard focus in the saved inspector.")
+        }
+
+        let model = document.leanInfoview.model
+        let position = LSPPosition(line: 7, character: 3)
+        let otherPosition = LSPPosition(line: 2, character: 0)
+        guard let local = LeanMessage(.init(range: .init(start: position, end: position), severity: 3, message: "Nat")),
+              let earlier = LeanMessage(.init(range: .init(start: otherPosition, end: otherPosition), severity: 1, message: "unknown identifier"))
+        else { throw Failure("Construct Lean check and error messages.") }
+        model.display(.result(location: "Example.lean:8:4", goals: ["x : Nat\n⊢ x = x"], expectedType: "Prop",
+                              messages: [earlier, local], line: 7))
+        guard text.string.contains("⊢ x = x"), text.string.contains("Expected type\nProp"), text.string.contains("Info · 8:4\nNat"),
+              !text.string.contains("unknown identifier"), text.string.contains("All Messages (2)"),
+              !otherText.string.contains("⊢") else {
+            throw Failure("Show the current goals, expected type and local messages independently in each window.")
+        }
+        func clickLink(_ title: String) throws {
+            let index = (text.string as NSString).range(of: title).location
+            guard index != NSNotFound, let link = text.textStorage?.attribute(.link, at: index, effectiveRange: nil),
+                  info.textView(text, clickedOnLink: link, at: index) else { throw Failure("Follow the Infoview link for \(title).") }
+        }
+        try clickLink("All Messages")
+        guard text.string.contains("unknown identifier") else { throw Failure("Expand messages from other lines.") }
+        var revealed: LeanMessage?
+        model.onRevealMessage = { revealed = $0 }
+        model.setLocationsCurrent(false)
+        try clickLink("Error · 3:1")
+        guard revealed == nil else { throw Failure("Disable old diagnostic targets while a replacement is pending.") }
+        model.setLocationsCurrent(true)
+        try clickLink("Error · 3:1")
+        guard revealed == earlier else { throw Failure("Open the reported document position for a selected message.") }
+
+        info.togglePause()
+        model.display(.result(location: "Example.lean:9:1", goals: [], expectedType: nil, messages: [], line: 8))
+        guard text.string.contains("(paused)"), text.string.contains("⊢ x = x") else { throw Failure("Keep a paused proof state.") }
+        info.togglePause()
+        guard text.string.contains("No goals"), !text.string.contains("⊢") else { throw Failure("Resume at the current proof state.") }
+        info.togglePause()
+        model.reset()
+        guard !info.isPaused, !text.string.contains("Example.lean") else { throw Failure("Clear paused data on document change.") }
+        document.togglePanel(.right)
+        guard !model.isPresented else { throw Failure("Release demand for Lean requests when the last frame is hidden.") }
     }
 
     private static func checkLegacySession(in app: Edit, directory: URL) throws {

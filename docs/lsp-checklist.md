@@ -174,6 +174,12 @@ The [Zig server selector](features/zig-analyzer/spec.md) connects Edit to zig-an
 
 Forge 1.10.0 does not advertise semantic tokens. [Foundry editor integration](https://github.com/foundry-rs/foundry/blob/v1.10.0/editors/README.md)
 
+## Lean 4
+
+- [x] Start `lake serve --` in a Lake project and `lean --server` for standalone sources. Both commands use the project directory so Elan can select its toolchain. [VS Code client](https://github.com/leanprover/vscode-lean4/blob/master/vscode-lean4/src/leanclient.ts)
+- [x] Display tactic goals, the expected type and file messages in the [Lean Infoview](features/lean/spec.md). The client sends `$/lean/plainGoal` and `$/lean/plainTermGoal` at the current UTF-16 position after synchronizing any unsaved edits. [Lean protocol](https://github.com/leanprover/lean4/blob/v4.36.0/src/Lean/Data/Lsp/Extra.lean)
+- [x] Use shared hover, navigation, references, occurrence highlighting, symbol lists, rename, completion, signature help, semantic highlighting, and error diagnostics according to the server's capabilities. Lean 4.36.0 advertises semantic tokens for full documents and ranges, completion resolve, and prepare rename. References, workspace symbols and rename depend on Lean's background index. Its capabilities omit document formatting.
+
 [ols-config]: https://github.com/DanielGavin/ols#configuration
 [ols-handlers]: https://github.com/DanielGavin/ols/blob/master/src/server/requests.odin
 

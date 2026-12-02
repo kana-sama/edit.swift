@@ -5,7 +5,9 @@ struct LSPPublishedDiagnostics: Decodable {
         let range: LSPRange
         let severity: Int?
         let message: String?
-        var isError: Bool { severity == nil || severity == 1 }
+        var fullRange: LSPRange? = nil
+        var isSilent: Bool? = nil
+        var isError: Bool { isSilent != true && (severity == nil || severity == 1) }
     }
 
     let url: URL
@@ -107,9 +109,32 @@ struct LSPError: Hashable, Sendable {
     }
 }
 
+struct LeanMessage: Equatable, Sendable {
+    let range: LSPRange
+    let fullRange: LSPRange
+    let message: String
+    let severity: Int
+    let isSilent: Bool
+
+    init?(_ diagnostic: LSPPublishedDiagnostics.Diagnostic) {
+        guard let message = diagnostic.message, !message.isEmpty else { return nil }
+        self.message = message
+        range = diagnostic.range
+        fullRange = diagnostic.fullRange ?? diagnostic.range
+        severity = diagnostic.severity ?? 1
+        isSilent = diagnostic.isSilent == true
+    }
+
+    func covers(line: Int) -> Bool {
+        line >= fullRange.start.line && (line < fullRange.end.line ||
+            (line == fullRange.end.line && (fullRange.end.character > 0 || fullRange.start == fullRange.end)))
+    }
+}
+
 struct LSPDocumentErrors: Sendable {
     let revision: Int
     let errors: [LSPError]
+    let leanMessages: [LeanMessage]
 }
 
 struct LSPDiagnosticUpdate: Sendable {

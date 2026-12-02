@@ -10,6 +10,13 @@ struct LSPDocument: Sendable {
     let revision: Int
 }
 
+struct LeanInfo: Equatable, Sendable {
+    let position: LSPPosition
+    // A missing report means the position is outside a tactic. An empty array is a finished proof.
+    let goals: [String]?
+    let expectedType: String?
+}
+
 struct LSPWorkDoneActivity: Equatable, Sendable {
     let title: String
     var message: String?
@@ -129,6 +136,7 @@ enum LSPFailure: LocalizedError {
 final class LanguageServerConnection: @unchecked Sendable {
     private enum Request: Sendable {
         case initialize, definition(Int), references(Int, Bool), hover(Int)
+        case leanPlainGoal(Int), leanPlainTermGoal(Int)
         case documentHighlight(Int), documentSymbols, workspaceSymbols(String)
         case semanticTokensFull, semanticTokensDelta(String), semanticTokensRange(NSRange?)
         case prepareRename(Int), rename(Int, String)
@@ -141,6 +149,8 @@ final class LanguageServerConnection: @unchecked Sendable {
             case .definition: "textDocument/definition"
             case .references: "textDocument/references"
             case .hover: "textDocument/hover"
+            case .leanPlainGoal: "$/lean/plainGoal"
+            case .leanPlainTermGoal: "$/lean/plainTermGoal"
             case .documentHighlight: "textDocument/documentHighlight"
             case .semanticTokensFull: "textDocument/semanticTokens/full"
             case .semanticTokensDelta: "textDocument/semanticTokens/full/delta"
@@ -238,12 +248,13 @@ final class LanguageServerConnection: @unchecked Sendable {
 
     private struct Pending {
         let continuation: CheckedContinuation<Data, Error>
-        let timeout: DispatchWorkItem
+        let timeout: DispatchWorkItem?
     }
 
     private let queue = DispatchQueue(label: "Edit.LanguageServer.Connection", qos: .utility)
     private let server: LanguageServer
     private let executable: URL
+    private let arguments: [String]
     private let root: URL
     private let environment: [String: String]
     private let onFailure: @Sendable (String) -> Void
@@ -273,11 +284,12 @@ final class LanguageServerConnection: @unchecked Sendable {
     private var document: LSPDocument?
     private var index: LSPTextIndex?
 
-    init(server: LanguageServer, executable: URL, root: URL, environment: [String: String],
+    init(server: LanguageServer, executable: URL, arguments: [String], root: URL, environment: [String: String],
          onSemanticTokensRefresh: @escaping @Sendable () -> Void = {},
          onFailure: @escaping @Sendable (String) -> Void) {
         self.server = server
         self.executable = executable
+        self.arguments = arguments
         self.root = root
         self.environment = environment
         self.onFailure = onFailure
@@ -367,6 +379,22 @@ final class LanguageServerConnection: @unchecked Sendable {
         let response = try await request(.hover(offset), document: snapshot)
         let hover = try JSONDecoder().decode(Reply<LSPHover>.self, from: response).result
         return hover.flatMap { $0.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0 }
+    }
+
+    func leanInfo(at offset: Int, in snapshot: LSPDocument) async throws -> LeanInfo {
+        struct TacticState: Decodable { let goals: [String] }
+        struct TermGoal: Decodable { let goal: String }
+        // Lean waits for elaboration up to the requested position, including the document's imports.
+        async let tactic = request(.leanPlainGoal(offset), document: snapshot, timeout: nil)
+        async let term = request(.leanPlainTermGoal(offset), document: snapshot, timeout: nil)
+        let goals = try await decodeReply(TacticState.self, from: tactic)?.goals
+        let expectedType = try await decodeReply(TermGoal.self, from: term)?.goal
+        return try await onQueue {
+            guard self.document?.revision == snapshot.revision, let position = self.index?.position(at: offset) else {
+                throw CancellationError()
+            }
+            return LeanInfo(position: position, goals: goals, expectedType: expectedType)
+        }
     }
 
     func documentHighlights(at offset: Int, in snapshot: LSPDocument) async throws -> [NSRange] {
@@ -504,7 +532,7 @@ final class LanguageServerConnection: @unchecked Sendable {
     }
 
     private func request(_ request: Request, document snapshot: LSPDocument? = nil,
-                         timeout: TimeInterval = 5) async throws -> Data {
+                         timeout: TimeInterval? = 5) async throws -> Data {
         let id = UUID().uuidString
         let cancelled = Mutex(false)
         return try await withTaskCancellationHandler {
@@ -523,7 +551,7 @@ final class LanguageServerConnection: @unchecked Sendable {
         }
     }
 
-    private func beginRequest(_ request: Request, id: String, snapshot: LSPDocument?, timeout: TimeInterval,
+    private func beginRequest(_ request: Request, id: String, snapshot: LSPDocument?, timeout: TimeInterval?,
                               continuation: CheckedContinuation<Data, Error>) {
         do {
             guard !stopping, !closed else { throw CancellationError() }
@@ -537,11 +565,14 @@ final class LanguageServerConnection: @unchecked Sendable {
             }
             let params = try parameters(for: request)
             try send(["id": id, "method": request.method, "params": params])
-            let expiry = DispatchWorkItem { [weak self] in
-                self?.cancelRequest(id, error: LSPFailure.timedOut(request.method))
+            let expiry = timeout.map { interval in
+                let item = DispatchWorkItem { [weak self] in
+                    self?.cancelRequest(id, error: LSPFailure.timedOut(request.method))
+                }
+                queue.asyncAfter(deadline: .now() + interval, execute: item)
+                return item
             }
             pending[id] = Pending(continuation: continuation, timeout: expiry)
-            queue.asyncAfter(deadline: .now() + timeout, execute: expiry)
         } catch {
             continuation.resume(throwing: error)
         }
@@ -582,16 +613,18 @@ final class LanguageServerConnection: @unchecked Sendable {
             if server.sendsDidSave {
                 textDocument["synchronization"] = ["didSave": true]
             }
+            var clientCapabilities: [String: Any] = [
+                "general": ["positionEncodings": ["utf-16"]],
+                "window": ["workDoneProgress": true],
+                "workspace": ["workspaceFolders": true, "workspaceEdit": ["documentChanges": true],
+                              "semanticTokens": ["refreshSupport": true]],
+                "textDocument": textDocument
+            ]
+            if server == .lean { clientCapabilities["lean"] = ["silentDiagnosticSupport": true] }
             var params: [String: Any] = [
                 "processId": ProcessInfo.processInfo.processIdentifier, "rootUri": root.absoluteString,
                 "workspaceFolders": [workspace], "clientInfo": ["name": "Edit"],
-                "capabilities": [
-                    "general": ["positionEncodings": ["utf-16"]],
-                    "window": ["workDoneProgress": true],
-                    "workspace": ["workspaceFolders": true, "workspaceEdit": ["documentChanges": true],
-                                  "semanticTokens": ["refreshSupport": true]],
-                    "textDocument": textDocument
-                ]
+                "capabilities": clientCapabilities
             ]
             if server == .sourceKit { params["initializationOptions"] = ["reportSyntacticHighlightInSemanticTokens": true] }
             if server == .odin { params["initializationOptions"] = ["enable_semantic_tokens": true] }
@@ -622,7 +655,7 @@ final class LanguageServerConnection: @unchecked Sendable {
             return params
         case .definition(let value), .references(let value, _), .hover(let value), .documentHighlight(let value),
              .prepareRename(let value), .rename(let value, _), .completion(let value, _, _),
-             .signatureHelp(let value, _, _): offset = value
+             .signatureHelp(let value, _, _), .leanPlainGoal(let value), .leanPlainTermGoal(let value): offset = value
         }
         guard let position = index?.position(at: offset) else { throw LSPFailure.invalidPosition }
         params["position"] = position.parameters
@@ -655,7 +688,12 @@ final class LanguageServerConnection: @unchecked Sendable {
                 if dropsClosedFilesFromWorkspace { workspaceSymbolsNeedRefresh = true }
             }
             if let url = snapshot.url, let language = snapshot.language {
-                let languageID = server == .zigAnalyzer && url.pathExtension.lowercased() == "zon" ? "zon" : language.rawValue
+                let languageID: String
+                switch server {
+                case .lean: languageID = "lean4"
+                case .zigAnalyzer where url.pathExtension.lowercased() == "zon": languageID = "zon"
+                default: languageID = language.rawValue
+                }
                 try notify("textDocument/didOpen", ["textDocument": ["uri": url.absoluteString, "languageId": languageID,
                                                                    "version": snapshot.revision, "text": snapshot.text]])
             }
@@ -683,7 +721,7 @@ final class LanguageServerConnection: @unchecked Sendable {
             throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
         }
         process.executableURL = executable
-        process.arguments = server.arguments
+        process.arguments = arguments
         process.currentDirectoryURL = root
         process.environment = environment
         process.standardInput = stdin
@@ -824,7 +862,7 @@ final class LanguageServerConnection: @unchecked Sendable {
                 try send(["method": "exit"])
                 input?.close()
             } else if let request = pending.removeValue(forKey: id) {
-                request.timeout.cancel()
+                request.timeout?.cancel()
                 if let error = message.error {
                     request.continuation.resume(throwing: LSPFailure.server(error.message))
                 } else {
@@ -842,8 +880,9 @@ final class LanguageServerConnection: @unchecked Sendable {
         if let version = report.version, let revision = diagnosticRevisions[path], version != revision { return }
         if let document, path == activePath, let index {
             guard let errors = report.errors(for: document, index: index) else { return }
+            let messages = server == .lean ? report.diagnostics.compactMap(LeanMessage.init) : []
             diagnosticUpdates.yield(.init(path: path, hasErrors: !errors.isEmpty,
-                                          documentErrors: .init(revision: document.revision, errors: errors)))
+                                          documentErrors: .init(revision: document.revision, errors: errors, leanMessages: messages)))
         } else {
             diagnosticUpdates.yield(.init(path: path, hasErrors: report.hasErrors, documentErrors: nil))
         }
@@ -875,7 +914,7 @@ final class LanguageServerConnection: @unchecked Sendable {
 
     private func cancelRequest(_ id: String, error: Error) {
         guard let request = pending.removeValue(forKey: id) else { return }
-        request.timeout.cancel()
+        request.timeout?.cancel()
         try? notify("$/cancelRequest", ["id": id])
         request.continuation.resume(throwing: error)
     }
@@ -950,7 +989,7 @@ final class LanguageServerConnection: @unchecked Sendable {
         output = nil
         standardError = nil
         for request in pending.values {
-            request.timeout.cancel()
+            request.timeout?.cancel()
             request.continuation.resume(throwing: error)
         }
         pending.removeAll()

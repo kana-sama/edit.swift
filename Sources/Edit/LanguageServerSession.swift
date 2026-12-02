@@ -54,6 +54,11 @@ final class LanguageServerSession {
     var supportsDefinition: Bool { isReady && capabilities?.definition == true }
     var supportsReferences: Bool { isReady && capabilities?.references == true }
     var supportsHover: Bool { isReady && capabilities?.hover == true }
+    var supportsLeanInfo: Bool { isReady && server == .lean }
+    var leanMessages: [LeanMessage] {
+        guard supportsLeanInfo, let documentErrors, documentErrors.revision == revision else { return [] }
+        return documentErrors.leanMessages
+    }
     var supportsDocumentHighlight: Bool { isReady && capabilities?.documentHighlight == true }
     var supportsSemanticTokens: Bool {
         guard isReady, let options = capabilities?.semanticTokens else { return false }
@@ -276,6 +281,15 @@ final class LanguageServerSession {
         return result
     }
 
+    func leanInfo(at offset: Int) async throws -> LeanInfo {
+        guard supportsLeanInfo, let connection else { throw LSPFailure.unavailable }
+        let snapshot = document
+        let generation = generation
+        let result = try await connection.leanInfo(at: offset, in: snapshot)
+        try validate(revision: snapshot.revision, generation: generation)
+        return result
+    }
+
     func documentHighlights(at offset: Int) async throws -> [NSRange] {
         guard supportsDocumentHighlight, let connection else { throw LSPFailure.unavailable }
         let snapshot = document
@@ -443,7 +457,7 @@ final class LanguageServerSession {
             setPhase(server == .sourceKit ? .toolchainUnavailable : .notOnPATH)
             return
         }
-        let connection = LanguageServerConnection(server: server, executable: launch.executable, root: root,
+        let connection = LanguageServerConnection(server: server, executable: launch.executable, arguments: launch.arguments, root: root,
                                                   environment: launch.environment, onSemanticTokensRefresh: { [weak self] in
             Task { @MainActor [weak self] in
                 guard let self, self.generation == generation else { return }
@@ -533,6 +547,7 @@ final class LanguageServerSession {
 
     private struct Launch: Sendable {
         let executable: URL
+        let arguments: [String]
         let environment: [String: String]
     }
 
@@ -540,13 +555,14 @@ final class LanguageServerSession {
                                                                   openedFolder: URL?) async throws -> Launch? {
         let environment = await ShellEnvironment.shared.values
         guard !Task.isCancelled else { return nil }
+        let command = server.command(in: root)
         if server.handles(.zig), let openedFolder,
            let executable = try FolderSettings(folder: openedFolder).zigExecutable(for: server) {
-            return Launch(executable: executable, environment: environment)
+            return Launch(executable: executable, arguments: command.arguments, environment: environment)
         }
-        if let path = environment["PATH"], let executable = ShellEnvironment.executable(in: path, named: server.executable),
+        if let path = environment["PATH"], let executable = ShellEnvironment.executable(in: path, named: command.name),
            server != .sourceKit || executable.path != "/usr/bin/sourcekit-lsp" {
-            return Launch(executable: executable, environment: environment)
+            return Launch(executable: executable, arguments: command.arguments, environment: environment)
         }
         if server == .sourceKit,
            let result = try? await JJCommand.run(URL(fileURLWithPath: "/usr/bin/xcrun"),
@@ -555,7 +571,7 @@ final class LanguageServerSession {
            result.status == 0, let output = String(data: result.stdout, encoding: .utf8) {
             let path = output.trimmingCharacters(in: .newlines)
             if path.hasPrefix("/"), FileManager.default.isExecutableFile(atPath: path) {
-                return Launch(executable: URL(filePath: path), environment: environment)
+                return Launch(executable: URL(filePath: path), arguments: command.arguments, environment: environment)
             }
         }
         return nil

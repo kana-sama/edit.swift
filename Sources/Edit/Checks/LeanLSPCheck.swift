@@ -1,0 +1,140 @@
+import AppKit
+
+@MainActor
+enum LeanLSPCheck {
+    private struct Failure: LocalizedError {
+        let detail: String
+        var errorDescription: String? { "Lean LSP check: \(detail)" }
+    }
+
+    static func run(in app: Edit, document: DocumentWindow) async throws {
+        let temporary = FileManager.default.temporaryDirectory.appending(path: "Lean # café \(UUID())", directoryHint: .isDirectory)
+        let root = FileBuffer.canonicalURL(temporary)
+        let sources = root.appending(path: "Proofs", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: sources, withIntermediateDirectories: true)
+        defer {
+            document.window.close()
+            try? FileManager.default.removeItem(at: root)
+        }
+        let file = sources.appending(path: "Main.lean")
+        let text = """
+            def tripleIt (x : Nat) : Nat := x + x + x
+
+            theorem retain (p : Prop) : p → p := by
+              intro h
+              exact h
+
+            def partialSum : Nat := /- 🦜 -/ tripleIt 2
+            #check tripleIt
+
+            """
+        try text.write(to: file, atomically: true, encoding: .utf8)
+        try require(LanguageServer.lean.command(in: sources) == ("lean", ["--server"]), "start a standalone file with lean")
+        try #"name = "Proofs""#.write(to: root.appending(path: "lakefile.toml"), atomically: true, encoding: .utf8)
+        let discovered = LanguageServer.lean.projectRoot(in: sources, activeFile: file, previousRoot: nil, searchesParents: true)
+        try require(discovered?.path == root.path && LanguageServer.lean.command(in: root) == ("lake", ["serve", "--"]),
+                    "locate the enclosing Lake package for a directly opened file")
+        let dependency = root.appending(path: ".lake/packages/Library", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: dependency, withIntermediateDirectories: true)
+        try Data().write(to: dependency.appending(path: "lean-toolchain"))
+        let imported = dependency.appending(path: "Library.lean")
+        try Data().write(to: imported)
+        let owner = LanguageServer.lean.projectRoot(in: dependency, activeFile: imported, previousRoot: nil, searchesParents: true)
+        try require(owner?.path == root.path, "keep imported sources in the parent Lake environment")
+
+        document.setFolder(root)
+        try require(try await app.openFile(file, in: document) === document, "open the Lean file")
+        let session = document.languageFeatures.session
+        try require(session.server == .lean, "route the file to Lean")
+        try await wait(for: "Lean initialization", session: session) { session.supportsLeanInfo }
+        let ns = text as NSString
+        let tactic = ns.range(of: "exact h")
+        let goal = try await session.leanInfo(at: tactic.location)
+        try require(goal.position == LSPPosition(line: 4, character: 2) && goal.goals == ["p : Prop\nh : p\n⊢ p"],
+                    "show the local hypothesis and tactic target")
+        try require(try await session.leanInfo(at: NSMaxRange(tactic)).goals == [], "distinguish a completed proof")
+        let use = ns.range(of: "tripleIt 2")
+        let term = try await session.leanInfo(at: use.location + 1)
+        try require(term.goals == nil && term.expectedType == "⊢ Nat", "show the expected type outside a tactic")
+        let declaration = ns.range(of: "tripleIt")
+        let locations = try await session.definition(at: use.location + 1)
+        try require(locations.first?.range.nsRange(in: text) == declaration, "resolve a symbol after a non-BMP character")
+        try require(try await session.hover(at: use.location + 1)?.content.contains("tripleIt (x : Nat)") == true,
+                    "show the Lean hover")
+        try require(try await session.documentSymbols().contains { $0.name == "retain" }, "list proof declarations")
+        let endOfName = use.location + "tripleIt".utf16.count
+        let completions = try await session.completion(at: endOfName)
+        try require(completions.items.contains { $0.label == "tripleIt" }, "complete a declaration from the current file")
+        let signature = try await session.signatureHelp(at: endOfName + 1)
+        try require(signature?.signatures.first?.label.contains("x : Nat") == true, "show the pending argument type")
+        try await wait(for: "#check output", session: session) {
+            session.leanMessages.contains { $0.message.contains("tripleIt (x : Nat)") && $0.severity == 3 && $0.range.start.line == 7 }
+        }
+
+        try await checkHighlighting(in: document, text: text)
+        let editor = document.editor
+        let end = NSRange(location: ns.length, length: 0)
+        editor.insertText("theorem unfinished : False := by\n  skip\n", replacementRange: end)
+        let unsavedGoal = (editor.string as NSString).range(of: "skip")
+        try require(try await session.leanInfo(at: unsavedGoal.location).goals == ["⊢ False"],
+                    "synchronize an unsaved proof before the goal request")
+        try await wait(for: "the unsolved goal diagnostic", session: session) {
+            session.leanMessages.contains { $0.severity == 1 && $0.message.contains("unsolved goals") }
+        }
+        try await compareColors(in: editor.string, session: session)
+        try require(try String(contentsOf: file, encoding: .utf8) == text, "keep the unsaved edit on screen only")
+        editor.undoManager?.undo()
+        try await wait(for: "superseding diagnostics after Undo", session: session) {
+            session.leanMessages.contains { $0.severity == 3 } && !session.leanMessages.contains { $0.severity == 1 }
+        }
+        try require(!document.window.isVisible && document.window.alphaValue == 0 && !NSApp.isActive, "keep the check hidden")
+    }
+
+    private static func checkHighlighting(in document: DocumentWindow, text: String) async throws {
+        let session = document.languageFeatures.session
+        try await compareColors(in: text, session: session)
+        document.toggleHighlighting(.treeSitter)
+        defer { document.toggleHighlighting(.treeSitter) }
+        let tactic = (text as NSString).range(of: "exact")
+        document.window.appearance = NSAppearance(named: .darkAqua)
+        document.window.layoutIfNeeded()
+        document.editor.scrollRangeToVisible(tactic)
+        try await wait(for: "receive Lean's tactic color with the Tree-sitter layer disabled", session: session) {
+            document.editor.syntaxHighlighting?.semanticSpansForCheck.contains { $0.range == tactic && $0.color == .keyword } == true
+        }
+        document.editor.textLayoutManager?.textViewportLayoutController.layoutViewport()
+        try SyntaxCheck.requireGlyphColors(in: tactic, document: document, expected: .keyword)
+    }
+
+    private static func compareColors(in text: String, session: LanguageServerSession) async throws {
+        guard let tree = SyntaxEngine.spans(in: text, language: .lean),
+              let semantic = try await session.semanticTokens(), !semantic.isEmpty else {
+            throw Failure(detail: "read both Lean highlighting layers")
+        }
+        let source = text as NSString
+        for span in semantic {
+            try require(!tree.contains { $0.color != span.color && NSIntersectionRange($0.range, span.range).length > 0 },
+                        "agree on the color of \(source.substring(with: span.range)) wherever both layers classify it")
+        }
+        let call = source.range(of: "tripleIt 2")
+        let callName = NSRange(location: call.location, length: "tripleIt".utf16.count)
+        let variable = source.range(of: "x", options: [], range: source.range(of: "x + x"))
+        try require(!tree.contains { $0.range == callName || $0.range == variable }
+                    && semantic.contains { $0.range == variable && $0.color == .plain },
+                    "leave ordinary references and local variables to Lean")
+    }
+
+    private static func wait(for detail: String, session: LanguageServerSession, until ready: () -> Bool) async throws {
+        let deadline = ContinuousClock.now + .seconds(30)
+        while !ready() {
+            if let reason = session.failureReason { throw Failure(detail: "\(detail) (\(reason))") }
+            if session.state == .notOnPATH { throw Failure(detail: "Lean toolchain is missing from PATH") }
+            guard ContinuousClock.now < deadline else { throw Failure(detail: detail) }
+            try await Task.sleep(for: .milliseconds(30))
+        }
+    }
+
+    private static func require(_ condition: Bool, _ detail: String) throws {
+        guard condition else { throw Failure(detail: detail) }
+    }
+}

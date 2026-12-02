@@ -85,6 +85,7 @@ struct ControlCommand {
         case #selector(Edit.toggleSidebar(_:)): return document.isSidebarVisible
         case #selector(Edit.toggleBottomPanel(_:)): return document.isPanelVisible(.below)
         case #selector(Edit.toggleRightPanel(_:)): return document.isPanelVisible(.right)
+        case #selector(Edit.toggleLeanInfoview(_:)): return document.leanInfoview.model.isPresented
         case #selector(NSWindow.toggleFullScreen(_:)): return document.window.styleMask.contains(.fullScreen)
         case #selector(Edit.performFindControlAction(_:)):
             switch item.representedObject as? FindCommand {
@@ -141,6 +142,10 @@ struct ControlCommand {
         }
         if action == #selector(Edit.toggleSidebar(_:)) {
             document.performFind(.toggleSidebar)
+            return
+        }
+        if action == #selector(Edit.toggleLeanInfoview(_:)) {
+            document.toggleLeanInfoview()
             return
         }
         if action == #selector(Edit.toggleRightPanel(_:)) {

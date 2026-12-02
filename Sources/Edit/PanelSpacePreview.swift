@@ -59,6 +59,7 @@ struct PanelSpacePreview {
             case .preview: .systemOrange
             case .log: .systemTeal
             case .tests: .systemPurple
+            case .leanInfoview: .systemBlue
             case .terminal: .labelColor
             }
             ink.withAlphaComponent(kind == .empty ? 0.035 : 0.065).setFill()

@@ -15,6 +15,7 @@ The source archive contains Tree-sitter 0.25.10 and the generated parser and sca
 | Go | 0.23.4 |
 | HTML | 0.23.2 |
 | JSON | 0.24.8 |
+| Lean 4 | [tree-sitter-lean `eb87b4b1387e7962652075f5d1506119a8dfdea4`](https://github.com/Julian/tree-sitter-lean/tree/eb87b4b1387e7962652075f5d1506119a8dfdea4) |
 | Lua | 0.5.0 |
 | Makefile | [tree-sitter-make 1.1.1](https://github.com/tree-sitter-grammars/tree-sitter-make/tree/v1.1.1) with Edit's grammar patch |
 | Markdown and inline Markdown | `9a23c1a96c0513d8fc6520972beedd419a973539` |
@@ -33,7 +34,7 @@ The source archive contains Tree-sitter 0.25.10 and the generated parser and sca
 
 JavaScript and JSX use the TSX grammar. Queries start from the grammar distributions for supported capture names. Edit supplies its own JavaScript queries and retains the original Edit queries for Clojure, Erlang, Solidity, TOML, and Zig. TSX and TypeScript share the JavaScript rules and add TypeScript-specific rules. Objective-C and Objective-C++ share a grammar and use the C and C++ captures with additional Objective-C rules.
 
-The build applies [local grammar patches](patches/) after extracting the archive. The Ruby scanner retains an unterminated ordinary or percent string's body at EOF so the parser can report a missing delimiter and keep the literal as a syntax node.
+The build applies [local grammar patches](patches/) after extracting the archive. The Lean patch exposes the grammar’s literal text token inside interpolated strings. Its color and bracket exclusions stop at embedded Lean expressions. The Ruby scanner retains an unterminated ordinary or percent string's body at EOF so the parser can report a missing delimiter and keep the literal as a syntax node.
 
 The Makefile parser includes [the Make grammar patch](makefile/grammar.patch) for Unicode names, comments in assignments, the order-only automatic variable, and shell injection across continued recipe lines. To regenerate it, apply the patch to tree-sitter-make 1.1.1, run `tree-sitter generate --abi 14` with CLI 0.25.10, and copy `src/parser.c` and `src/tree_sitter/parser.h` into `make/` in the archive, preserving their paths.
 

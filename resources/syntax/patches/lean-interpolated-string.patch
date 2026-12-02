@@ -1,0 +1,12 @@
+--- a/lean/src/parser.c
++++ b/lean/src/parser.c
+@@ -1009 +1009 @@
+-  [aux_sym_interpolated_str_token1] = "interpolated_str_token1",
++  [aux_sym_interpolated_str_token1] = "string_content",
+@@ -3351,4 +3351,4 @@
+   [aux_sym_interpolated_str_token1] = {
+-    .visible = false,
+-    .named = false,
++    .visible = true,
++    .named = true,
+   },

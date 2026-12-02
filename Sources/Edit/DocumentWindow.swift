@@ -134,6 +134,8 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
     let documentSplitView = NSSplitView(frame: .zero)
     private var documentSplit: NSSplitViewController?
     private var panels: [TerminalDock: TerminalPanel] = [:]
+    private(set) lazy var leanInfoview = DocumentLeanInfoview(document: self)
+    private var openedLeanScopes: Set<URL> = []
     private var lastUsedPanel: TerminalDock = .below
     private(set) var playdateSession: PlaydatePanelSession?
     private var inactiveTerminals: [String?: DocumentTerminalState] = [:]
@@ -384,7 +386,12 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
 
     func setSyntaxLanguage(_ language: SyntaxLanguage?) {
         guard hasTextDocument, manualSyntaxLanguage != language else { return }
+        let wasLean = resolvedSyntaxLanguage == .lean
         manualSyntaxLanguage = language
+        if wasLean != (resolvedSyntaxLanguage == .lean) {
+            detectedIndentation = Indentation.detect(in: editor.string as NSString, language: resolvedSyntaxLanguage)
+            updateIndentation()
+        }
         app.syntaxOverrides.set(language, for: fileURL)
         updateTitle()
         refreshSyntax(immediate: true)
@@ -448,12 +455,12 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
         if let fileURL {
             app.fileIndentation[fileURL] = settings
             for document in app.documents where document.fileURL == fileURL {
-                if settings == nil { document.detectedIndentation = Indentation.detect(in: document.editor.string as NSString) }
+                if settings == nil { document.detectedIndentation = Indentation.detect(in: document.editor.string as NSString, language: document.resolvedSyntaxLanguage) }
                 document.updateIndentation()
             }
         } else {
             untitledIndentation = settings
-            if settings == nil { detectedIndentation = Indentation.detect(in: editor.string as NSString) }
+            if settings == nil { detectedIndentation = Indentation.detect(in: editor.string as NSString, language: resolvedSyntaxLanguage) }
             updateIndentation()
         }
     }
@@ -528,6 +535,7 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
         editor.onNavigationSelectionChange = { [weak self] in
             guard let self else { return }
             titleBar.updateCaretPosition()
+            if resolvedSyntaxLanguage == .lean { leanInfoview.refresh() }
             recordEditorSelection()
         }
         editor.onNavigationTextEdit = { [weak self] range in
@@ -649,6 +657,36 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
             panel.prepareSpace()
             showPanel(panel)
             panel.focusPanel()
+        }
+    }
+
+    func toggleLeanInfoview() {
+        guard !app.isQuitting, window.attachedSheet == nil else { return }
+        if let panel = orderedPanels.first(where: { $0.hasVisibleLeanInfoview }) {
+            hidePanel(panel.dock)
+        } else {
+            showLeanInfoview()
+        }
+    }
+
+    private func showLeanInfoview() {
+        preparePanels()
+        guard let panel = orderedPanels.first(where: { $0.hasLeanInfoview }) ?? panels[.right] else { return }
+        panel.revealLeanInfoview()
+        showPanel(panel)
+    }
+
+    private func openLeanInfoviewIfNeeded() {
+        guard hasEditableTextDocument, resolvedSyntaxLanguage == .lean, let fileURL else { return }
+        let scope = folderURL ?? fileURL.deletingLastPathComponent()
+        guard openedLeanScopes.insert(scope).inserted else { return }
+        // Allow a restored panel layout to install in this same run-loop turn.
+        Task { [weak self] in
+            guard let self, app.documents.contains(where: { $0 === self }), !app.isQuitting,
+                  hasEditableTextDocument, resolvedSyntaxLanguage == .lean, let currentFile = self.fileURL,
+                  (folderURL ?? currentFile.deletingLastPathComponent()) == scope,
+                  !orderedPanels.contains(where: { $0.hasLeanInfoview }) else { return }
+            showLeanInfoview()
         }
     }
 
@@ -788,6 +826,7 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
                                           guard let self else { return }
                                           app.openTerminalLink(link, relativeTo: relativeFileDirectory, in: self)
                                       }, shell: shell, restoredState: saved?.panels.first(where: { $0.panel.dock == dock })?.panel,
+                                      leanInfoview: leanInfoview.model,
                                       playdateSession: { [unowned self] in sharedPlaydateSession() })
             panel.onFrameFocus = { [weak self] in self?.lastUsedPanel = dock }
             panels[dock] = panel
@@ -1080,6 +1119,7 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
         jjDocumentChanges?.recheck()
         app.jjChanges.refreshSoon(sourceControlFileSubscription)
         app.updateJujutsuShortcut()
+        app.updateLeanShortcut()
         if navigationHistory.isEmpty, !isBusy, displayedFileURL != nil || (hasTextDocument && !editor.string.isEmpty) {
             app.recordNavigation(in: self, reason: .selection)
         }
@@ -1767,7 +1807,7 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
             editor.setWordWrap(app.fileWordWrap.isEnabled(for: file.url), preservingViewport: true)
             if wasUntitled, let untitledIndentation { app.fileIndentation[file.url] = untitledIndentation }
             untitledIndentation = nil
-            detectedIndentation = Indentation.detect(in: editor.string as NSString)
+            detectedIndentation = Indentation.detect(in: editor.string as NSString, language: resolvedSyntaxLanguage)
             updateIndentation()
         }
         if resolvedSyntaxLanguage != previousLanguage {
@@ -2524,6 +2564,7 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
         app.recordClosedFile(in: self)
         if !app.isQuitting { discardDraftCheckpoint() }
         fileRefresh.stop()
+        leanInfoview.close()
         languageFeatures.close()
         zigTestStart?.cancel()
         editor.testCodeLens?.reset()
@@ -2602,7 +2643,7 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
         editor.bracketNavigation.reset()
         editor.occurrenceHighlighting.reset()
         editor.string = projection.text
-        detectedIndentation = Indentation.detect(in: text as NSString)
+        detectedIndentation = Indentation.detect(in: text as NSString, language: resolvedSyntaxLanguage)
         updateIndentation(preservingViewport: false)
         editor.conflictEdits = projection.edits
         refreshSyntax(immediate: true, preparedSyntax: projection.text.utf8.elementsEqual(text.utf8) ? preparedSyntax : nil,
@@ -2639,6 +2680,8 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
         }
         titleBar.update()
         languageFeatures.updateDocument()
+        openLeanInfoviewIfNeeded()
+        app.updateLeanShortcut()
         refreshTestCodeLens()
         sidebar.documentTitleChanged(reveal: revealInWorktree)
         updateJJContext()

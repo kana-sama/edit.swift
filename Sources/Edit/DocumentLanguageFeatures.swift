@@ -247,6 +247,7 @@ final class DocumentLanguageFeatures: NSObject, NSUserInterfaceValidations {
         document.editor.languageInteractionEnabled = sourceURL != nil && (session.supportsDefinition || session.supportsHover
             || session.supportsReferences || session.supportsRename || !document.editor.diagnostics.isEmpty)
         updateWorktreeDiagnostics()
+        document.leanInfoview.refresh()
     }
 
     private func updateWorktreeDiagnostics() {

@@ -3,12 +3,27 @@ import Foundation
 enum TypingDelimiters {
     static let brackets: [unichar: unichar] = [0x28: 0x29, 0x5B: 0x5D, 0x7B: 0x7D]
     static let closingBrackets = Set(brackets.values)
+    static let leanUnicodePairs = [
+        "⁅": "⁆", "⁽": "⁾", "₍": "₎", "〈": "〉", "⟮": "⟯", "⎴": "⎵", "⟅": "⟆",
+        "⟦": "⟧", "⟨": "⟩", "⟪": "⟫", "⦃": "⦄", "《": "》", "‹": "›", "«": "»",
+        "「": "」", "『": "』", "【": "】", "〔": "〕", "〖": "〗", "〚": "〛", "︵": "︶",
+        "︷": "︸", "︹": "︺", "︻": "︼", "︽": "︾", "︿": "﹀", "﹁": "﹂", "﹃": "﹄",
+        "﹙": "﹚", "﹛": "﹜", "﹝": "﹞", "（": "）", "［": "］", "｛": "｝", "｢": "｣"
+    ]
+    static func closingBracket(for opening: UInt16, in language: SyntaxLanguage) -> UInt16? {
+        if let closer = brackets[opening] { return closer }
+        guard language == .lean, let scalar = Unicode.Scalar(opening) else { return nil }
+        return leanUnicodePairs[String(scalar)]?.utf16.first
+    }
+
+    private static let leanClosers = Set(leanUnicodePairs.values)
     private static let pairs = ["(": ")", "[": "]", "{": "}", "\"": "\"", "'": "'", "`": "`"]
     private static let pairBoundaries = CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: ")]},;:."))
     private static let wordCharacters = CharacterSet.alphanumerics.union(.nonBaseCharacters).union(CharacterSet(charactersIn: "_"))
 
-    static func contains(_ key: String) -> Bool {
-        pairs[key] != nil || pairs.values.contains(key)
+    static func contains(_ key: String, in language: SyntaxLanguage) -> Bool {
+        pairs[key] != nil || pairs.values.contains(key) ||
+            (language == .lean && (leanUnicodePairs[key] != nil || leanClosers.contains(key)))
     }
 
     struct Pair {
@@ -35,14 +50,14 @@ enum TypingDelimiters {
         guard selection.location <= text.length,
               selection.length <= text.length - selection.location else { return nil }
         let offset = selection.location
+        let closer = pairs[key] ?? (language == .lean ? leanUnicodePairs[key] : nil)
         if selection.length > 0 {
             let contents = text.substring(with: selection)
-            guard let closer = pairs[key], contents.utf16.contains(where: { ![9, 10, 13, 32].contains($0) }) else { return nil }
+            guard let closer, contents.utf16.contains(where: { ![9, 10, 13, 32].contains($0) }) else { return nil }
             return (LineEditing.Edit(range: selection, replacement: key + contents + closer,
                                      selection: NSRange(location: offset + 1, length: selection.length)), false)
         }
 
-        let closer = pairs[key]
         let isQuote = key == closer
         if isQuote {
             var before = offset
@@ -61,7 +76,7 @@ enum TypingDelimiters {
         }
         if offset < text.length {
             let next = text.substring(with: text.rangeOfComposedCharacterSequence(at: offset))
-            guard next.rangeOfCharacter(from: pairBoundaries) != nil else { return nil }
+            guard next.rangeOfCharacter(from: pairBoundaries) != nil || (language == .lean && leanClosers.contains(next)) else { return nil }
         }
         if isQuote, key != "`", offset > 0 {
             let previous = text.substring(with: text.rangeOfComposedCharacterSequence(at: offset - 1))
