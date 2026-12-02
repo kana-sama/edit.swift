@@ -490,6 +490,9 @@ enum SyntaxCheck {
                     if blue > red + 0.2 && blue > green + 0.1 {
                         colors.insert(green - red > 1.55 * (blue - green) ? .property : .keyword)
                     }
+                    if expected == .proofPlaceholder, red > green + 0.3 && red > blue + 0.3 && abs(green - blue) < 0.05 {
+                        colors.insert(.proofPlaceholder)
+                    }
                     if expected == .control, red > green + 0.12 && blue > green + 0.12 { colors.insert(.control) }
                     if green > red + 0.2 && green > blue + 0.03 { colors.insert(.type) }
                     if expected == .function, (red - green).magnitude < 0.05 && green > blue + 0.12 { colors.insert(.function) }
@@ -500,7 +503,7 @@ enum SyntaxCheck {
                 }
             }
             // The typing fixtures can have a white caret sharing a cell with a colored glyph.
-            if [.control, .function, .comment, .string, .number, .property].contains(expected) { colors.remove(.plain) }
+            if [.control, .proofPlaceholder, .function, .comment, .string, .number, .property].contains(expected) { colors.remove(.plain) }
             guard colors == [expected] else {
                 throw Failure("Glyph \(index + 1) of \(columns.count - 1) expected \(expected) paint, found \(colors).")
             }
@@ -910,6 +913,15 @@ enum SyntaxCheck {
             (.json, "{ /* comment */ \"name\": \"Edit\" }", "\"name\"", .property),
             (.lean, "theorem café : True := by trivial", "café", .function),
             (.lean, "example : True := by trivial", "trivial", .keyword),
+            (.lean, "example : True := sorry", "sorry", .proofPlaceholder),
+            (.lean, "example : True := admit", "admit", .proofPlaceholder),
+            (.lean, "example : True := by sorry", "sorry", .proofPlaceholder),
+            (.lean, "example : True := by admit", "admit", .proofPlaceholder),
+            (.lean, "def «admit» (n : Nat) := n", "«admit»", .function),
+            (.markdown, "```lean\nexample : True := by admit\n```", "admit", .proofPlaceholder),
+            (.lean, "def sorryCount (n : Nat) := n", "sorryCount", .function),
+            (.lean, "def text := \"sorry admit\"", "sorry admit", .string),
+            (.lean, "-- sorry admit", "sorry admit", .comment),
             (.lean, "def identity (α : Type) := α", "identity", .function),
             (.lean, "def text := \"∃ café 🦜\"", "\"∃ café 🦜\"", .string),
             (.lean, "def n := 0x2A", "0x2A", .number),

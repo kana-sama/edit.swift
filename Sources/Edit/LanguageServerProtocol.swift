@@ -112,6 +112,8 @@ struct LSPTextIndex: @unchecked Sendable {
         return NSRange(location: start, length: end - start)
     }
 
+    func substring(in range: NSRange) -> String { text.substring(with: range) }
+
     func splitsBareWord(at offset: Int) -> Bool {
         func isWord(_ unit: UInt16) -> Bool {
             (65...90).contains(unit) || (97...122).contains(unit) || (48...57).contains(unit) || unit == 95

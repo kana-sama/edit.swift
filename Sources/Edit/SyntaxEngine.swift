@@ -3,19 +3,21 @@ import EditSyntaxABI
 import Foundation
 
 enum SyntaxColor: Sendable, Hashable, CaseIterable {
-    case plain, keyword, control, type, function, string, number, comment, property, markup, attribute
+    case plain, keyword, proofPlaceholder, control, type, function, string, number, comment, property, markup, attribute
 
     fileprivate var priority: Int {
         switch self {
         case .plain: 0
         case .property, .attribute, .function, .control: 3
         case .comment, .markup, .type: 2
-        case .keyword, .string, .number: 1
+        case .keyword, .proofPlaceholder, .string, .number: 1
         }
     }
 
     init?(capture: String) {
         switch capture {
+        case "keyword.placeholder":
+            self = .proofPlaceholder
         case "string.special.key":
             self = .property
         case let name where name.hasPrefix("keyword.control"), let name where name.hasPrefix("keyword.directive"):

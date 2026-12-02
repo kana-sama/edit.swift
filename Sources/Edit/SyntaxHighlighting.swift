@@ -1061,6 +1061,7 @@ extension SyntaxColor {
         switch self {
         case .plain: (0xFFFFFF, 0x000000)
         case .keyword: (0x569CD6, 0x0000FF)
+        case .proofPlaceholder: (0xF44747, 0xCD3131)
         case .control: (0xC586C0, 0xAF00DB)
         case .type: (0x4EC9B0, 0x226E84)
         case .function: (0xDCDCAA, 0x795E26)

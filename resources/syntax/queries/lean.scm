@@ -1,12 +1,14 @@
 ; Lean's extensible syntax leaves the meaning of ordinary names to the server.
 [(line_comment) (block_comment) (doc_comment) (module_doc_comment)] @comment
+; Both sorry and admit use this node in term and tactic positions.
+(sorry) @keyword.placeholder
 [(num_lit) (scientific_lit)] @number
 [(str_lit) (char_lit) (raw_string) (escape_sequence) (name_lit)] @string
 (string_content) @string
 ["s!\"" "m!\"" "\""] @string
 
 [
-  (moduleTk) (prelude) (public) (meta) (all) (prop_const) (sorry)
+  (moduleTk) (prelude) (public) (meta) (all) (prop_const)
   "Type" "Sort" "import" "namespace" "section" "end" "variable" "universe" "universes"
   "def" "abbrev" "theorem" "lemma" "example" "instance" "axiom" "constant"
   "opaque" "structure" "class" "inductive" "extends" "deriving" "where"

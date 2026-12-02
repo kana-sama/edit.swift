@@ -29,6 +29,17 @@ enum LeanLSPCheck {
             #check 42
             #eval 2 + 3
 
+            example : Nat := sorry
+            example : Nat := by sorry
+            example : Nat := by admit
+            example : True := by
+              stop
+              trivial
+            def «sorry» := 7
+            def «admit» := 8
+            example (sorryThing : Nat) := sorryThing + «sorry» + «admit»
+            example : String := "sorry admit" -- sorry admit
+
             """
         try text.write(to: file, atomically: true, encoding: .utf8)
         try require(LanguageServer.lean.command(in: sources) == ("lean", ["--server"]), "start a standalone file with lean")
@@ -97,16 +108,38 @@ enum LeanLSPCheck {
     private static func checkHighlighting(in document: DocumentWindow, text: String) async throws {
         let session = document.languageFeatures.session
         try await compareColors(in: text, session: session)
-        document.toggleHighlighting(.treeSitter)
-        defer { document.toggleHighlighting(.treeSitter) }
-        let tactic = (text as NSString).range(of: "exact")
+        let source = text as NSString
+        let tacticPlaceholders = ["sorry", "admit"].map { word in
+            source.range(of: word, options: [], range: source.range(of: "by " + word))
+        }
+        let term = source.range(of: "sorry", options: [], range: source.range(of: ":= sorry"))
+        let editor = document.editor
         document.window.appearance = NSAppearance(named: .darkAqua)
         document.window.layoutIfNeeded()
-        document.editor.scrollRangeToVisible(tactic)
-        try await wait(for: "receive Lean's tactic color with the Tree-sitter layer disabled", session: session) {
-            document.editor.syntaxHighlighting?.semanticSpansForCheck.contains { $0.range == tactic && $0.color == .keyword } == true
+        editor.scrollRangeToVisible(NSUnionRange(term, tacticPlaceholders[1]))
+        try await wait(for: "receive Lean’s proof placeholders", session: session) {
+            guard let highlighting = editor.syntaxHighlighting else { return false }
+            let semantic = highlighting.semanticSpansForCheck
+            return highlighting.treeSpansForCheck.contains { $0.range == term && $0.color == .proofPlaceholder }
+                && tacticPlaceholders.allSatisfy { range in semantic.contains { $0.range == range && $0.color == .proofPlaceholder } }
         }
-        document.editor.textLayoutManager?.textViewportLayoutController.layoutViewport()
+        editor.textLayoutManager?.textViewportLayoutController.layoutViewport()
+        for range in [term] + tacticPlaceholders {
+            try SyntaxCheck.requireGlyphColors(in: range, document: document, expected: .proofPlaceholder)
+        }
+
+        document.toggleHighlighting(.treeSitter)
+        defer { document.toggleHighlighting(.treeSitter) }
+        editor.textLayoutManager?.textViewportLayoutController.layoutViewport()
+        for range in tacticPlaceholders {
+            try SyntaxCheck.requireGlyphColors(in: range, document: document, expected: .proofPlaceholder)
+        }
+        let tactic = source.range(of: "exact")
+        editor.scrollRangeToVisible(tactic)
+        try await wait(for: "receive Lean's tactic color with the Tree-sitter layer disabled", session: session) {
+            editor.syntaxHighlighting?.semanticSpansForCheck.contains { $0.range == tactic && $0.color == .keyword } == true
+        }
+        editor.textLayoutManager?.textViewportLayoutController.layoutViewport()
         try SyntaxCheck.requireGlyphColors(in: tactic, document: document, expected: .keyword)
     }
 
@@ -126,6 +159,10 @@ enum LeanLSPCheck {
         try require(!tree.contains { $0.range == callName || $0.range == variable }
                     && semantic.contains { $0.range == variable && $0.color == .plain },
                     "leave ordinary references and local variables to Lean")
+        let stop = source.range(of: "stop")
+        try require(semantic.contains { $0.range == stop && $0.color == .keyword }
+                    && !semantic.contains { $0.start >= stop.location && $0.color == .proofPlaceholder },
+                    "keep stop a regular keyword and exclude quoted names, longer names, strings and comments")
     }
 
     private static func wait(for detail: String, session: LanguageServerSession, until ready: () -> Bool) async throws {

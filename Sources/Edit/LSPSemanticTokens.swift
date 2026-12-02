@@ -90,10 +90,15 @@ struct LSPSemanticTokens: Sendable {
             column = (deltaLine == 0 ? column : 0) + Int(data[i + 1])
             let type = Int(data[i + 3])
             guard colors.indices.contains(type) else { throw LSPFailure.invalidMessage }
-            let color = legend.tokenTypes[type] == "variable" && data[i + 4] & readonlyMask != 0
-                ? .property : colors[type]
-            guard let color, let range = index.semanticTokenRange(line: line, column: column, length: Int(data[i + 2])),
+            guard var color = colors[type], let range = index.semanticTokenRange(line: line, column: column, length: Int(data[i + 2])),
                   range.location >= lastEnd else { continue }
+            if legend.tokenTypes[type] == "variable" && data[i + 4] & readonlyMask != 0 {
+                color = .property
+            } else if legend.tokenTypes[type] == "leanSorryLike" {
+                // Lean also uses this token for stop and #exit.
+                let spelling = index.substring(in: range)
+                if spelling == "sorry" || spelling == "admit" { color = .proofPlaceholder }
+            }
             if wholeWords {
                 switch color {
                 case .plain, .keyword, .control, .type, .function, .property:
