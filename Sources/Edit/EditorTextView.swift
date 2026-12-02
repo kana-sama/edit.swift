@@ -2189,7 +2189,7 @@ private final class EditorScrollView: NSScrollView {
         editor.jjConflictDecorations?.alignActionsHorizontally(in: self)
         let clip = contentView
         let viewport = clip.bounds
-        // NSTextView's drawing stops at the document edges. Cover only the space exposed beyond them.
+        // NSTextView's drawing stops at the document edges.
         func place(_ background: EditorOverscrollBackground, from start: CGFloat, to end: CGFloat) {
             guard start < end else {
                 background.removeFromSuperview()
@@ -2197,6 +2197,7 @@ private final class EditorScrollView: NSScrollView {
             }
             if background.superview == nil {
                 background.clipsToBounds = true
+                background.wantsLayer = true
                 editor.addSubview(background, positioned: .below, relativeTo: nil)
             }
             let strip = NSRect(x: start, y: viewport.minY, width: end - start, height: viewport.height)
@@ -2207,7 +2208,10 @@ private final class EditorScrollView: NSScrollView {
             }
         }
         place(leftOverscroll, from: viewport.minX, to: min(viewport.maxX, editor.frame.minX))
-        place(rightOverscroll, from: max(viewport.minX, editor.frame.maxX), to: viewport.maxX)
+        // Responsive scrolling can advance the clip before the next drawing pass.
+        // Keep a viewport of backing at the document edge for the glass to sample.
+        let rightEdge = editor.frame.maxX
+        place(rightOverscroll, from: rightEdge, to: max(rightEdge + viewport.width, viewport.maxX))
     }
 
     func invalidateOverscrollBackground() {
