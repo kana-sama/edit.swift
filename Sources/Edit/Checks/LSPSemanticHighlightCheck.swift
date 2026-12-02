@@ -619,11 +619,11 @@ enum LSPSemanticHighlightCheck {
         try require(index.semanticRequestRange(NSRange(location: 2, length: 8)) ==
                     LSPRange(start: .init(line: 0, character: 0), end: .init(line: 1, character: 5)),
                     "request complete visible lines using UTF-16 positions")
-        let spans = try delta.tokens(updating: tokens).spans(in: index, legend: legend)
+        let spans = try delta.tokens(updating: tokens).spans(in: index, legend: legend, language: .swift)
         try require(spans.count == 2 && spans[0].start == 3 && spans[0].end == 6 && spans[0].color == .type && spans[1].color == .plain,
                     "apply unordered deltas with UTF-16 and CRLF")
         let errorTags = LSPSemanticTokens(resultID: nil, data: [0, 6, 2, 0, 0, 1, 6, 4, 0, 0])
-        let wholeTags = try errorTags.spans(in: LSPTextIndex("error.Hello\r\nerror.Hell"), legend: legend, wholeWords: true)
+        let wholeTags = try errorTags.spans(in: LSPTextIndex("error.Hello\r\nerror.Hell"), legend: legend, language: .zig)
         try require(wholeTags.count == 1 && wholeTags.first?.range == NSRange(location: 19, length: 4),
                     "reject a partial semantic range without losing the next whole token")
         let invalid = LSPSemanticTokens.Response(resultId: "invalid", data: nil, edits: [

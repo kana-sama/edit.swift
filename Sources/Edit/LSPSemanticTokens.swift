@@ -73,9 +73,9 @@ struct LSPSemanticTokens: Sendable {
         "modification", "documentation", "defaultLibrary"
     ]
 
-    func spans(in index: LSPTextIndex, legend: LSPSemanticTokenOptions.Legend, wholeWords: Bool = false) throws -> [SyntaxSpan] {
+    func spans(in index: LSPTextIndex, legend: LSPSemanticTokenOptions.Legend, language: SyntaxLanguage?) throws -> [SyntaxSpan] {
         guard data.count.isMultiple(of: 5) else { throw LSPFailure.invalidMessage }
-        let colors = legend.tokenTypes.map(Self.color)
+        let colors = legend.tokenTypes.map { Self.color($0, language: language) }
         let readonly = legend.tokenModifiers.firstIndex(of: "readonly")
         let readonlyMask: UInt32 = readonly.map { 1 << $0 } ?? 0
         var spans: [SyntaxSpan] = []
@@ -99,7 +99,7 @@ struct LSPSemanticTokens: Sendable {
                 let spelling = index.substring(in: range)
                 if spelling == "sorry" || spelling == "admit" { color = .proofPlaceholder }
             }
-            if wholeWords {
+            if language == .zig {
                 switch color {
                 case .plain, .keyword, .control, .type, .function, .property:
                     if index.splitsBareWord(at: range.location) || index.splitsBareWord(at: range.upperBound) { continue }
@@ -112,9 +112,9 @@ struct LSPSemanticTokens: Sendable {
         return spans
     }
 
-    private static func color(_ type: String) -> SyntaxColor? {
+    private static func color(_ type: String, language: SyntaxLanguage?) -> SyntaxColor? {
         switch type {
-        case "variable": .plain
+        case "variable": language == .lean ? .property : .plain
         case "namespace", "type", "class", "enum", "interface", "struct", "typeParameter",
              "concept", "union", "opaque", "errorTag": .type
         case "function", "method", "builtin": .function

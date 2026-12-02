@@ -490,7 +490,7 @@ final class LanguageServerConnection: @unchecked Sendable {
                 guard let index = self.index, self.document?.revision == snapshot.revision else { throw CancellationError() }
                 return index
             }
-            return (tokens, try tokens.spans(in: index, legend: options.legend, wholeWords: snapshot.language == .zig))
+            return (tokens, try tokens.spans(in: index, legend: options.legend, language: snapshot.language))
         }
 
         if let priorID {

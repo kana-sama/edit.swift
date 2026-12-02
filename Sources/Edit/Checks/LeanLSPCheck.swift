@@ -144,6 +144,18 @@ enum LeanLSPCheck {
         }
         editor.textLayoutManager?.textViewportLayoutController.layoutViewport()
         try SyntaxCheck.requireGlyphColors(in: tactic, document: document, expected: .keyword)
+        let locals = [("x", "(x : Nat)"), ("x", "x + x"), ("h", "intro h"), ("h", "exact h")].map { word, context in
+            source.range(of: word, options: [], range: source.range(of: context))
+        }
+        editor.scrollRangeToVisible(NSUnionRange(locals[0], locals[3]))
+        try await wait(for: "receive Lean's colors for local bindings and their uses", session: session) {
+            guard let semantic = editor.syntaxHighlighting?.semanticSpansForCheck else { return false }
+            return locals.allSatisfy { range in semantic.contains { $0.range == range && $0.color == .property } }
+        }
+        editor.textLayoutManager?.textViewportLayoutController.layoutViewport()
+        for range in locals {
+            try SyntaxCheck.requireGlyphColors(in: range, document: document, expected: .property)
+        }
     }
 
     private static func compareColors(in text: String, session: LanguageServerSession) async throws {
@@ -160,7 +172,7 @@ enum LeanLSPCheck {
         let callName = NSRange(location: call.location, length: "tripleIt".utf16.count)
         let variable = source.range(of: "x", options: [], range: source.range(of: "x + x"))
         try require(!tree.contains { $0.range == callName || $0.range == variable }
-                    && semantic.contains { $0.range == variable && $0.color == .plain },
+                    && semantic.contains { $0.range == variable && $0.color == .property },
                     "leave ordinary references and local variables to Lean")
         let stop = source.range(of: "stop")
         try require(semantic.contains { $0.range == stop && $0.color == .keyword }
@@ -168,7 +180,7 @@ enum LeanLSPCheck {
                     "keep stop a regular keyword and exclude quoted names, longer names, strings and comments")
         let localName = source.range(of: "lemma", options: [], range: source.range(of: ":= lemma"))
         let extensionCommand = source.range(of: "lemma", options: [], range: source.range(of: "lemma extensionLemma"))
-        try require(semantic.contains { $0.range == localName && $0.color == .plain }
+        try require(semantic.contains { $0.range == localName && $0.color == .property }
                     && semantic.contains { $0.range == extensionCommand && $0.color == .keyword },
                     "use the active Lean environment to distinguish a local lemma from a registered command")
     }
