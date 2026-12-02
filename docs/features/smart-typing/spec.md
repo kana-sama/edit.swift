@@ -10,7 +10,9 @@
 
 ## File indentation
 
-Click the filename in the [document header](../document-header/spec.md) to open the native popover with **Indent using** and **Tab width**. Choose Automatic, Spaces, or Tabs and a width from one to eight columns. Automatic samples the opened file for tabs and common space indentation widths, with four spaces as the fallback. Choose Automatic again to resample the current contents. Changing the controls applies to the editor immediately and preserves the buffer and selection. Save overrides per file, share them across windows showing the same file, and move them when relocating files through Edit. Untitled overrides apply to their current buffer and carry over on the first save.
+Click the filename in the [document header](../document-header/spec.md) to open the file settings. **Indent using** offers Automatic, Spaces, and Tabs. **Tab width** uses the same segmented control as the Search scope, with two equal buttons labeled **2** and **4**. Highlight the effective width. If the detected or previously saved width falls outside those choices, show its value beside the label and leave both buttons unselected until the user chooses one.
+
+Automatic samples the opened file for tabs and common space indentation widths, with four spaces as the fallback and two for Lean. Choose Automatic again to resample the current contents. Choosing a width keeps the effective indentation style and saves an explicit override. Changing indentation preserves the buffer and selection. Save overrides per file, share them across windows showing the same file, and move them when relocating files through Edit. Untitled overrides apply to their current buffer and carry over on the first save.
 
 ## Acceptance
 

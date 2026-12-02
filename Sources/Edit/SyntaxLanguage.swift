@@ -31,6 +31,10 @@ enum SyntaxLanguage: String, CaseIterable, Sendable {
     case yaml
     case zig
 
+    static let pickerLanguages: [Self] = [.plainText] + allCases.filter { $0 != .plainText }.sorted {
+        $0.displayName.localizedCaseInsensitiveCompare($1.displayName) == .orderedAscending
+    }
+
     var displayName: String {
         switch self {
         case .plainText: "Plain Text"

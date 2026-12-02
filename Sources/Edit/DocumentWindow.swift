@@ -332,7 +332,7 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
         }
     }
 
-    private var detectedSyntaxLanguage: SyntaxLanguage = .plainText
+    private(set) var detectedSyntaxLanguage: SyntaxLanguage = .plainText
     private(set) var fileIdentity: FileIdentity?
     private var savedText: NSString? = "" as NSString
     private var format = FileFormat()
@@ -393,6 +393,7 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
             updateIndentation()
         }
         app.syntaxOverrides.set(language, for: fileURL)
+        titleBar.updateFileSettingsPopover()
         updateTitle()
         refreshSyntax(immediate: true)
     }
@@ -467,19 +468,24 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
 
     private func updateIndentation(preservingViewport: Bool = true) {
         editor.setIndentation(indentationOverride ?? detectedIndentation, preservingViewport: preservingViewport)
-        titleBar.updateIndentationPopover()
+        titleBar.updateFileSettingsPopover()
     }
 
     func toggleWordWrap() {
         guard canToggleWordWrap else { return }
         let enabled = !editor.wrapsWords
-        editor.setWordWrap(enabled, preservingViewport: !scrollView.isHidden)
+        applyWordWrap(enabled)
         if let url = wordWrapFileURL {
             app.fileWordWrap.set(enabled, for: url)
             for document in app.documents where document !== self && document.wordWrapFileURL == url {
-                document.editor.setWordWrap(enabled, preservingViewport: !document.scrollView.isHidden)
+                document.applyWordWrap(enabled)
             }
         }
+    }
+
+    private func applyWordWrap(_ enabled: Bool) {
+        editor.setWordWrap(enabled, preservingViewport: !scrollView.isHidden)
+        titleBar.updateFileSettingsPopover()
     }
 
     var canRequestOpen: Bool { window.attachedSheet == nil && activity.acceptsOpenRequest }
@@ -1790,7 +1796,7 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
         let wasUntitled = fileURL == nil
         let changedPath = fileURL != file.url
         if changedPath {
-            titleBar.closeIndentationPopover()
+            titleBar.closeFileSettingsPopover()
             clearSourceControlFile()
             discardDraftCheckpoint()
             rememberFilePosition()
@@ -2621,7 +2627,7 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
         confirmedConflicts: [JJConflict] = [], restoredConflicts: [JJConflictEdit] = [], revealInWorktree: Bool = true,
         preservingConflictPresentation: Bool = false
     ) {
-        titleBar.closeIndentationPopover()
+        titleBar.closeFileSettingsPopover()
         untitledIndentation = nil
         if editor.renameRange != nil { _ = editor.onCancelSymbolRename?() }
         navigationSelectionAnchor = nil

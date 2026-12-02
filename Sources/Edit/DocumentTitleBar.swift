@@ -41,7 +41,7 @@ final class DocumentTitleBar: NSObject, NSToolbarDelegate {
     private weak var rightPanelButton: NSButton?
     private let dividerContinuation = TitleBarDividers(frame: .zero)
     private var siblingRequest: Task<Void, Never>?
-    private var indentationPopover: FileIndentationPopover?
+    private var fileSettingsPopover: FileSettingsPopover?
     private(set) var agentContextMenu: NSMenu?
     private(set) lazy var toolbar = makeToolbar()
 
@@ -473,14 +473,14 @@ final class DocumentTitleBar: NSObject, NSToolbarDelegate {
         languageIcon?.isHidden = document.showsEmptyFolder
         fileLabel?.stringValue = document.displayName
         if document.canChooseIndentation {
-            fileLabel?.press = { [weak self] in self?.showIndentationPopover() ?? false }
+            fileLabel?.press = { [weak self] in self?.showFileSettingsPopover() ?? false }
             fileLabel?.setAccessibilityRole(.button)
-            fileLabel?.setAccessibilityHelp("File indentation settings")
+            fileLabel?.setAccessibilityHelp("File settings")
         } else {
             fileLabel?.press = nil
             fileLabel?.setAccessibilityRole(.staticText)
             fileLabel?.setAccessibilityHelp(nil)
-            closeIndentationPopover()
+            closeFileSettingsPopover()
         }
         let url = document.scratchFile == nil ? (document.worktreeFileURL ?? document.fileIconURL) : nil
         fileLabel?.toolTip = url?.path ?? document.displayName
@@ -622,7 +622,7 @@ final class DocumentTitleBar: NSObject, NSToolbarDelegate {
         } else {
             return false
         }
-        closeIndentationPopover()
+        closeFileSettingsPopover()
         app.dismissControlForTitleClick()
         show()
         return true
@@ -634,7 +634,7 @@ final class DocumentTitleBar: NSObject, NSToolbarDelegate {
             return true
         }
         guard let fileLabel, hits(fileLabel, at: location, in: window) else { return false }
-        return showIndentationPopover()
+        return showFileSettingsPopover()
     }
 
     private func hits(_ view: NSView, at location: NSPoint, in window: NSWindow) -> Bool {
@@ -643,34 +643,33 @@ final class DocumentTitleBar: NSObject, NSToolbarDelegate {
         return view.bounds.contains(point) && view.visibleRect.contains(point)
     }
 
-    private func showIndentationPopover() -> Bool {
+    private func showFileSettingsPopover() -> Bool {
         guard document.canChooseIndentation, let fileLabel, fileLabel.window != nil,
               !fileLabel.isHiddenOrHasHiddenAncestor else { return false }
         siblingRequest?.cancel()
         app.dismissControlForTitleClick()
-        if indentationPopover == nil {
-            indentationPopover = FileIndentationPopover { [weak self] in self?.document.chooseIndentation($0) }
+        if fileSettingsPopover == nil {
+            fileSettingsPopover = FileSettingsPopover(document: document)
         }
-        updateIndentationPopover()
-        indentationPopover?.toggle(at: fileLabel, testing: app.isAgentCheck)
+        updateFileSettingsPopover()
+        fileSettingsPopover?.toggle(at: fileLabel, testing: app.isAgentCheck)
         return true
     }
 
-    func updateIndentationPopover() {
-        indentationPopover?.update(effective: document.editor.indentationSettings, detected: document.detectedIndentation,
-                                    override: document.indentationOverride)
+    func updateFileSettingsPopover() {
+        fileSettingsPopover?.update()
     }
 
-    func closeIndentationPopover() { indentationPopover?.close() }
+    func closeFileSettingsPopover() { fileSettingsPopover?.close() }
 
 #if EDIT_AGENT_CHECKS
-    var indentationPopoverForCheck: NSView? { indentationPopover?.contentForCheck }
+    var fileSettingsPopoverForCheck: NSView? { fileSettingsPopover?.contentForCheck }
 #endif
 
     @objc private func showFolderMenu(_ button: NSButton) {
         guard document.folderURL != nil, document.canReplaceBuffer else { return }
         siblingRequest?.cancel()
-        closeIndentationPopover()
+        closeFileSettingsPopover()
         app.dismissControlForTitleClick()
         button.highlight(true)
         defer { button.highlight(false) }

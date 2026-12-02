@@ -8,7 +8,7 @@ Show the active end of the primary selection as `line:column`. Both numbers star
 
 Keep the filename readable as the window or its sidebars resize. Show the entire path when space permits. Truncate it from the beginning to preserve the directories closest to the file, and hide it when too little fits. Keep the coordinate suffix whole while space allows. The path and coordinates yield before the filename and existing header controls. Keep outgoing metadata with its content during a document switch, and show the incoming metadata with the new presentation and its restored selection.
 
-Click the filename in the source editor to open [file indentation settings](../smart-typing/spec.md#file-indentation). Secondary click opens the sibling-file menu when the document has a file path.
+Click the filename in the editable source view to open the settings for the current file or untitled buffer. The popover contains [Indent using and Tab width](../smart-typing/spec.md#file-indentation), [Language mode](../syntax-highlighting/spec.md), and a [Word wrap](../word-wrap/spec.md) checkbox. Each control shows the current setting and applies changes immediately. Secondary click opens the sibling-file menu when the document has a file path.
 
 ## Acceptance
 

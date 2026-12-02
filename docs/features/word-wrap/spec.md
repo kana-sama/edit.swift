@@ -1,6 +1,6 @@
 # Word Wrap
 
-Use **View → Toggle Word Wrap** or **View: Toggle Word Wrap** in Command Mode to change how the current text buffer is displayed. The View menu shows a checkmark when wrapping is enabled. The command is available for file and untitled text buffers, including read-only Jujutsu revisions. From the rendered Markdown preview, it changes the underlying text editor’s mode.
+Click the filename in the editable source view and use the **Word wrap** checkbox, choose **View → Toggle Word Wrap**, or use **View: Toggle Word Wrap** in Command Mode. The checkbox and View menu both reflect the current buffer’s setting. The command is available for file and untitled text buffers, including read-only Jujutsu revisions. From the rendered Markdown preview, it changes the underlying text editor’s mode.
 
 With wrapping enabled, use the width of the exposed editor between the sidebars and preserve its text padding. Reflow when the window, a split pane, or the text size changes. Wrap at word boundaries and split a word across display rows when it cannot fit on one. Apply the same width to added and removed text in inline Jujutsu diffs. Use vertical scrolling and keep the caret and selection. Soft wraps are presentation only. They do not insert line breaks, mark the document edited, or add an undo step.
 

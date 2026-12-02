@@ -574,14 +574,11 @@ final class ControlPanel: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSTab
         if mode.isSymbolMode { return [] }
         guard let document else { return [] }
         if mode == .languages {
-            let automatic = SyntaxLanguage.detected(at: document.fileURL)
+            let automatic = document.detectedSyntaxLanguage
             var entries = [ControlEntry(id: "auto", title: "Auto Detect", detail: automatic.displayName,
                                         shortcut: initialID == "auto" ? "✓" : nil,
                                         iconLanguage: automatic.iconIdentifier)]
-            let languages = SyntaxLanguage.allCases.filter { $0 != .plainText }.sorted {
-                $0.displayName.localizedCaseInsensitiveCompare($1.displayName) == .orderedAscending
-            }
-            entries.append(contentsOf: ([.plainText] + languages).map {
+            entries.append(contentsOf: SyntaxLanguage.pickerLanguages.map {
                 ControlEntry(id: $0.rawValue, title: $0.displayName,
                              shortcut: initialID == $0.rawValue ? "✓" : nil, iconLanguage: $0.iconIdentifier)
             })
