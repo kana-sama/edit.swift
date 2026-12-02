@@ -131,7 +131,7 @@ enum ZigTestCodeLensCheck {
         document.togglePanel(.below)
         try PanelSessionCheck.fill(.tests, in: document)
         let panel = try require(PanelFrameView.containing(document.window.firstResponder)?.panel, "find the bottom panel")
-        try PanelSessionCheck.press("Edit.Terminal.NewSpace", in: panel.view)
+        try PanelSessionCheck.createSpace(in: panel.view)
         try PanelSessionCheck.fill(.terminal, in: document)
         try PanelSessionCheck.press("Edit.Terminal.SplitRight", in: panel.view)
         try PanelSessionCheck.fill(.tests, in: document)

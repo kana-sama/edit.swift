@@ -1,0 +1,128 @@
+import AppKit
+import Carbon
+
+@MainActor
+enum PanelSpaceOverviewCheck {
+    private struct Failure: LocalizedError {
+        let errorDescription: String?
+        init(_ detail: String) { errorDescription = "Panel space overview: " + detail }
+    }
+
+    static func run(capture: (NSWindow) throws -> Void = { _ in }) throws {
+        let ids = (0..<13).map { _ in UUID() }
+        func device(_ inverted: Bool = false) throws -> PanelSpacePreview {
+            guard let bitmap = CGContext(data: nil, width: 80, height: 48, bitsPerComponent: 8, bytesPerRow: 0,
+                                         space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue) else {
+                throw Failure("Create the sample LCD.")
+            }
+            bitmap.setFillColor(gray: inverted ? 0.05 : 0.86, alpha: 1)
+            bitmap.fill(CGRect(x: 0, y: 0, width: 80, height: 48))
+            bitmap.setFillColor(gray: inverted ? 0.86 : 0.05, alpha: 1)
+            bitmap.fill([CGRect(x: 5, y: 9, width: 3, height: 13), CGRect(x: 72, y: 26, width: 3, height: 13),
+                         CGRect(x: 45, y: 27, width: 3, height: 3)])
+            guard let image = bitmap.makeImage() else { throw Failure("Read the sample LCD pixels.") }
+            return PanelSpacePreview(id: ids[0], layout: .split(direction: .right, firstFraction: 0.36,
+                first: .frame(kind: .preview, title: "Pong", image: image),
+                second: .split(direction: .down, firstFraction: 0.62,
+                               first: .frame(kind: .terminal, title: "make", lines: ["Compiling game.c", "Linking Pong.pdx"]),
+                               second: .frame(kind: .log, title: "Playdate Log", lines: ["Game started"]))))
+        }
+        var spaces = try [device(),
+                          PanelSpacePreview(id: ids[1], layout: .frame(kind: .terminal, title: "edit.swift", lines: ["$ jj status", "Working copy is clean"])),
+                          PanelSpacePreview(id: ids[2], layout: .frame(kind: .tests, title: "Tests", lines: ["Running Zig tests", "12 tests passed"])),
+                          PanelSpacePreview(id: ids[3], layout: .frame(kind: .empty, title: "Empty Frame"))]
+        var opened: [UUID] = [], closed: [UUID] = []
+        var created = 0, dismissed = 0
+        let controller = PanelSpaceOverviewController(spaces: spaces, selected: ids[0],
+            onSelect: { opened.append($0) }, onCreate: { created += 1 },
+            onDelete: { closed.append($0) }, onDismiss: { dismissed += 1 })
+        let window = NSWindow(contentRect: NSRect(origin: .zero, size: controller.preferredContentSize),
+                              styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.alphaValue = 0
+        window.ignoresMouseEvents = true
+        window.contentViewController = controller
+        defer { window.close() }
+
+        func find(_ id: String, in view: NSView) -> NSButton? {
+            if view.identifier?.rawValue == id { return view as? NSButton }
+            return view.subviews.lazy.compactMap { find(id, in: $0) }.first
+        }
+        func button(_ action: String, _ index: Int? = nil) throws -> NSButton {
+            let id = "Edit.Panel." + action + (index.map { "." + ids[$0].uuidString } ?? "")
+            guard let button = find(id, in: controller.view) else { throw Failure("Find \(action).") }
+            return button
+        }
+        func press(_ key: Int) throws {
+            guard let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+                                               windowNumber: window.windowNumber, context: nil, characters: "",
+                                               charactersIgnoringModifiers: "", isARepeat: false, keyCode: UInt16(key))
+            else { throw Failure("Create a key event.") }
+            window.firstResponder?.keyDown(with: event)
+        }
+        func image(of view: NSView) throws -> NSBitmapImageRep {
+            guard let image = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { throw Failure("Capture a thumbnail.") }
+            view.cacheDisplay(in: view.bounds, to: image)
+            return image
+        }
+        window.layoutIfNeeded()
+        controller.focusSelection()
+        let first = try button("SpaceCard", 0)
+        guard window.firstResponder === first, first.accessibilityHelp()?.contains("Pong") == true,
+              !first.bounds.isEmpty, !window.isVisible else {
+            throw Failure("Focus the current space and describe its contents in the unordered overview.")
+        }
+        try capture(window)
+        let normal = try image(of: first)
+        spaces[0] = try device(true)
+        controller.update(spaces: spaces, selected: ids[0])
+        let inverted = try image(of: first)
+        var changed = 0
+        for y in stride(from: 0, to: normal.pixelsHigh, by: 3) {
+            for x in stride(from: 0, to: normal.pixelsWide, by: 3) {
+                guard let a = normal.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB),
+                      let b = inverted.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB),
+                      abs(a.greenComponent - b.greenComponent) > 0.4 else { continue }
+                guard CGFloat(x) / CGFloat(normal.pixelsWide) < 0.36 else {
+                    throw Failure("Keep the LCD inside its saved 36% leading frame.")
+                }
+                changed += 1
+            }
+        }
+        guard changed > 12 else { throw Failure("Show the sampled LCD pixels in the split thumbnail.") }
+        let compact = controller.preferredContentSize
+        spaces += ids.dropFirst(4).map { PanelSpacePreview(id: $0, layout: spaces[1].layout) }
+        controller.update(spaces: spaces, selected: ids[12])
+        window.setContentSize(controller.preferredContentSize)
+        controller.focusSelection()
+        let last = try button("SpaceCard", 12)
+        guard window.firstResponder === last, last.visibleRect.contains(last.bounds),
+              !first.visibleRect.intersects(first.bounds),
+              controller.preferredContentSize.height > compact.height else {
+            throw Failure("Reveal the current space on a deep row while the overview stays compact.")
+        }
+        try press(kVK_UpArrow)
+        try press(kVK_RightArrow)
+        guard window.firstResponder === (try button("SpaceCard", 10)), opened.isEmpty else {
+            throw Failure("Move keyboard focus without activating another space.")
+        }
+        try press(kVK_Return)
+        try press(kVK_Delete)
+        try press(kVK_Escape)
+        guard opened == [ids[10]], closed == [ids[10]], dismissed == 1 else {
+            throw Failure("Open and close the keyboard target, and dismiss with Escape.")
+        }
+        let closeOther = try button("DeleteSpace", 9)
+        window.makeFirstResponder(closeOther)
+        closeOther.performClick(nil)
+        try button("NewSpace").performClick(nil)
+        guard created == 1, closed.last == ids[9] else { throw Failure("Create and close a space from its own controls.") }
+
+        controller.update(spaces: [spaces[3]], selected: ids[3])
+        window.setContentSize(controller.preferredContentSize)
+        guard window.firstResponder === (try button("SpaceCard", 3)) else { throw Failure("Restore focus after closing the focused card.") }
+        try press(kVK_Delete)
+        guard try !button("DeleteSpace", 3).isEnabled, closed.count == 2, controller.preferredContentSize.width < compact.width
+        else { throw Failure("Keep a single empty destination available after closing the other spaces.") }
+    }
+}

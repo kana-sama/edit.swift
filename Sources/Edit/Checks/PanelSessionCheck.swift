@@ -8,8 +8,10 @@ enum PanelSessionCheck {
         init(_ details: String) { errorDescription = "Panel spaces: " + details }
     }
 
-    static func run(in app: Edit) async throws {
+    static func run(in app: Edit, captureOverview: (NSWindow) throws -> Void = { _ in }) async throws {
+        try PanelSpaceOverviewCheck.run(capture: captureOverview)
         try checkContentButtons()
+        try checkSpaceManagement(in: app)
         let root = FileManager.default.temporaryDirectory.appending(path: "panel-spaces-\(UUID())", directoryHint: .isDirectory)
         let first = root.appending(path: "First", directoryHint: .isDirectory)
         let second = root.appending(path: "Second", directoryHint: .isDirectory)
@@ -23,14 +25,14 @@ enum PanelSessionCheck {
         document.togglePanel(.below)
         let bottom = try header(.below, in: document)
         try fill(.terminal, in: document)
-        try press("Edit.Terminal.NewSpace", in: bottom)
+        try createSpace(in: bottom)
         try fill(.preview, in: document)
         let game = first.appending(path: "First.pdx")
         document.playdateSession?.select(game)
         document.togglePanel(.right)
         let right = try header(.right, in: document)
         try fill(.log, in: document)
-        try press("Edit.Terminal.NewSpace", in: right)
+        try createSpace(in: right)
         try fill(.terminal, in: document)
         try select(0, in: bottom)
         try select(1, in: right)
@@ -56,10 +58,19 @@ enum PanelSessionCheck {
               bottomAfter.selectedSpace == bottomBefore.spaces[1].id,
               case .split(.down, _, _, _) = bottomAfter.spaces[1].layout,
               let choice = document.window.firstResponder as? NSButton,
-              choice.identifier?.rawValue == "Edit.Panel.Choose.terminal" else {
+              ["Edit.Panel.Choose.terminal", "Edit.Panel.ChooseMenu"].contains(choice.identifier?.rawValue ?? ""),
+              !choice.isHiddenOrHasHiddenAncestor else {
             throw Failure("Execute Split Frame Down from the selected bottom preview while the right log keeps its own space and layout.")
         }
         try fill(.log, in: document)
+        document.playdateSession?.device.onLog?("Building First.pdx")
+        document.playdateSession?.device.onFrame?(Data(repeating: 0xAA, count: 12_000))
+        let overview = try openOverview(in: bottom)
+        guard case let .split(.down, fraction, .frame(.preview, title, _, image), .frame(.log, _, lines, _)) = overview.spaces[1].layout,
+              (0..<1).contains(fraction), title == game.lastPathComponent, image?.width == 400, lines.contains("Building First.pdx") else {
+            throw Failure("Show the actual screen above its log in the bottom space miniature.")
+        }
+        try select(1, in: bottom)
         let originalBottom = try saved(.below, in: document)
         let originalRight = try saved(.right, in: document)
         document.togglePanel(.below)
@@ -100,28 +111,64 @@ enum PanelSessionCheck {
 
     private static func checkContentButtons() throws {
         let frame = PanelFrameView(id: UUID())
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 800, height: 150),
+                              styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.alphaValue = 0
+        window.ignoresMouseEvents = true
+        window.contentView = frame
+        defer { window.close() }
         let kinds = PanelFrameKind.allCases.filter { $0 != .empty }
         let buttons = try kinds.map { kind -> NSButton in
             guard let button = find("Edit.Panel.Choose.\(kind.rawValue)", in: frame) as? NSButton,
-                  button.imagePosition == .imageOnly, button.image != nil, button.toolTip == kind.title,
-                  button.accessibilityLabel() == kind.title, button.acceptsFirstResponder else {
-                throw Failure("Show an accessible icon button for \(kind.title).")
+                  button.title == kind.title, button.image != nil, button.accessibilityLabel() == kind.title else {
+                throw Failure("Label each content choice with its name and symbol.")
             }
             return button
         }
-        for size in [NSSize(width: 260, height: 120), NSSize(width: 69, height: 48)] {
-            frame.setFrameSize(size)
-            frame.needsLayout = true
-            frame.layoutSubtreeIfNeeded()
-            let area = NSRect(x: 0, y: 0, width: size.width, height: frame.header.frame.minY)
-            let rects = buttons.map { $0.convert($0.bounds, to: frame) }
-            let group = rects.reduce(NSRect.null) { $0.union($1) }
-            guard area.contains(group), abs(group.midX - area.midX) < 0.5, abs(group.midY - area.midY) < 0.5,
-                  rects.allSatisfy({ $0.width > 0 && $0.height > 0 }),
-                  zip(rects, rects.dropFirst()).allSatisfy({ $0.0.maxX <= $0.1.minX }) else {
-                throw Failure("Center all content choices below the header, including in narrow frames.")
-            }
+        guard let compact = find("Edit.Panel.ChooseMenu", in: frame) as? NSPopUpButton else {
+            throw Failure("Provide a content menu when the buttons cannot fit.")
         }
+        var chosen: PanelFrameKind?
+        frame.onChoose = { chosen = $0 }
+        for (width, rows) in [(800, 1), (280, 2), (160, 4)] {
+            window.setContentSize(NSSize(width: width, height: 160))
+            window.layoutIfNeeded()
+            let rects = buttons.map { $0.convert($0.bounds, to: frame) }
+            let area = NSRect(x: 0, y: 0, width: frame.bounds.width, height: frame.header.frame.minY)
+            guard buttons.allSatisfy({ !$0.isHidden && $0.bounds.width >= $0.intrinsicContentSize.width }),
+                  rects.allSatisfy(area.contains), Set(rects.map(\.midY)).count == rows,
+                  rects.indices.allSatisfy({ index in rects.dropFirst(index + 1).allSatisfy { !rects[index].intersects($0) } })
+            else { throw Failure("Fit four legible, separate choices in \(rows) rows.") }
+        }
+        frame.focusChooser()
+        guard window.firstResponder === buttons[0],
+              let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+                                           windowNumber: window.windowNumber, context: nil, characters: "", charactersIgnoringModifiers: "",
+                                           isARepeat: false, keyCode: 125) else { throw Failure("Focus the first visible choice.") }
+        buttons[0].keyDown(with: event)
+        guard window.firstResponder === buttons[1] else { throw Failure("Move to the next row with the Down arrow.") }
+        try activate(buttons[1])
+        guard chosen == kinds[1] else { throw Failure("Open the selected frame type.") }
+
+        for height in [48, 32] {
+            window.setContentSize(NSSize(width: 72, height: height))
+            window.layoutIfNeeded()
+            let rect = compact.convert(compact.bounds, to: frame)
+            guard let actions = find("Edit.Panel.FrameMenu", in: frame) else { throw Failure("Keep the frame actions reachable.") }
+            let menu = actions.convert(actions.bounds, to: frame)
+            guard window.firstResponder === compact, !compact.isHiddenOrHasHiddenAncestor,
+                  frame.bounds.contains(rect), !rect.intersects(menu), rect.width >= 24, rect.height >= 18,
+                  (height == 32 || rect.maxY <= frame.header.frame.minY) else {
+                throw Failure("Keep the content menu visible, focused and clear of the frame actions at minimum size.")
+            }
+            guard let item = compact.itemArray.last, item.title == kinds.last?.title,
+                  let action = item.action, NSApp.sendAction(action, to: item.target, from: item),
+                  chosen == kinds.last else { throw Failure("Choose Tests through the compact native menu.") }
+        }
+        window.setContentSize(NSSize(width: 800, height: 150))
+        window.layoutIfNeeded()
+        guard window.firstResponder === buttons[0] else { throw Failure("Restore keyboard access as the frame grows.") }
     }
 
     private static func checkLegacySession(in app: Edit, directory: URL) throws {
@@ -180,11 +227,19 @@ enum PanelSessionCheck {
 
     static func fill(_ kind: PanelFrameKind, in document: DocumentWindow) throws {
         guard let focused = document.window.firstResponder as? NSButton,
-              focused.identifier?.rawValue == "Edit.Panel.Choose.terminal",
               let frame = PanelFrameView.containing(focused), frame.kind == .empty else {
-            throw Failure("Focus the first content button in the empty frame.")
+            throw Failure("Focus the visible content chooser in the empty frame.")
         }
-        try press("Edit.Panel.Choose.\(kind.rawValue)", in: frame)
+        try choose(kind, in: frame)
+    }
+
+    static func choose(_ kind: PanelFrameKind, in frame: NSView) throws {
+        if let compact = find("Edit.Panel.ChooseMenu", in: frame) as? NSPopUpButton, !compact.isHiddenOrHasHiddenAncestor {
+            guard let item = compact.item(withTitle: kind.title), let action = item.action,
+                  NSApp.sendAction(action, to: item.target, from: item) else { throw Failure("Choose \(kind.title) from the menu.") }
+        } else {
+            try press("Edit.Panel.Choose.\(kind.rawValue)", in: frame)
+        }
     }
 
     static func press(_ identifier: String, in root: NSView) throws {
@@ -192,11 +247,95 @@ enum PanelSessionCheck {
         try activate(button)
     }
 
-    private static func select(_ index: Int, in header: NSView) throws {
-        guard let picker = find("Edit.Terminal.Spaces", in: header) as? NSPopUpButton, picker.itemArray.indices.contains(index)
-        else { throw Failure("Find space \(index) in the picker.") }
-        picker.selectItem(at: index)
-        try activate(picker)
+    static func openOverview(in host: NSView) throws -> PanelSpaceOverviewController {
+        guard let button = find("Edit.Terminal.Spaces", in: host) as? NSButton,
+              let panel = button.target as? TerminalPanel else { throw Failure("Find Show All Spaces.") }
+        if panel.overviewForCheck == nil { try activate(button) }
+        guard let overview = panel.overviewForCheck else { throw Failure("Show the overview for the chosen panel.") }
+        return overview
+    }
+
+    static func createSpace(in host: NSView) throws {
+        try press("Edit.Panel.NewSpace", in: openOverview(in: host).view)
+    }
+
+    static func select(_ index: Int, in host: NSView) throws {
+        let overview = try openOverview(in: host)
+        guard overview.spaces.indices.contains(index) else { throw Failure("Find space \(index + 1).") }
+        try press("Edit.Panel.SpaceCard.\(overview.spaces[index].id.uuidString)", in: overview.view)
+    }
+
+    private static func checkSpaceManagement(in app: Edit) throws {
+        let document = app.makeDocument()
+        defer { document.window.close() }
+        document.togglePanel(.below)
+        let host = try header(.below, in: document)
+        try fill(.terminal, in: document)
+        guard let shell = document.window.firstResponder as? LocalProcessTerminalView,
+              let frame = PanelFrameView.containing(shell), let panel = frame.panel,
+              let original = panel.snapshot().selectedSpace else { throw Failure("Open a terminal in the first space.") }
+        shell.feed(text: "OverviewMarker")
+        try createSpace(in: host)
+        guard let second = panel.snapshot().selectedSpace else { throw Failure("Create a second space.") }
+        let overview = try openOverview(in: host)
+        guard overview.spaces.map(\.id) == [original, second],
+              case let .frame(.terminal, _, lines, _) = overview.spaces[0].layout,
+              lines.contains(where: { $0.contains("OverviewMarker") }),
+              let firstCard = find("Edit.Panel.SpaceCard.\(original.uuidString)", in: overview.view),
+              firstCard.accessibilityHelp()?.contains(frame.accessibilityLabel() ?? "Terminal") == true else {
+            throw Failure("Describe the hidden shell in its own card.")
+        }
+        var response: NSApplication.ModalResponse = .alertFirstButtonReturn
+        var confirmation = ""
+        panel.confirmForCheck = { alert in
+            confirmation = alert.messageText
+            return response
+        }
+        func close(_ id: UUID) throws {
+            try press("Edit.Panel.DeleteSpace.\(id.uuidString)", in: openOverview(in: host).view)
+        }
+        try close(original)
+        guard confirmation == "Close Space 1?", panel.snapshot().spaces.count == 2,
+              panel.snapshot().selectedSpace == second else { throw Failure("Cancel closing an unselected populated space.") }
+        try select(0, in: host)
+        guard document.window.firstResponder === shell else { throw Failure("Restore the same terminal after cancellation.") }
+        try close(second)
+        guard panel.snapshot().selectedSpace == original, panel.snapshot().spaces.count == 1 else {
+            throw Failure("Close an empty background space while preserving the selected terminal.")
+        }
+        try select(0, in: host)
+
+        func actionMenu() throws -> NSMenu {
+            guard let button = find("Edit.Panel.FrameMenu", in: frame) as? NSButton, let menu = button.menu else {
+                throw Failure("Open the frame action menu.")
+            }
+            menu.delegate?.menuNeedsUpdate?(menu)
+            return menu
+        }
+        func chooseType(_ kind: PanelFrameKind) throws {
+            guard let type = try actionMenu().item(withTitle: "Frame Type")?.submenu?.item(withTitle: kind.title),
+                  let action = type.action, NSApp.sendAction(action, to: type.target, from: type) else {
+                throw Failure("Change a populated frame to \(kind.title).")
+            }
+        }
+        try chooseType(.tests)
+        guard confirmation == "Replace Terminal with Tests?", frame.body != nil, shell.window === document.window else {
+            throw Failure("Preserve the terminal after cancelling a type change.")
+        }
+        response = .alertSecondButtonReturn
+        try chooseType(.tests)
+        guard frame.kind == .tests, panel.snapshot().spaces.first?.lastPane == frame.id, shell.window == nil else {
+            throw Failure("Replace the terminal in place.")
+        }
+        guard let move = try actionMenu().item(withTitle: "Move to Space")?.submenu?.item(withTitle: "New Space"),
+              let action = move.action, NSApp.sendAction(action, to: move.target, from: move),
+              let moved = panel.snapshot().selectedSpace, moved != original, frame.window === document.window else {
+            throw Failure("Move the same frame into a new space.")
+        }
+        try select(0, in: host)
+        try close(moved)
+        guard panel.snapshot().spaces.count == 1, panel.snapshot().selectedSpace == original,
+              confirmation == "Close Space 2?" else { throw Failure("Confirm closing the exact background space.") }
     }
 
     private static func activate(_ control: NSControl) throws {

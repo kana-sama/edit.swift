@@ -15,9 +15,10 @@ enum TerminalZoom {
 }
 
 @MainActor
-final class TerminalPanel: NSObject {
+final class TerminalPanel: NSObject, NSPopoverDelegate {
 #if EDIT_AGENT_CHECKS
     static var shellForCheck: String?
+    var confirmForCheck: ((NSAlert) -> NSApplication.ModalResponse)?
 #endif
 
     let dock: TerminalDock
@@ -27,15 +28,16 @@ final class TerminalPanel: NSObject {
     private let content = TerminalSlot()
     private let header = NSView()
     private var headerConstraints: [NSLayoutConstraint] = []
-    private let picker = NSPopUpButton(frame: .zero, pullsDown: false)
-    private lazy var dockedPickerWidth = picker.widthAnchor.constraint(lessThanOrEqualToConstant: 0)
+    private let overviewButton = NSButton()
+    private var overviewPopover: NSPopover?
+    private lazy var dockedButtonWidth = overviewButton.widthAnchor.constraint(lessThanOrEqualToConstant: 0)
     private let directory: () -> URL
     private let onFileLink: (RelativeFileReference) -> Void
     private let playdateSession: () -> PlaydatePanelSession
     private let shell: String?
     private var spaces: [TerminalSpace] = []
     private var selectedSpace: TerminalSpace?
-    private var refreshSpaceNames: Task<Void, Never>?
+    private var foregroundProcessTask: Task<Void, Never>?
     private var visible = false
     private var closed = false
 
@@ -66,9 +68,9 @@ final class TerminalPanel: NSObject {
     }
 
     func snapshot() -> TerminalPanelState {
-        TerminalPanelState(dock: dock, spaces: spaces.compactMap { space in
+        TerminalPanelState(dock: dock, spaces: spaces.enumerated().compactMap { index, space in
             guard let layout = space.root.snapshot() else { return nil }
-            return TerminalSpaceState(id: space.id, name: space.name, layout: layout, lastPane: space.last.id,
+            return TerminalSpaceState(id: space.id, name: "Space \(index + 1)", layout: layout, lastPane: space.last.id,
                                       lastTerminal: space.lastTerminal)
         }, selectedSpace: selectedSpace?.id, nextSpaceNumber: spaces.count + 1)
     }
@@ -194,6 +196,7 @@ final class TerminalPanel: NSObject {
     private func split(_ frame: PanelFrame, direction: TerminalSplitDirection) -> PanelFrame {
         let added = makeFrame(directory: frame.terminalPane?.workingDirectory ?? frame.startDirectory)
         insert(added, beside: frame, edge: direction == .right ? .right : .bottom)
+        refreshOverview()
         return added
     }
 
@@ -237,15 +240,16 @@ final class TerminalPanel: NSObject {
         self.visible = visible
         updatePresentedDevices()
         if visible {
-            refreshSpaceNames = Task { @MainActor [weak self] in
+            foregroundProcessTask = Task { @MainActor [weak self] in
                 while !Task.isCancelled, self != nil {
                     await self?.updateForegroundProcesses()
                     do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
                 }
             }
         } else {
-            refreshSpaceNames?.cancel()
-            refreshSpaceNames = nil
+            dismissOverview()
+            foregroundProcessTask?.cancel()
+            foregroundProcessTask = nil
         }
     }
 
@@ -270,21 +274,20 @@ final class TerminalPanel: NSObject {
         view.identifier = .init("Edit.Terminal.Panel")
         view.setAccessibilityLabel(dock == .below ? "Bottom Panel" : "Right Panel")
         view.clipsToBounds = true
-        picker.identifier = .init("Edit.Terminal.Spaces")
-        picker.setAccessibilityLabel("Panel Space")
-        picker.menu?.autoenablesItems = false
-        picker.target = self
-        picker.action = #selector(selectSpace(_:))
-        picker.isBordered = false
-        picker.controlSize = .small
-        picker.font = .systemFont(ofSize: NSFont.systemFontSize, weight: .semibold)
-        picker.cell?.lineBreakMode = .byTruncatingTail
-        picker.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        overviewButton.identifier = .init("Edit.Terminal.Spaces")
+        overviewButton.target = self
+        overviewButton.action = #selector(toggleOverview)
+        overviewButton.image = NSImage(systemSymbolName: "square.grid.2x2", accessibilityDescription: nil)
+        overviewButton.imagePosition = .imageLeading
+        overviewButton.bezelStyle = .accessoryBarAction
+        overviewButton.showsBorderOnlyWhileMouseInside = true
+        overviewButton.controlSize = .small
+        overviewButton.font = .systemFont(ofSize: NSFont.smallSystemFontSize, weight: .medium)
+        overviewButton.toolTip = "Show All Spaces"
+        overviewButton.setAccessibilityLabel("Show All Spaces")
+        overviewButton.cell?.lineBreakMode = .byTruncatingTail
+        overviewButton.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
-        let add = headerButton(symbol: "plus", label: "New Space", action: #selector(newSpace(_:)))
-        add.identifier = .init("Edit.Terminal.NewSpace")
-        let delete = headerButton(symbol: "minus", label: "Delete Space", action: #selector(confirmDeleteSpace(_:)))
-        delete.identifier = .init("Edit.Terminal.DeleteSpace")
         let splitRight = headerButton(symbol: "rectangle.split.2x1", label: "Split Frame Right",
                                       action: #selector(Self.splitRight(_:)))
         splitRight.identifier = .init("Edit.Terminal.SplitRight")
@@ -296,18 +299,15 @@ final class TerminalPanel: NSObject {
         content.identifier = .init("Edit.Terminal.Content")
         content.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(content)
-        for subview in [picker, add, delete, splitRight, splitDown] {
+        for subview in [overviewButton, splitRight, splitDown] {
             subview.translatesAutoresizingMaskIntoConstraints = false
             header.addSubview(subview)
         }
         NSLayoutConstraint.activate([
-            picker.leadingAnchor.constraint(equalTo: header.leadingAnchor, constant: 8),
-            picker.centerYAnchor.constraint(equalTo: header.centerYAnchor),
-            add.leadingAnchor.constraint(equalTo: picker.trailingAnchor, constant: 4),
-            add.centerYAnchor.constraint(equalTo: header.centerYAnchor),
-            delete.leadingAnchor.constraint(equalTo: add.trailingAnchor, constant: 2),
-            delete.centerYAnchor.constraint(equalTo: header.centerYAnchor),
-            splitRight.leadingAnchor.constraint(equalTo: delete.trailingAnchor, constant: 4),
+            overviewButton.leadingAnchor.constraint(equalTo: header.leadingAnchor, constant: 6),
+            overviewButton.centerYAnchor.constraint(equalTo: header.centerYAnchor),
+            overviewButton.heightAnchor.constraint(equalToConstant: 24),
+            splitRight.leadingAnchor.constraint(equalTo: overviewButton.trailingAnchor, constant: 8),
             splitRight.centerYAnchor.constraint(equalTo: header.centerYAnchor),
             splitDown.leadingAnchor.constraint(equalTo: splitRight.trailingAnchor, constant: 2),
             splitDown.centerYAnchor.constraint(equalTo: header.centerYAnchor),
@@ -317,11 +317,11 @@ final class TerminalPanel: NSObject {
             content.bottomAnchor.constraint(equalTo: view.bottomAnchor),
         ])
         placeHeader(in: nil)
-        updatePicker()
+        updateSpaceControl()
     }
 
     func fitDockedHeader(to sidebarWidth: CGFloat) {
-        dockedPickerWidth.constant = max(32, sidebarWidth - 142)
+        dockedButtonWidth.constant = max(32, sidebarWidth - 76)
     }
 
     func placeHeader(in titlebar: NSView?, contentTop: NSLayoutYAxisAnchor? = nil) {
@@ -337,7 +337,7 @@ final class TerminalPanel: NSObject {
                 header.trailingAnchor.constraint(equalTo: titlebar.trailingAnchor),
                 header.topAnchor.constraint(equalTo: titlebar.topAnchor),
                 header.bottomAnchor.constraint(equalTo: titlebar.bottomAnchor),
-                dockedPickerWidth,
+                dockedButtonWidth,
                 content.topAnchor.constraint(equalTo: contentTop ?? safeArea.topAnchor),
             ]
         } else {
@@ -345,7 +345,7 @@ final class TerminalPanel: NSObject {
                 header.leadingAnchor.constraint(equalTo: safeArea.leadingAnchor),
                 header.trailingAnchor.constraint(equalTo: safeArea.trailingAnchor),
                 header.topAnchor.constraint(equalTo: safeArea.topAnchor),
-                header.heightAnchor.constraint(equalToConstant: 34),
+                header.heightAnchor.constraint(equalToConstant: 28),
                 content.topAnchor.constraint(equalTo: header.bottomAnchor),
             ]
         }
@@ -357,8 +357,9 @@ final class TerminalPanel: NSObject {
         button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
             .withSymbolConfiguration(.init(pointSize: 13, weight: .medium))
         button.imagePosition = .imageOnly
-        button.isBordered = false
-        button.contentTintColor = .labelColor
+        button.bezelStyle = .accessoryBarAction
+        button.showsBorderOnlyWhileMouseInside = true
+        button.contentTintColor = .secondaryLabelColor
         button.toolTip = label
         button.setAccessibilityLabel(label)
         NSLayoutConstraint.activate([button.widthAnchor.constraint(equalToConstant: 24), button.heightAnchor.constraint(equalToConstant: 24)])
@@ -398,7 +399,7 @@ final class TerminalPanel: NSObject {
             frame.display(body, kind: kind, title: kind.title)
             updatePresentedDevices()
         }
-        updatePickerNames()
+        refreshOverview()
     }
 
     private func installTerminal(in frame: PanelFrame, state: TerminalPaneState? = nil, isTestOutput: Bool = false) {
@@ -420,7 +421,6 @@ final class TerminalPanel: NSObject {
         pane.onTitleChange = { [weak frame, weak pane] in
             guard let frame, let pane else { return }
             frame.updateTitle(pane.title)
-            frame.panel?.updatePickerNames()
         }
         frame.display(pane, kind: pane.isTestOutput ? .tests : .terminal, title: pane.title)
     }
@@ -434,23 +434,94 @@ final class TerminalPanel: NSObject {
     private func select(_ space: TerminalSpace?) {
         selectedSpace = space
         content.display(space?.root)
-        updatePicker()
+        updateSpaceControl()
         updatePresentedDevices()
     }
 
-    private func updatePicker() {
-        picker.removeAllItems()
-        picker.isEnabled = !spaces.isEmpty
-        if spaces.isEmpty { picker.addItem(withTitle: "Spaces") }
-        for space in spaces {
-            picker.menu?.addItem(NSMenuItem(title: space.name, action: nil, keyEquivalent: ""))
-        }
-        if let index = spaces.firstIndex(where: { $0 === selectedSpace }) { picker.selectItem(at: index) }
+    private func updateSpaceControl() {
+        overviewButton.isEnabled = !spaces.isEmpty
+        let index = spaces.firstIndex { $0 === selectedSpace } ?? 0
+        overviewButton.title = spaces.count < 2 ? "Spaces" : "Spaces \(index + 1)/\(spaces.count)"
+        overviewButton.setAccessibilityValue("Space \(index + 1) of \(spaces.count)")
+        refreshOverview()
     }
 
-    private func updatePickerNames() {
-        for (space, item) in zip(spaces, picker.itemArray) where item.title != space.name { item.title = space.name }
+    private var spacePreviews: [PanelSpacePreview] {
+        spaces.compactMap { space in
+            guard let layout = space.root.previewLayout(for: { frame in
+                if let pane = frame.terminalPane {
+                    return .frame(kind: frame.kind, title: pane.title, lines: pane.previewLines)
+                }
+                switch frame.kind {
+                case .preview:
+                    let session = playdateSession()
+                    return .frame(kind: .preview, title: session.game?.lastPathComponent ?? frame.kind.title,
+                                  image: session.latestFrame)
+                case .log:
+                    return .frame(kind: .log, title: frame.kind.title, lines: playdateSession().overviewLogLines)
+                default:
+                    return .frame(kind: frame.kind, title: frame.kind.title)
+                }
+            }) else { return nil }
+            return PanelSpacePreview(id: space.id, layout: layout)
+        }
     }
+
+    private func refreshOverview() {
+        guard let controller = overviewPopover?.contentViewController as? PanelSpaceOverviewController else { return }
+        controller.update(spaces: spacePreviews, selected: selectedSpace?.id)
+        overviewPopover?.contentSize = controller.preferredContentSize
+    }
+
+    @objc private func toggleOverview() {
+        if overviewPopover != nil { dismissOverview(); return }
+        guard !closed, visible, overviewButton.window != nil else { return }
+        let controller = PanelSpaceOverviewController(spaces: spacePreviews, selected: selectedSpace?.id) { [weak self] id in
+            guard let self, let space = spaces.first(where: { $0.id == id }) else { return }
+            dismissOverview()
+            select(space)
+            focusPanel()
+        } onCreate: { [weak self] in
+            guard let self else { return }
+            dismissOverview()
+            addSpace()
+            focusPanel()
+        } onDelete: { [weak self] id in
+            self?.confirmDeleteSpace(id)
+        } onDismiss: { [weak self] in
+            self?.dismissOverview()
+            if let button = self?.overviewButton { button.window?.makeFirstResponder(button) }
+        }
+        let popover = NSPopover()
+        popover.behavior = .transient
+        popover.animates = false
+        popover.delegate = self
+        popover.contentViewController = controller
+        controller.view.setFrameSize(controller.preferredContentSize)
+        popover.contentSize = controller.preferredContentSize
+        overviewPopover = popover
+#if EDIT_AGENT_CHECKS
+        if (NSApp.delegate as? Edit)?.isAgentCheck == true { return }
+#endif
+        popover.show(relativeTo: overviewButton.bounds, of: overviewButton, preferredEdge: dock == .below ? .maxY : .minY)
+        controller.focusSelection()
+    }
+
+    private func dismissOverview() {
+        let popover = overviewPopover
+        overviewPopover = nil
+        popover?.close()
+    }
+
+    func popoverDidClose(_ notification: Notification) {
+        if notification.object as? NSPopover === overviewPopover { overviewPopover = nil }
+    }
+
+#if EDIT_AGENT_CHECKS
+    var overviewForCheck: PanelSpaceOverviewController? {
+        overviewPopover?.contentViewController as? PanelSpaceOverviewController
+    }
+#endif
 
     private func updateForegroundProcesses() async {
         let panes = spaces.flatMap(\.frames).compactMap(\.terminalPane)
@@ -480,32 +551,37 @@ final class TerminalPanel: NSObject {
         select(space)
     }
 
-    @objc private func newSpace(_ sender: NSButton) {
-        addSpace()
-        focusPanel()
-    }
-
     @objc private func splitRight(_ sender: NSButton) { split(.right) }
     @objc private func splitDown(_ sender: NSButton) { split(.down) }
 
-    @objc private func selectSpace(_ sender: NSPopUpButton) {
-        guard spaces.indices.contains(sender.indexOfSelectedItem) else { return }
-        select(spaces[sender.indexOfSelectedItem])
-        focusPanel()
+    private func confirmDeleteSpace(_ id: UUID) {
+        guard let index = spaces.firstIndex(where: { $0.id == id }), let window = view.window, window.attachedSheet == nil else { return }
+        let space = spaces[index]
+        if spaces.count == 1, space.frames.count == 1, space.last.kind == .empty { return }
+        guard space.frames.contains(where: { $0.kind != .empty }) else { delete(space); return }
+        dismissOverview()
+        confirm("Close Space \(index + 1)?", detail: "All frames in this space will close, including any running terminal sessions.",
+                action: "Close Space", in: window) { [weak self, weak space] confirmed in
+            guard let self, let space, !self.closed else { return }
+            if confirmed { self.delete(space) }
+            if self.visible { self.toggleOverview() }
+        }
     }
 
-    @objc private func confirmDeleteSpace(_ sender: NSButton) {
-        guard let space = selectedSpace, let window = view.window, window.attachedSheet == nil else { return }
+    private func confirm(_ title: String, detail: String, action: String, in window: NSWindow,
+                         completion: @escaping (Bool) -> Void) {
         let alert = NSAlert()
-        alert.messageText = "Delete “\(space.name)”?"
-        alert.informativeText = "All frames and their terminal sessions in this space will close."
+        alert.messageText = title
+        alert.informativeText = detail
         alert.addButton(withTitle: "Cancel").keyEquivalent = "\r"
-        alert.addButton(withTitle: "Delete").hasDestructiveAction = true
-        alert.beginSheetModal(for: window) { [weak self, weak space] response in
-            guard let self, let space, !self.closed else { return }
-            if response == .alertSecondButtonReturn { self.delete(space) }
-            self.focusPanel()
+        alert.addButton(withTitle: action).hasDestructiveAction = true
+#if EDIT_AGENT_CHECKS
+        if (NSApp.delegate as? Edit)?.isAgentCheck == true {
+            completion(confirmForCheck?(alert) == .alertSecondButtonReturn)
+            return
         }
+#endif
+        alert.beginSheetModal(for: window) { completion($0 == .alertSecondButtonReturn) }
     }
 
     private func delete(_ space: TerminalSpace) {
@@ -513,30 +589,80 @@ final class TerminalPanel: NSObject {
         space.frames.forEach(dispose)
         spaces.remove(at: index)
         if spaces.isEmpty { addSpace() }
-        else { select(spaces[min(index, spaces.count - 1)]) }
+        else if space === selectedSpace { select(spaces[min(index, spaces.count - 1)]) }
+        else { updateSpaceControl() }
     }
 
     private func populate(_ menu: NSMenu, for frame: PanelFrame) {
-        func item(_ title: String, _ action: Selector) -> NSMenuItem {
+        func item(_ title: String, _ action: Selector, symbol: String? = nil) -> NSMenuItem {
             let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
             item.target = self
             item.representedObject = frame.id
+            if let symbol { item.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil) }
             return item
         }
-        menu.addItem(item("Split Right", #selector(splitFrameRight(_:))))
-        menu.addItem(item("Split Down", #selector(splitFrameDown(_:))))
+        menu.addItem(item("Split Right", #selector(splitFrameRight(_:)), symbol: "rectangle.split.2x1"))
+        menu.addItem(item("Split Down", #selector(splitFrameDown(_:)), symbol: "rectangle.split.1x2"))
+        let types = NSMenu()
+        for kind in PanelFrameKind.allCases where kind != .empty {
+            let choice = item(kind.title, #selector(changeFrameType(_:)), symbol: kind.symbolName)
+            choice.identifier = .init(kind.rawValue)
+            choice.state = kind == frame.kind ? .on : .off
+            types.addItem(choice)
+        }
+        let type = NSMenuItem(title: "Frame Type", action: nil, keyEquivalent: "")
+        type.image = NSImage(systemSymbolName: frame.kind.symbolName, accessibilityDescription: nil)
+        type.submenu = types
+        menu.addItem(type)
         let move = NSMenuItem(title: "Move to Space", action: nil, keyEquivalent: "")
+        move.image = NSImage(systemSymbolName: "rectangle.on.rectangle", accessibilityDescription: nil)
         let destinations = NSMenu()
-        for space in spaces where space !== selectedSpace {
-            let target = item(space.name, #selector(moveToSpace(_:)))
+        for (index, space) in spaces.enumerated() where space !== selectedSpace {
+            let target = item("Space \(index + 1)", #selector(moveToSpace(_:)))
             target.representedObject = FrameDestination(frameID: frame.id, spaceID: space.id)
             destinations.addItem(target)
         }
+        if !destinations.items.isEmpty { destinations.addItem(.separator()) }
+        destinations.addItem(item("New Space", #selector(moveToNewSpace(_:)), symbol: "plus"))
+        move.submenu = destinations
         menu.addItem(move)
-        menu.setSubmenu(destinations, for: move)
-        move.isEnabled = !destinations.items.isEmpty
         menu.addItem(.separator())
-        menu.addItem(item("Close Frame", #selector(closeFrame(_:))))
+        menu.addItem(item("Close Frame", #selector(closeFrame(_:)), symbol: "xmark"))
+    }
+
+    @objc private func changeFrameType(_ item: NSMenuItem) {
+        guard let frame = menuFrame(item), let raw = item.identifier?.rawValue, let kind = PanelFrameKind(rawValue: raw),
+              kind != frame.kind, let space = selectedSpace, let window = view.window, window.attachedSheet == nil else { return }
+        let pane = frame.terminalPane
+        func replace() {
+            guard !closed, selectedSpace === space, frame.panel === self, frame.terminalPane === pane else { return }
+            if let pane {
+                frame.startDirectory = pane.workingDirectory
+                pane.close()
+            }
+            if let device = frame.deviceView { playdateSession().setPresented(device, false) }
+            if space.lastTerminal == frame.id { space.lastTerminal = nil }
+            fill(frame, with: kind)
+            focus(frame)
+        }
+        if let pane {
+            let detail = pane.isTestOutput ? "The test output will close, including any running test."
+                                           : "The shell and its scrollback will close."
+            confirm("Replace \(frame.kind.title) with \(kind.title)?", detail: detail, action: "Replace", in: window) {
+                if $0 { replace() }
+            }
+        } else {
+            replace()
+        }
+    }
+
+    @objc private func moveToNewSpace(_ item: NSMenuItem) {
+        guard let frame = menuFrame(item), let source = selectedSpace else { return }
+        detach(frame, from: source)
+        let space = TerminalSpace(frame)
+        spaces.append(space)
+        select(space)
+        focus(frame)
     }
 
     private func menuFrame(_ item: NSMenuItem) -> PanelFrame? {
@@ -569,7 +695,7 @@ final class TerminalPanel: NSObject {
               space.frames.contains(frame) else { return }
         dispose(frame)
         detach(frame, from: space)
-        updatePickerNames()
+        refreshOverview()
         focusPanel()
     }
 
@@ -581,7 +707,7 @@ final class TerminalPanel: NSObject {
         detach(frame, from: source)
         insert(frame, beside: target, edge: target.kind == .empty ? .center : .right)
         space.last = frame
-        updatePickerNames()
+        refreshOverview()
         updatePresentedDevices()
         focusPanel()
     }
@@ -593,8 +719,8 @@ final class TerminalPanel: NSObject {
         source.detach(frame, from: sourceSpace)
         frame.panel = self
         insert(frame, beside: target, edge: edge)
-        source.updatePickerNames()
-        updatePickerNames()
+        if source !== self { source.refreshOverview() }
+        refreshOverview()
         updatePresentedDevices()
         focus(frame)
         return true
@@ -633,11 +759,6 @@ private final class TerminalSpace {
         if last.terminalPane?.isTestOutput == false { return last }
         if let saved = frames.first(where: { $0.id == lastTerminal && $0.terminalPane?.isTestOutput == false }) { return saved }
         return frames.first(where: { $0.terminalPane?.isTestOutput == false })
-    }
-
-    var name: String {
-        var seen: Set<String> = []
-        return frames.map { $0.terminalPane?.title ?? $0.kind.title }.filter { seen.insert($0).inserted }.joined(separator: " · ")
     }
 
     init(_ frame: PanelFrame) {
@@ -688,6 +809,11 @@ private final class TerminalSlot: NSView {
     func snapshot() -> TerminalLayoutState? {
         if let frame = content as? PanelFrame { return frame.snapshot() }
         return (content as? TerminalSplitView)?.snapshot()
+    }
+
+    func previewLayout(for leaf: (PanelFrame) -> PanelSpacePreview.Layout) -> PanelSpacePreview.Layout? {
+        if let frame = content as? PanelFrame { return leaf(frame) }
+        return split?.previewLayout(for: leaf)
     }
 
     func removePane() {
@@ -766,6 +892,14 @@ private final class TerminalSplitView: NSSplitView, NSSplitViewDelegate {
     func snapshot() -> TerminalLayoutState? {
         guard let first = first.snapshot(), let second = second.snapshot() else { return nil }
         return .split(direction: direction, firstFraction: firstFraction, first: first, second: second)
+    }
+
+    func previewLayout(for leaf: (PanelFrame) -> PanelSpacePreview.Layout) -> PanelSpacePreview.Layout? {
+        guard let a = first.previewLayout(for: leaf), let b = second.previewLayout(for: leaf) else { return nil }
+        if direction == .down && !isFlipped {
+            return .split(direction: .down, firstFraction: 1 - firstFraction, first: b, second: a)
+        }
+        return .split(direction: direction, firstFraction: firstFraction, first: a, second: b)
     }
 
     override func mouseDown(with event: NSEvent) {
@@ -1098,9 +1232,11 @@ private final class TerminalPane: NSView, LocalProcessTerminalViewDelegate {
     }
 
     private func layoutTerminal() {
-        let inset = PanelFrameEdges.borderWidth
-        let viewport = NSRect(x: bounds.minX + inset, y: bounds.minY + inset,
-                              width: max(0, bounds.width - 2 * inset), height: max(0, bounds.height - 2 * inset))
+        let horizontalInset = min(8, floor(bounds.width / 2))
+        let font = terminal.font
+        let lineHeight = ceil(font.ascender - font.descender + font.leading)
+        let verticalInset = min(5, max(0, floor((bounds.height - lineHeight) / 2)))
+        let viewport = bounds.insetBy(dx: horizontalInset, dy: verticalInset)
         scrollView.layoutViewport(viewport, minimumColumns: fixedColumns)
     }
 
@@ -1124,6 +1260,12 @@ private final class TerminalPane: NSView, LocalProcessTerminalViewDelegate {
         }
         layoutTerminal()
         scrollView.scrollHorizontally(to: 0)
+    }
+
+    var previewLines: [String] {
+        if let pendingTranscript { return PanelSpacePreview.recentLines(in: pendingTranscript.text) }
+        guard let rows = terminal.terminalInputStateSnapshot()?.dimensions.rows else { return [] }
+        return terminal.visibleRowsText(0..<rows).lazy.filter { !$0.isEmpty }.suffix(4).map { String($0.prefix(60)) }
     }
 
     func snapshot() -> TerminalPaneState {

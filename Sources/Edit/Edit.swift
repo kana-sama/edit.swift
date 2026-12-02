@@ -1826,7 +1826,10 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
             }
         case "terminal":
             try await TerminalCheck.checkFolderSessions(in: self)
-            try await TerminalCheck.run(in: self) { panel in
+            try await TerminalCheck.run(in: self, captureOverview: { overview in
+                let target = screenshot.map { URL(fileURLWithPath: $0).deletingPathExtension().path + "-spaces.png" }
+                try checkWindow(overview, screenshot: target)
+            }) { panel in
                 try checkWindow(panel, screenshot: screenshot)
             }
         case "playdate":

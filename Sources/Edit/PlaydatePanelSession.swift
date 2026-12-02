@@ -9,7 +9,8 @@ final class PlaydatePanelSession {
     private let views = NSHashTable<PlaydateDevicePanelView>.weakObjects()
     private let presented = NSHashTable<PlaydateDevicePanelView>.weakObjects()
     private let log = NSTextStorage()
-    private var latestFrame: CGImage?
+    private(set) var latestFrame: CGImage?
+    var overviewLogLines: [String] { PanelSpacePreview.recentLines(in: log.string) }
     private var status = ""
     private var started = false
     private var closed = false

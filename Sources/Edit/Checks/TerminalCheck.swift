@@ -4,10 +4,10 @@ import SwiftTerm
 
 @MainActor
 enum TerminalCheck {
-    private static let titleControls = ["Edit.Terminal.Spaces", "Edit.Terminal.NewSpace", "Edit.Terminal.DeleteSpace",
-                                        "Edit.Terminal.SplitRight", "Edit.Terminal.SplitDown"]
+    private static let titleControls = ["Edit.Terminal.Spaces", "Edit.Terminal.SplitRight", "Edit.Terminal.SplitDown"]
 
-    static func run(in app: Edit, capture: (NSWindow) throws -> Void = { _ in }) async throws {
+    static func run(in app: Edit, captureOverview: (NSWindow) throws -> Void = { _ in },
+                    capture: (NSWindow) throws -> Void = { _ in }) async throws {
         let document = app.makeDocument()
         let window = document.window
         defer { window.close() }
@@ -75,6 +75,7 @@ enum TerminalCheck {
         let center = NSPoint(x: destination.bounds.midX, y: destination.bounds.midY)
         let pasteboard = NSPasteboard.withUniqueName()
         defer { pasteboard.releaseGlobally() }
+        try PanelFrameOutlineCheck.checkDropPreview(from: source, onto: destination, pasteboard: pasteboard)
         let drag = CheckDraggingInfo(source: source, location: destination.convert(center, to: nil), pasteboard: pasteboard)
         try expect(destination.draggingEntered(drag) == .move, "accept a header dragged to the center of an empty frame")
         destination.draggingExited(drag)
@@ -120,20 +121,12 @@ enum TerminalCheck {
 
         _ = try checkRightSidebar(in: document, panel: rightPanel)
         let header = try rightHeader(in: window)
-        let add = try require(view("Edit.Terminal.NewSpace", in: header) as? NSButton, "find the add-space button")
-        let delete = try require(view("Edit.Terminal.DeleteSpace", in: header) as? NSButton, "find the delete-space button")
-        try expect(delete.isEnabled && abs(windowPosition(of: delete).minX - windowPosition(of: add).maxX - 2) < 1,
-                   "place the delete-space button directly beside the add-space button")
-        try expect(NSApp.sendAction(try require(add.action, "connect add-space action"), to: add.target, from: add),
-                   "create a second space")
-        try expect(window.firstResponder !== right, "focus the shell in the new space")
+        try PanelSessionCheck.createSpace(in: header)
         let emptyChoice = try require(window.firstResponder as? NSButton, "focus the new empty frame")
         try PanelFrameOutlineCheck.run(in: document, responder: emptyChoice)
-        let spaces = try require(view("Edit.Terminal.Spaces", in: header) as? NSPopUpButton, "find the space picker")
-        try expect(spaces.numberOfItems == 2, "keep the two spaces independently selectable")
-        spaces.selectItem(at: 0)
-        try expect(NSApp.sendAction(try require(spaces.action, "connect space picker"), to: spaces.target, from: spaces) &&
-                   window.firstResponder === right && terminal.window === window,
+        try expect(controller.snapshot().spaces.count == 2, "keep the two spaces independently selectable")
+        try PanelSessionCheck.select(0, in: header)
+        try expect(window.firstResponder === right && terminal.window === window,
                    "restore the first space's layout and last terminal")
         document.performFind(.toggleSidebar)
         let sidebarSplit = try checkRightSidebar(in: document, panel: rightPanel)
@@ -161,10 +154,10 @@ enum TerminalCheck {
         try checkBottomHeight(in: app)
         try checkBottomUnderlay(in: app)
         try await checkRestoration(in: app, visible: document, controller: controller, pane: right)
-        try await PanelSessionCheck.run(in: app)
+        try await PanelSessionCheck.run(in: app, captureOverview: captureOverview)
         try checkFrameMenu(in: app)
         try await checkShellExit(in: app)
-        try await checkSpaceNamesAndContextActions(in: app)
+        try await checkFrameTitlesAndContextActions(in: app)
         try checkImmediateTerminalToggles(in: app)
         try checkDetachedTerminalHeader(in: app)
         try expect(!NSApp.isActive && !window.isVisible, "keep the entire terminal check in the background")
@@ -443,7 +436,7 @@ enum TerminalCheck {
                    "delegate web links and absolute paths to SwiftTerm")
     }
 
-    private static func checkSpaceNamesAndContextActions(in app: Edit) async throws {
+    private static func checkFrameTitlesAndContextActions(in app: Edit) async throws {
         let document = app.makeDocument()
         let window = document.window
         defer { window.close() }
@@ -453,36 +446,41 @@ enum TerminalCheck {
         defer { try? FileManager.default.removeItem(at: folder) }
 
         document.showTerminal()
-        let panel = try require(view("Edit.Terminal.Panel", in: window.contentView), "find the named spaces panel")
+        let panel = try require(view("Edit.Terminal.Panel", in: window.contentView), "find the bottom panel")
         var terminal: LocalProcessTerminalView! = try require(window.firstResponder as? LocalProcessTerminalView,
-                                                              "focus the first named terminal")
-        let picker = try require(view("Edit.Terminal.Spaces", in: panel) as? NSPopUpButton, "find the named spaces picker")
-        let add = try require(view("Edit.Terminal.NewSpace", in: panel) as? NSButton, "find the new-space control")
-        let initial = try require(picker.titleOfSelectedItem, "show the initial shell folder")
-        add.performClick(nil)
+                                                              "focus the first terminal")
+        let controller = try panelController(in: panel)
+        let original = try require(controller.snapshot().selectedSpace, "identify the first space")
+        let frame = try require(PanelFrameView.containing(terminal), "find the terminal's titled frame")
+        try PanelSessionCheck.createSpace(in: panel)
         let duplicate = try chooseTerminal(in: panel)
-        try expect(picker.itemTitles == [initial, initial] && duplicate !== terminal,
-                   "keep both populated spaces independently selectable")
+        let state = controller.snapshot()
+        try expect(state.spaces.map(\.name) == ["Space 1", "Space 2"] && state.selectedSpace != original &&
+                   duplicate !== terminal, "distinguish two spaces with terminals in the same directory")
         try expect(menuAction("Kill Terminal", in: contextMenu(for: duplicate)) && duplicate.window == nil &&
-                   picker.numberOfItems == 2 && view("Edit.Panel.ChooseContent", in: panel) != nil,
+                   controller.snapshot().spaces.count == 2 && view("Edit.Panel.ChooseContent", in: panel) != nil,
                    "keep the second space when its shell is killed")
-        picker.selectItem(at: 0)
-        try activate(picker)
+        try PanelSessionCheck.select(0, in: panel)
+        try expect(controller.snapshot().selectedSpace == original && window.firstResponder === terminal,
+                   "select the original space with its running shell")
 
         terminal.startProcess(executable: "/bin/bash", args: ["--noprofile", "--norc", "-i"],
                               environment: ["HOME=\(folder.path)", "PATH=/usr/bin:/bin", "TERM=xterm-256color", "PS1=EditPrompt> "],
                               currentDirectory: folder.path)
         defer { terminal?.terminate() }
-        try await waitFor("name the idle shell space after its actual folder") {
-            picker.titleOfSelectedItem == folder.lastPathComponent && containsText("EditPrompt>", in: terminal)
+        try await waitFor("name the idle terminal frame after its actual folder") {
+            frame.accessibilityLabel() == folder.lastPathComponent && containsText("EditPrompt>", in: terminal)
         }
         terminal.send(txt: "cd 'Terminal Project'\r")
-        try await waitFor("rename a shell space on cd without a shell hook") { picker.titleOfSelectedItem == project.lastPathComponent }
+        try await waitFor("update the frame on cd without a shell hook") { frame.accessibilityLabel() == project.lastPathComponent }
         terminal.send(txt: "/bin/sleep 30\r")
-        try await waitFor("name the space after its foreground app") { picker.titleOfSelectedItem == "sleep" }
-        try expect(document.sessionDocument().terminal?.panel.spaces.first?.name == "sleep", "save the live space title with its history")
+        try await waitFor("name the frame after its foreground app") { frame.accessibilityLabel() == "sleep" }
+        let saved = try require(document.sessionDocument().terminal?.panel.spaces.first, "save the terminal space")
+        guard case .pane(let pane) = saved.layout else { throw Failure("save the running terminal frame") }
+        try expect(saved.name == "Space 1" && pane.foregroundCommand == "sleep",
+                   "save the live process with its frame and keep the space label stable")
         terminal.send(txt: "\u{3}")
-        try await waitFor("return to the shell folder title after the foreground app exits") { picker.titleOfSelectedItem == project.lastPathComponent }
+        try await waitFor("restore the frame's folder title after the foreground app exits") { frame.accessibilityLabel() == project.lastPathComponent }
 
         terminal.send(txt: "echo ContextClearMarker\r")
         try await waitFor("populate the context menu test terminal") { containsText("ContextClearMarker", in: terminal) }
@@ -506,7 +504,7 @@ enum TerminalCheck {
         try expect(below !== terminal && below !== right &&
                    windowPosition(of: below).maxY < windowPosition(of: terminal).minY &&
                    windowPosition(of: below).maxX < windowPosition(of: right).minX &&
-                   picker.numberOfItems == 2 && terminal.process.running,
+                   controller.snapshot().spaces.count == 2 && terminal.process.running,
                    "place the new pane below the clicked terminal and keep its space and shell")
         try expect(menuAction("Kill Terminal", in: contextMenu(for: below)) &&
                    menuAction("Kill Terminal", in: contextMenu(for: right)) && terminal.window === window,
@@ -563,7 +561,7 @@ enum TerminalCheck {
         let tracking = EditApplication.ClickCursorTracking(currentCursor: { cursorImages.last ?? .iBeam },
                                                             setCursor: { cursorImages.append($0) })
         defer { tracking.end() }
-        for identifier in ["Edit.Terminal.SplitDown", "Edit.Terminal.SplitRight"] {
+        for identifier in titleControls {
             let button = try require(view(identifier, in: header) as? NSButton, "find a native titlebar button")
             let frame = windowPosition(of: button)
             for x in [frame.minX + 2, frame.midX, frame.maxX - 2] {
@@ -1091,11 +1089,6 @@ enum TerminalCheck {
         defer { document.window.close() }
         document.togglePanel(.below)
         let host = try bottomDock(in: document)
-        let picker = try require(view("Edit.Terminal.Spaces", in: host) as? NSPopUpButton, "find the bottom spaces")
-        func selectSpace(_ index: Int) throws {
-            picker.selectItem(at: index)
-            try activate(picker)
-        }
         func actions(in host: NSView) throws -> NSMenu {
             let button = try require(view("Edit.Panel.FrameMenu", in: host) as? NSButton, "find the frame actions")
             let menu = try require(button.menu, "find the frame menu")
@@ -1104,14 +1097,14 @@ enum TerminalCheck {
         }
         let shell = try chooseTerminal(in: host)
         shell.feed(text: "FrameMoveMarker")
-        try press("Edit.Terminal.NewSpace", in: host)
-        try selectSpace(0)
+        try PanelSessionCheck.createSpace(in: host)
+        try PanelSessionCheck.select(0, in: host)
         let menu = try actions(in: host)
         let destinations = try require(menu.item(withTitle: "Move to Space")?.submenu, "list destination spaces")
         let destination = try require(destinations.items.first, "offer the other space")
         try expect(menuAction(destination.title, in: destinations) && view("Edit.Panel.ChooseContent", in: host) != nil,
                    "leave a chooser where the last frame used to be")
-        try selectSpace(1)
+        try PanelSessionCheck.select(1, in: host)
         try expect(shell.window === document.window && containsText("FrameMoveMarker", in: shell),
                    "show the original terminal with its transcript in the other space")
         try expect(menuAction("Split Down", in: actions(in: host)), "split from the frame header")
@@ -1155,14 +1148,11 @@ enum TerminalCheck {
         try expect(window.firstResponder === document.editor && right.window === window &&
                    view("Edit.Terminal.Split", in: panel) === split, "keep the split and editor focus")
 
-        let add = try require(view("Edit.Terminal.NewSpace", in: panel) as? NSButton, "find the new-space button")
-        let spaces = try require(view("Edit.Terminal.Spaces", in: panel) as? NSPopUpButton, "find the exit test picker")
-        try expect(NSApp.sendAction(try require(add.action, "connect the new-space action"), to: add.target, from: add),
-                   "create another space")
+        try PanelSessionCheck.createSpace(in: panel)
         let second = try chooseTerminal(in: panel)
         second.startProcess(executable: "/bin/sh", args: ["-c", "exit"])
         try await waitFor("empty the only shell in the selected space") { second.window == nil }
-        try expect(spaces.numberOfItems == 2 && view("Edit.Panel.ChooseContent", in: panel) != nil,
+        try expect(controller.snapshot().spaces.count == 2 && view("Edit.Panel.ChooseContent", in: panel) != nil,
                    "preserve the selected space after its last shell exits")
 
         let single = app.makeDocument()
@@ -1433,13 +1423,13 @@ enum TerminalCheck {
     }
 
     private static func panelController(in host: NSView) throws -> TerminalPanel {
-        let spaces = try require(view("Edit.Terminal.Spaces", in: host) as? NSPopUpButton, "find the spaces picker")
-        return try require(spaces.target as? TerminalPanel, "find the panel that owns the picker")
+        let spaces = try require(view("Edit.Terminal.Spaces", in: host) as? NSButton, "find the spaces overview button")
+        return try require(spaces.target as? TerminalPanel, "find the panel that owns the overview")
     }
 
     private static func chooseTerminal(in panel: NSView) throws -> LocalProcessTerminalView {
         let chooser = try require(view("Edit.Panel.ChooseContent", in: panel), "find an empty frame")
-        try press("Edit.Panel.Choose.terminal", in: chooser)
+        try PanelSessionCheck.choose(.terminal, in: chooser)
         panel.window?.layoutIfNeeded()
         panel.layoutSubtreeIfNeeded()
         return try require(panel.window?.firstResponder as? LocalProcessTerminalView, "focus the new shell")

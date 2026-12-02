@@ -35,10 +35,10 @@ enum PlaydateCheck {
             throw Failure("Find the frame split action.")
         }
         try activate(button)
-        guard let empty = find(PanelFrameView.self, in: panel.view, where: { $0.kind == .empty }),
-              let choice = find(NSButton.self, in: empty, where: { $0.identifier?.rawValue == "Edit.Panel.Choose.\(kind.rawValue)" })
-        else { throw Failure("Find the content button for \(kind.title) in the empty frame.") }
-        try activate(choice)
+        guard let empty = find(PanelFrameView.self, in: panel.view, where: { $0.kind == .empty }) else {
+            throw Failure("Find the new empty frame.")
+        }
+        try PanelSessionCheck.choose(kind, in: empty)
     }
 
     private struct Layout {

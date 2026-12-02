@@ -7,6 +7,29 @@ enum PanelFrameOutlineCheck {
         init(_ message: String) { errorDescription = "Panel frame outline: " + message }
     }
 
+    static func checkDropPreview(from header: NSView, onto destination: PanelFrameView, pasteboard: NSPasteboard) throws {
+        guard let preview = destination.subviews.first(where: { $0.identifier?.rawValue == "Edit.Panel.DropPreview" }) else {
+            throw Failure("Find the frame drop preview.")
+        }
+        let bounds = destination.bounds
+        let center = NSPoint(x: bounds.midX, y: bounds.midY)
+        let targets: [(NSPoint, NSRect)] = [
+            (.init(x: 2, y: center.y), bounds.divided(atDistance: bounds.width / 2, from: .minXEdge).slice),
+            (.init(x: bounds.maxX - 2, y: center.y), bounds.divided(atDistance: bounds.width / 2, from: .maxXEdge).slice),
+            (.init(x: center.x, y: 2), bounds.divided(atDistance: bounds.height / 2, from: .minYEdge).slice),
+            (.init(x: center.x, y: bounds.maxY - 2), bounds.divided(atDistance: bounds.height / 2, from: .maxYEdge).slice),
+            (center, bounds),
+        ]
+        for (point, rect) in targets {
+            let drag = CheckDraggingInfo(source: header, location: destination.convert(point, to: nil), pasteboard: pasteboard)
+            guard destination.draggingUpdated(drag) == .move, !preview.isHidden, preview.frame == rect else {
+                throw Failure("Show the future frame under the pointer while dragging across the split targets.")
+            }
+        }
+        destination.draggingExited(nil)
+        guard preview.isHidden else { throw Failure("Clear the drop preview when the drag leaves the frame.") }
+    }
+
     static func run(in document: DocumentWindow, responder: NSView) throws {
         let window = document.window
         guard let frame = PanelFrameView.containing(responder), let surface = frame.panel?.view else {
