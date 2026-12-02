@@ -141,6 +141,10 @@ final class ZigServerChooser: NSView {
 
         override func hitTest(_ point: NSPoint) -> NSView? { super.hitTest(point) == nil ? nil : self }
 
+        override func mouseDown(with event: NSEvent) {
+            trackClickInBounds(with: event)
+        }
+
         private var outline: NSBezierPath { NSBezierPath(roundedRect: bounds, xRadius: 6, yRadius: 6) }
         override var focusRingMaskBounds: NSRect { bounds }
         override func drawFocusRingMask() { outline.fill() }

@@ -189,22 +189,6 @@ private final class ModeButton: NSButton {
     override var acceptsFirstResponder: Bool { false }
 
     override func mouseDown(with event: NSEvent) {
-        guard isEnabled, let window, bounds.contains(convert(event.locationInWindow, from: nil)) else { return }
-        // A borderless button's cell tracks its label. Track the whole segment instead.
-        highlight(true)
-        var activate = false
-        window.trackEvents(matching: [.leftMouseDragged, .leftMouseUp], timeout: .greatestFiniteMagnitude,
-                           mode: .eventTracking) { event, stop in
-            guard let event else { stop.pointee = true; return }
-            let inside = event.window === window && bounds.contains(convert(event.locationInWindow, from: nil))
-            if event.type == .leftMouseUp {
-                activate = inside
-                stop.pointee = true
-            } else {
-                highlight(inside)
-            }
-        }
-        highlight(false)
-        if activate && isEnabled { sendAction(action, to: target) }
+        trackClickInBounds(with: event)
     }
 }

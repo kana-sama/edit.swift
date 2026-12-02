@@ -266,15 +266,69 @@ extension LanguageServerCheck {
                                        switchingTo server: LanguageServer? = nil) throws {
         guard let cards = features.statusPopoverForCheck,
               let heading: NSButton = statusView("zigServer", in: cards) else { throw Failure("find the Zig card heading") }
+        let window = NSWindow(contentRect: cards.frame, styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.alphaValue = 0
+        window.ignoresMouseEvents = true
+        window.isMovable = false
+        window.contentView = cards
+        defer { window.contentView = nil; window.close() }
         heading.performClick(nil)
+        window.layoutIfNeeded()
         guard let zls: NSButton = statusView("provider.zls", in: cards),
               let analyzer: NSButton = statusView("provider.zigAnalyzer", in: cards),
               let back: NSButton = statusView("back", in: cards) else { throw Failure("open both Zig provider choices") }
         try expect(zls.state == (selected == .zls ? .on : .off) &&
                    analyzer.state == (selected == .zigAnalyzer ? .on : .off),
                    "mark only the current provider \(selected.name)")
+        func click(_ point: NSPoint, in button: NSButton, releasingAt end: NSPoint? = nil) throws {
+            let location = button.convert(point, to: nil)
+            guard let hit = cards.hitTest(button.convert(point, to: cards.superview)) else {
+                throw Failure("hit the popover at \(point) in the \(button.title) row")
+            }
+            let press = try hoverMouseEvent(.leftMouseDown, at: location, in: window)
+            let release = button.convert(end ?? point, to: nil)
+            NSApp.postEvent(try hoverMouseEvent(.leftMouseUp, at: release, in: window), atStart: true)
+            if end != nil {
+                NSApp.postEvent(try hoverMouseEvent(.leftMouseDragged, at: release, in: window), atStart: true)
+            }
+            NSApp.postEvent(press, atStart: true)
+            guard let down = NSApp.nextEvent(matching: .leftMouseDown, until: .distantPast, inMode: .default, dequeue: true) else {
+                throw Failure("queue the provider row click")
+            }
+            hit.mouseDown(with: down)
+            if let up = NSApp.nextEvent(matching: .leftMouseUp, until: .distantPast, inMode: .default, dequeue: true) {
+                hit.mouseUp(with: up)
+            }
+        }
+        let current = selected == .zls ? zls : analyzer
+        let bounds = current.bounds
+        let images = current.subviews.compactMap { $0 as? NSImageView }.sorted { $0.frame.minX < $1.frame.minX }
+        guard let name = current.subviews.first(where: { $0 is NSTextField }), let logo = images.first,
+              let check = images.last, check !== logo, !check.isHidden else { throw Failure("lay out the selected row contents") }
+        func center(_ view: NSView) -> NSPoint { NSPoint(x: view.frame.midX, y: view.frame.midY) }
+        let trailing = NSPoint(x: (name.frame.maxX + check.frame.minX) / 2, y: bounds.midY)
+        let outside = NSPoint(x: bounds.maxX + 2, y: bounds.midY)
+        try click(outside, in: current)
+        try expect(!back.isHiddenOrHasHiddenAncestor && features.session.server == selected,
+                   "clicking beyond the row leaves the Zig provider chooser open")
+        try click(trailing, in: current, releasingAt: outside)
+        try expect(!back.isHiddenOrHasHiddenAncestor && features.session.server == selected,
+                   "releasing outside the provider row cancels the choice")
+        let hits = [("empty trailing space", trailing), ("logo", center(logo)), ("name", center(name)),
+                    ("checkmark", center(check)), ("leading edge", NSPoint(x: bounds.minX + 1, y: bounds.midY)),
+                    ("trailing edge", NSPoint(x: bounds.maxX - 1, y: bounds.midY)),
+                    ("top edge", NSPoint(x: bounds.midX, y: bounds.minY + 1)),
+                    ("bottom edge", NSPoint(x: bounds.midX, y: bounds.maxY - 1))]
+        for (part, point) in hits {
+            try click(point, in: current)
+            try expect(!heading.isHiddenOrHasHiddenAncestor && back.isHiddenOrHasHiddenAncestor &&
+                       features.session.server == selected, "activate the \(selected.name) row at its \(part)")
+            heading.performClick(nil)
+        }
         if let server {
-            (server == .zls ? zls : analyzer).performClick(nil)
+            let other = server == .zls ? zls : analyzer
+            try click(NSPoint(x: other.bounds.maxX - 2, y: other.bounds.midY), in: other)
         } else {
             back.performClick(nil)
         }

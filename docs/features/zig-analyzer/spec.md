@@ -2,6 +2,8 @@
 
 Open **Language Servers** in the document header and click the Zig provider name or its trailing chevron. The Zig card shows a **Zig language server** picker with **ZLS** and **zig-analyzer**. Mark the selected provider with a checkmark and give it keyboard focus. The other server cards stay in place with their controls available. Choosing a provider returns to the Zig card overview. **Back** or Escape returns to the overview with the current choice intact. Return keyboard focus to the provider name.
 
+The full width of each provider row accepts a click, including its logo, empty space and checkmark. Pressing in the row and releasing outside it cancels the choice.
+
 ZLS is the default. The selected server owns that window's Zig requests, status, progress and Start, Stop and Restart controls. The picker is available over any file in a recognized Zig project, including when the server is stopped or its executable is missing.
 
 Edit remembers the choice for the opened folder, including nested projects. For a standalone file the preference belongs to the discovered Zig project root. Other windows on the same workspace adopt the change. Each server retains its own saved Stop state. Changing the selection ends the previous connection and opens the current buffer, including unsaved edits, on the newly selected server if enabled.
