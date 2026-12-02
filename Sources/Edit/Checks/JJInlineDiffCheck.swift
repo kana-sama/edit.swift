@@ -454,19 +454,16 @@ enum JJInlineDiffCheck {
         guard scroll.scrollToVisibleContentOrigin(position) else { throw Failure("scroll the long line horizontally") }
         try checkAlignment("after horizontal scrolling")
 
-        let panel = TerminalPanelState(dock: .right, spaces: [], selectedSpace: nil, nextSpaceNumber: 1)
-        document.restoreTerminal(DocumentTerminalState(panel: panel, sizes: TerminalDockSizes(),
-                                                       isVisible: false, wasFocused: false))
-        document.showTerminal()
-        guard document.isTerminalDockedRight else { throw Failure("open the right terminal sidebar") }
-        try checkAlignment("with the right terminal open")
+        document.togglePanel(.right)
+        guard document.isPanelVisible(.right) else { throw Failure("open the right panel") }
+        try checkAlignment("with the right panel open")
 
         document.performFind(.toggleSidebar)
         try checkAlignment("with both sidebars open")
         document.performFind(.toggleSidebar)
         try checkAlignment("after closing the left sidebar")
-        document.toggleTerminal()
-        try checkAlignment("after closing the right terminal")
+        document.togglePanel(.right)
+        try checkAlignment("after closing the right panel")
 
         position = scroll.visibleContentOrigin
         position.x = 0

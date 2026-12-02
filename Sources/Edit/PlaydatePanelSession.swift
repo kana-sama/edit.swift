@@ -1,68 +1,148 @@
 import AppKit
 
-/// The active folder owns the build watch and USB connection, including while its shell is visible.
+/// Each window's current folder owns one build watch and USB connection for all its frames.
 @MainActor
 final class PlaydatePanelSession {
-    let view = PlaydateDevicePanelView(frame: .zero)
     let device: PlaydateDevice
     private(set) var game: URL?
-    private var visible = false
+    private let directory: URL
+    private let views = NSHashTable<PlaydateDevicePanelView>.weakObjects()
+    private let presented = NSHashTable<PlaydateDevicePanelView>.weakObjects()
+    private let log = NSTextStorage()
+    private var latestFrame: CGImage?
+    private var status = ""
     private var started = false
     private var closed = false
-    private lazy var deployment: PlaydateGameDeployment = PlaydateGameDeployment(device: device, onLog: { [weak view] line in
-        view?.appendLog(line)
+    private var pendingStop: Task<Void, Never>?
+    private lazy var deployment: PlaydateGameDeployment = PlaydateGameDeployment(device: device, onLog: { [weak self] line in
+        self?.appendLog(line)
     }) { [weak self] message in
         guard let self, !closed else { return }
-        view.setStatus(message, ready: device.ready && !deployment.isDeploying, canRestart: deployment.canRestart)
+        status = message
+        for case let preview as PlaydatePreviewView in views.allObjects { updateStatus(in: preview) }
     }
 
     init(device: PlaydateDevice, directory: URL) {
         self.device = device
-        view.projectDirectory = directory
-        view.onGameChange = { [weak self] in self?.select($0) }
-        view.onRestart = { [weak self] in self?.deployment.restart() }
-        view.onButton = { [weak device] button, down in device?.setButton(button, pressed: down) }
-        device.onFrame = { [weak view] frame in view?.showFrame(frame) }
-        device.onLog = { [weak view] line in view?.appendLog(line) }
+        self.directory = directory
+        device.onFrame = { [weak self] bits in
+            guard let self, !closed, bits.count == 12_000, let source = CGDataProvider(data: bits as CFData),
+                  let image = CGImage(width: 400, height: 240, bitsPerComponent: 1, bitsPerPixel: 1,
+                                      bytesPerRow: 50, space: CGColorSpaceCreateDeviceGray(), bitmapInfo: [],
+                                      provider: source, decode: nil, shouldInterpolate: false,
+                                      intent: .defaultIntent) else { return }
+            latestFrame = image
+            for case let preview as PlaydatePreviewView in presented.allObjects { preview.showFrame(image) }
+        }
+        device.onLog = { [weak self] in self?.appendLog($0) }
         device.onConnection = { [weak self] connected, status in
             guard let self, started, !closed else { return }
-            if !connected { view.releaseButtons() }
-            if !connected && !deployment.isDeploying { view.showFrame(nil) }
+            if !connected {
+                let clear = !deployment.isDeploying
+                if clear { latestFrame = nil }
+                for case let preview as PlaydatePreviewView in views.allObjects {
+                    preview.releaseButtons()
+                    if clear { preview.showFrame(nil) }
+                }
+            }
             deployment.deviceConnectionChanged(connected, status: status)
         }
+    }
+
+    func makeView(for kind: PlaydateDevicePanelView.Kind) -> PlaydateDevicePanelView {
+        let view: PlaydateDevicePanelView
+        switch kind {
+        case .preview:
+            let preview = PlaydatePreviewView()
+            preview.projectDirectory = directory
+            preview.onGameChange = { [weak self] in self?.select($0) }
+            preview.onRestart = { [weak self] in self?.deployment.restart() }
+            preview.onButton = { [weak device] button, down in device?.setButton(button, pressed: down) }
+            preview.setGame(game)
+            updateStatus(in: preview)
+            preview.showFrame(latestFrame)
+            view = preview
+        case .log:
+            view = PlaydateLogView(storage: log)
+        }
+        views.add(view)
+        return view
+    }
+
+    private func appendLog(_ text: String) {
+        guard !closed, !text.isEmpty else { return }
+        let consoles = presented.allObjects.compactMap { $0 as? PlaydateLogView }
+        let following = consoles.map(\.followsOutput)
+        log.beginEditing()
+        log.append(NSAttributedString(string: text.hasSuffix("\n") ? text : text + "\n", attributes: [
+            .font: NSFont.monospacedSystemFont(ofSize: NSFont.smallSystemFontSize, weight: .regular),
+            .foregroundColor: NSColor.textColor,
+        ]))
+        if log.length > 131_072 {
+            let source = log.string as NSString
+            let cutoff = source.lineRange(for: NSRange(location: log.length - 98_304, length: 0)).location
+            let trim = cutoff >= log.length - 131_072 ? cutoff
+                : NSMaxRange(source.rangeOfComposedCharacterSequence(at: log.length - 98_304))
+            log.deleteCharacters(in: NSRange(location: 0, length: trim))
+        }
+        log.endEditing()
+        for (console, follow) in zip(consoles, following) { console.didAppend(follow: follow) }
+    }
+
+    private func updateStatus(in preview: PlaydatePreviewView) {
+        preview.setStatus(status, ready: device.ready && !deployment.isDeploying, canRestart: deployment.canRestart)
     }
 
     func select(_ url: URL?) {
         guard !closed, game != url else { return }
         game = url
-        view.setGame(url)
+        for case let preview as PlaydatePreviewView in views.allObjects { preview.setGame(url) }
         updateConnection()
         deployment.select(url)
     }
 
-    func setVisible(_ value: Bool) {
-        guard !closed else { return }
-        visible = value
-        if !visible { view.releaseButtons() }
+    func setPresented(_ view: PlaydateDevicePanelView, _ visible: Bool) {
+        guard !closed, presented.contains(view) != visible else { return }
+        if visible {
+            presented.add(view)
+            (view as? PlaydatePreviewView)?.showFrame(latestFrame)
+            (view as? PlaydateLogView)?.didShow()
+        } else {
+            presented.remove(view)
+            (view as? PlaydatePreviewView)?.releaseButtons()
+            (view as? PlaydateLogView)?.didHide()
+        }
         updateConnection()
     }
 
     private func updateConnection() {
-        device.setPolling(visible)
-        let needed = visible || game != nil
-        guard needed != started else { return }
-        started = needed
-        if needed { device.start() }
-        else {
-            deployment.stopObservingDisk()
-            device.stop()
+        let visibleViews = presented.allObjects
+        device.setPolling(visibleViews.contains { $0.kind == .preview })
+        pendingStop?.cancel()
+        pendingStop = nil
+        if !visibleViews.isEmpty || game != nil {
+            if !started {
+                started = true
+                device.start()
+            }
+        } else if started {
+            // Moving a live frame can detach it and attach it to its destination in one event.
+            pendingStop = Task { [weak self] in
+                guard !Task.isCancelled, let self, !closed else { return }
+                deployment.stopObservingDisk()
+                device.stop()
+                started = false
+                pendingStop = nil
+            }
         }
     }
 
     func close() {
         guard !closed else { return }
         closed = true
-        view.releaseButtons()
+        pendingStop?.cancel()
+        pendingStop = nil
+        for case let preview as PlaydatePreviewView in views.allObjects { preview.releaseButtons() }
         deployment.stop()
         device.stop()
     }

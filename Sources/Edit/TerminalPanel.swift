@@ -20,60 +20,32 @@ final class TerminalPanel: NSObject {
     static var shellForCheck: String?
 #endif
 
-    private enum HeaderMetrics {
-        static let inset: CGFloat = 8
-        static let buttonSize: CGFloat = 24
-        static let minimumButtonWidth: CGFloat = 16
-        static let minimumPickerWidth: CGFloat = 32
-        static let spacing: CGFloat = 4
-        static let pairSpacing: CGFloat = 2
-        static let toolbarPadding: CGFloat = 16
-    }
-
+    let dock: TerminalDock
     let view = NSView()
-    private(set) var dock: TerminalDock = .below {
-        didSet { playdate?.view.dock = dock }
-    }
-
-    private(set) var mode: DockPanelMode = .terminal
-    private(set) var playdate: PlaydatePanelSession?
-    private let modePicker = NSPopUpButton(frame: .zero, pullsDown: false)
-    private let onModeChange: (DockPanelMode) -> Void
-    private let deviceFactory: @MainActor () -> PlaydateDevice
-    private var terminalControls: [NSView] = []
-    private var isVisible = false
+    weak var peer: TerminalPanel?
+    var onFrameFocus: (() -> Void)?
     private let content = TerminalSlot()
     private let header = NSView()
     private var headerConstraints: [NSLayoutConstraint] = []
-    private var headerButtonWidths: [NSLayoutConstraint] = []
     private let picker = NSPopUpButton(frame: .zero, pullsDown: false)
     private lazy var dockedPickerWidth = picker.widthAnchor.constraint(lessThanOrEqualToConstant: 0)
-    private let dockPopover = TerminalDockPopover()
-    private weak var deleteSpaceButton: NSButton?
-    private var splitButtons: [NSButton] = []
     private let directory: () -> URL
     private let onFileLink: (RelativeFileReference) -> Void
-    private let onDockChange: (TerminalDock) -> Void
-    private let onLastShellExit: (TerminalPanel, Bool) -> Void
+    private let playdateSession: () -> PlaydatePanelSession
     private let shell: String?
     private var spaces: [TerminalSpace] = []
     private var selectedSpace: TerminalSpace?
     private var refreshSpaceNames: Task<Void, Never>?
+    private var visible = false
     private var closed = false
 
-    init(directory: @escaping () -> URL, onFileLink: @escaping (RelativeFileReference) -> Void,
-         onDockChange: @escaping (TerminalDock) -> Void,
-         onLastShellExit: @escaping (TerminalPanel, Bool) -> Void,
-         shell: String?, restoredState: TerminalPanelState? = nil,
-         deviceFactory: @escaping @MainActor () -> PlaydateDevice = { PlaydateDevice() },
-         onModeChange: @escaping (DockPanelMode) -> Void = { _ in }) {
-        self.deviceFactory = deviceFactory
-        self.onModeChange = onModeChange
+    init(dock: TerminalDock, directory: @escaping () -> URL, onFileLink: @escaping (RelativeFileReference) -> Void,
+         shell: String?, restoredState: TerminalPanelState? = nil, playdateSession: @escaping () -> PlaydatePanelSession) {
+        self.dock = dock
         self.directory = directory
         self.onFileLink = onFileLink
-        self.onDockChange = onDockChange
-        self.onLastShellExit = onLastShellExit
         self.shell = shell
+        self.playdateSession = playdateSession
         super.init()
         configureView()
         if let restoredState { restore(restoredState) }
@@ -89,181 +61,198 @@ final class TerminalPanel: NSObject {
 
     func startSavedShells() {
         for space in spaces {
-            for pane in space.panes { pane.startShellIfNeeded() }
+            for frame in space.frames { frame.terminalPane?.startShellIfNeeded() }
         }
     }
 
     func snapshot() -> TerminalPanelState {
-        TerminalPanelState(
-            dock: dock,
-            spaces: spaces.compactMap { space in
-                guard let layout = space.root.snapshot() else { return nil }
-                return TerminalSpaceState(id: space.id, name: space.name, layout: layout, lastPane: space.last.id)
-            },
-            selectedSpace: selectedSpace?.id,
-            nextSpaceNumber: spaces.count + 1,
-            mode: mode, playdateGame: playdate?.game
-        )
+        TerminalPanelState(dock: dock, spaces: spaces.compactMap { space in
+            guard let layout = space.root.snapshot() else { return nil }
+            return TerminalSpaceState(id: space.id, name: space.name, layout: layout, lastPane: space.last.id,
+                                      lastTerminal: space.lastTerminal)
+        }, selectedSpace: selectedSpace?.id, nextSpaceNumber: spaces.count + 1)
     }
 
     private func restore(_ state: TerminalPanelState) {
-        dock = state.dock
-        if let game = state.playdateGame { preparePlaydate().select(game) }
-        selectMode(state.mode ?? .terminal)
-        spaces = state.spaces.compactMap { space in
-            let (view, panes) = restoreLayout(space.layout)
-            guard let last = panes.first(where: { $0.id == space.lastPane }) ?? panes.first else { return nil }
-            return TerminalSpace(id: space.id, view: view, panes: panes, last: last)
+        for saved in state.spaces {
+            let view = restoreLayout(saved.layout)
+            let space = TerminalSpace(id: saved.id, layout: view, selected: saved.lastPane)
+            space.lastTerminal = saved.lastTerminal
+            spaces.append(space)
         }
         select(spaces.first(where: { $0.id == state.selectedSpace }) ?? spaces.first)
+        // The legacy device mode showed a screen and console beside the saved terminal spaces.
+        if state.mode == .playdate {
+            let preview = makeFrame()
+            fill(preview, with: .preview)
+            let logs = makeFrame()
+            fill(logs, with: .log)
+            let split = TerminalSplitView(frame: .zero, direction: dock == .below ? .right : .down)
+            split.first.display(preview)
+            split.second.display(logs)
+            let space = TerminalSpace(id: UUID(), layout: split, selected: preview.id)
+            spaces.append(space)
+            select(space)
+        }
     }
 
-    private func restoreLayout(_ layout: TerminalLayoutState) -> (NSView, [TerminalPane]) {
+    private func restoreLayout(_ layout: TerminalLayoutState) -> NSView {
         switch layout {
         case .pane(let state):
-            let pane = makePane(in: state.workingDirectory, restoredState: state)
-            return (pane, [pane])
-        case .split(let direction, let fraction, let first, let second):
+            let frame = makeFrame(id: state.id, directory: state.workingDirectory)
+            installTerminal(in: frame, state: state)
+            return frame
+        case let .frame(id, kind, directory):
+            let frame = makeFrame(id: id, directory: directory)
+            if kind != .empty { fill(frame, with: kind) }
+            return frame
+        case let .split(direction, fraction, first, second):
             let split = TerminalSplitView(frame: .zero, direction: direction, firstFraction: fraction)
-            let (firstView, firstPanes) = restoreLayout(first)
-            let (secondView, secondPanes) = restoreLayout(second)
-            split.first.display(firstView)
-            split.second.display(secondView)
-            return (split, firstPanes + secondPanes)
+            split.first.display(restoreLayout(first))
+            split.second.display(restoreLayout(second))
+            return split
         }
     }
 
     func prepareSpace() {
-        guard !closed else { return }
-        if selectedSpace == nil { addSpace() }
+        guard !closed, selectedSpace == nil else { return }
+        addSpace()
     }
+
+    private func frame(containing responder: NSResponder?) -> PanelFrame? {
+        guard let frame = PanelFrameView.containing(responder) as? PanelFrame, frame.panel === self else { return nil }
+        return frame
+    }
+
+    func containsFrameResponder(_ responder: NSResponder?) -> Bool { frame(containing: responder) != nil }
+
+    func containsTerminalResponder(_ responder: NSResponder?) -> Bool {
+        guard let pane = frame(containing: responder)?.terminalPane, let responder = responder as? NSView else { return false }
+        return responder === pane.terminal || responder.isDescendant(of: pane.terminal)
+    }
+
+    var hasTerminal: Bool { spaces.contains { $0.interactiveTerminal != nil } }
+    var hasTestOutput: Bool { spaces.contains { $0.frames.contains { $0.terminalPane?.isTestOutput == true } } }
+    var hasVisibleTerminal: Bool { selectedSpace?.interactiveTerminal != nil }
 
     func focusLastTerminal() {
         prepareSpace()
-        selectedSpace?.last.focus()
+        guard let selectedSpace else { return }
+        if let frame = selectedSpace.interactiveTerminal {
+            focus(frame)
+        } else if let space = spaces.first(where: { $0.interactiveTerminal != nil }), let frame = space.interactiveTerminal {
+            select(space)
+            focus(frame)
+        } else {
+            let frame = availableFrame(in: selectedSpace)
+            fill(frame, with: .terminal)
+            focus(frame)
+        }
+    }
+
+    private func availableFrame(in space: TerminalSpace) -> PanelFrame {
+        if space.last.kind == .empty { return space.last }
+        if let empty = space.frames.first(where: { $0.kind == .empty }) { return empty }
+        return split(space.last, direction: .right)
     }
 
     func revealRunningTest() -> Bool {
-        guard let space = spaces.first(where: { $0.last.isRunningTest }) else { return false }
-        select(space)
-        return true
+        for space in spaces {
+            if let frame = space.frames.first(where: { $0.terminalPane?.isRunningTest == true }) {
+                select(space)
+                space.last = frame
+                return true
+            }
+        }
+        return false
     }
 
     func runTest(_ invocation: ZigTestInvocation) {
         guard !closed else { return }
-        let space: TerminalSpace
-        if let existing = spaces.first(where: { $0.last.isTestOutput }) {
-            space = existing
-        } else {
-            space = TerminalSpace(pane: makePane(in: invocation.directory, isTestOutput: true))
-            spaces.append(space)
+        for space in spaces {
+            if let frame = space.frames.first(where: { $0.terminalPane?.isTestOutput == true }) {
+                select(space)
+                space.last = frame
+                frame.terminalPane?.runTest(invocation)
+                return
+            }
         }
+        let frame = makeFrame(directory: invocation.directory)
+        installTerminal(in: frame, isTestOutput: true)
+        let space = TerminalSpace(frame)
+        spaces.append(space)
         select(space)
-        space.last.runTest(invocation)
-    }
-
-    func containsTerminalResponder(_ responder: NSResponder?) -> Bool {
-        guard let responder = responder as? NSView, let selectedSpace else { return false }
-        return selectedSpace.panes.contains {
-            responder === $0.terminal || responder.isDescendant(of: $0.terminal)
-        }
+        frame.terminalPane?.runTest(invocation)
     }
 
     func split(_ direction: TerminalSplitDirection) {
-        guard let pane = selectedSpace?.last else { return }
-        split(direction, pane: pane)
+        guard let space = selectedSpace else { return }
+        let target = frame(containing: view.window?.firstResponder) ?? space.last
+        focus(split(target, direction: direction))
     }
 
-    private func split(_ direction: TerminalSplitDirection, pane existing: TerminalPane) {
-        guard !closed, !existing.isTestOutput, let space = selectedSpace, space.panes.contains(where: { $0 === existing }),
-              let slot = existing.superview as? TerminalSlot else { return }
-        let added = makePane(in: existing.workingDirectory)
-        let split = TerminalSplitView(frame: slot.bounds, direction: direction)
+    private func split(_ frame: PanelFrame, direction: TerminalSplitDirection) -> PanelFrame {
+        let added = makeFrame(directory: frame.terminalPane?.workingDirectory ?? frame.startDirectory)
+        insert(added, beside: frame, edge: direction == .right ? .right : .bottom)
+        return added
+    }
+
+    private func insert(_ added: PanelFrame, beside frame: PanelFrame, edge: PanelDropEdge) {
+        guard let slot = frame.superview as? TerminalSlot else { return }
+        if edge == .center {
+            slot.display(added)
+            return
+        }
+        let horizontal = edge == .left || edge == .right
+        let split = TerminalSplitView(frame: slot.bounds, direction: horizontal ? .right : .down)
+        let first = edge == .left || (split.isFlipped ? edge == .top : edge == .bottom)
         slot.display(split)
-        split.first.display(existing)
-        split.second.display(added)
+        split.first.display(first ? added : frame)
+        split.second.display(first ? frame : added)
         split.adjustSubviews()
-        space.panes.append(added)
-        space.last = added
-        added.focus()
     }
 
-    func zoom(_ action: TerminalZoom) {
-        selectedSpace?.last.zoom(action)
+    func zoom(_ action: TerminalZoom) { selectedSpace?.last.terminalPane?.zoom(action) }
+    func toggleContentWidth() { selectedSpace?.last.terminalPane?.toggleContentWidth() }
+    func clear() { selectedSpace?.last.terminalPane?.clear() }
+    func stopLearningStartupPrompt() { selectedSpace?.last.terminalPane?.stopLearningStartupPrompt() }
+    func focusPanel() { if let frame = selectedSpace?.last { focus(frame) } }
+
+    private func remember(_ frame: PanelFrame) {
+        guard let space = selectedSpace, frame.panel === self, space.frames.contains(frame) else { return }
+        space.last = frame
+        if frame.terminalPane?.isTestOutput == false { space.lastTerminal = frame.id }
+        onFrameFocus?()
     }
 
-    func toggleContentWidth() {
-        selectedSpace?.last.toggleContentWidth()
-    }
-
-    func clear() {
-        selectedSpace?.last.clear()
-    }
-
-    func stopLearningStartupPrompt() {
-        selectedSpace?.last.stopLearningStartupPrompt()
-    }
-
-    func focusPanel() {
-        if mode == .playdate { playdate?.view.focusControls() }
-        else { focusLastTerminal() }
-    }
-
-    private func preparePlaydate() -> PlaydatePanelSession {
-        if let playdate { return playdate }
-        let session = PlaydatePanelSession(device: deviceFactory(), directory: directory())
-        playdate = session
-        let body = session.view
-        body.dock = dock
-        body.translatesAutoresizingMaskIntoConstraints = false
-        body.isHidden = true
-        view.addSubview(body)
-        NSLayoutConstraint.activate([
-            body.leadingAnchor.constraint(equalTo: content.leadingAnchor),
-            body.trailingAnchor.constraint(equalTo: content.trailingAnchor),
-            body.topAnchor.constraint(equalTo: content.topAnchor),
-            body.bottomAnchor.constraint(equalTo: content.bottomAnchor),
-        ])
-        return session
-    }
-
-    func selectMode(_ next: DockPanelMode) {
-        guard mode != next else { return }
-        mode = next
-        let showsDevice = next == .playdate
-        if showsDevice { _ = preparePlaydate() }
-        content.isHidden = showsDevice
-        terminalControls.forEach { $0.isHidden = showsDevice }
-        playdate?.view.isHidden = !showsDevice
-        modePicker.selectItem(withTitle: next.rawValue)
-        view.setAccessibilityLabel(next.rawValue)
-        setVisible(isVisible)
-    }
-
-    @objc private func changeMode(_ sender: NSPopUpButton) {
-        guard let title = sender.titleOfSelectedItem, let next = DockPanelMode(rawValue: title) else { return }
-        onModeChange(next)
+    private func focus(_ frame: PanelFrame) {
+        remember(frame)
+        if let pane = frame.terminalPane { pane.focus() }
+        else if let device = frame.deviceView { device.focusControls() }
+        else { frame.focusChooser() }
     }
 
     func setVisible(_ visible: Bool) {
-        isVisible = visible
-        playdate?.setVisible(visible && mode == .playdate)
-        updateSpaceTracking(visible && mode == .terminal)
-    }
-
-    private func updateSpaceTracking(_ visible: Bool) {
-        guard visible else {
-            dockPopover.close(restoreFocus: false)
+        guard self.visible != visible else { return }
+        self.visible = visible
+        updatePresentedDevices()
+        if visible {
+            refreshSpaceNames = Task { @MainActor [weak self] in
+                while !Task.isCancelled, self != nil {
+                    await self?.updateForegroundProcesses()
+                    do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
+                }
+            }
+        } else {
             refreshSpaceNames?.cancel()
             refreshSpaceNames = nil
-            return
         }
-        guard refreshSpaceNames == nil, !closed else { return }
-        refreshSpaceNames = Task { @MainActor [weak self] in
-            while !Task.isCancelled, self != nil {
-                await self?.updateForegroundProcesses()
-                do { try await Task.sleep(for: .milliseconds(500)) }
-                catch { return }
+    }
+
+    private func updatePresentedDevices() {
+        for space in spaces {
+            for frame in space.frames {
+                if let device = frame.deviceView { playdateSession().setPresented(device, visible && space === selectedSpace) }
             }
         }
     }
@@ -271,30 +260,18 @@ final class TerminalPanel: NSObject {
     func close() {
         guard !closed else { return }
         closed = true
-        playdate?.close()
-        playdate = nil
         setVisible(false)
-        spaces.forEach { $0.panes.forEach { $0.close() } }
+        spaces.forEach { $0.frames.forEach(dispose) }
         spaces.removeAll()
         select(nil)
     }
 
     private func configureView() {
         view.identifier = .init("Edit.Terminal.Panel")
-        view.setAccessibilityLabel("Terminal")
+        view.setAccessibilityLabel(dock == .below ? "Bottom Panel" : "Right Panel")
         view.clipsToBounds = true
-        modePicker.identifier = .init("Edit.Dock.Mode")
-        modePicker.setAccessibilityLabel("Panel")
-        modePicker.toolTip = "Switch Panel"
-        modePicker.addItems(withTitles: DockPanelMode.allCases.map(\.rawValue))
-        modePicker.isBordered = false
-        modePicker.controlSize = .small
-        modePicker.font = .systemFont(ofSize: NSFont.systemFontSize, weight: .semibold)
-        modePicker.target = self
-        modePicker.action = #selector(changeMode(_:))
-        modePicker.setContentCompressionResistancePriority(.required, for: .horizontal)
         picker.identifier = .init("Edit.Terminal.Spaces")
-        picker.setAccessibilityLabel("Terminal Space")
+        picker.setAccessibilityLabel("Panel Space")
         picker.menu?.autoenablesItems = false
         picker.target = self
         picker.action = #selector(selectSpace(_:))
@@ -308,42 +285,33 @@ final class TerminalPanel: NSObject {
         add.identifier = .init("Edit.Terminal.NewSpace")
         let delete = headerButton(symbol: "minus", label: "Delete Space", action: #selector(confirmDeleteSpace(_:)))
         delete.identifier = .init("Edit.Terminal.DeleteSpace")
-        let splitRight = headerButton(symbol: "rectangle.split.2x1", label: "Split Terminal Right",
+        let splitRight = headerButton(symbol: "rectangle.split.2x1", label: "Split Frame Right",
                                       action: #selector(Self.splitRight(_:)))
         splitRight.identifier = .init("Edit.Terminal.SplitRight")
-        let splitDown = headerButton(symbol: "rectangle.split.1x2", label: "Split Terminal Down",
+        let splitDown = headerButton(symbol: "rectangle.split.1x2", label: "Split Frame Down",
                                      action: #selector(Self.splitDown(_:)))
         splitDown.identifier = .init("Edit.Terminal.SplitDown")
-        deleteSpaceButton = delete
-        splitButtons = [splitRight, splitDown]
-        let options = headerButton(symbol: "ellipsis", label: "Terminal Dock Position", action: #selector(showOptions(_:)))
-        options.identifier = .init("Edit.Terminal.Options")
         header.identifier = .init("Edit.Terminal.Header")
         header.translatesAutoresizingMaskIntoConstraints = false
         content.identifier = .init("Edit.Terminal.Content")
         content.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(content)
-        terminalControls = [picker, add, delete, splitRight, splitDown]
-        for subview in [modePicker, picker, add, delete, splitRight, splitDown, options] {
+        for subview in [picker, add, delete, splitRight, splitDown] {
             subview.translatesAutoresizingMaskIntoConstraints = false
             header.addSubview(subview)
         }
         NSLayoutConstraint.activate([
-            modePicker.leadingAnchor.constraint(equalTo: header.leadingAnchor, constant: HeaderMetrics.inset),
-            modePicker.centerYAnchor.constraint(equalTo: header.centerYAnchor),
-            picker.leadingAnchor.constraint(equalTo: modePicker.trailingAnchor, constant: HeaderMetrics.spacing),
+            picker.leadingAnchor.constraint(equalTo: header.leadingAnchor, constant: 8),
             picker.centerYAnchor.constraint(equalTo: header.centerYAnchor),
-            add.leadingAnchor.constraint(equalTo: picker.trailingAnchor, constant: HeaderMetrics.spacing),
+            add.leadingAnchor.constraint(equalTo: picker.trailingAnchor, constant: 4),
             add.centerYAnchor.constraint(equalTo: header.centerYAnchor),
-            delete.leadingAnchor.constraint(equalTo: add.trailingAnchor, constant: HeaderMetrics.pairSpacing),
+            delete.leadingAnchor.constraint(equalTo: add.trailingAnchor, constant: 2),
             delete.centerYAnchor.constraint(equalTo: header.centerYAnchor),
-            splitRight.leadingAnchor.constraint(equalTo: delete.trailingAnchor, constant: HeaderMetrics.spacing),
+            splitRight.leadingAnchor.constraint(equalTo: delete.trailingAnchor, constant: 4),
             splitRight.centerYAnchor.constraint(equalTo: header.centerYAnchor),
-            splitDown.leadingAnchor.constraint(equalTo: splitRight.trailingAnchor, constant: HeaderMetrics.pairSpacing),
+            splitDown.leadingAnchor.constraint(equalTo: splitRight.trailingAnchor, constant: 2),
             splitDown.centerYAnchor.constraint(equalTo: header.centerYAnchor),
-            splitDown.trailingAnchor.constraint(lessThanOrEqualTo: options.leadingAnchor, constant: -HeaderMetrics.spacing),
-            options.trailingAnchor.constraint(equalTo: header.trailingAnchor, constant: -HeaderMetrics.inset),
-            options.centerYAnchor.constraint(equalTo: header.centerYAnchor),
+            splitDown.trailingAnchor.constraint(lessThanOrEqualTo: header.trailingAnchor, constant: -6),
             content.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor),
             content.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor),
             content.bottomAnchor.constraint(equalTo: view.bottomAnchor),
@@ -353,21 +321,12 @@ final class TerminalPanel: NSObject {
     }
 
     func fitDockedHeader(to sidebarWidth: CGFloat) {
-        // Fit the buttons and popup chevron within the sidebar's native toolbar slot.
-        let available = sidebarWidth - ceil(modePicker.intrinsicContentSize.width) - 2 * HeaderMetrics.inset - 4 * HeaderMetrics.spacing
-            - 2 * HeaderMetrics.pairSpacing - HeaderMetrics.toolbarPadding
-        let count = CGFloat(headerButtonWidths.count)
-        let buttonWidth = min(HeaderMetrics.buttonSize, max(HeaderMetrics.minimumButtonWidth,
-            floor((available - HeaderMetrics.minimumPickerWidth) / count)))
-        for width in headerButtonWidths where width.constant != buttonWidth { width.constant = buttonWidth }
-        let pickerWidth = max(0, available - count * buttonWidth)
-        if dockedPickerWidth.constant != pickerWidth { dockedPickerWidth.constant = pickerWidth }
+        dockedPickerWidth.constant = max(32, sidebarWidth - 142)
     }
 
     func placeHeader(in titlebar: NSView?, contentTop: NSLayoutYAxisAnchor? = nil) {
         let host = titlebar ?? view
         guard header.superview !== host else { return }
-        dockPopover.close()
         NSLayoutConstraint.deactivate(headerConstraints)
         header.removeFromSuperview()
         host.addSubview(header)
@@ -382,7 +341,6 @@ final class TerminalPanel: NSObject {
                 content.topAnchor.constraint(equalTo: contentTop ?? safeArea.topAnchor),
             ]
         } else {
-            for width in headerButtonWidths { width.constant = HeaderMetrics.buttonSize }
             headerConstraints = [
                 header.leadingAnchor.constraint(equalTo: safeArea.leadingAnchor),
                 header.trailingAnchor.constraint(equalTo: safeArea.trailingAnchor),
@@ -403,89 +361,104 @@ final class TerminalPanel: NSObject {
         button.contentTintColor = .labelColor
         button.toolTip = label
         button.setAccessibilityLabel(label)
-        let width = button.widthAnchor.constraint(equalToConstant: HeaderMetrics.buttonSize)
-        headerButtonWidths.append(width)
-        NSLayoutConstraint.activate([width, button.heightAnchor.constraint(equalToConstant: HeaderMetrics.buttonSize)])
+        NSLayoutConstraint.activate([button.widthAnchor.constraint(equalToConstant: 24), button.heightAnchor.constraint(equalToConstant: 24)])
         return button
     }
 
-    private func makePane(in directory: URL, restoredState: TerminalPaneState? = nil, isTestOutput: Bool = false) -> TerminalPane {
-        let pane = TerminalPane(directory: directory, shell: shell, restoredState: restoredState, isTestOutput: isTestOutput)
-        pane.terminal.onFileLink = onFileLink
-        pane.onClose = { [weak self] pane in self?.removePane(pane) }
-        pane.onSplit = { [weak self] pane, direction in self?.split(direction, pane: pane) }
-        pane.onTitleChange = { [weak self] in self?.updatePickerNames() }
-        pane.terminal.onFocusChange = { [weak self, weak pane] focused in
-            guard let pane else { return }
-            pane.showsFocusOutline = focused
-            guard focused, let space = self?.selectedSpace, space.panes.contains(where: { $0 === pane }) else { return }
-            space.last = pane
+    private func makeFrame(id: UUID = UUID(), directory: URL? = nil) -> PanelFrame {
+        let frame = PanelFrame(id: id)
+        frame.panel = self
+        frame.startDirectory = directory
+        frame.onChoose = { [weak frame] kind in
+            guard let frame, let panel = frame.panel, frame.kind == .empty else { return }
+            panel.fill(frame, with: kind)
+            panel.focus(frame)
         }
-        return pane
+        frame.onFocus = { [weak frame] in
+            guard let frame else { return }
+            frame.panel?.focus(frame)
+        }
+        frame.onContentFocus = { [weak frame] in
+            guard let frame else { return }
+            frame.panel?.remember(frame)
+        }
+        frame.onMenu = { [weak frame] menu in
+            guard let frame else { return }
+            frame.panel?.populate(menu, for: frame)
+        }
+        return frame
     }
 
-    private func removePane(_ pane: TerminalPane) {
-        guard !closed, let spaceIndex = spaces.firstIndex(where: { $0.panes.contains { $0 === pane } }) else { return }
-        let space = spaces[spaceIndex]
-        guard let paneIndex = space.panes.firstIndex(where: { $0 === pane }) else { return }
-        let window = view.window
-        let responder = window?.firstResponder as? NSView
-        let paneHadFocus = responder?.isDescendant(of: pane) == true
-
-        pane.close()
-        (pane.superview as? TerminalSlot)?.removePane()
-        space.panes.remove(at: paneIndex)
-        if !space.panes.isEmpty {
-            if space.last === pane { space.last = space.panes[min(paneIndex, space.panes.count - 1)] }
-            if paneHadFocus {
-                space.last.focus()
-            } else if let window, let responder, responder.window === window, window.firstResponder !== responder {
-                // Collapsing a split can briefly detach the surviving pane.
-                window.makeFirstResponder(responder)
-            }
-            return
+    private func fill(_ frame: PanelFrame, with kind: PanelFrameKind) {
+        switch kind {
+        case .empty: frame.display(nil, kind: .empty, title: kind.title)
+        case .terminal: installTerminal(in: frame)
+        case .preview, .log:
+            let body = playdateSession().makeView(for: kind == .preview ? .preview : .log)
+            frame.display(body, kind: kind, title: kind.title)
+            updatePresentedDevices()
         }
+        updatePickerNames()
+    }
 
-        spaces.remove(at: spaceIndex)
-        if space === selectedSpace {
-            select(spaces.isEmpty ? nil : spaces[min(spaceIndex, spaces.count - 1)])
-            if paneHadFocus { selectedSpace?.last.focus() }
-        } else {
-            updatePicker()
+    private func installTerminal(in frame: PanelFrame, state: TerminalPaneState? = nil, isTestOutput: Bool = false) {
+        let pane = TerminalPane(id: frame.id, directory: state?.workingDirectory ?? frame.startDirectory ?? directory(),
+                                shell: shell, restoredState: state, isTestOutput: isTestOutput)
+        pane.outerEdges = frame.outerEdges
+        pane.terminal.onFileLink = onFileLink
+        pane.onClose = { [weak frame] pane in
+            guard let frame, let panel = frame.panel, pane === frame.terminalPane else { return }
+            let hadFocus = panel.frame(containing: panel.view.window?.firstResponder) === frame
+            frame.startDirectory = pane.workingDirectory
+            pane.close()
+            panel.fill(frame, with: .empty)
+            if hadFocus { panel.focus(frame) }
         }
-        if spaces.isEmpty { onLastShellExit(self, responder?.isDescendant(of: view) == true || paneHadFocus) }
+        pane.onSplit = { [weak frame] _, direction in
+            guard let frame, let panel = frame.panel else { return }
+            panel.focus(panel.split(frame, direction: direction))
+        }
+        pane.onTitleChange = { [weak frame, weak pane] in
+            guard let frame, let pane else { return }
+            frame.updateTitle(pane.title)
+            frame.panel?.updatePickerNames()
+        }
+        pane.terminal.onFocusChange = { [weak frame, weak pane] focused in
+            pane?.showsFocusOutline = focused
+            if focused, let frame { frame.panel?.remember(frame) }
+        }
+        frame.display(pane, kind: .terminal, title: pane.title)
+    }
+
+    private func dispose(_ frame: PanelFrame) {
+        frame.terminalPane?.close()
+        if let device = frame.deviceView { playdateSession().setPresented(device, false) }
+        frame.panel = nil
     }
 
     private func select(_ space: TerminalSpace?) {
         selectedSpace = space
         content.display(space?.root)
         updatePicker()
+        updatePresentedDevices()
     }
 
     private func updatePicker() {
         picker.removeAllItems()
         picker.isEnabled = !spaces.isEmpty
-        deleteSpaceButton?.isEnabled = selectedSpace != nil
-        for button in splitButtons { button.isEnabled = selectedSpace?.last.isTestOutput == false }
-        if spaces.isEmpty {
-            picker.addItem(withTitle: "Spaces")
-        } else {
-            // Insert by index so different spaces can have identical titles.
-            for space in spaces {
-                picker.menu?.addItem(NSMenuItem(title: space.name, action: nil, keyEquivalent: ""))
-            }
-            if let index = spaces.firstIndex(where: { $0 === selectedSpace }) { picker.selectItem(at: index) }
+        if spaces.isEmpty { picker.addItem(withTitle: "Spaces") }
+        for space in spaces {
+            picker.menu?.addItem(NSMenuItem(title: space.name, action: nil, keyEquivalent: ""))
         }
+        if let index = spaces.firstIndex(where: { $0 === selectedSpace }) { picker.selectItem(at: index) }
     }
 
     private func updatePickerNames() {
-        for (space, item) in zip(spaces, picker.itemArray) where item.title != space.name {
-            item.title = space.name
-        }
+        for (space, item) in zip(spaces, picker.itemArray) where item.title != space.name { item.title = space.name }
     }
 
     private func updateForegroundProcesses() async {
-        let panes = spaces.flatMap(\.panes)
+        let panes = spaces.flatMap(\.frames).compactMap(\.terminalPane)
         let requests = panes.compactMap { pane -> (UUID, pid_t, String?)? in
             guard let process = pane.terminal.process, process.running else { return nil }
             let pid = process.shellPid
@@ -507,71 +480,149 @@ final class TerminalPanel: NSObject {
     }
 
     private func addSpace() {
-        let space = TerminalSpace(pane: makePane(in: directory()))
+        let space = TerminalSpace(makeFrame())
         spaces.append(space)
         select(space)
     }
 
     @objc private func newSpace(_ sender: NSButton) {
         addSpace()
-        selectedSpace?.last.focus()
+        focusPanel()
     }
 
-    @objc private func splitRight(_ sender: NSButton) {
-        split(.right)
-    }
-
-    @objc private func splitDown(_ sender: NSButton) {
-        split(.down)
-    }
+    @objc private func splitRight(_ sender: NSButton) { split(.right) }
+    @objc private func splitDown(_ sender: NSButton) { split(.down) }
 
     @objc private func selectSpace(_ sender: NSPopUpButton) {
         guard spaces.indices.contains(sender.indexOfSelectedItem) else { return }
         select(spaces[sender.indexOfSelectedItem])
-        selectedSpace?.last.focus()
-    }
-
-    @objc private func showOptions(_ sender: NSButton) {
-        if dockPopover.isShown {
-            dockPopover.close()
-        } else if let window = view.window {
-            dockPopover.show(makeDockPicker(), from: sender, in: window, preferAbove: dock == .below)
-        }
-    }
-
-    func makeDockPicker() -> TerminalDockPicker {
-        TerminalDockPicker(selected: dock) { [weak self] dock in
-            guard let self else { return }
-            dockPopover.close()
-            if self.dock != dock {
-                self.dock = dock
-                onDockChange(dock)
-            }
-            focusPanel()
-        }
+        focusPanel()
     }
 
     @objc private func confirmDeleteSpace(_ sender: NSButton) {
         guard let space = selectedSpace, let window = view.window, window.attachedSheet == nil else { return }
         let alert = NSAlert()
         alert.messageText = "Delete “\(space.name)”?"
-        alert.informativeText = space.panes.count == 1
-            ? "The terminal session in this space will close."
-            : "All \(space.panes.count) terminal sessions in this space will close."
+        alert.informativeText = "All frames and their terminal sessions in this space will close."
         alert.addButton(withTitle: "Cancel").keyEquivalent = "\r"
         alert.addButton(withTitle: "Delete").hasDestructiveAction = true
         alert.beginSheetModal(for: window) { [weak self, weak space] response in
             guard let self, let space, !self.closed else { return }
             if response == .alertSecondButtonReturn { self.delete(space) }
-            self.selectedSpace?.last.focus()
+            self.focusPanel()
         }
     }
 
     private func delete(_ space: TerminalSpace) {
         guard let index = spaces.firstIndex(where: { $0 === space }) else { return }
-        space.panes.forEach { $0.close() }
+        space.frames.forEach(dispose)
         spaces.remove(at: index)
-        select(spaces.isEmpty ? nil : spaces[min(index, spaces.count - 1)])
+        if spaces.isEmpty { addSpace() }
+        else { select(spaces[min(index, spaces.count - 1)]) }
+    }
+
+    private func populate(_ menu: NSMenu, for frame: PanelFrame) {
+        func item(_ title: String, _ action: Selector) -> NSMenuItem {
+            let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
+            item.target = self
+            item.representedObject = frame.id
+            return item
+        }
+        menu.addItem(item("Split Right", #selector(splitFrameRight(_:))))
+        menu.addItem(item("Split Down", #selector(splitFrameDown(_:))))
+        let move = NSMenuItem(title: "Move to Space", action: nil, keyEquivalent: "")
+        let destinations = NSMenu()
+        for space in spaces where space !== selectedSpace {
+            let target = item(space.name, #selector(moveToSpace(_:)))
+            target.representedObject = FrameDestination(frameID: frame.id, spaceID: space.id)
+            destinations.addItem(target)
+        }
+        menu.addItem(move)
+        menu.setSubmenu(destinations, for: move)
+        move.isEnabled = !destinations.items.isEmpty
+        menu.addItem(.separator())
+        menu.addItem(item("Close Frame", #selector(closeFrame(_:))))
+    }
+
+    private func menuFrame(_ item: NSMenuItem) -> PanelFrame? {
+        guard let id = item.representedObject as? UUID else { return nil }
+        return selectedSpace?.frames.first(where: { $0.id == id })
+    }
+
+    @objc private func splitFrameRight(_ item: NSMenuItem) {
+        if let frame = menuFrame(item) { focus(split(frame, direction: .right)) }
+    }
+
+    @objc private func splitFrameDown(_ item: NSMenuItem) {
+        if let frame = menuFrame(item) { focus(split(frame, direction: .down)) }
+    }
+
+    private func detach(_ frame: PanelFrame, from space: TerminalSpace) {
+        if space.frames.count == 1 {
+            let empty = makeFrame()
+            space.root.display(empty)
+            space.last = empty
+        } else {
+            (frame.superview as? TerminalSlot)?.removePane()
+            if space.last === frame, let next = space.frames.first { space.last = next }
+        }
+        if space.lastTerminal == frame.id { space.lastTerminal = nil }
+    }
+
+    @objc private func closeFrame(_ item: NSMenuItem) {
+        guard let frame = menuFrame(item), let space = selectedSpace,
+              space.frames.contains(frame) else { return }
+        dispose(frame)
+        detach(frame, from: space)
+        updatePickerNames()
+        focusPanel()
+    }
+
+    @objc private func moveToSpace(_ item: NSMenuItem) {
+        guard let destination = item.representedObject as? FrameDestination, let source = selectedSpace,
+              let frame = source.frames.first(where: { $0.id == destination.frameID }),
+              let space = spaces.first(where: { $0.id == destination.spaceID }), source !== space else { return }
+        let target = space.last
+        detach(frame, from: source)
+        insert(frame, beside: target, edge: target.kind == .empty ? .center : .right)
+        space.last = frame
+        updatePickerNames()
+        updatePresentedDevices()
+        focusPanel()
+    }
+
+    func moveFrame(_ id: UUID, from source: TerminalPanel, beside targetID: UUID, edge: PanelDropEdge) -> Bool {
+        guard !closed, self === source || peer === source, let space = selectedSpace, let sourceSpace = source.selectedSpace,
+              let frame = sourceSpace.frames.first(where: { $0.id == id }), let target = space.frames.first(where: { $0.id == targetID }),
+              frame !== target, edge != .center || target.kind == .empty else { return false }
+        source.detach(frame, from: sourceSpace)
+        frame.panel = self
+        insert(frame, beside: target, edge: edge)
+        source.updatePickerNames()
+        updatePickerNames()
+        updatePresentedDevices()
+        focus(frame)
+        return true
+    }
+
+    private struct FrameDestination {
+        let frameID: UUID
+        let spaceID: UUID
+    }
+}
+
+@MainActor
+private final class PanelFrame: PanelFrameView {
+    var startDirectory: URL?
+    var terminalPane: TerminalPane? { body as? TerminalPane }
+    var deviceView: PlaydateDevicePanelView? { body as? PlaydateDevicePanelView }
+    var outerEdges: TerminalPaneEdges = .all {
+        didSet { terminalPane?.outerEdges = outerEdges }
+    }
+
+    func snapshot() -> TerminalLayoutState {
+        if let terminalPane { return .pane(terminalPane.snapshot()) }
+        return .frame(id: id, content: kind, directory: startDirectory)
     }
 }
 
@@ -579,23 +630,33 @@ final class TerminalPanel: NSObject {
 private final class TerminalSpace {
     let id: UUID
     let root = TerminalSlot()
-    var panes: [TerminalPane]
-    var last: TerminalPane
+    var last: PanelFrame
+    var lastTerminal: UUID?
+    var frames: [PanelFrame] { root.frames }
+
+    var interactiveTerminal: PanelFrame? {
+        if last.terminalPane?.isTestOutput == false { return last }
+        if let saved = frames.first(where: { $0.id == lastTerminal && $0.terminalPane?.isTestOutput == false }) { return saved }
+        return frames.first(where: { $0.terminalPane?.isTestOutput == false })
+    }
 
     var name: String {
         var seen: Set<String> = []
-        return panes.map(\.title).filter { seen.insert($0).inserted }.joined(separator: " · ")
+        return frames.map { $0.terminalPane?.title ?? $0.kind.title }.filter { seen.insert($0).inserted }.joined(separator: " · ")
     }
 
-    convenience init(pane: TerminalPane) {
-        self.init(id: UUID(), view: pane, panes: [pane], last: pane)
+    init(_ frame: PanelFrame) {
+        id = UUID()
+        last = frame
+        root.display(frame)
     }
 
-    init(id: UUID, view: NSView, panes: [TerminalPane], last: TerminalPane) {
+    init(id: UUID, layout: NSView, selected: UUID) {
         self.id = id
-        self.panes = panes
-        self.last = last
-        root.display(view)
+        root.display(layout)
+        let frames = root.frames
+        // Every decoded leaf creates a frame, including an empty leaf.
+        last = frames.first(where: { $0.id == selected }) ?? frames[0]
     }
 }
 
@@ -629,12 +690,18 @@ private final class TerminalSlot: NSView {
     }
 
     private func applyOuterEdges() {
-        (content as? TerminalPane)?.outerEdges = outerEdges
+        (content as? PanelFrame)?.outerEdges = outerEdges
         (content as? TerminalSplitView)?.setOuterEdges(outerEdges)
     }
 
+    var frames: [PanelFrame] {
+        if let frame = content as? PanelFrame { return [frame] }
+        if let split = content as? TerminalSplitView { return split.first.frames + split.second.frames }
+        return []
+    }
+
     func snapshot() -> TerminalLayoutState? {
-        if let pane = content as? TerminalPane { return .pane(pane.snapshot()) }
+        if let frame = content as? PanelFrame { return frame.snapshot() }
         return (content as? TerminalSplitView)?.snapshot()
     }
 
@@ -958,8 +1025,8 @@ private final class TerminalPane: NSView, LocalProcessTerminalViewDelegate {
     private var startupPrompt: TerminalPrompt.Line?
     private var learningStartupPrompt = false
 
-    init(directory: URL, shell: String?, restoredState: TerminalPaneState?, isTestOutput: Bool = false) {
-        id = restoredState?.id ?? UUID()
+    init(id: UUID, directory: URL, shell: String?, restoredState: TerminalPaneState?, isTestOutput: Bool = false) {
+        self.id = id
         workingDirectory = directory
         foregroundCommand = restoredState?.foregroundCommand
         self.shell = shell
@@ -1210,13 +1277,11 @@ private final class TerminalPane: NSView, LocalProcessTerminalViewDelegate {
         let paste = NSMenuItem(title: "Paste", action: #selector(TerminalSessionView.paste(_:)), keyEquivalent: "v")
         paste.target = terminal
         paste.isEnabled = terminal.process.running && NSPasteboard.general.availableType(from: [.string]) != nil
-        let splitRight = NSMenuItem(title: "Split Terminal Right", action: #selector(splitFromMenu(_:)), keyEquivalent: "")
+        let splitRight = NSMenuItem(title: "Split Frame Right", action: #selector(splitFromMenu(_:)), keyEquivalent: "")
         splitRight.target = self
-        splitRight.isEnabled = !isTestOutput
         splitRight.representedObject = TerminalSplitDirection.right
-        let splitDown = NSMenuItem(title: "Split Terminal Down", action: #selector(splitFromMenu(_:)), keyEquivalent: "")
+        let splitDown = NSMenuItem(title: "Split Frame Down", action: #selector(splitFromMenu(_:)), keyEquivalent: "")
         splitDown.target = self
-        splitDown.isEnabled = !isTestOutput
         splitDown.representedObject = TerminalSplitDirection.down
         let wrap = NSMenuItem(title: "Wrap Lines", action: #selector(toggleWrapFromMenu(_:)), keyEquivalent: "")
         wrap.target = self

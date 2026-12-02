@@ -28,7 +28,7 @@ struct ControlCommand {
     func isAvailable(in document: DocumentWindow, focus: NSResponder?) -> Bool {
         guard let action = item.action, !item.isHidden else { return false }
         if action == #selector(DocumentWindow.splitTerminalFromControl(_:)) {
-            return document.window.attachedSheet == nil && document.terminalHasFocus(focus)
+            return document.window.attachedSheet == nil && document.panelHasFocus(focus)
         }
         if action == #selector(Edit.focusSelection(_:)) { return document.canFocusSelection }
         if action == #selector(Edit.exitFocus(_:)) { return document.canExitFocus }
@@ -83,8 +83,8 @@ struct ControlCommand {
         case #selector(Edit.toggleFormatOnSave(_:)): return document.isFormatOnSaveEnabled
         case #selector(Edit.toggleMarkdownPreview(_:)): return document.isShowingMarkdownPreview
         case #selector(Edit.toggleSidebar(_:)): return document.isSidebarVisible
-        case #selector(Edit.toggleTerminal(_:)): return document.isTerminalVisible
-        case #selector(Edit.togglePlaydate(_:)): return document.isPlaydateVisible
+        case #selector(Edit.toggleBottomPanel(_:)): return document.isPanelVisible(.below)
+        case #selector(Edit.toggleRightPanel(_:)): return document.isPanelVisible(.right)
         case #selector(NSWindow.toggleFullScreen(_:)): return document.window.styleMask.contains(.fullScreen)
         case #selector(Edit.performFindControlAction(_:)):
             switch item.representedObject as? FindCommand {
@@ -143,8 +143,12 @@ struct ControlCommand {
             document.performFind(.toggleSidebar)
             return
         }
-        if action == #selector(Edit.toggleTerminal(_:)) {
-            document.toggleTerminal()
+        if action == #selector(Edit.toggleRightPanel(_:)) {
+            document.togglePanel(.right)
+            return
+        }
+        if action == #selector(Edit.toggleBottomPanel(_:)) {
+            document.togglePanel(.below)
             return
         }
         if action == #selector(NSWindow.toggleFullScreen(_:)) {
@@ -240,8 +244,8 @@ struct ControlCommand {
 
     static func terminalCommands(for document: DocumentWindow) -> [ControlCommand] {
         let splits: [(TerminalSplitDirection, String, String)] = [
-            (.right, "terminal.split-right", "Split Terminal Right"),
-            (.down, "terminal.split-down", "Split Terminal Down"),
+            (.right, "terminal.split-right", "Split Frame Right"),
+            (.down, "terminal.split-down", "Split Frame Down"),
         ]
         return splits.map { direction, id, title in
             let item = NSMenuItem(title: title, action: #selector(DocumentWindow.splitTerminalFromControl(_:)), keyEquivalent: "")

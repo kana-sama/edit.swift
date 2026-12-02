@@ -5,6 +5,19 @@ enum DockPanelMode: String, Codable, CaseIterable {
     case playdate = "Playdate"
 }
 
+enum PanelFrameKind: String, Codable, Sendable, CaseIterable {
+    case empty, terminal, preview, log
+
+    var title: String {
+        switch self {
+        case .empty: "Empty Frame"
+        case .terminal: "Terminal"
+        case .preview: "Playdate Preview"
+        case .log: "Playdate Log"
+        }
+    }
+}
+
 struct TerminalPanelState: Codable, Sendable, Equatable {
     let dock: TerminalDock
     let spaces: [TerminalSpaceState]
@@ -19,10 +32,12 @@ struct TerminalSpaceState: Codable, Sendable, Equatable {
     let name: String
     let layout: TerminalLayoutState
     let lastPane: UUID
+    var lastTerminal: UUID? = nil
 }
 
 indirect enum TerminalLayoutState: Codable, Sendable, Equatable {
     case pane(TerminalPaneState)
+    case frame(id: UUID, content: PanelFrameKind, directory: URL?)
     case split(direction: TerminalSplitDirection, firstFraction: CGFloat,
                first: TerminalLayoutState, second: TerminalLayoutState)
 }

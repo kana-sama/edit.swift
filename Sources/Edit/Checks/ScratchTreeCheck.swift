@@ -111,7 +111,7 @@ enum ScratchTreeCheck {
         let pasteboard = NSPasteboard.withUniqueName()
         defer { pasteboard.releaseGlobally() }
         try expect(pasteboard.writeObjects(writers), "write selected scratch URLs to a disposable drag pasteboard")
-        let drag = ControlPinDragCheck(table: tree, location: .zero, pasteboard: pasteboard)
+        let drag = CheckDraggingInfo(source: tree, location: .zero, pasteboard: pasteboard)
         drag.numberOfValidItemsForDrop = writers.count
         let targetRow = try require(row(named: destination.lastPathComponent, in: tree), "the drop target is visible")
         let destinationItem = try require(tree.item(atRow: targetRow), "the drop target is a tree item")

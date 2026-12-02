@@ -611,7 +611,7 @@ final class ControlPanel: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSTab
         defer { dismiss(restoreFocus: false) }
         let expected: [String: Bool] = [
             "Toggle LSP Highlight": lspEnabled, "Toggle Tree-sitter Highlight": treeEnabled, "View: Toggle Word Wrap": false,
-            "View: Toggle Sidebar": true, "View: Toggle Terminal": false,
+            "View: Toggle Sidebar": true, "View: Toggle Bottom Panel": false, "View: Toggle Right Panel": false,
             "Toggle Match Case": true, "Toggle Match Whole Word": false,
             "Toggle Regular Expression": false, "Toggle Replace Section": false
         ]
@@ -652,13 +652,17 @@ final class ControlPanel: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSTab
         }
     }
 
-    func checkTerminalCommands(in document: DocumentWindow, expected: Bool) throws {
+    func checkTerminalCommands(in document: DocumentWindow, expected: Bool, executing id: String? = nil) throws {
         show(in: document, mode: .commands)
         defer { dismiss(restoreFocus: false) }
         let splitIDs = Set(["terminal.split-right", "terminal.split-down"])
         let shown = Set(entries.prefix(2).map(\.entry.id))
         let found = entries.contains { splitIDs.contains($0.entry.id) }
         guard expected ? shown == splitIDs : !found else { throw CheckFailure.shortcutEscaped }
+        if let id {
+            guard let row = entries.firstIndex(where: { $0.entry.id == id }) else { throw CheckFailure.shortcutEscaped }
+            activate(row: row)
+        }
     }
     #endif
 
@@ -1870,7 +1874,7 @@ final class ControlPanel: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSTab
             let rect = table.rect(ofRow: drop.target)
             let y = rect.midY + rect.height * (drop.below ? 0.25 : -0.25)
             let location = table.convert(NSPoint(x: rect.midX, y: y), to: nil)
-            let info = ControlPinDragCheck(table: table, location: location, pasteboard: pasteboard)
+            let info = CheckDraggingInfo(source: table, location: location, pasteboard: pasteboard)
             let boundary = drop.target + (drop.below ? 1 : 0)
             guard tableView(table, validateDrop: info, proposedRow: drop.target, proposedDropOperation: .on) == .move,
                   tableView(table, acceptDrop: info, row: boundary, dropOperation: .above),

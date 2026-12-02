@@ -30,47 +30,96 @@ enum PlaydateCheck {
         }
     }
 
-    private static func open(in document: DocumentWindow) throws -> TerminalPanel {
-        guard let item = NSApp.mainMenu?.item(withTitle: "View")?.submenu?.item(withTitle: "Toggle Playdate"),
-              let action = item.action, NSApp.sendAction(action, to: item.target, from: item),
-              document.isPlaydateVisible,
-              let picker = find(NSPopUpButton.self, in: document.window.contentView, where: { $0.identifier?.rawValue == "Edit.Dock.Mode" }),
-              let panel = picker.target as? TerminalPanel else { throw Failure("Open Playdate in the document dock.") }
-        return panel
+    private static func split(_ id: String, choosing kind: PanelFrameKind, in panel: TerminalPanel) throws {
+        guard let button = find(NSButton.self, in: panel.view, where: { $0.identifier?.rawValue == id }) else {
+            throw Failure("Find the frame split action.")
+        }
+        try activate(button)
+        guard let empty = find(PanelFrameView.self, in: panel.view, where: { $0.kind == .empty }),
+              let chooser = find(NSPopUpButton.self, in: empty, where: { $0.identifier?.rawValue == "Edit.Panel.ChooseContent" }),
+              chooser.item(withTitle: kind.title) != nil else { throw Failure("Choose content for the empty frame.") }
+        chooser.selectItem(withTitle: kind.title)
+        try activate(chooser)
     }
 
-    private static func changeMode(_ mode: DockPanelMode, using picker: NSPopUpButton) throws {
-        picker.selectItem(withTitle: mode.rawValue)
-        try activate(picker)
+    private struct Layout {
+        let shell: LocalProcessTerminalView
+        let preview: PlaydatePreviewView
+        let logs: NSTextView
+        let session: PlaydatePanelSession
+        let panel: TerminalPanel
+    }
+
+    private static func open(in document: DocumentWindow) throws -> Layout {
+        document.showTerminal()
+        let host = document.window.contentView
+        guard let shell = document.window.firstResponder as? LocalProcessTerminalView,
+              let frame = find(PanelFrameView.self, in: host, where: { shell.isDescendant(of: $0) }),
+              let panel = frame.panel else { throw Failure("Open a terminal in its frame.") }
+        try split("Edit.Terminal.SplitRight", choosing: .preview, in: panel)
+        document.window.makeFirstResponder(shell)
+        try split("Edit.Terminal.SplitDown", choosing: .log, in: panel)
+        guard let preview = find(PlaydatePreviewView.self, in: panel.view),
+              let logs = find(NSTextView.self, in: panel.view, where: { $0.accessibilityLabel() == "Playdate device logs" }),
+              let session = document.playdateSession, shell.window === document.window else {
+            throw Failure("Show a terminal, preview and log together in the same space.")
+        }
+        return Layout(shell: shell, preview: preview, logs: logs, session: session, panel: panel)
     }
 
     static func run(in document: DocumentWindow, capture: (NSWindow) throws -> Void = { _ in }) async throws {
         try await PlaydateDevicePanelCheck.run(in: document.window)
         try PlaydateSerialCheck.run()
         try await PlaydateDeploymentCheck.run()
-        let panel = try open(in: document)
-        defer { if document.isPlaydateVisible { document.togglePlaydate() } }
-        guard let view = panel.playdate?.view, let picker = find(NSPopUpButton.self, in: panel.view, where: {
-            $0.identifier?.rawValue == "Edit.Dock.Mode"
-        }), picker.itemTitles == ["Terminal", "Playdate"], view.window === document.window,
-              view.dock == .below, panel.snapshot().spaces.isEmpty else { throw Failure("Open the device before starting a shell.") }
-        try changeMode(.terminal, using: picker)
-        guard let shell = document.window.firstResponder as? LocalProcessTerminalView else { throw Failure("Focus the terminal.") }
-        try changeMode(.playdate, using: picker)
-        let dockPicker = panel.makeDockPicker()
-        guard let dockRight = find(NSButton.self, in: dockPicker.view, where: { $0.identifier?.rawValue == "Edit.Terminal.DockRight" }) else {
-            throw Failure("Find Dock Right.")
+        let shell = FileManager.default.temporaryDirectory.appending(path: "playdate-shell-\(UUID())")
+        try """
+        #!/bin/sh
+        export PS1='$ '
+        printf 'Build shell ready\\n'
+        exec /bin/bash --noprofile --norc -i
+        """.write(to: shell, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: shell.path)
+        TerminalPanel.shellForCheck = shell.path
+        defer {
+            TerminalPanel.shellForCheck = nil
+            document.closeTerminalSessions()
+            try? FileManager.default.removeItem(at: shell)
         }
-        try activate(dockRight)
-        guard document.isTerminalDockedRight, view.dock == .right, document.isPlaydateVisible, view.window === document.window,
-              picker.window === document.window else { throw Failure("Move the same device panel and switcher to the trailing sidebar.") }
-        try changeMode(.terminal, using: picker)
-        guard document.window.firstResponder === shell else { throw Failure("The running shell changed when switching panels.") }
-        try changeMode(.playdate, using: picker)
+        let layout = try open(in: document)
+        try await wait("Start the shell beside both device frames.", timeout: .seconds(8)) { layout.shell.process.running }
+        let pid = layout.shell.process.shellPid
         let path = FileManager.default.temporaryDirectory.appending(path: "future-build.pdx", directoryHint: .isDirectory)
-        panel.playdate?.select(path)
-        guard let state = document.sessionDocument().terminal, state.panel.mode == .playdate,
-              state.panel.playdateGame == path, state.panel.dock == .right else { throw Failure("Save the dock mode and game with its context.") }
+        layout.session.select(path)
+        layout.session.device.onLog?("before hiding")
+        document.togglePanel(layout.panel.dock)
+        guard layout.preview.window == nil, layout.logs.window == nil, layout.shell.process.running else {
+            throw Failure("Hide all three frames while keeping the shell alive.")
+        }
+        layout.session.device.onLog?("while hidden")
+        document.togglePanel(layout.panel.dock)
+        guard layout.preview.window === document.window, layout.logs.window === document.window,
+              layout.shell.process.shellPid == pid, layout.session.game == path,
+              layout.logs.string.contains("before hiding\nwhile hidden") else {
+            throw Failure("Restore the same shell, chosen build, and device log after revealing the panel.")
+        }
+        guard document.sessionDocument().terminal?.playdateGame == path else {
+            throw Failure("Remember the chosen build with this folder's panels.")
+        }
+        var pixels = Data(count: 12_000)
+        for y in 0..<240 {
+            for byte in 0..<50 {
+                pixels[y * 50 + byte] = ((byte / 3) + (y / 24)).isMultiple(of: 2) ? 0 : 255
+            }
+        }
+        layout.shell.send(txt: "printf '\\033[2J\\033[HPanel check: shell ready\\n'\r")
+        try await wait("Draw the shell's check output.", timeout: .seconds(5)) {
+            layout.shell.terminalStateSnapshot().visibleRows.contains { $0.text.hasPrefix("Panel check: shell ready") }
+        }
+        layout.session.device.onFrame?(pixels)
+        document.window.layoutIfNeeded()
+        layout.shell.needsDisplay = true
+        document.window.contentView?.displayIfNeeded()
+        CATransaction.flush()
         try capture(document.window)
     }
 
@@ -102,19 +151,20 @@ enum PlaydateCheck {
         try fm.copyItem(at: second, to: replacement)
         TerminalPanel.shellForCheck = "/bin/sh"
         defer { TerminalPanel.shellForCheck = nil }
-        let panel = try open(in: document)
-        guard let session = panel.playdate,
-              let field = find(NSTextField.self, in: session.view, where: { $0.isEditable }),
-              let logs = find(NSTextView.self, in: session.view),
-              let restart = find(NSButton.self, in: session.view, where: { $0.accessibilityLabel() == "Restart Game" }) else {
+        let layout = try open(in: document)
+        let session = layout.session
+        let preview = layout.preview
+        let logs = layout.logs
+        guard let field = find(NSTextField.self, in: preview, where: { $0.isEditable }),
+              let restart = find(NSButton.self, in: preview, where: { $0.accessibilityLabel() == "Restart Game" }) else {
             throw Failure("Find the path, controls and console in the active panel.")
         }
         func status() -> String {
-            let label = find(NSTextField.self, in: session.view) { !$0.isEditable && $0.maximumNumberOfLines == 2 }
+            let label = find(NSTextField.self, in: preview) { !$0.isEditable && $0.identifier?.rawValue == "Edit.Playdate.Status" }
             return [label?.stringValue ?? "", String(logs.string.suffix(300))].joined(separator: " ")
         }
         func showsMarker(_ sequence: Int) -> Bool {
-            guard let lcd = find(NSView.self, in: session.view, where: { $0.identifier?.rawValue == "Edit.Playdate.LCD" }),
+            guard let lcd = find(NSView.self, in: preview, where: { $0.identifier?.rawValue == "Edit.Playdate.LCD" }),
                   let contents = lcd.layer?.sublayers?.first?.contents, CFGetTypeID(contents as CFTypeRef) == CGImage.typeID,
                   let bytes = (contents as! CGImage).dataProvider?.data as Data?, bytes.count == 12_000 else { return false }
             return (0..<8).allSatisfy { bit in
@@ -151,16 +201,16 @@ enum PlaydateCheck {
         }
         guard try portNumber() == originalPort else { throw Failure("Restart must keep the same USB serial connection") }
         print("Restart to startup log and reset framebuffer: \(start.duration(to: .now))")
-        document.showTerminal()
-        guard let terminal = document.window.firstResponder as? LocalProcessTerminalView else { throw Failure("Focus the build shell.") }
+        let terminal = layout.shell
+        document.window.makeFirstResponder(terminal)
         try await wait("Start the build shell.") { terminal.process.running }
         func quote(_ url: URL) -> String { "'" + url.path.replacingOccurrences(of: "'", with: "'\\''") + "'" }
         terminal.send(txt: "sleep 0.4 && mv \(quote(game)) \(quote(root.appending(path: "previous"))) && mv \(quote(replacement)) \(quote(game))\r")
-        document.togglePlaydate()
+        preview.focusControls()
         try await wait("Launch the replacement build from a terminal-only change.", details: status) { logs.string.contains("EDIT_USB_C rebuilt hz=50") && restart.isEnabled && showsMarker(0) }
         await press(kVK_ANSI_S, "s")
         try await wait("Accept input after the automatic relaunch.", details: status) { logs.string.components(separatedBy: "EDIT_USB_C A seq=1").count >= 3 && showsMarker(1) }
-        guard document.window.firstResponder === session.view else { throw Failure("Keep focus on the device after a rebuild.") }
+        guard document.window.firstResponder === preview else { throw Failure("Keep focus on the device after a rebuild.") }
         let crashFixtures = [
             (env["EDIT_PLAYDATE_HARDWARE_WATCHDOG"], "Run loop stalled", true),
             (env["EDIT_PLAYDATE_HARDWARE_CRASH"], "EDIT_USB_C crash fixture", false),

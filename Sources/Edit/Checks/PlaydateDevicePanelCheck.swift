@@ -6,9 +6,21 @@ enum PlaydateDevicePanelCheck {
     static func run(in window: NSWindow) async throws {
         guard let host = window.contentView else { throw Failure("Missing test window") }
         let originalResponder = window.firstResponder
-        let panel = PlaydateDevicePanelView(frame: NSRect(x: 0, y: 0, width: 240, height: 510))
+        let directory = URL(filePath: "/tmp/playdate-panel-project", directoryHint: .isDirectory)
+        let device = PlaydateDevice(availablePorts: { [] })
+        let session = PlaydatePanelSession(device: device, directory: directory)
+        guard let panel = session.makeView(for: .preview) as? PlaydatePreviewView else {
+            throw Failure("Create the preview frame")
+        }
+        let log = session.makeView(for: .log)
+        log.frame = NSRect(x: 0, y: 0, width: 240, height: 180)
         host.addSubview(panel)
+        host.addSubview(log)
+        session.setPresented(panel, true)
+        session.setPresented(log, true)
         defer {
+            session.close()
+            log.removeFromSuperview()
             panel.removeFromSuperview()
             window.makeFirstResponder(originalResponder)
         }
@@ -19,16 +31,13 @@ enum PlaydateDevicePanelCheck {
         guard let restart = buttons.first(where: { $0.accessibilityLabel() == "Restart Game" }),
               !restart.isEnabled, buttons.count == 2,
               let field = views.compactMap({ $0 as? NSTextField }).first(where: { $0.isEditable }),
-              let logs = views.compactMap({ $0 as? NSTextView }).first(where: { $0.accessibilityLabel() == "Playdate device logs" }),
+              let logs = descendants(log).compactMap({ $0 as? NSTextView }).first(where: { $0.accessibilityLabel() == "Playdate device logs" }),
               let lcd = views.first(where: { $0.identifier?.rawValue == "Edit.Playdate.LCD" }) else {
-            throw Failure("Show only the game picker and restart action alongside the display and transcript")
+            throw Failure("Show the game controls in the preview and the transcript in its own frame")
         }
-        let layouts: [(TerminalDock, NSSize)] = [
-            (.right, NSSize(width: 240, height: 510)), (.below, NSSize(width: 610, height: 186)),
-            (.below, NSSize(width: 420, height: 430)), (.right, NSSize(width: 610, height: 220)),
-        ]
-        for (dock, size) in layouts {
-            panel.dock = dock
+        let sizes = [NSSize(width: 240, height: 510), NSSize(width: 610, height: 186),
+                     NSSize(width: 420, height: 430), NSSize(width: 610, height: 220), NSSize(width: 360, height: 72)]
+        for size in sizes {
             panel.setFrameSize(size)
             panel.needsLayout = true
             panel.layoutSubtreeIfNeeded()
@@ -38,25 +47,20 @@ enum PlaydateDevicePanelCheck {
                     throw Failure("Show the controls and display at \(size)")
                 }
             }
-            guard let scroll = logs.enclosingScrollView else { throw Failure("Show a scrollable log") }
-            let console = panel.convert(scroll.bounds, from: scroll)
-            let screen = panel.convert(lcd.bounds, from: lcd)
-            let placed = dock == .below ? console.minX >= screen.maxX : console.maxY <= screen.minY
-            guard placed, console.height >= 30, console.width >= 100, panel.bounds.contains(console) else {
-                throw Failure("Place the console beside or below the display for the selected dock at \(size)")
-            }
         }
-
+        log.layoutSubtreeIfNeeded()
+        guard let scroll = logs.enclosingScrollView, log.bounds == log.convert(scroll.bounds, from: scroll) else {
+            throw Failure("Let the log scroll throughout its own frame")
+        }
         let pattern = Data(repeating: 0x55, count: 12_000)
-        panel.showFrame(pattern)
-        panel.showFrame(Data([0]))
+        device.onFrame?(pattern)
+        device.onFrame?(Data([0]))
         guard let pixels = lcd.layer?.sublayers?.first, let contents = pixels.contents,
               CFGetTypeID(contents as CFTypeRef) == CGImage.typeID else { throw Failure("Keep the last complete LCD frame") }
         let image = contents as! CGImage
         guard image.width == 400, image.height == 240, image.dataProvider?.data as Data? == pattern else {
             throw Failure("Show the original one-bit LCD pixels")
         }
-        panel.projectDirectory = URL(filePath: "/tmp/playdate-panel-project", directoryHint: .isDirectory)
         var picked: [URL?] = []
         panel.onGameChange = { picked.append($0) }
         field.stringValue = "out/test.pdx"
@@ -96,11 +100,27 @@ enum PlaydateDevicePanelCheck {
         restart.performClick(nil)
         guard restarts == 1 else { throw Failure("Keep restart disabled during upload") }
 
-        panel.appendLog(String(repeating: "x", count: 140_000))
-        panel.appendLog("hello from Playdate")
+        device.onLog?(String(repeating: "x", count: 140_000))
+        session.setPresented(panel, false)
+        device.onLog?("hello from Playdate")
         guard logs.isSelectable, logs.string.utf16.count <= 131_072, logs.string.hasSuffix("hello from Playdate\n") else {
             throw Failure("Keep recent game output readable and bounded")
         }
+
+        let other = session.makeView(for: .log)
+        guard let otherText = descendants(other).compactMap({ $0 as? NSTextView }).first,
+              otherText.string == logs.string else { throw Failure("Restore earlier output into a second log") }
+        logs.setSelectedRange(NSRange(location: 2, length: 3))
+        device.onLog?("next line")
+        guard logs.selectedRange() == NSRange(location: 2, length: 3), otherText.selectedRange().length == 0,
+              otherText.string.hasSuffix("next line\n") else {
+            throw Failure("Keep each log selection independent while appending shared output")
+        }
+
+        let anotherPreview = session.makeView(for: .preview)
+        guard let otherLCD = descendants(anotherPreview).first(where: { $0.identifier?.rawValue == "Edit.Playdate.LCD" }),
+              let lastImage = otherLCD.layer?.sublayers?.first?.contents as? NSObject,
+              lastImage === image else { throw Failure("Open a preview with the last complete device frame") }
     }
 
     private static func descendants(_ view: NSView) -> [NSView] {

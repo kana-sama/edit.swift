@@ -369,16 +369,21 @@ enum HeaderCheck {
         guard let initialLayer = button.layer?.presentation() else { throw Failure("measure the rendered project button") }
         let renderedLeading = initialLayer.convert(initialLayer.bounds, to: nil).minX
         let tolerance = 0.5 / window.backingScaleFactor
+        guard let toggles = toolbar.items.first(where: { $0.itemIdentifier == DocumentTitleBar.panelButtonsItemIdentifier })?.view else {
+            throw Failure("measure the panel controls before resizing the title")
+        }
+        let panelControlWidth = Int(ceil(toggles.fittingSize.width)) + 8
         let widths = sidebarOpen ? [650, 632, 613, 579, 550, 595, 644, 545, 676, 535, 520, 510, 500, 490, 480, 676]
             : Array(stride(from: 430, through: 320, by: -2)) + Array(stride(from: 320, through: 430, by: 3))
-        for width in widths {
+        for titleAreaWidth in widths {
+            let width = titleAreaWidth + panelControlWidth
             let previousWidth = button.bounds.width
             frame.size.width = CGFloat(width)
             window.setFrame(frame, display: true)
             // Capture the first layout before AppKit can restore the width on the next frame.
             try expect(file.isVisible && button.window === window && !button.isHiddenOrHasHiddenAncestor,
                        "keep the project button visible on the first layout at \(width) pt")
-            let shouldFit = !sidebarOpen || width >= 510
+            let shouldFit = !sidebarOpen || titleAreaWidth >= 510
             if !sidebarOpen {
                 let firstLeading = button.convert(button.bounds, to: nil).minX
                 try expect(abs(firstLeading - leading) < tolerance,
@@ -471,19 +476,25 @@ enum HeaderCheck {
         try FileManager.default.createDirectory(at: nestedFolder, withIntermediateDirectories: true)
         let nestedFile = nestedFolder.appending(path: "Brewfile")
         try Data("Sample\n".utf8).write(to: nestedFile)
-        split.setPosition(terminalDivider + 65, ofDividerAt: divider)
+        guard let toggles = window.toolbar?.items.first(where: { $0.itemIdentifier == DocumentTitleBar.panelButtonsItemIdentifier })?.view,
+              toggles.window === window, toggles.visibleRect.contains(toggles.bounds) else {
+            throw Failure("keep the two panel controls visible alongside the file title")
+        }
+        // Keep the former wide-title allowance alongside the two panel buttons.
+        let widePosition = terminalDivider + 65 + toggles.bounds.width
+        split.setPosition(widePosition, ofDividerAt: divider)
         _ = try await app.openFile(nestedFile, in: document)
         try expectTitle(nestedFile, fits: true)
         guard let path = fileField("Path", in: window), let caret = fileField("Caret", in: window) else {
             throw Failure("the nested file has path and caret labels")
         }
         try expect(!path.isHidden && path.bounds.width + 0.5 >= path.intrinsicContentSize.width,
-                   "the wide editor shows the complete relative path")
+                   "the wide editor shows the complete relative path (\(path.bounds.width) of \(path.intrinsicContentSize.width) pt)")
         split.setPosition(leadingEdge + 320, ofDividerAt: divider)
         try expectTitle(nestedFile, fits: true)
         try expect(!path.isHidden && path.bounds.width + 0.5 < path.intrinsicContentSize.width && !caret.isHidden,
                    "the narrow editor truncates the path while keeping the filename and caret visible (\(path.bounds.width) pt)")
-        split.setPosition(terminalDivider + 65, ofDividerAt: divider)
+        split.setPosition(widePosition, ofDividerAt: divider)
         try expectTitle(nestedFile, fits: true)
         try expect(!path.isHidden && path.bounds.width + 0.5 >= path.intrinsicContentSize.width,
                    "the path expands again as the editor regains room")

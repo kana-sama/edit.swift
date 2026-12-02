@@ -345,7 +345,10 @@ enum SourceControlCheck {
         let document = app.makeDocument()
         defer { document.window.close() }
         var wideFrame = document.window.frame
-        wideFrame.size.width = 1040
+        guard let toggles = document.window.toolbar?.items.first(where: {
+            $0.itemIdentifier == DocumentTitleBar.panelButtonsItemIdentifier
+        })?.view else { throw Failure("find the panel buttons beside conflict controls") }
+        wideFrame.size.width = 1040 + ceil(toggles.fittingSize.width) + 8
         document.window.setFrame(wideFrame, display: false)
         _ = try await app.openFile(folder, in: document)
         document.toggleSidebarFocus(.sourceControl)
@@ -1473,7 +1476,7 @@ enum SourceControlCheck {
         guard let from = picker.entriesForCheck.firstIndex(where: { $0.id == custom.id }),
               let item = picker.tableView(list, pasteboardWriterForRow: from),
               pasteboard.writeObjects([item]) else { throw Failure("drag the custom revset") }
-        let drag = ControlPinDragCheck(table: list, location: .zero, pasteboard: pasteboard)
+        let drag = CheckDraggingInfo(source: list, location: .zero, pasteboard: pasteboard)
         try expect(picker.tableView(list, validateDrop: drag, proposedRow: 0, proposedDropOperation: .above) == .move &&
                    picker.tableView(list, acceptDrop: drag, row: 0, dropOperation: .above) &&
                    picker.entriesForCheck.first?.id == custom.id && picker.currentIDForCheck == custom.id,

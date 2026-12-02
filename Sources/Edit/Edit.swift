@@ -785,15 +785,16 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
     @objc func findNext(_ sender: Any?) { activeDocument?.performFind(.next) }
     @objc func findPrevious(_ sender: Any?) { activeDocument?.performFind(.previous) }
 
-    @objc func toggleTerminal(_ sender: Any?) {
+    @objc func toggleBottomPanel(_ sender: Any?) {
+        guard let document = activeDocument else { return }
         controlPanel?.dismiss(restoreFocus: true)
-        activeDocument?.toggleTerminal()
+        document.togglePanel(.below)
     }
 
-    @objc func togglePlaydate(_ sender: Any?) {
-        guard let document = activeDocument, document.window.attachedSheet == nil else { return }
+    @objc func toggleRightPanel(_ sender: Any?) {
+        guard let document = activeDocument else { return }
         controlPanel?.dismiss(restoreFocus: true)
-        document.togglePlaydate()
+        document.togglePanel(.right)
     }
 
     // Keep the selector used by existing Control pins and command history.
@@ -1000,8 +1001,8 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
         case #selector(openFind(_:)): return activeDocument?.canPerformFind(.find) ?? false
         case #selector(openWorkspaceFind(_:)): return activeDocument?.canPerformFind(.findWorkspace) ?? false
         case #selector(openReplace(_:)): return activeDocument?.canPerformFind(.replace) ?? false
-        case #selector(toggleSidebar(_:)), #selector(focusScratches(_:)), #selector(toggleTerminal(_:)),
-             #selector(togglePlaydate(_:)):
+        case #selector(toggleSidebar(_:)), #selector(focusScratches(_:)), #selector(toggleBottomPanel(_:)),
+             #selector(toggleRightPanel(_:)):
             return activeDocument.map { $0.window.attachedSheet == nil } ?? false
         case #selector(toggleWorktreeSidebar(_:)):
             return activeDocument.map { $0.folderURL != nil && $0.window.attachedSheet == nil } ?? false
@@ -1735,8 +1736,8 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
         let jujutsuItem = view.addCommand("Focus Jujutsu", #selector(focusJujutsu(_:)), "", [.command, .shift])
         jujutsuItem.target = self
         focusJujutsuItem = jujutsuItem
-        view.addCommand("Toggle Terminal", #selector(toggleTerminal(_:))).target = self
-        view.addCommand("Toggle Playdate", #selector(togglePlaydate(_:))).target = self
+        view.addCommand("Toggle Bottom Panel", #selector(toggleBottomPanel(_:))).target = self
+        view.addCommand("Toggle Right Panel", #selector(toggleRightPanel(_:))).target = self
         view.addCommand("Command Mode…", #selector(showCommandMode(_:)), "p", [.command, .shift]).target = self
         view.addCommand("Change Language Mode…", #selector(showLanguageModes(_:))).target = self
         view.addItem(.separator())

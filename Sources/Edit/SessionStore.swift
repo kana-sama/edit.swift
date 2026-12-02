@@ -57,10 +57,25 @@ struct WindowPlacement: Codable, Sendable {
 }
 
 struct DocumentTerminalState: Codable, Sendable {
+    struct SavedPanel: Codable, Sendable {
+        let panel: TerminalPanelState
+        let isVisible: Bool
+        let wasFocused: Bool
+    }
+
+    // The original session fields describe the last-used panel. Older sessions have only this panel.
     let panel: TerminalPanelState
     let sizes: TerminalDockSizes
     let isVisible: Bool
     let wasFocused: Bool
+    var otherPanel: SavedPanel? = nil
+    var playdateGame: URL? = nil
+
+    var panels: [SavedPanel] {
+        let lastUsed = SavedPanel(panel: panel, isVisible: isVisible, wasFocused: wasFocused)
+        if let otherPanel, otherPanel.panel.dock != panel.dock { return [lastUsed, otherPanel] }
+        return [lastUsed]
+    }
 }
 
 struct SessionFolderTerminal: Codable, Sendable {
