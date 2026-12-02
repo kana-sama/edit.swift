@@ -912,6 +912,7 @@ enum SyntaxCheck {
             (.javascriptJSX, "const card = <section />;", "section", .markup),
             (.json, "{ /* comment */ \"name\": \"Edit\" }", "\"name\"", .property),
             (.lean, "theorem café : True := by trivial", "café", .function),
+            (.lean, "def lemma (n : Nat) := n", "lemma", .function),
             (.lean, "example : True := by trivial", "trivial", .keyword),
             (.lean, "example : True := sorry", "sorry", .proofPlaceholder),
             (.lean, "example : True := admit", "admit", .proofPlaceholder),
@@ -1024,6 +1025,11 @@ enum SyntaxCheck {
                   spans.contains(where: { $0.start <= token.location && $0.end >= NSMaxRange(token) && $0.color == color }) else {
                 throw Failure("Missing \(mode.displayName) capture for \(text).")
             }
+        }
+        let leanCommand = "lemma unregistered : True := by trivial"
+        guard let leanSpans = SyntaxEngine.spans(in: leanCommand, language: .lean),
+              !leanSpans.contains(where: { $0.start == 0 }) else {
+            throw Failure("Lean's offline grammar colored an unregistered lemma command.")
         }
         for source in [#"const @"open"#, #"const @"escape\"#, #"// "comment"#] {
             guard let spans = SyntaxEngine.spans(in: source, language: .zig), !spans.contains(where: { $0.color == .string }) else {

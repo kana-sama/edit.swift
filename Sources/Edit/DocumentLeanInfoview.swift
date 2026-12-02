@@ -90,7 +90,7 @@ final class DocumentLeanInfoview {
             return
         }
         if next == query {
-            if let result { display(result) }
+            if let result { display(result, for: next) }
             return
         }
         let hadResult = result != nil
@@ -121,7 +121,7 @@ final class DocumentLeanInfoview {
                 pendingIndicator = nil
                 result = info
                 request = nil
-                display(info)
+                display(info, for: next)
             } catch {
                 guard !Task.isCancelled, let self, query == next, currentQuery() == next else { return }
                 pendingIndicator?.cancel()
@@ -132,8 +132,8 @@ final class DocumentLeanInfoview {
         }
     }
 
-    private func display(_ info: LeanInfo) {
-        model.display(.result(position: info.position, goals: info.goals, expectedType: info.expectedType,
+    private func display(_ info: LeanInfo, for query: Query) {
+        model.display(.result(fileName: query.url.lastPathComponent, position: info.position, goals: info.goals, expectedType: info.expectedType,
                               messages: document.languageFeatures.session.leanMessages))
     }
 }

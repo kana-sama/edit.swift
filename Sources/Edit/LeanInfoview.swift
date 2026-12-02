@@ -7,7 +7,7 @@ private extension LSPPosition {
 enum LeanInfoviewState: Equatable {
     case idle
     case status(String)
-    case result(position: LSPPosition, goals: [LeanGoal]?, expectedType: LeanGoal?, messages: [LeanMessage])
+    case result(fileName: String, position: LSPPosition, goals: [LeanGoal]?, expectedType: LeanGoal?, messages: [LeanMessage])
 }
 
 /// All frames in one window follow the same editor and share one request for its proof state.
@@ -174,7 +174,7 @@ final class LeanInfoviewView: NSScrollView, NSMenuItemValidation {
     }
 
     private func canReveal(_ message: LeanMessage, revision: Int?) -> Bool {
-        guard canReveal(revision: revision), case let .result(_, _, _, messages) = live?.state else { return false }
+        guard canReveal(revision: revision), case let .result(_, _, _, _, messages) = live?.state else { return false }
         return messages.contains(message)
     }
 
@@ -187,7 +187,7 @@ final class LeanInfoviewView: NSScrollView, NSMenuItemValidation {
             addReport(pin.report, id: pin.id.uuidString, pin: pin.id)
         }
         addReport(displayed, id: "Current", pin: nil)
-        if let report = frozenMessages ?? live, case let .result(position, _, _, messages) = report.state {
+        if let report = frozenMessages ?? live, case let .result(_, position, _, _, messages) = report.state {
             let all = messages.filter { !$0.isSilent }
             let id = "AllMessages"
             let sort = sortByProximity ? "Sort by message location" : "Sort by proximity to text cursor"
@@ -209,7 +209,7 @@ final class LeanInfoviewView: NSScrollView, NSMenuItemValidation {
             addText(id, text: "Open a Lean file to see its proof state.", depth: 0, gap: 0, subdued: true)
         case let .status(message):
             addText(id, text: message, depth: 0, gap: 0, subdued: true)
-        case let .result(position, goals, expectedType, messages):
+        case let .result(fileName, position, goals, expectedType, messages):
             var actions: [LeanRowAction] = []
             if let pin {
                 actions.append(("arrow.up.right.square", "Go to pinned location", .goToPosition(position, report.revision)))
@@ -219,7 +219,8 @@ final class LeanInfoviewView: NSScrollView, NSMenuItemValidation {
                 actions.append((isPaused ? "play" : "pause", isPaused ? "Resume updating" : "Pause updating", .pause))
             }
             let suffix = pin != nil ? " (pinned)" : isPaused ? " (paused)" : ""
-            guard addHeader(id, title: position.leanCoordinates + suffix, depth: 0, gap: contents.rows.isEmpty ? 0 : 12, actions: actions) else { return }
+            let title = "\(fileName):\(position.leanCoordinates)\(suffix)"
+            guard addHeader(id, title: title, depth: 0, gap: contents.rows.isEmpty ? 0 : 12, actions: actions) else { return }
             if let goals { addGoals(goals, section: .tactic, group: id) }
             if let expectedType { addGoals([expectedType], section: .expected, group: id) }
             let local = messages.filter { $0.covers(line: position.line) }
@@ -386,7 +387,7 @@ fileprivate final class LeanReportButton: NSButton {
     var command: LeanReportCommand?
 
     override func mouseDown(with event: NSEvent) {
-        if let info = target as? LeanInfoviewView,
+        if let info = enclosingScrollView as? LeanInfoviewView,
            (window?.firstResponder as? NSView)?.isDescendant(of: info) != true {
             info.focus()
         }
@@ -455,7 +456,7 @@ private final class LeanReportContents: NSView {
         var y: CGFloat = 9
         let left = min(18, max(4, floor(width * 0.05)))
         for row in rows {
-            let x = left + CGFloat(row.depth) * 6
+            let x = left + CGFloat(row.depth) * 16
             let available = max(0, width - x - left)
             y += row.gap
             let height = row.height(for: available)
@@ -475,9 +476,10 @@ private final class LeanReportRow: NSView {
     var gap: CGFloat = 0
     private var pointSize: CGFloat = 13
     private var disclosure: LeanReportButton?
+    private var headerTitle: LeanReportButton?
     private var body: NSTextField?
     private(set) var actions: [LeanReportButton] = []
-    var visibleText: String { disclosure?.title ?? body?.stringValue ?? "" }
+    var visibleText: String { headerTitle?.title ?? body?.stringValue ?? "" }
 
     init(key: String, isTitle: Bool) {
         self.key = key
@@ -485,16 +487,29 @@ private final class LeanReportRow: NSView {
         super.init(frame: .zero)
         if isTitle {
             let button = LeanReportButton()
-            button.isBordered = false
-            button.bezelStyle = .regularSquare
-            button.alignment = .left
-            button.imagePosition = .imageLeading
-            button.imageScaling = .scaleNone
-            button.cell?.lineBreakMode = .byTruncatingTail
+            button.setButtonType(.pushOnPushOff)
+            button.bezelStyle = .disclosure
+            button.title = ""
+            button.ignoresMultiClick = false
             button.identifier = .init("Edit.Lean." + key)
             button.setAccessibilityRole(.disclosureTriangle)
             addSubview(button)
             disclosure = button
+
+            // The AppKit disclosure bezel contains only the indicator. Its adjacent title
+            // shares the action while leaving a single keyboard and accessibility stop.
+            let title = LeanReportButton()
+            title.isBordered = false
+            title.alignment = .left
+            title.cell?.lineBreakMode = .byTruncatingMiddle
+            title.refusesFirstResponder = true
+            title.setAccessibilityElement(false)
+            title.ignoresMultiClick = false
+            title.identifier = .init("Edit.Lean." + key + ".Title")
+            title.target = button
+            title.action = #selector(NSButton.performClick(_:))
+            addSubview(title)
+            headerTitle = title
         } else {
             let text = NSTextField(wrappingLabelWithString: "")
             text.isSelectable = true
@@ -514,15 +529,14 @@ private final class LeanReportRow: NSView {
 
     func showHeader(title: String, open: Bool, color: NSColor, pointSize: CGFloat,
                     command: LeanReportCommand, actions: [LeanRowAction], target: LeanInfoviewView) {
-        guard let disclosure else { return }
+        guard let disclosure, let headerTitle else { return }
         self.pointSize = pointSize
-        let font = NSFont.systemFont(ofSize: pointSize)
-        disclosure.attributedTitle = NSAttributedString(string: title, attributes: [.font: font, .foregroundColor: color])
-        let symbol = open ? "arrowtriangle.down.fill" : "arrowtriangle.right.fill"
-        disclosure.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
-            .withSymbolConfiguration(.init(pointSize: max(6, pointSize * 0.62), weight: .regular))
-        disclosure.contentTintColor = .secondaryLabelColor
-        disclosure.toolTip = title
+        let font = NSFont.systemFont(ofSize: pointSize, weight: depth == 0 ? .semibold : .medium)
+        headerTitle.attributedTitle = NSAttributedString(string: title, attributes: [.font: font, .foregroundColor: color])
+        headerTitle.toolTip = title
+        disclosure.controlSize = pointSize < 12 ? .small : pointSize > 17 ? .large : .regular
+        let state: NSControl.StateValue = open ? .on : .off
+        if disclosure.state != state { disclosure.state = state }
         disclosure.setAccessibilityLabel(title)
         disclosure.setAccessibilityExpanded(open)
         configure(disclosure, command: command, target: target)
@@ -560,19 +574,21 @@ private final class LeanReportRow: NSView {
         if let cell = body?.cell {
             return ceil(cell.cellSize(forBounds: NSRect(x: 0, y: 0, width: max(1, width), height: .greatestFiniteMagnitude)).height)
         }
-        return ceil(pointSize + 8)
+        return max(ceil(pointSize + 8), disclosure?.fittingSize.height ?? 0)
     }
 
     override func layout() {
         super.layout()
         body?.frame = bounds
-        guard let disclosure else { return }
+        guard let disclosure, let headerTitle else { return }
         let actionWidth = min(max(20, ceil(pointSize + 10)), bounds.width / CGFloat(actions.count + 1))
         var x = bounds.maxX
         for button in actions.reversed() {
             x -= actionWidth
             button.frame = NSRect(x: x, y: 0, width: actionWidth, height: bounds.height)
         }
-        disclosure.frame = NSRect(x: 0, y: 0, width: max(0, x - 2), height: bounds.height)
+        let indicatorWidth = min(disclosure.fittingSize.width + 3, x)
+        disclosure.frame = NSRect(x: 0, y: 0, width: indicatorWidth, height: bounds.height)
+        headerTitle.frame = NSRect(x: indicatorWidth, y: 0, width: max(0, x - indicatorWidth - 2), height: bounds.height)
     }
 }

@@ -215,6 +215,7 @@ enum PanelSessionCheck {
             guard let button = find("Edit.Lean." + key, in: info) as? NSButton else { throw Failure("Find the Lean control " + key) }
             return button
         }
+        func title(_ key: String) throws -> String { try button(key + ".Title").title }
         let model = document.leanInfoview.model
         let position = LSPPosition(line: 7, character: 3)
         let localPosition = LSPPosition(line: 7, character: 1)
@@ -224,24 +225,37 @@ enum PanelSessionCheck {
         else { throw Failure("Construct Lean check and error messages.") }
         let goal = LeanGoal(name: "intro", hypotheses: [.init(names: ["x"], type: "Nat")], target: "x = x")
         model.sourceRevision = 1
-        model.display(.result(position: position, goals: [goal], expectedType: .init(target: "Prop"), messages: [earlier, local]))
-        guard try button("Current").title == "8:3",
+        model.display(.result(fileName: "Proof.lean", position: position, goals: [goal], expectedType: .init(target: "Prop"), messages: [earlier, local]))
+        guard try title("Current") == "Proof.lean:8:3",
               field("Current.Tactic.Goal.0")?.stringValue == "case intro\nx : Nat\n⊢ x = x",
               field("Current.Expected.Goal.0")?.stringValue == "⊢ Prop",
-              try button("Current.Messages.7.1.0").title == "8:1", field("Current.Messages.7.1.0.Body")?.stringValue == "Nat",
+              try title("Current.Messages.7.1.0") == "8:1", field("Current.Messages.7.1.0.Body")?.stringValue == "Nat",
               field("AllMessages.2.0.0.Body") == nil, find("Edit.Lean.Current.Tactic", in: other) == nil else {
             throw Failure("Show the current goals, expected type and local messages independently in each window.")
         }
-        try activate(button("Current.Expected"))
-        guard field("Current.Expected.Goal.0") == nil, field("Current.Tactic.Goal.0") != nil else {
-            throw Failure("Collapse only the Expected type section.")
+        let expected = try button("Current.Expected")
+        let all = try button("AllMessages")
+        guard expected.bezelStyle == .disclosure, expected.state == .on, all.state == .off,
+              expected.accessibilityLabel() == "Expected type" else {
+            throw Failure("Expose the open goal and closed message sections as named native disclosure buttons.")
         }
-        try activate(button("Current.Expected"))
-        try activate(button("AllMessages"))
-        guard try button("AllMessages.2.0.0").title == "3:0",
+        expected.performClick(nil)
+        guard expected.state == .off, field("Current.Expected.Goal.0") == nil, field("Current.Tactic.Goal.0") != nil else {
+            throw Failure("Collapse only the Expected type section and update its disclosure state.")
+        }
+        expected.performClick(nil)
+        all.performClick(nil)
+        guard expected.state == .on, field("Current.Expected.Goal.0") != nil, all.state == .on,
+              try title("AllMessages.2.0.0") == "3:0",
               field("AllMessages.2.0.0.Body")?.stringValue == "unknown identifier" else {
             throw Failure("Expand all messages and show each source location as line and column.")
         }
+        let message = try button("AllMessages.2.0.0")
+        message.performClick(nil)
+        guard message.state == .off, field("AllMessages.2.0.0.Body") == nil, field("AllMessages.7.1.1.Body") != nil else {
+            throw Failure("Collapse one message with its native disclosure, preserving the other message.")
+        }
+        message.performClick(nil)
         var revealed: LeanMessage?
         model.onRevealMessage = { revealed = $0 }
         let jump = try button("AllMessages.2.0.0.Action.0")
@@ -271,11 +285,15 @@ enum PanelSessionCheck {
         info.resetTextSize(nil)
         guard info.pointSize == base else { throw Failure("Reset the zoom level.") }
 
+        try activate(button("Current.Action.0"))
         try activate(button("Current.Action.1"))
-        model.display(.result(position: .init(line: 8, character: 0), goals: [], expectedType: nil, messages: []))
-        guard try button("Current").title == "8:3 (paused)", field("Current.Tactic.Goal.0") != nil else { throw Failure("Keep a paused proof state.") }
+        model.display(.result(fileName: "Proof.lean", position: .init(line: 8, character: 0), goals: [], expectedType: nil, messages: []))
+        guard try title("Current") == "Proof.lean:8:3 (paused)", field("Current.Tactic.Goal.0") != nil else {
+            throw Failure("Keep the filename together with the paused proof position.")
+        }
         try activate(button("Current.Action.1"))
-        guard try button("Current").title == "9:0", field("Current.Tactic.Count")?.stringValue == "No goals", field("Current.Tactic.Goal.0") == nil else {
+        guard try title("Current") == "Proof.lean:9:0", info.previewLines.first == "Proof.lean:8:3 (pinned)",
+              field("Current.Tactic.Count")?.stringValue == "No goals", field("Current.Tactic.Goal.0") == nil else {
             throw Failure("Resume at the current proof state.")
         }
         model.reset()
@@ -322,7 +340,7 @@ enum PanelSessionCheck {
         return panel.panel
     }
 
-    private static func find(_ identifier: String, in root: NSView?) -> NSView? {
+    static func find(_ identifier: String, in root: NSView?) -> NSView? {
         guard let root else { return nil }
         if root.identifier?.rawValue == identifier { return root }
         for child in root.subviews {

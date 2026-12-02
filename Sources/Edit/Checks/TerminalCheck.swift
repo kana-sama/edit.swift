@@ -620,7 +620,7 @@ enum TerminalCheck {
         document.togglePanel(.right)
         try PanelSessionCheck.fill(.leanInfoview, in: document)
         let report = try require(window.firstResponder as? LeanInfoviewView, "focus the new Lean Infoview")
-        document.leanInfoview.model.display(.result(position: .init(line: 6, character: 0), goals: nil,
+        document.leanInfoview.model.display(.result(fileName: "Proof.lean", position: .init(line: 6, character: 0), goals: nil,
                                                     expectedType: nil, messages: []))
         window.layoutIfNeeded()
         let contents = try require(report.documentView, "find the Lean report contents")
@@ -645,6 +645,11 @@ enum TerminalCheck {
             try clickReport(disclosure, at: NSPoint(x: rect.midX, y: rect.midY), description: "report disclosure")
         }
         try expect(view("Edit.Lean.Current.Empty", in: report) == nil, "collapse the report on the same click that focuses it")
+        let title = try require(view("Edit.Lean.Current.Title", in: report) as? NSButton, "find the proof disclosure's title")
+        let titleFrame = windowPosition(of: title)
+        try clickReport(title, at: NSPoint(x: titleFrame.midX, y: titleFrame.midY), description: "report title")
+        try expect(disclosure.state == .on && view("Edit.Lean.Current.Empty", in: report) != nil,
+                   "expand the same report by clicking its title")
         document.focusContent()
         try expect(window.firstResponder === document.editor && window.focusedPanelFrame == nil,
                    "release the Lean focus outline when returning to the editor")

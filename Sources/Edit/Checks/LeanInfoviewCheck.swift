@@ -35,7 +35,7 @@ enum LeanInfoviewCheck {
         let tactic = (source as NSString).range(of: "exact h.right")
         editor.setSelectedRange(NSRange(location: tactic.location, length: 0))
         func showsGoal(_ goal: String) -> Bool {
-            guard case let .result(_, goals, _, _) = model.state else { return false }
+            guard case let .result(_, _, goals, _, _) = model.state else { return false }
             return goals?.contains { $0.target == goal } == true
         }
         try await wait("automatically show the hypotheses and target at the caret") {
@@ -66,7 +66,7 @@ enum LeanInfoviewCheck {
         let check = (source as NSString).range(of: "#check")
         editor.setSelectedRange(NSRange(location: check.location, length: 0))
         try await wait("display a Lean info message at its source line") {
-            guard case let .result(position, _, _, messages) = model.state else { return false }
+            guard case let .result(_, position, _, _, messages) = model.state else { return false }
             return position == LSPPosition(line: 5, character: 0)
                 && messages.contains { $0.range.start.line == position.line && $0.message.contains("And.intro") }
         }
@@ -109,10 +109,10 @@ enum LeanInfoviewCheck {
             document.beforeInstallFileForCheck = nil
         }
         try await wait("hold the replacement file") { opening }
-        guard document.window.title.contains(proof.lastPathComponent), case .result = model.state,
+        guard document.window.title.contains(proof.lastPathComponent), currentHeading(in: document) == "Proof.lean:6:0",
               editor.string == source else { throw Failure("retain the outgoing file, title, and proof while opening") }
         install.finish()
-        guard try await task.value === document, model.state == .idle, editor.string == "Notes",
+        guard try await task.value === document, model.state == .idle, currentHeading(in: document) == nil, editor.string == "Notes",
               document.window.title.contains(plain.lastPathComponent) else { throw Failure("clear the frame with the incoming file") }
 
         // The quiet window is unordered. Supply its first responder for the usual menu dispatch.
@@ -155,10 +155,11 @@ enum LeanInfoviewCheck {
         document.window.setContentSize(NSSize(width: 1060, height: 520))
         document.window.appearance = NSAppearance(named: .darkAqua)
         try await wait("show the expected type, command results and completed theorem in the reference proof") {
-            guard case let .result(position, _, expected, messages) = document.leanInfoview.model.state else { return false }
+            guard case let .result(_, position, _, expected, messages) = document.leanInfoview.model.state else { return false }
             return position == LSPPosition(line: 5, character: 4) && expected?.target == "42 = 42" && messages.contains { $0.message == "42 : Nat" }
                 && messages.contains { $0.message == "5" } && messages.contains { $0.isSilent && $0.message.contains("Goals accomplished") }
         }
+        guard currentHeading(in: document) == "d1.lean:6:4" else { throw Failure("show the current file and Lean position in the report heading") }
         try capture(document.window)
         if let layout = editor.textLayoutManager { layout.ensureLayout(for: layout.documentRange) }
         guard let rect = editor.highlightRects(for: [word]).first else { throw Failure("lay out rfl for the native hover") }
@@ -180,7 +181,25 @@ enum LeanInfoviewCheck {
           · exact True.intro
         """
         try source.write(to: file, atomically: true, encoding: .utf8)
+        let (heldReport, release) = AsyncStream<Void>.makeStream()
+        var reportPending = false
+        document.leanInfoview.beforeDisplayForCheck = {
+            reportPending = true
+            for await _ in heldReport { break }
+        }
+        defer {
+            release.finish()
+            document.leanInfoview.beforeDisplayForCheck = nil
+        }
         guard try await app.openFile(file, in: document) === document else { throw Failure("open the display settings proof") }
+        guard document.window.title.contains(file.lastPathComponent), currentHeading(in: document) == nil else {
+            throw Failure("clear the previous Lean filename and proof together while the new report is pending")
+        }
+        try await wait("hold the report for the newly opened file") { reportPending }
+        guard currentHeading(in: document) == nil else { throw Failure("keep the outgoing filename out of the pending report") }
+        release.finish()
+        document.leanInfoview.beforeDisplayForCheck = nil
+        try await wait("display the replacement filename and position with its proof") { currentHeading(in: document) == "Settings.lean:1:0" }
         let session = document.languageFeatures.session
         try await wait("initialize the display settings proof") { session.supportsLeanInfo }
         let offset = (source as NSString).range(of: "exact True.intro").location
@@ -208,6 +227,10 @@ enum LeanInfoviewCheck {
         options.emphasizeFirstGoal = true
         LeanGoalPreferences(defaults: defaults).saved = options
         guard LeanGoalPreferences(defaults: defaults).saved == options else { throw Failure("reload all seven saved preferences") }
+    }
+
+    private static func currentHeading(in document: DocumentWindow) -> String? {
+        (PanelSessionCheck.find("Edit.Lean.Current.Title", in: document.window.contentView) as? NSButton)?.title
     }
 
     private static func checkUnicode(in document: DocumentWindow) async throws {

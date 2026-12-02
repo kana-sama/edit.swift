@@ -39,6 +39,9 @@ enum LeanLSPCheck {
             def «admit» := 8
             example (sorryThing : Nat) := sorryThing + «sorry» + «admit»
             example : String := "sorry admit" -- sorry admit
+            example (lemma : Nat) : Nat := lemma
+            macro "lemma " n:ident " : " t:term " := " b:term : command => `(theorem $n : $t := $b)
+            lemma extensionLemma : True := by trivial
 
             """
         try text.write(to: file, atomically: true, encoding: .utf8)
@@ -163,6 +166,11 @@ enum LeanLSPCheck {
         try require(semantic.contains { $0.range == stop && $0.color == .keyword }
                     && !semantic.contains { $0.start >= stop.location && $0.color == .proofPlaceholder },
                     "keep stop a regular keyword and exclude quoted names, longer names, strings and comments")
+        let localName = source.range(of: "lemma", options: [], range: source.range(of: ":= lemma"))
+        let extensionCommand = source.range(of: "lemma", options: [], range: source.range(of: "lemma extensionLemma"))
+        try require(semantic.contains { $0.range == localName && $0.color == .plain }
+                    && semantic.contains { $0.range == extensionCommand && $0.color == .keyword },
+                    "use the active Lean environment to distinguish a local lemma from a registered command")
     }
 
     private static func wait(for detail: String, session: LanguageServerSession, until ready: () -> Bool) async throws {

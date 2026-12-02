@@ -10,7 +10,7 @@
 [
   (moduleTk) (prelude) (public) (meta) (all) (prop_const)
   "Type" "Sort" "import" "namespace" "section" "end" "variable" "universe" "universes"
-  "def" "abbrev" "theorem" "lemma" "example" "instance" "axiom" "constant"
+  "def" "abbrev" "theorem" "example" "instance" "axiom" "constant"
   "opaque" "structure" "class" "inductive" "extends" "deriving" "where"
   "open" "export" "partial" "noncomputable" "nonrec" "unsafe" "private" "protected"
   "scoped" "local" "set_option" "attribute" "builtin_initialize" "initialize"
