@@ -477,20 +477,7 @@ extension EditorTextView {
         if showCarets || selections.count > 1 || !focusedGroups.isEmpty, let window, let layout = textLayoutManager {
             let visible = layout.textViewportLayoutController.viewportRange.map { charRange($0, in: layout) }
                 ?? NSRange(location: 0, length: 0)
-            var drawnRanges = Array(selections.dropLast())
-            if let scope = focusRanges, !focusedGroups.isEmpty, let text = textStorage?.mutableString {
-                for (block, next) in zip(scope, scope.dropFirst()) where
-                    visible.location <= block.upperBound && block.upperBound < visible.upperBound {
-                    if focusedGroups.contains(where: {
-                        $0.extent.location <= block.upperBound && next.location <= $0.extent.upperBound
-                    }) {
-                        // Borrow the real separator's geometry for the virtual newline.
-                        // It stays outside the editor's actual selections.
-                        drawnRanges.append(LineEditing.line(at: block.upperBound, in: text).separatorRange)
-                    }
-                }
-            }
-            for range in drawnRanges {
+            for range in secondarySelectionRanges(in: visible) {
                 let visibleSelection = NSIntersectionRange(range, visible)
                 guard visibleSelection.length > 0, let selected = textRange(visibleSelection, in: layout) else { continue }
                 layout.enumerateTextSegments(in: selected, type: .selection, options: .rangeNotRequired) {
@@ -514,6 +501,7 @@ extension EditorTextView {
         if old != highlights {
             multiCaret.highlights = highlights
             for rect in old + highlights { setNeedsDisplay(rect.intersection(visibleRect)) }
+            invalidateSelectionContinuation()
         }
         guard showCarets, selections.contains(where: { $0.length == 0 }),
               !carets.isEmpty || multiCaret.indicatorGroup != nil else {
@@ -543,6 +531,76 @@ extension EditorTextView {
         for highlight in multiCaret.highlights {
             highlight.intersection(dirtyRect).fill()
         }
+    }
+
+    private func secondarySelectionRanges(in visible: NSRange) -> [NSRange] {
+        guard renameRange == nil else { return [] }
+        var ranges = Array(caretSelections.dropLast())
+        if let scope = focusRanges, let groups = multiCaret.focusNavigation, let text = textStorage?.mutableString {
+            for (block, next) in zip(scope, scope.dropFirst()) where
+                visible.location <= block.upperBound && block.upperBound < visible.upperBound {
+                if groups.contains(where: { $0.extent.location <= block.upperBound && next.location <= $0.extent.upperBound }) {
+                    // Borrow the real separator's geometry for the virtual newline.
+                    ranges.append(LineEditing.line(at: block.upperBound, in: text).separatorRange)
+                }
+            }
+        }
+        return ranges
+    }
+
+    // TextKit stops at the text view's edge, or at the container padding when wrapped.
+    private var nativeSelectionEdge: CGFloat {
+        guard wrapsWords, let container = textContainer else { return bounds.maxX }
+        return min(bounds.maxX, textContainerOrigin.x + container.size.width - container.lineFragmentPadding)
+    }
+
+    func invalidateSelectionContinuation() {
+        let edge = nativeSelectionEdge
+        let visible = visibleRect
+        if visible.maxX > edge {
+            setNeedsDisplay(NSRect(x: edge, y: visible.minY, width: visible.maxX - edge, height: visible.height))
+        }
+        invalidateOverscrollBackground()
+    }
+
+    func drawSelectionContinuation(in dirtyRect: NSRect) {
+        let primary = selectedRange()
+        guard primary.length > 0 || !multiCaret.highlights.isEmpty else { return }
+        let edge = nativeSelectionEdge
+        let left = max(dirtyRect.minX, edge)
+        guard dirtyRect.maxX > left, let layout = textLayoutManager,
+              let viewport = layout.textViewportLayoutController.viewportRange, let text = textStorage?.mutableString else { return }
+        let visible = charRange(viewport, in: layout)
+        let origin = textContainerOrigin
+        func draw(_ range: NSRange) {
+            let portion = NSIntersectionRange(range, visible)
+            guard portion.length > 0, let selected = textRange(portion, in: layout) else { return }
+            var bottom = dirtyRect.maxY
+            // A partial final row can touch the native right edge, especially in bidirectional text.
+            let last = range.upperBound - 1
+            if portion.upperBound == range.upperBound, last < text.length,
+               !(CharacterSet.newlines as NSCharacterSet).characterIsMember(text.character(at: last)),
+               let row = laidOutLineBounds(at: last) {
+                bottom = min(bottom, row.minY)
+            }
+            guard bottom > dirtyRect.minY else { return }
+            let strip = NSRect(x: left, y: dirtyRect.minY, width: dirtyRect.maxX - left, height: bottom - dirtyRect.minY)
+            layout.enumerateTextSegments(in: selected, type: .selection, options: .rangeNotRequired) { _, rect, _, _ in
+                if !rect.isEmpty, rect.maxX + origin.x >= edge {
+                    NSRect(x: left, y: rect.minY + origin.y, width: strip.width, height: rect.height)
+                        .intersection(strip).fill()
+                }
+                return true
+            }
+        }
+        let secondary = secondarySelectionRanges(in: visible)
+        if !secondary.isEmpty {
+            (hasBufferFocus ? NSColor.selectedTextBackgroundColor : .unemphasizedSelectedTextBackgroundColor).setFill()
+            for range in secondary { draw(range) }
+        }
+        let emphasized = NSApp.isActive && hasBufferFocus
+        (emphasized ? NSColor.selectedTextBackgroundColor : .unemphasizedSelectedTextBackgroundColor).setFill()
+        draw(primary)
     }
 
     func hideCaretDecorations() {

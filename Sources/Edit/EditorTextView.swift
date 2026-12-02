@@ -211,6 +211,7 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
 
     @objc private func windowFocusChanged(_ notification: NSNotification?) {
         hideCaretDecorations()
+        invalidateSelectionContinuation()
         let focused = hasBufferFocus
         if !focused {
             if renameDraft != nil { _ = onCancelSymbolRename?() }
@@ -368,6 +369,7 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
         // AppKit assigns the window's first responder after this callback returns.
         Task { [weak self] in
             guard let self, hasBufferFocus else { return }
+            invalidateSelectionContinuation()
             occurrenceHighlighting.focusChanged(true)
         }
         requestLineRefresh()
@@ -376,6 +378,7 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
 
     override func resignFirstResponder() -> Bool {
         guard super.resignFirstResponder() else { return false }
+        invalidateSelectionContinuation()
         if renameDraft != nil { _ = onCancelSymbolRename?() }
         languageAssistance?.dismiss()
         multiCaret.pendingSkip = false
@@ -1528,7 +1531,14 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
         return applyMultiEdits([edit], selections: [caret], actionName: "Edit Snapshot", conflictEditsAfter: tracked)
     }
 
+    override func setSelectedRanges(_ ranges: [NSValue], affinity: NSSelectionAffinity, stillSelecting: Bool) {
+        super.setSelectedRanges(ranges, affinity: affinity, stillSelecting: stillSelecting)
+        // AppKit sends the selection-change notification when the mouse is released.
+        if stillSelecting { invalidateSelectionContinuation() }
+    }
+
     func textViewDidChangeSelection(_ notification: Notification) {
+        invalidateSelectionContinuation()
         if !isTypingForLanguageAssistance { languageAssistance?.selectionChanged() }
         if renameDraft != nil {
             multiCaret.restartBlink = true
@@ -1783,6 +1793,7 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
         let band = NSRect(x: dirtyRect.minX, y: line.minY, width: dirtyRect.width, height: line.height)
         CurrentLineHighlight.color.setFill()
         band.intersection(dirtyRect).fill()
+        drawSelectionContinuation(in: dirtyRect)
     }
 
     private func currentLineBounds(at offset: Int) -> NSRect? {
@@ -1942,6 +1953,7 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
         bracketNavigation.draw(in: dirtyRect)
         onDrawFindHighlights?(dirtyRect)
         if renameDraft == nil { drawSecondarySelections(in: dirtyRect) }
+        drawSelectionContinuation(in: dirtyRect.intersection(bounds))
     }
 
     private(set) var diagnostics: [LSPError] = []
