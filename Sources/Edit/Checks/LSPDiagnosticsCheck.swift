@@ -490,8 +490,8 @@ enum LSPDiagnosticsCheck {
         defer { window.close() }
 
         window.title = "packet.zig"
-        let line = #"test "packet length" { checkSize(); }"#
-        let message = "use of undeclared identifier 'checkSize'"
+        let line = #"test "Header length" { checkSize(); }"#
+        let message = "Here 'checkSize' is undeclared"
         let source = "// packet.zig\n\n" + line
         let end = source.utf16.count
         let error = LSPError(range: (source as NSString).range(of: "checkSize"), lineEnd: end, message: message)
@@ -508,6 +508,9 @@ enum LSPDiagnosticsCheck {
         let gap = ("0000" as NSString).size(withAttributes: [.font: editor.font ?? EditorTextView.defaultFont]).width
         let firstGlyph = NSPoint(x: row.maxX + gap + 3, y: row.midY)
         try capture(window, "last-line")
+        let columnWidth = gap / 4
+        try checkAlignedGlyphs(in: editor, row: row, columnWidth: columnWidth,
+                               sourceX: row.minX + 6 * columnWidth, lensX: row.maxX + gap)
         try require(editor.diagnosticHover(at: firstGlyph)?.messages == [message],
                     "show the diagnostic on a last line with no trailing newline")
 
@@ -533,7 +536,7 @@ enum LSPDiagnosticsCheck {
         tests.reset()
         editor.testCodeLens = nil
         editor.setWordWrap(true)
-        let wrapped = String(repeating: "x", count: 90) + " checkSize()"
+        let wrapped = String(repeating: "H", count: 90) + " checkSize()"
         editor.string = wrapped
         editor.setDiagnostics([LSPError(range: (wrapped as NSString).range(of: "checkSize"), lineEnd: wrapped.utf16.count,
                                         message: message)])
@@ -542,6 +545,7 @@ enum LSPDiagnosticsCheck {
               let first = editor.laidOutLineBounds(at: 0) else { throw Failure(detail: "lay out wrapped EOF") }
         try require(last.minY >= first.maxY && editor.diagnosticHover(at: NSPoint(x: last.maxX + gap + 3, y: last.midY))?.messages == [message],
                     "attach the diagnostic to the final soft-wrapped row")
+        try checkAlignedGlyphs(in: editor, row: last, columnWidth: columnWidth, sourceX: last.minX, lensX: last.maxX + gap)
 
         for text in ["const size = 10;\n", ""] {
             editor.string = text
@@ -555,6 +559,34 @@ enum LSPDiagnosticsCheck {
             try require(editor.diagnosticHover(at: point)?.messages == ["Expected declaration"],
                         "show a point diagnostic on an empty final line (EOF \(eof), caret \(caret))")
         }
+    }
+
+    private static func checkAlignedGlyphs(in editor: EditorTextView, row: NSRect, columnWidth: CGFloat,
+                                          sourceX: CGFloat, lensX: CGFloat) throws {
+        let sample = NSRect(x: sourceX, y: row.minY, width: lensX + columnWidth - sourceX, height: row.height)
+        guard let bitmap = editor.bitmapImageRepForCachingDisplay(in: sample) else {
+            throw Failure(detail: "capture the source and diagnostic glyphs")
+        }
+        editor.cacheDisplay(in: sample, to: bitmap)
+        guard let background = bitmap.colorAt(x: 0, y: 0)?.usingColorSpace(.sRGB) else {
+            throw Failure(detail: "sample the tinted row background")
+        }
+        let scale = CGFloat(bitmap.pixelsWide) / sample.width
+        func bottomGlyphPixel(at x: CGFloat, matching: (NSColor) -> Bool) -> Int? {
+            let start = Int(((x - sample.minX) * scale).rounded(.up))
+            let end = Int(((x + columnWidth - sample.minX) * scale).rounded(.down))
+            return (0..<bitmap.pixelsHigh).reversed().first { y in
+                (start..<end).contains { x in
+                    guard let color = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { return false }
+                    return matching(color)
+                }
+            }
+        }
+        let sourceBottom = bottomGlyphPixel(at: sourceX) { abs($0.greenComponent - background.greenComponent) > 0.3 }
+        let lensBottom = bottomGlyphPixel(at: lensX, matching: isRed)
+        guard let sourceBottom, let lensBottom else { throw Failure(detail: "paint both capital H glyphs") }
+        try require(abs(sourceBottom - lensBottom) <= 1,
+                    "align the inline message with the code baseline (glyph bottoms \(sourceBottom) and \(lensBottom))")
     }
 
     private static func checkSelectionAndOverscroll() throws {

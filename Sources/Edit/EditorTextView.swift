@@ -1440,6 +1440,25 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
               let location = layout.location(layout.documentRange.location, offsetBy: offset),
               let fragment = layout.textLayoutFragment(for: location), fragment.state == .layoutAvailable,
               let line = fragment.textLineFragment(for: location, isUpstreamAffinity: false) else { return nil }
+        return lineMetrics(line, in: fragment)
+    }
+
+    func laidOutFinalEmptyLineMetrics() -> (bounds: NSRect, baseline: CGFloat)? {
+        guard let layout = textLayoutManager else { return nil }
+        var metrics: (bounds: NSRect, baseline: CGFloat)?
+        // At EOF, TextKit exposes the insertion row through fragment enumeration.
+        layout.enumerateTextLayoutFragments(from: layout.documentRange.endLocation,
+                                            options: [.reverse, .ensuresExtraLineFragment]) { fragment in
+            if fragment.state == .layoutAvailable, let line = fragment.textLineFragments.last,
+               line.characterRange.length == 0 {
+                metrics = lineMetrics(line, in: fragment)
+            }
+            return false
+        }
+        return metrics
+    }
+
+    private func lineMetrics(_ line: NSTextLineFragment, in fragment: NSTextLayoutFragment) -> (bounds: NSRect, baseline: CGFloat) {
         let frame = fragment.layoutFragmentFrame
         let bounds = line.typographicBounds.offsetBy(dx: frame.minX + textContainerOrigin.x,
                                                     dy: frame.minY + textContainerOrigin.y)

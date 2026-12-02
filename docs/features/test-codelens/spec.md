@@ -1,6 +1,6 @@
 # Run Zig tests from CodeLens
 
-In an editable Zig file, show **Run test** to the right of the code on the visual row containing the declaration's `test` keyword. Use a gray label and center its visible text vertically within the row. For a multiline header, anchor the button to the keyword even when the name and opening brace are below it. Keep the button outside text layout so it leaves line heights, wrapping, and the gutter geometry intact. The action moves with its row during scrolling and zooming. When a wrapped row fills the available width, use **Run test** in that row's context menu. The button's tooltip and VoiceOver label include the test name.
+In an editable Zig file, show **Run test** to the right of the code on the visual row containing the declaration's `test` keyword. Align the gray label with the code's baseline. For a multiline header, anchor the button to the keyword even when the name and opening brace are below it. Keep the button outside text layout so it leaves line heights, wrapping, and the gutter geometry intact. The action moves with its row during scrolling and zooming. When a wrapped row fills the available width, use **Run test** in that row's context menu. The button's tooltip and VoiceOver label include the test name.
 
 ## Discovery
 

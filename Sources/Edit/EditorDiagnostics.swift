@@ -106,21 +106,22 @@ extension EditorTextView {
 
     private struct DiagnosticRow {
         let bounds: NSRect
+        let baseline: CGFloat
         let message: DiagnosticMessage
     }
 
     private func diagnosticRows(in visible: NSRange) -> [DiagnosticRow] {
         diagnosticMessagesByLineEnd.compactMap { end, message in
             guard end >= visible.location, end <= visible.upperBound,
-                  let row = diagnosticRowBounds(at: end) else { return nil }
-            return DiagnosticRow(bounds: row, message: message)
+                  let row = diagnosticRowMetrics(at: end) else { return nil }
+            return DiagnosticRow(bounds: row.bounds, baseline: row.baseline, message: message)
         }
     }
 
-    private func diagnosticRowBounds(at end: Int) -> NSRect? {
-        guard let source = textStorage?.mutableString, end == source.length else { return laidOutLineBounds(at: end) }
-        // EOF lies outside the last character's TextKit fragment. An empty final line has its own insertion rect.
-        return LineEditing.line(at: end, in: source).start < end ? laidOutLineBounds(at: end - 1) : lineBounds(at: end)
+    private func diagnosticRowMetrics(at end: Int) -> (bounds: NSRect, baseline: CGFloat)? {
+        guard let source = textStorage?.mutableString, end == source.length else { return laidOutLineMetrics(at: end) }
+        return LineEditing.line(at: end, in: source).start < end
+            ? laidOutLineMetrics(at: end - 1) : laidOutFinalEmptyLineMetrics()
     }
 
     private func messageWidth(_ message: DiagnosticMessage) -> CGFloat {
@@ -200,10 +201,9 @@ extension EditorTextView {
             } else {
                 displayed = line
             }
-            let ink = CTLineGetBoundsWithOptions(displayed, .useGlyphPathBounds)
             context.saveGState()
             context.clip(to: clip.intersection(area))
-            context.translateBy(x: area.minX, y: area.midY + (ink.midY.isFinite ? ink.midY : 0))
+            context.translateBy(x: area.minX, y: row.baseline)
             context.scaleBy(x: 1, y: -1)
             context.textMatrix = .identity
             context.textPosition = .zero

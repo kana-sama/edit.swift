@@ -102,10 +102,7 @@ final class EditorTestCodeLens: NSObject {
             return
         }
         let visible = editor.charRange(viewport, in: manager)
-        let codeFont = editor.font ?? EditorTextView.defaultFont
         let font = buttonFont
-        let keyword = CTLineCreateWithAttributedString(NSAttributedString(string: "test", attributes: [.font: codeFont]))
-        let keywordInkCenter = CTLineGetBoundsWithOptions(keyword, .useGlyphPathBounds).midY
         let width = buttonWidth(using: font)
         var rowEnd: [CGFloat: CGFloat] = [:]
         var count = 0
@@ -121,7 +118,7 @@ final class EditorTestCodeLens: NSObject {
             rowEnd[row.minY] = frame.maxX
             requiredWidth = editor.wrapsWords ? 0 : max(requiredWidth, edge)
             let button = count < buttons.count ? buttons[count] : addButton()
-            button.configure(test: test, font: font, textCenter: metrics.baseline - row.minY - keywordInkCenter)
+            button.configure(test: test, font: font, baseline: metrics.baseline - row.minY)
             if button.frame != frame { button.frame = frame }
             count += 1
         }
@@ -209,7 +206,7 @@ final class EditorTestCodeLens: NSObject {
     private final class Button: NSButton {
         private(set) var test: ZigTestDeclaration?
         private var textLine: CTLine?
-        private var textCenter: CGFloat = 0
+        private var baseline: CGFloat = 0
 
         override var isFlipped: Bool { true }
 
@@ -218,7 +215,7 @@ final class EditorTestCodeLens: NSObject {
             let ink = CTLineGetBoundsWithOptions(textLine, .useGlyphPathBounds)
             let color: NSColor = isHighlighted ? .labelColor : .secondaryLabelColor
             context.saveGState()
-            context.translateBy(x: bounds.midX - ink.midX, y: textCenter + ink.midY)
+            context.translateBy(x: bounds.midX - ink.midX, y: baseline)
             context.scaleBy(x: 1, y: -1)
             context.textMatrix = .identity
             context.textPosition = .zero
@@ -227,7 +224,7 @@ final class EditorTestCodeLens: NSObject {
             context.restoreGState()
         }
 
-        func configure(test: ZigTestDeclaration, font: NSFont, textCenter: CGFloat) {
+        func configure(test: ZigTestDeclaration, font: NSFont, baseline: CGFloat) {
             if self.test != test {
                 self.test = test
                 toolTip = "Run test “\(test.name)”"
@@ -240,8 +237,8 @@ final class EditorTestCodeLens: NSObject {
                 ]))
                 needsDisplay = true
             }
-            if self.textCenter != textCenter {
-                self.textCenter = textCenter
+            if self.baseline != baseline {
+                self.baseline = baseline
                 needsDisplay = true
             }
         }
