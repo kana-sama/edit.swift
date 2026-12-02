@@ -45,7 +45,7 @@ enum EditorHoverPresentation: Sendable {
 
     case markdown(EditorHoverContent)
     case structured([Section])
-    case diagnostics([String], isInformation: Bool)
+    case diagnostics([String], isInformation: Bool, leanInput: EditorHoverContent?)
 
     var maximumWidth: CGFloat {
         switch self {
@@ -118,8 +118,9 @@ struct EditorHoverLayout {
             guard let contents = HoverSectionsView(sections, maximumWidth: maximumWidth) else { return nil }
             view = contents
             textViews = contents.textViews
-        case .diagnostics(let messages, let isInformation):
-            guard let contents = DiagnosticHoverRows(messages: messages, isInformation: isInformation, maximumWidth: maximumWidth) else { return nil }
+        case .diagnostics(let messages, let isInformation, let leanInput):
+            guard let contents = DiagnosticHoverRows(messages: messages, isInformation: isInformation, leanInput: leanInput,
+                                                     maximumWidth: maximumWidth) else { return nil }
             view = contents
             textViews = contents.textViews
         }
@@ -132,7 +133,7 @@ private final class DiagnosticHoverRows: NSView {
 
     override var isFlipped: Bool { true }
 
-    init?(messages: [String], isInformation: Bool, maximumWidth: CGFloat) {
+    init?(messages: [String], isInformation: Bool, leanInput: EditorHoverContent?, maximumWidth: CGFloat) {
         let inset: CGFloat = 12
         let rowPadding: CGFloat = 8
         let iconSize: CGFloat = 14
@@ -150,10 +151,17 @@ private final class DiagnosticHoverRows: NSView {
         let rows = messages.map { message in
             HoverTextView(width: spaceForText, text: NSAttributedString(string: message, attributes: attributes), inset: .zero)
         }
-        let naturalWidth = rows.compactMap { $0.measure(at: spaceForText)?.width }.max() ?? 0
+        let hint = leanInput.map {
+            HoverTextView(width: maximumWidth - 2 * inset, text: $0.attributedText(maximumWidth: maximumWidth - 2 * inset,
+                                                                                 decoratesBlocks: true), inset: .zero)
+        }
+        var naturalWidth = rows.compactMap { $0.measure(at: spaceForText)?.width }.max() ?? 0
+        if let hint, let size = hint.measure(at: maximumWidth - 2 * inset) {
+            naturalWidth = max(naturalWidth, size.width - (textLeading - inset))
+        }
         let textWidth = min(spaceForText, max(120, naturalWidth))
         let width = textLeading + textWidth + inset
-        textViews = rows
+        textViews = rows + (hint.map { [$0] } ?? [])
         super.init(frame: .zero)
 
         let icon = NSImage(systemSymbolName: isInformation ? "info.circle" : "xmark.circle", accessibilityDescription: nil)?
@@ -180,6 +188,16 @@ private final class DiagnosticHoverRows: NSView {
             text.frame = NSRect(x: textLeading, y: bodyTop, width: textWidth, height: size.height)
             addSubview(text)
             top = max(symbol.frame.maxY, text.frame.maxY) + rowPadding
+        }
+        if let hint, let size = hint.measure(at: width - 2 * inset) {
+            let separator = NSBox(frame: NSRect(x: inset, y: top, width: width - 2 * inset, height: 1))
+            separator.boxType = .separator
+            separator.setAccessibilityElement(false)
+            addSubview(separator)
+            top += 1 + rowPadding
+            hint.frame = NSRect(x: inset, y: top, width: width - 2 * inset, height: size.height)
+            addSubview(hint)
+            top = hint.frame.maxY + rowPadding
         }
         setFrameSize(NSSize(width: width, height: top))
     }

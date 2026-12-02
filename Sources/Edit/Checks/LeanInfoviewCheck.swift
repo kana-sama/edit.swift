@@ -8,7 +8,7 @@ enum LeanInfoviewCheck {
     }
 
     static func run(in app: Edit, document: DocumentWindow, capture: (NSWindow) throws -> Void,
-                    captureHover: (NSView) throws -> Void) async throws {
+                    captureHover: (NSView) throws -> Void, captureUnicode: (NSView) throws -> Void) async throws {
         let root = FileBuffer.canonicalURL(FileManager.default.temporaryDirectory.appending(path: "Lean Infoview"))
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer {
@@ -143,6 +143,61 @@ enum LeanInfoviewCheck {
               editor.string == "\nNotes\n" else { throw Failure("keep Command-Return bound to Insert Line Below in Lean") }
         try await checkReferenceExample(in: app, document: document, root: root, capture: capture, captureHover: captureHover)
         try await checkGoalSettings(in: app, document: document, root: root)
+        try await checkUnicodeHover(in: app, document: document, root: root, capture: captureUnicode)
+    }
+
+    private static func checkUnicodeHover(in app: Edit, document: DocumentWindow, root: URL,
+                                          capture: (NSView) throws -> Void) async throws {
+        let file = root.appending(path: "Notation.lean")
+        let source = """
+        def composition (α g : Nat → Nat) := α ∘ g
+        """
+        try source.write(to: file, atomically: true, encoding: .utf8)
+        guard try await app.openFile(file, in: document) === document else { throw Failure("open the Unicode hover fixture") }
+        let editor = document.editor
+        let session = document.languageFeatures.session
+        try await wait("start Lean for Unicode documentation") { session.supportsHover }
+        let text = source as NSString
+        let composition = text.range(of: "∘")
+        let alpha = text.range(of: "α", options: .backwards)
+        let expected = #"Backslash  \o  \comp  \circ"#
+        func move(to range: NSRange) throws {
+            document.window.layoutIfNeeded()
+            if let layout = editor.textLayoutManager { layout.ensureLayout(for: layout.documentRange) }
+            guard let glyph = editor.highlightRects(for: [range]).first else { throw Failure("lay out the Unicode hover target") }
+            let point = editor.convert(NSPoint(x: glyph.midX, y: glyph.midY), to: nil)
+            editor.mouseMoved(with: try LanguageServerCheck.hoverMouseEvent(.mouseMoved, at: point, in: document.window))
+        }
+        func hoverText(in view: NSView?) -> String {
+            guard let view else { return "" }
+            if let text = view as? HoverTextView { return text.string }
+            return view.subviews.map { hoverText(in: $0) }.joined(separator: "\n")
+        }
+        func textOnScreen() -> String { hoverText(in: editor.languageHoverWindowForCheck?.contentView) }
+        try move(to: composition)
+        try await wait("show every exact composition input alongside Lean documentation") {
+            textOnScreen().contains(expected) && textOnScreen().contains("Function composition")
+        }
+        if let hover = editor.languageHoverWindowForCheck?.contentView { try capture(hover) }
+
+        editor.setDiagnostics([LSPError(range: composition, lineEnd: text.length, message: "Notation fixture error")])
+        try move(to: composition)
+        try await wait("keep the error and its Unicode input in the same hover") {
+            textOnScreen().contains("Notation fixture error") && textOnScreen().contains(expected)
+        }
+        document.languageFeatures.perform(.stop)
+        try await wait("stop Lean before the local-only hover") { !editor.languageInteractionEnabled }
+        try move(to: composition)
+        try await wait("show the composition input with Lean stopped") { textOnScreen().contains(expected) }
+        guard !textOnScreen().contains("Notation fixture error"), !textOnScreen().contains("Function composition") else {
+            throw Failure("discard stale server information from the Unicode hover")
+        }
+        try move(to: alpha)
+        try await wait("update the hint when moving to a different glyph") {
+            textOnScreen().contains(#"\alpha"#) && !textOnScreen().contains(expected)
+        }
+        document.setSyntaxLanguage(.plainText)
+        guard editor.languageHoverWindowForCheck == nil else { throw Failure("dismiss the Unicode hover when leaving Lean mode") }
     }
 
     private static func checkReferenceExample(in app: Edit, document: DocumentWindow, root: URL,

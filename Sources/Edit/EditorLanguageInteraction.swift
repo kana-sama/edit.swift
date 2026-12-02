@@ -7,9 +7,14 @@ final class EditorLanguageInteraction: NSObject {
         let word: NSRange
     }
 
+    private struct LeanInputHint: Equatable {
+        let range: NSRange
+        let inputs: [String]
+    }
+
     private enum HoverTarget: Equatable {
         case symbol(NSRange)
-        case diagnostic(EditorDiagnosticHover)
+        case diagnostic(EditorDiagnosticHover, LeanInputHint?)
     }
 
     private static let hoverDelay: Duration = .milliseconds(300)
@@ -82,20 +87,21 @@ final class EditorLanguageInteraction: NSObject {
     }
 
     func track(at location: NSPoint, modifiers: NSEvent.ModifierFlags) {
-        guard let editor, editor.languageInteractionEnabled, !editor.isRenamingSymbol else { return }
-        let commandLink = Self.isCommandLink(modifiers)
+        guard let editor, editor.hasPointerHovers, !editor.isRenamingSymbol else { return }
+        let target = hit(at: location)
+        let input = leanInput(for: target)
+        let commandLink = editor.languageInteractionEnabled && Self.isCommandLink(modifiers)
         if commandLink {
-            let target = hit(at: location)
             updateProbe(for: target)
-            updateHover(for: target)
+            updateHover(for: target, input: input)
             return
         }
         cancelProbe()
         setLink(nil)
         if editor.hasDiagnosticDecorations, let point = editorPoint(at: location), let diagnostic = editor.diagnosticHover(at: point) {
-            updateDiagnosticHover(diagnostic, pointerX: point.x)
+            updateDiagnosticHover(diagnostic, pointerX: point.x, input: input)
         } else {
-            updateHover(for: hit(at: location))
+            updateHover(for: target, input: input)
         }
     }
 
@@ -159,7 +165,7 @@ final class EditorLanguageInteraction: NSObject {
     }
 
     private func handle(_ event: NSEvent) -> NSEvent? {
-        guard let editor, editor.languageInteractionEnabled, let owner = editor.window else { return event }
+        guard let editor, editor.hasPointerHovers, let owner = editor.window else { return event }
         let inPanel = popover != nil && event.window === popover?.window
         guard inPanel || event.window === owner else {
             if popover != nil && [.leftMouseDown, .rightMouseDown, .otherMouseDown].contains(event.type) {
@@ -314,36 +320,51 @@ final class EditorLanguageInteraction: NSObject {
         if let window = editor.window { (NSApp as? EditApplication)?.updatePointerCursor(in: window) }
     }
 
-    private func updateHover(for target: Hit?) {
-        guard let target, let request = editor?.languageHover else {
+    private func leanInput(for target: Hit?) -> LeanInputHint? {
+        guard let target, editor?.syntaxLanguage == .lean, let source = editor?.textStorage?.mutableString else { return nil }
+        let range = source.rangeOfComposedCharacterSequence(at: target.offset)
+        let glyph = source.substring(with: range)
+        guard glyph.unicodeScalars.contains(where: { !$0.isASCII }), let inputs = LeanAbbreviations.inputsBySymbol[glyph] else { return nil }
+        return LeanInputHint(range: range, inputs: inputs)
+    }
+
+    private func updateHover(for target: Hit?, input: LeanInputHint?) {
+        let request = editor?.languageInteractionEnabled == true ? editor?.languageHover : nil
+        guard let target, request != nil || input != nil else {
             cancelHoverRequest()
             scheduleDeparture()
             return
         }
-        let key = HoverTarget.symbol(target.word)
+        let anchor = input?.range ?? target.word
+        let key = HoverTarget.symbol(anchor)
         guard beginHover(key) else { return }
         hoverTask = Task { [weak self] in
             do { try await Task.sleep(for: Self.hoverDelay) } catch { return }
-            let response = await request(target.offset, target.word)
+            let reply = await request?(target.offset, target.word)
             guard !Task.isCancelled else { return }
-            guard let response, !response.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            let response = reply.flatMap { $0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0 }
+            guard input != nil || response != nil else {
                 self?.hoverTask = nil
                 return
             }
-            let parse = Task.detached(priority: .userInitiated) {
-                response.presentation
+            let parse = Task.detached(priority: .userInitiated) { () -> EditorHoverPresentation? in
+                if let input {
+                    let documentation = response.map { EditorHoverContent(text: $0.text, isMarkdown: $0.isMarkdown) }
+                    return .markdown(EditorHoverContent(leanInputs: input.inputs, documentation: documentation))
+                }
+                return response?.presentation
             }
             let content = await withTaskCancellationHandler { await parse.value } onCancel: { parse.cancel() }
-            guard !Task.isCancelled, let self, hoverTarget == key else { return }
+            guard !Task.isCancelled, let self, hoverTarget == key, let content else { return }
             hoverTask = nil
             closePopover(restoreFocus: true)
-            show(content, at: response.range ?? target.word, fallback: target.word)
+            show(content, at: input?.range ?? response?.range ?? target.word, fallback: anchor)
             if popover != nil { popoverTarget = key }
         }
     }
 
-    private func updateDiagnosticHover(_ diagnostic: EditorDiagnosticHover, pointerX: CGFloat) {
-        let key = HoverTarget.diagnostic(diagnostic)
+    private func updateDiagnosticHover(_ diagnostic: EditorDiagnosticHover, pointerX: CGFloat, input: LeanInputHint?) {
+        let key = HoverTarget.diagnostic(diagnostic, input)
         if hoverTarget == key, hoverTask != nil {
             diagnosticHoverX = pointerX
             return
@@ -356,7 +377,9 @@ final class EditorLanguageInteraction: NSObject {
             hoverTask = nil
             diagnosticHoverX = nil
             closePopover(restoreFocus: true)
-            show(.diagnostics(diagnostic.messages, isInformation: diagnostic.isInformation), at: diagnostic.anchor, pointerX: x)
+            let hint = input.map { EditorHoverContent(leanInputs: $0.inputs) }
+            show(.diagnostics(diagnostic.messages, isInformation: diagnostic.isInformation, leanInput: hint),
+                 at: diagnostic.anchor, pointerX: x)
             if popover != nil { popoverTarget = key }
         }
     }

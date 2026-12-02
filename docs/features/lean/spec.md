@@ -8,6 +8,8 @@ Recognize `.lean` files, including `lakefile.lean`, and offer **Lean 4** in Chan
 
 After typing a backslash in Lean mode, type a symbol abbreviation. Complete a unique spelling immediately. Tab completes the shortest matching spelling, and typing a character that ends the abbreviation commits the symbol and continues typing. Place the caret between matched delimiters for abbreviations such as `\<>`. Undo restores the typed spelling. Use the extension’s ordered Unicode table, including its cursor placeholders. [Lean Unicode input](https://github.com/leanprover/vscode-lean4/tree/master/lean4-unicode-input)
 
+Hover a Unicode glyph to show its exact input abbreviations from the same table. Display the **Backslash** label followed by the sequences, such as `\o`, `\comp` and `\circ` for `∘`. Show the hint alongside any documentation or diagnostic. The hint is also available with the language server stopped.
+
 ## Language server
 
 Use the installed Lean toolchain for named, editable files. Discover the project from `lakefile.toml`, `lakefile.lean`, or `lean-toolchain`. Use the owning project’s toolchain when navigating into a dependency under `.lake/packages`. Start `lake serve --` in a Lake package and `lean --server` for a standalone file. Use Edit’s shared server status, workspace Start, Stop and Restart, and the editor features advertised by the server. Send the current buffer, including unsaved changes. Color local variables and hypotheses at their declarations and uses with the same palette as parameters, using the Lean server’s semantic tokens. [LSP checklist](../../lsp-checklist.md#lean-4)

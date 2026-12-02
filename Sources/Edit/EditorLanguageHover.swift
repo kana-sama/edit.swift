@@ -105,6 +105,16 @@ struct EditorHoverContent: Sendable {
 
     private let blocks: [Block]
 
+    init(leanInputs: [String], documentation: EditorHoverContent? = nil) {
+        var runs = [Run(text: "Backslash", strong: true)]
+        for input in leanInputs {
+            runs.append(Run(text: "  "))
+            runs.append(Run(text: input, code: true))
+        }
+        let details = documentation?.blocks ?? []
+        blocks = [Block(runs: runs)] + (details.isEmpty ? [] : [Block(isRule: true)] + details)
+    }
+
     init(code snippets: [String], language: SyntaxLanguage) {
         blocks = snippets.map { snippet in
             let spans = Task.isCancelled ? [] : SyntaxEngine.analysis(in: snippet, language: language, includesBrackets: false)?.spans ?? []

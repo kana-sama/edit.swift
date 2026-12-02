@@ -1964,6 +1964,9 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
             } captureHover: { view in
                 let target = screenshot.map { URL(filePath: $0).deletingPathExtension().path + "-hover.png" }
                 try self.captureCheckView(view, screenshot: target)
+            } captureUnicode: { view in
+                let target = screenshot.map { URL(filePath: $0).deletingPathExtension().path + "-unicode.png" }
+                try self.captureCheckView(view, screenshot: target)
             }
         case "lsp-odin":
             try await OdinLSPCheck.run(in: self, document: document) { view, suffix in

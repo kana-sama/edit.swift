@@ -113,9 +113,15 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
     var languageInteractionEnabled = false {
         didSet {
             guard languageInteractionEnabled != oldValue else { return }
-            languageInteraction.setEnabled(languageInteractionEnabled)
-            updateTrackingAreas()
+            updatePointerHovers()
         }
+    }
+    var hasPointerHovers: Bool { languageInteractionEnabled || syntaxLanguage == .lean }
+
+    private func updatePointerHovers() {
+        languageInteraction.setEnabled(hasPointerHovers)
+        if hasPointerHovers { languageInteraction.invalidate() }
+        updateTrackingAreas()
     }
     var markdownLink: ((Int, Bool) -> Bool)?
     private var pointsAtMarkdownLink = false
@@ -131,7 +137,10 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
     private(set) var indentationSettings = Indentation.standard
     var leanUnicodeInput: LeanUnicodeInput?
     var syntaxLanguage: SyntaxLanguage = .plainText {
-        didSet { (textLayoutManager?.textSelectionNavigation as? EditorWordNavigation)?.wordBoundary = wordBoundary }
+        didSet {
+            (textLayoutManager?.textSelectionNavigation as? EditorWordNavigation)?.wordBoundary = wordBoundary
+            if (oldValue == .lean) != (syntaxLanguage == .lean) { updatePointerHovers() }
+        }
     }
     var wordBoundary: EditorWordBoundary { .forLanguage(syntaxLanguage) }
 
@@ -224,7 +233,7 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
             setCurrentLine(.zero)
             bracketNavigation.clearHighlights()
         }
-        if languageInteractionEnabled { languageInteraction.keyWindowChanged() }
+        if hasPointerHovers { languageInteraction.keyWindowChanged() }
         occurrenceHighlighting.focusChanged(focused)
         requestLineRefresh()
     }
@@ -1023,7 +1032,7 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
         }
         if onCancelSymbolRename?() == true { return }
         if languageAssistance?.dismiss() == true { return }
-        if languageInteractionEnabled, languageInteraction.dismissHover() { return }
+        if hasPointerHovers, languageInteraction.dismissHover() { return }
         if jjInlineDiff?.collapseAll() == true { return }
 
         if let scope = focusRanges {
@@ -1631,7 +1640,7 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
         defer {
             if let affectedColors { syntaxHighlighting?.invalidateEditedColors(in: affectedColors) }
         }
-        if languageInteractionEnabled { languageInteraction.invalidate(afterTextEdit: true) }
+        if hasPointerHovers { languageInteraction.invalidate(afterTextEdit: true) }
         layoutSpacing.sourceDidEdit()
         if let draft = renameDraft {
             if !updatingComposition {
@@ -1855,7 +1864,7 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
     }
 
     func invalidateLanguageInteraction() {
-        if languageInteractionEnabled { languageInteraction.invalidate() }
+        if hasPointerHovers { languageInteraction.invalidate() }
     }
 
     func showLanguageFeedback(_ message: String, at range: NSRange) {
@@ -1922,7 +1931,7 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
             removeTrackingArea(languageTrackingArea)
             self.languageTrackingArea = nil
         }
-        guard languageInteractionEnabled || syntaxLanguage == .markdown else { return }
+        guard hasPointerHovers || syntaxLanguage == .markdown else { return }
         let area = NSTrackingArea(rect: .zero, options: [.activeInKeyWindow, .inVisibleRect, .mouseEnteredAndExited, .mouseMoved],
                                   owner: self, userInfo: nil)
         addTrackingArea(area)
@@ -1931,7 +1940,7 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
 
     override func mouseMoved(with event: NSEvent) {
         super.mouseMoved(with: event)
-        if !updateMarkdownPointer(at: event.locationInWindow, modifiers: event.modifierFlags), languageInteractionEnabled {
+        if !updateMarkdownPointer(at: event.locationInWindow, modifiers: event.modifierFlags), hasPointerHovers {
             languageInteraction.track(at: event.locationInWindow, modifiers: event.modifierFlags)
         }
     }
@@ -1939,7 +1948,7 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
     override func mouseEntered(with event: NSEvent) {
         super.mouseEntered(with: event)
         if updateMarkdownPointer(at: event.locationInWindow, modifiers: event.modifierFlags) { return }
-        if languageInteractionEnabled, event.trackingArea === languageTrackingArea {
+        if hasPointerHovers, event.trackingArea === languageTrackingArea {
             languageInteraction.track(at: event.locationInWindow, modifiers: event.modifierFlags)
         }
     }
@@ -1947,7 +1956,7 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
     override func mouseExited(with event: NSEvent) {
         super.mouseExited(with: event)
         pointsAtMarkdownLink = false
-        if languageInteractionEnabled, event.trackingArea === languageTrackingArea { languageInteraction.pointerExited() }
+        if hasPointerHovers, event.trackingArea === languageTrackingArea { languageInteraction.pointerExited() }
     }
 
     override func cursorUpdate(with event: NSEvent) {

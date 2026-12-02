@@ -2,20 +2,23 @@ import AppKit
 
 /// The shortest matching spelling is also the Lean extension's Tab completion.
 /// Keep the upstream order when two spellings have the same length.
-private struct LeanAbbreviations {
+enum LeanAbbreviations {
     struct Match {
         let spelling: String
         let symbol: String
         var unique: Bool
     }
 
-    static let prefixes: [String: Match] = {
+    private static let entries: [(spelling: String, symbol: String)] = {
         guard let url = Bundle.main.url(forResource: "abbreviations", withExtension: "json", subdirectory: "lean"),
               let data = try? Data(contentsOf: url),
-              let pairs = try? JSONDecoder().decode([[String]].self, from: data) else { return [:] }
+              let pairs = try? JSONDecoder().decode([[String]].self, from: data) else { return [] }
+        return pairs.compactMap { $0.count == 2 ? ($0[0], $0[1]) : nil }
+    }()
+
+    static let prefixes: [String: Match] = {
         var matches: [String: Match] = [:]
-        for pair in pairs where pair.count == 2 {
-            let spelling = pair[0]
+        for (spelling, symbol) in entries {
             var prefix = ""
             for character in spelling {
                 prefix.append(character)
@@ -23,11 +26,19 @@ private struct LeanAbbreviations {
                     previous.unique = false
                     matches[prefix] = previous
                 } else {
-                    matches[prefix] = Match(spelling: spelling, symbol: pair[1], unique: matches[prefix] == nil)
+                    matches[prefix] = Match(spelling: spelling, symbol: symbol, unique: matches[prefix] == nil)
                 }
             }
         }
         return matches
+    }()
+
+    static let inputsBySymbol: [String: [String]] = {
+        var inputs: [String: [String]] = [:]
+        for (spelling, symbol) in entries where symbol.count == 1 && symbol.unicodeScalars.contains(where: { !$0.isASCII }) {
+            inputs[symbol, default: []].append("\\" + spelling)
+        }
+        return inputs
     }()
 }
 
