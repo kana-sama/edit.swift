@@ -10,6 +10,7 @@ enum LanguageServerCheck {
     static func run(in app: Edit, document: DocumentWindow, capture: (NSWindow) throws -> Void,
                     captureHover: (NSView, String) throws -> Void,
                     captureServers: (NSView, LanguageServerCommand) throws -> Void) async throws {
+        try checkCardMarginsOnOpen()
         try checkHoverPlacement()
         try checkHoverLayout(in: document.window, capture: captureHover)
         try checkStructuredHover(in: document.window, capture: captureHover)
@@ -403,6 +404,40 @@ enum LanguageServerCheck {
         try await wait("re-read settings when restarting a ready server") { lsp.session.failureReason?.contains("missing-again") == true }
         document.setFolder(nil)
         try await wait("use PATH for a standalone document in the same project") { lsp.session.supportsDefinition }
+    }
+
+    private static func checkCardMarginsOnOpen() throws {
+        // Stop at AppKit's presentation boundary, before it can order a separate window.
+        final class UnorderedPopover: NSPopover {
+            private var presented = false
+            override var isShown: Bool { presented }
+            override func show(relativeTo rect: NSRect, of anchor: NSView, preferredEdge: NSRectEdge) { presented = true }
+            override func close() { presented = false }
+        }
+        let native = UnorderedPopover()
+        let popover = LanguageServerStatusPopover(popover: native, perform: { _, _ in }, selectZigServer: { _ in })
+        let anchor = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 48, height: 32),
+                              styleMask: .borderless, backing: .buffered, defer: true)
+        anchor.isReleasedWhenClosed = false
+        anchor.alphaValue = 0
+        anchor.ignoresMouseEvents = true
+        anchor.contentView = popover.button
+        defer { anchor.close() }
+        for servers: [LanguageServer] in [[.lean], [.lean], [.zls, .sourceKit]] {
+            popover.update(servers.map { .init(server: $0, state: .ready, progress: [], enabled: [.stop, .restart]) })
+            popover.button.performClick(nil)
+            guard native.isShown, let stack = native.contentViewController?.view as? NSStackView,
+                  stack.arrangedSubviews.count == servers.count
+            else { throw Failure("prepare the server cards for presentation") }
+            for card in stack.arrangedSubviews {
+                let frame = card.convert(card.bounds, to: stack)
+                let leading = frame.minX - stack.bounds.minX
+                let trailing = stack.bounds.maxX - frame.maxX
+                try expect(!frame.isEmpty && leading > 0 && abs(leading - trailing) < 0.5,
+                           "keep equal outer margins on first open and reopen (left \(leading), right \(trailing))")
+            }
+            popover.close()
+        }
     }
 
     private static func checkPopoverControls(in lsp: DocumentLanguageFeatures, toggle: LanguageServerCommand,

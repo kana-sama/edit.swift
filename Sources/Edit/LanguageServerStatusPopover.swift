@@ -26,7 +26,7 @@ final class LanguageServerStatusPopover: NSObject, NSPopoverDelegate {
     private let statusButton = StatusButton()
     var button: NSButton { statusButton }
     var indicator: Indicator? { statusButton.indicator }
-    private let popover = NSPopover()
+    private let popover: NSPopover
     private let stack = NSStackView()
     private let perform: (LanguageServer, LanguageServerCommand) -> Void
     private let selectZigServer: (LanguageServer) -> Void
@@ -40,8 +40,9 @@ final class LanguageServerStatusPopover: NSObject, NSPopoverDelegate {
         let enabled: Set<LanguageServerCommand>
     }
 
-    init(perform: @escaping (LanguageServer, LanguageServerCommand) -> Void,
+    init(popover: NSPopover = NSPopover(), perform: @escaping (LanguageServer, LanguageServerCommand) -> Void,
          selectZigServer: @escaping (LanguageServer) -> Void) {
+        self.popover = popover
         self.selectZigServer = selectZigServer
         self.perform = perform
         super.init()
@@ -95,7 +96,15 @@ final class LanguageServerStatusPopover: NSObject, NSPopoverDelegate {
             stack.insertArrangedSubview(card, at: index)
         }
         visibleServers = servers
-        if popover.isShown { popover.contentSize = stack.fittingSize }
+        if popover.isShown { sizeContent() }
+    }
+
+    private func sizeContent() {
+        let size = stack.fittingSize
+        // AppKit reads the content view's current frame when it first presents the popover.
+        stack.setFrameSize(size)
+        stack.layoutSubtreeIfNeeded()
+        popover.contentSize = size
     }
 
     @objc private func toggle(_ sender: NSButton) {
@@ -104,7 +113,7 @@ final class LanguageServerStatusPopover: NSObject, NSPopoverDelegate {
             return
         }
         guard sender.window != nil, !sender.isHiddenOrHasHiddenAncestor else { return }
-        popover.contentSize = stack.fittingSize
+        sizeContent()
         popover.show(relativeTo: sender.bounds, of: sender, preferredEdge: .minY)
     }
 
@@ -118,8 +127,7 @@ final class LanguageServerStatusPopover: NSObject, NSPopoverDelegate {
 
 #if EDIT_AGENT_CHECKS
     var contentForCheck: NSView {
-        stack.setFrameSize(stack.fittingSize)
-        stack.layoutSubtreeIfNeeded()
+        sizeContent()
         return stack
     }
 #endif
