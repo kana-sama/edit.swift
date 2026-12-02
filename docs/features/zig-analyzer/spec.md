@@ -1,6 +1,8 @@
 # Zig language server selection
 
-Open **Language Servers** in the document header and choose **ZLS** or **zig-analyzer** from the Zig row. ZLS is the default. The selected server owns that window's Zig requests, status, progress and Start, Stop and Restart controls. The selector is available over any file in a recognized Zig project, including when the server is stopped or its executable is missing.
+Open **Language Servers** in the document header and click the Zig provider name or its trailing chevron. The Zig card shows a **Zig language server** picker with **ZLS** and **zig-analyzer**. Mark the selected provider with a checkmark and give it keyboard focus. The other server cards stay in place with their controls available. Choosing a provider returns to the Zig card overview. **Back** or Escape returns to the overview with the current choice intact. Return keyboard focus to the provider name.
+
+ZLS is the default. The selected server owns that window's Zig requests, status, progress and Start, Stop and Restart controls. The picker is available over any file in a recognized Zig project, including when the server is stopped or its executable is missing.
 
 Edit remembers the choice for the opened folder, including nested projects. For a standalone file the preference belongs to the discovered Zig project root. Other windows on the same workspace adopt the change. Each server retains its own saved Stop state. Changing the selection ends the previous connection and opens the current buffer, including unsaved edits, on the newly selected server if enabled.
 
@@ -14,4 +16,4 @@ Use the [Zig hover layout](../lsp/spec.md#hover) for analyzer declarations. Show
 
 ## Verification
 
-Run `./script/check --only lsp-zig-analyzer` with both servers on PATH. The check exercises the native selector, switching across windows, recovery from a missing executable, editing requests, published diagnostics, the live hover, and restoration after relaunch. An optional PNG path captures a live struct hover with its documentation, size and alignment. Run `./script/check --only lsp` for the existing ZLS interactions.
+Run `./script/check --only lsp-zig-analyzer` with both servers on PATH. The check exercises the inline provider picker, switching across windows, recovery from a missing executable, editing requests, published diagnostics, the live hover, and restoration after relaunch. An optional PNG path captures a live struct hover with its documentation, size and alignment. Run `./script/check --only lsp` for the existing ZLS interactions.

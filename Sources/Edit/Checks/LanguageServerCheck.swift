@@ -90,11 +90,14 @@ enum LanguageServerCheck {
         try await wait("initialize ZLS from PATH (\(lsp.session.state.title))") { lsp.session.supportsDefinition }
         document.window.layoutIfNeeded()
         let button = lsp.statusButton
-        let headerPoint = button.convert(NSPoint(x: button.bounds.midX, y: button.bounds.midY), to: nil)
         try expect(!button.isHidden && button.title.isEmpty && button.image != nil && lsp.statusIndicatorForCheck == .ready,
                    "show the ready state as an icon without a title")
-        try expect(button.window === document.window && headerPoint.x > document.window.frame.width - 55,
-                   "anchor the language server icon at the trailing edge of the header")
+        guard let panelButtons = document.window.toolbar?.items.first(where: {
+            $0.itemIdentifier == DocumentTitleBar.panelButtonsItemIdentifier
+        })?.view else { throw Failure("find the panel controls beside Language Servers") }
+        try expect(button.window === document.window &&
+                   button.convert(button.bounds, to: nil).maxX <= panelButtons.convert(panelButtons.bounds, to: nil).minX,
+                   "anchor Language Servers in the document header before the panel controls")
         try expect(lsp.canPerform(.stop) && lsp.canPerform(.restart) && !lsp.canPerform(.start), "ready server controls")
         let readyControls = try checkPopoverControls(in: lsp, toggle: .stop, capture: captureServers)
         try await checkDocumentHighlights(in: document, capture: captureHover)
@@ -239,12 +242,15 @@ enum LanguageServerCheck {
         try expect(document.fileURL == typed && document.editor.selectedRange().location == variant.location,
                    "Go Back returns to the word whose hover was followed")
 
-        lsp.perform(.stop)
+        try await wait("enable Stop for the returned Zig document") { lsp.canPerform(.stop) }
+        guard let stop: NSButton = statusView("toggle", in: lsp.statusPopoverForCheck), stop.isEnabled, stop.title == "Stop"
+        else { throw Failure("find the enabled Stop button in the Zig card") }
+        stop.performClick(nil)
         try await wait("stop the server") { lsp.session.state.title == "Stopped" }
         try expect(lsp.canPerform(.start) && !document.editor.languageInteractionEnabled, "stop disables language gestures")
         try expect(lsp.statusIndicatorForCheck == .stopped, "show the stopped workspace in red")
         let stoppedControls = try checkPopoverControls(in: lsp, toggle: .start, capture: captureServers)
-        try expect(readyControls == stoppedControls, "switching between Play and Stop keeps both controls in place")
+        try expect(readyControls == stoppedControls, "switching between Start and Stop keeps both controls in place")
         try expect(try await app.openFile(main, in: document) === document, "navigate after stopping ZLS")
         try await wait("resolve the stopped document's workspace") { lsp.canPerform(.start) }
         try expect(lsp.session.state.title == "Stopped", "stop holds while switching files in the same project")
@@ -415,12 +421,13 @@ enum LanguageServerCheck {
         window.layoutIfNeeded()
         try expect(window.acceptsMouseMovedEvents, "track the pointer in the server popover before the window becomes key")
         let frames = try [("toggle", toggle), ("restart", LanguageServerCommand.restart)].map { id, command in
-            let identifier = "Edit.LanguageServer.\(id)"
-            guard let button = descend(view, matching: { $0.identifier?.rawValue == identifier }) as? NSButton else {
+            guard let button: NSButton = statusView(id, in: view) else {
                 throw Failure("find \(command.title) in the server popover")
             }
-            try expect(button.title.isEmpty && button.image != nil && button.isEnabled && button.accessibilityLabel() == command.title,
-                       "show the current icon action for \(command.title) in the popover")
+            let title = command.rawValue.capitalized
+            try expect(button.title == title && button.isEnabled && button.accessibilityLabel()?.contains(title) == true &&
+                       button.accessibilityLabel()?.contains("ZLS") == true,
+                       "show \(title) on the button and identify the server to accessibility")
             for x in [button.bounds.minX + 1, button.bounds.midX, button.bounds.maxX - 1] {
                 let point = button.convert(NSPoint(x: x, y: button.bounds.midY), to: nil)
                 try expect(EditApplication.clickCursor(in: window, at: point) === NSCursor.pointingHand,
@@ -430,12 +437,9 @@ enum LanguageServerCheck {
         }
         let toggleFrame = frames[0]
         let restartFrame = frames[1]
-        let spacing = restartFrame.minX - toggleFrame.maxX
-        let rightInset = view.bounds.maxX - restartFrame.maxX
-        try expect(toggleFrame.size == restartFrame.size && toggleFrame.width >= 24 &&
-                   abs(toggleFrame.midY - restartFrame.midY) < 1 && abs(restartFrame.midY - view.bounds.midY) < 1 &&
-                   (0...4).contains(spacing) && (8...14).contains(rightInset),
-                   "align equal-sized controls in a compact group at the right edge (\(frames), \(view.bounds))")
+        try expect(view.bounds.contains(toggleFrame) && view.bounds.contains(restartFrame) &&
+                   !toggleFrame.intersects(restartFrame),
+                   "keep both server commands fully visible and separately clickable")
         try capture(view, toggle)
         return frames
     }
@@ -862,6 +866,12 @@ enum LanguageServerCheck {
             if let match = descend(child, matching: predicate) { return match }
         }
         return nil
+    }
+
+    static func statusView<T: NSView>(_ name: String, in parent: NSView?) -> T? {
+        descend(parent, matching: {
+            !$0.isHiddenOrHasHiddenAncestor && $0.identifier?.rawValue == "Edit.LanguageServer.\(name)"
+        }) as? T
     }
 
     static func wait(_ message: String, until condition: () -> Bool) async throws {

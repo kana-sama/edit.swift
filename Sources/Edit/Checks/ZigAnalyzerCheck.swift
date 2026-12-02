@@ -47,8 +47,7 @@ extension LanguageServerCheck {
         let zig = lsp.session
         if restoring {
             try await wait("restore zig-analyzer on the next launch") { zig.server == .zigAnalyzer && zig.supportsHover }
-            try expect(try zigPicker(in: lsp).titleOfSelectedItem == "zig-analyzer", "restore the menu selection")
-            try choose(.zls, in: lsp)
+            try checkZigChoice(in: lsp, selected: .zigAnalyzer, switchingTo: .zls)
             try await wait("restore the previous ZLS stop after switching back") { zig.server == .zls && zig.canStart }
             lsp.perform(.start)
             try await wait("start ZLS again") { zig.supportsHover }
@@ -62,12 +61,12 @@ extension LanguageServerCheck {
         try await wait("show Zig controls in the second window without an active file") { peer.languageFeatures.canPerform(.stop) }
         lsp.perform(.stop)
         try await wait("stop ZLS in both windows") { zig.canStart && peer.languageFeatures.canPerform(.start) }
-        try choose(.zigAnalyzer, in: lsp)
+        try checkZigChoice(in: lsp, selected: .zls, switchingTo: .zigAnalyzer)
         try await wait("show the chosen analyzer's launch error in both windows") {
             zig.failureReason?.contains("missing-analyzer") == true &&
                 peer.languageFeatures.session.failureReason?.contains("missing-analyzer") == true
         }
-        try expect(try zigPicker(in: lsp).titleOfSelectedItem == "zig-analyzer", "keep the failed provider selected")
+        try checkZigChoice(in: lsp, selected: .zigAnalyzer)
         let other = profile.appending(path: "Other workspace", directoryHint: .isDirectory)
         try files.createDirectory(at: other, withIntermediateDirectories: true)
         try text.write(to: other.appending(path: "other.zig"), atomically: true, encoding: .utf8)
@@ -263,16 +262,24 @@ extension LanguageServerCheck {
         try expect(ZigAnalyzerHover.sections(in: "Ordinary **Markdown**.") == nil, "preserve ordinary Markdown hovers")
     }
 
-    private static func zigPicker(in features: DocumentLanguageFeatures) throws -> NSPopUpButton {
-        guard let picker = descend(features.statusPopoverForCheck, matching: {
-            $0.identifier?.rawValue == "Edit.LanguageServer.zigServer"
-        }) as? NSPopUpButton else { throw Failure("find the native Zig server selector") }
-        return picker
-    }
-
-    private static func choose(_ server: LanguageServer, in features: DocumentLanguageFeatures) throws {
-        let picker = try zigPicker(in: features)
-        picker.selectItem(withTitle: server.name)
-        try expect(picker.sendAction(picker.action, to: picker.target), "select \(server.name) from the LSP popover")
+    private static func checkZigChoice(in features: DocumentLanguageFeatures, selected: LanguageServer,
+                                       switchingTo server: LanguageServer? = nil) throws {
+        guard let cards = features.statusPopoverForCheck,
+              let heading: NSButton = statusView("zigServer", in: cards) else { throw Failure("find the Zig card heading") }
+        heading.performClick(nil)
+        guard let zls: NSButton = statusView("provider.zls", in: cards),
+              let analyzer: NSButton = statusView("provider.zigAnalyzer", in: cards),
+              let back: NSButton = statusView("back", in: cards) else { throw Failure("open both Zig provider choices") }
+        try expect(zls.state == (selected == .zls ? .on : .off) &&
+                   analyzer.state == (selected == .zigAnalyzer ? .on : .off),
+                   "mark only the current provider \(selected.name)")
+        if let server {
+            (server == .zls ? zls : analyzer).performClick(nil)
+        } else {
+            back.performClick(nil)
+        }
+        let restored: NSButton? = statusView("zigServer", in: cards)
+        try expect(restored != nil && features.session.server == (server ?? selected),
+                   "return to the Zig card with the selected provider")
     }
 }

@@ -242,8 +242,17 @@ enum SourceKitLSPCheck {
         guard let stack = lsp.statusPopoverForCheck as? NSStackView else { throw Failure(detail: "get the native server popover") }
         let rows = stack.arrangedSubviews
         try require(rows.map { $0.accessibilityLabel() } == ["ZLS", "SourceKit-LSP"], "show both servers in the mixed folder")
-        let zigState = rows[0].subviews.compactMap { $0 as? NSStackView }.first?.views.last as? NSTextField
-        let zigStatus = zigState?.stringValue
+        let zigCard = rows[0]
+        let swiftCard = rows[1]
+        guard let zigDetail: NSTextField = LanguageServerCheck.statusView("detail", in: zigCard),
+              let zigHeading: NSButton = LanguageServerCheck.statusView("zigServer", in: zigCard),
+              let toggle: NSButton = LanguageServerCheck.statusView("toggle", in: swiftCard),
+              let restart: NSButton = LanguageServerCheck.statusView("restart", in: swiftCard) else {
+            throw Failure(detail: "find the Zig provider and the independent Swift lifecycle controls")
+        }
+        let swiftPicker: NSButton? = LanguageServerCheck.statusView("zigServer", in: swiftCard)
+        try require(swiftPicker == nil, "show the provider chooser only in the Zig card")
+        let zigStatus = zigDetail.stringValue
         let window = NSWindow(contentRect: stack.frame, styleMask: .borderless, backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.alphaValue = 0
@@ -252,29 +261,44 @@ enum SourceKitLSPCheck {
         defer { window.contentView = nil; window.close() }
         window.layoutIfNeeded()
         try capture(stack, "servers")
-        let logos = rows.compactMap { row in
-            row.subviews.first(where: { $0.identifier?.rawValue == "Edit.LanguageServer.logo" }) as? NSImageView
+        let popoverSize = stack.fittingSize
+        let swiftFrame = swiftCard.frame
+        zigHeading.performClick(nil)
+        window.layoutIfNeeded()
+        guard let back: NSButton = LanguageServerCheck.statusView("back", in: zigCard),
+              let zls: NSButton = LanguageServerCheck.statusView("provider.zls", in: zigCard),
+              let analyzer: NSButton = LanguageServerCheck.statusView("provider.zigAnalyzer", in: zigCard) else {
+            throw Failure(detail: "open the Zig provider choices in the mixed workspace")
         }
-        let identities = rows.compactMap { $0.subviews.compactMap { $0 as? NSStackView }.first }
-        guard logos.count == 2, identities.count == 2, let zigLogo = logos[0].image, let sourceKitLogo = logos[1].image else {
-            throw Failure(detail: "load the ZLS wordmark and the paired SourceKit-LSP artwork")
-        }
-        let slot = logos[0].frame
-        let pairSlot = logos[1].frame
-        let logoHeight = slot.width * zigLogo.size.height / zigLogo.size.width
-        let pairHeight = pairSlot.width * sourceKitLogo.size.height / sourceKitLogo.size.width
-        try require(slot.width == pairSlot.width && abs(slot.height - logoHeight) < 1 &&
-                    abs(pairSlot.height - pairHeight) < 1 && pairSlot.height > slot.height &&
-                    abs(slot.midY - identities[0].frame.midY) < 0.5 &&
-                    abs(pairSlot.midY - identities[1].frame.midY) < 0.5 &&
-                    identities[0].frame.minX == identities[1].frame.minX,
-                    "preserve logo proportions and align both server labels (logos \(logos.map(\.frame)), labels \(identities.map(\.frame)))")
-        guard let toggle = rows[1].subviews.first(where: { $0.identifier?.rawValue == "Edit.LanguageServer.toggle" }) as? NSButton,
-              let restart = rows[1].subviews.first(where: { $0.identifier?.rawValue == "Edit.LanguageServer.restart" }) as? NSButton
-        else { throw Failure(detail: "find the Swift controls") }
+        try require(zls.state == .on && analyzer.state == .off && stack.fittingSize == popoverSize &&
+                    swiftCard.frame == swiftFrame && !toggle.isHiddenOrHasHiddenAncestor && toggle.isEnabled,
+                    "keep the Swift card and its actions in place while choosing a Zig server")
+        try require(window.firstResponder === zls, "focus the selected Zig provider when opening its chooser")
+        try capture(stack, "servers-zig-providers")
         toggle.performClick(nil)
-        try await wait("stop SourceKit-LSP independently") { swift.state == .stopped }
-        try require(zigState?.stringValue == zigStatus && !swift.supportsHover, "leave ZLS running independently")
+        try await wait("stop SourceKit-LSP from the adjacent card") { swift.state == .stopped }
+        let currentBack: NSButton? = LanguageServerCheck.statusView("back", in: zigCard)
+        try require(currentBack === back && zls.state == .on && !swift.supportsHover,
+                    "keep the Zig choice open when another server stops")
+        back.performClick(nil)
+        window.layoutIfNeeded()
+        let restoredZigDetail: NSTextField? = LanguageServerCheck.statusView("detail", in: zigCard)
+        try require(restoredZigDetail?.stringValue == zigStatus && swiftCard.frame == swiftFrame &&
+                    window.firstResponder === zigHeading,
+                    "Back returns focus to the running ZLS heading and preserves the Swift card")
+        zigHeading.performClick(nil)
+        try require(!zls.isHiddenOrHasHiddenAncestor && window.firstResponder === zls,
+                    "reopen the Zig chooser with its selected provider focused")
+        guard let escape = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+                                            windowNumber: window.windowNumber, context: nil,
+                                            characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}",
+                                            isARepeat: false, keyCode: 53) else {
+            throw Failure(detail: "create the Escape key event")
+        }
+        window.firstResponder?.keyDown(with: escape)
+        try require(back.isHiddenOrHasHiddenAncestor && !zigHeading.isHiddenOrHasHiddenAncestor &&
+                    window.firstResponder === zigHeading && swiftCard.frame == swiftFrame,
+                    "the first Escape returns to the Zig heading with the Swift card still in place")
         toggle.performClick(nil)
         try await wait("start SourceKit-LSP again") { swift.supportsHover }
         let generation = swift.generation
