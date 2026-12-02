@@ -1087,10 +1087,7 @@ enum FindCheck {
                    window.toolbar?.items.contains { $0 is SidebarMenuItem } == false,
                    "Command-B removes the collapsed tree header and remembers its mode")
         window.layoutIfNeeded()
-        let folderStack = try require(window.toolbar?.items.first {
-            $0.itemIdentifier == DocumentTitleBar.folderItemIdentifier
-        }?.view as? NSStackView, "the collapsed sidebar leaves the folder title in the toolbar")
-        let folderButton = try require(folderStack.arrangedSubviews.first as? NSButton, "the project button")
+        let folderButton = try require(HeaderCheck.folderButton(in: window), "the project button")
         let folderLeading = folderButton.convert(folderButton.bounds, to: nil).minX
         try expect(abs(folderLeading - worktreeLeading) < 0.5,
                    "the folder and sidebar titles share a leading edge (\(folderLeading) and \(worktreeLeading) pt)")

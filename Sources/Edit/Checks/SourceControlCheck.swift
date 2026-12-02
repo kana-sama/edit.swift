@@ -2169,8 +2169,7 @@ enum SourceControlCheck {
         }
         guard let title = window.toolbar?.items.first(where: { $0.itemIdentifier == DocumentTitleBar.fileItemIdentifier })?.view,
               let file: NSTextField = descendant(of: title, where: { $0.stringValue == document.displayName }),
-              let folderItem = window.toolbar?.items.first(where: { $0.itemIdentifier == DocumentTitleBar.folderItemIdentifier }),
-              let project: NSButton = folderItem.view.flatMap({ descendant(of: $0, where: { _ in true }) }) else {
+              let project = HeaderCheck.folderButton(in: window) else {
             throw Failure("find the document names for header compaction")
         }
         var observed: [Int] = []
@@ -2181,10 +2180,10 @@ enum SourceControlCheck {
             document.titleBar.resize()
             window.layoutIfNeeded()
             let fileCompacted = file.frame.width + 0.5 < file.intrinsicContentSize.width
-            let projectCompacted = folderItem.isHidden || project.frame.width + 0.5 < project.intrinsicContentSize.width
+            let projectCompacted = project.isHidden || project.frame.width + 0.5 < project.intrinsicContentSize.width
             let compactStatus = status.presentation != .full
             let compactFormat = conflict.presentation != .segments
-            if fileCompacted { try expect(folderItem.isHidden, "hide the project before truncating the filename") }
+            if fileCompacted { try expect(project.isHidden, "hide the project before truncating the filename") }
             if projectCompacted { try expect(status.presentation == .icon, "compact Read-only before shortening the project") }
             if compactStatus { try expect(compactFormat, "use the format menu before compacting Read-only") }
             observed.append([compactFormat, compactStatus, projectCompacted, fileCompacted].filter { $0 }.count)

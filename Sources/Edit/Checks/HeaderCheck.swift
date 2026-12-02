@@ -10,12 +10,8 @@ enum HeaderCheck {
         window.toolbar?.items.first { $0.itemIdentifier == DocumentTitleBar.fileItemIdentifier }?.view as? NSStackView
     }
 
-    private static func folderStack(in window: NSWindow) -> NSStackView? {
-        window.toolbar?.items.first { $0.itemIdentifier == DocumentTitleBar.folderItemIdentifier }?.view as? NSStackView
-    }
-
-    private static func folderButton(in window: NSWindow) -> NSButton? {
-        folderStack(in: window)?.arrangedSubviews.compactMap { $0 as? NSButton }.first
+    static func folderButton(in window: NSWindow) -> NSButton? {
+        fileTitle(in: window)?.views.compactMap { $0 as? NSButton }.first
     }
 
     private static func fileLabel(in window: NSWindow) -> NSTextField? {
@@ -143,8 +139,10 @@ enum HeaderCheck {
         else { throw Failure("opening a recent worktree preserves the existing project and its file") }
         document = target
         defer { target.window.close() }
-        let fileItem = document.window.toolbar?.items.first { $0.itemIdentifier == DocumentTitleBar.fileItemIdentifier }
-        try expect(document.showsEmptyFolder && fileItem?.isHidden == true,
+        document.window.layoutIfNeeded()
+        let visibleTitleViews = Self.fileTitle(in: document.window)?.arrangedSubviews.filter { !$0.isHiddenOrHasHiddenAncestor }
+        try expect(document.showsEmptyFolder && visibleTitleViews?.count == 1 &&
+                   visibleTitleViews?.first is NSButton,
                    "an empty project shows only its folder title")
         await document.newBuffer()
         document.window.layoutIfNeeded()
@@ -197,7 +195,8 @@ enum HeaderCheck {
         let widthFolder = root.appending(path: "Title width/Project")
         try FileManager.default.createDirectory(at: widthFolder, withIntermediateDirectories: true)
         try await checkFileTitleWidth(in: app, folder: widthFolder)
-        try await checkProjectButtonDuringResize(in: app, root: root)
+        try await checkProjectButtonDuringResize(in: app, root: root, sidebarOpen: true)
+        try await checkProjectButtonDuringResize(in: app, root: root, sidebarOpen: false)
         try await checkMetadataTransition(in: app, folder: folder, source: source, text: sourceText, root: root)
         try await checkIndentationSettings(in: app, root: root)
     }
@@ -322,12 +321,14 @@ enum HeaderCheck {
                    "returning to Markdown source shows its caret position again")
     }
 
-    private static func checkProjectButtonDuringResize(in app: Edit, root: URL) async throws {
-        let folder = root.appending(path: "pdtest")
+    private static func checkProjectButtonDuringResize(in app: Edit, root: URL, sidebarOpen: Bool) async throws {
+        let folder = root.appending(path: sidebarOpen ? "Worktree open/pdtest" : "Worktree closed/pdtest")
         let directory = folder.appending(path: "lib/playdate/graphics")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let source = directory.appending(path: "tilemap.zig")
-        try Data("const std = @import(\"std\");\n".utf8).write(to: source)
+        if !sidebarOpen { try Data().write(to: folder.appending(path: "build.zig")) }
+        let contents = String(repeating: "\n", count: 68) + "// " + String(repeating: "a", count: 24)
+        try Data(contents.utf8).write(to: source)
         let document = app.makeDocument()
         let window = document.window
         defer { window.close() }
@@ -335,16 +336,25 @@ enum HeaderCheck {
         window.setFrame(frame, display: false)
         _ = try await app.openFile(folder, in: document)
         _ = try await app.openFile(source, in: document)
-        document.toggleSidebarFocus(.worktree)
-        document.documentSplitView.setPosition(279, ofDividerAt: 0)
+        document.editor.setSelectedRange(NSRange(location: contents.utf16.count, length: 0))
+        if sidebarOpen {
+            document.toggleSidebarFocus(.worktree)
+            document.documentSplitView.setPosition(279, ofDividerAt: 0)
+        } else {
+            if document.isSidebarVisible { document.performFind(.toggleSidebar) }
+            try await waitFor("the Zig project shows Language Servers beside its title") {
+                window.toolbar?.items.contains { $0.itemIdentifier == DocumentTitleBar.languageServerItemIdentifier } == true
+            }
+        }
         window.layoutIfNeeded()
         guard window.alphaValue == 0, window.ignoresMouseEvents, !NSApp.isActive,
               let toolbar = window.toolbar,
-              let project = toolbar.items.first(where: { $0.itemIdentifier == DocumentTitleBar.folderItemIdentifier }),
               let file = toolbar.items.first(where: { $0.itemIdentifier == DocumentTitleBar.fileItemIdentifier }),
               let button = folderButton(in: window), let path = fileField("Path", in: window) else {
             throw Failure("prepare an isolated project window for live toolbar layout")
         }
+        try expect(document.isSidebarVisible == sidebarOpen && fileField("Caret", in: window)?.stringValue == ":69:28",
+                   "open the nested Zig file at the recorded caret position")
         window.orderBack(nil)
         defer { window.orderOut(nil) }
         CATransaction.flush()
@@ -353,22 +363,46 @@ enum HeaderCheck {
             return abs(layer.convert(layer.bounds, to: nil).width - button.intrinsicContentSize.width) <= 1
         }
         var truncated = false
-        let full = button.bounds.size
-        for width in [650, 632, 613, 579, 550, 595, 644, 545, 676, 535, 520, 510, 500, 490, 480, 676] {
+        var hidPath = false
+        let full = button.intrinsicContentSize
+        let leading = button.convert(button.bounds, to: nil).minX
+        guard let initialLayer = button.layer?.presentation() else { throw Failure("measure the rendered project button") }
+        let renderedLeading = initialLayer.convert(initialLayer.bounds, to: nil).minX
+        let tolerance = 0.5 / window.backingScaleFactor
+        let widths = sidebarOpen ? [650, 632, 613, 579, 550, 595, 644, 545, 676, 535, 520, 510, 500, 490, 480, 676]
+            : Array(stride(from: 430, through: 320, by: -2)) + Array(stride(from: 320, through: 430, by: 3))
+        for width in widths {
+            let previousWidth = button.bounds.width
             frame.size.width = CGFloat(width)
             window.setFrame(frame, display: true)
-            // Inspect the first toolbar layout, before the resize notification can restore an overflowed item.
-            try expect(project.isVisible && file.isVisible, "keep both title items visible during resize to \(width) pt")
+            // Capture the first layout before AppKit can restore the width on the next frame.
+            try expect(file.isVisible && button.window === window && !button.isHiddenOrHasHiddenAncestor,
+                       "keep the project button visible on the first layout at \(width) pt")
+            let shouldFit = !sidebarOpen || width >= 510
+            if !sidebarOpen {
+                let firstLeading = button.convert(button.bounds, to: nil).minX
+                try expect(abs(firstLeading - leading) < tolerance,
+                           "keep the project button at \(leading) pt on resize to \(width) pt (got \(firstLeading))")
+            }
+            let firstWidth = button.bounds.width
             CATransaction.flush()
             try await Task.sleep(for: .milliseconds(10))
+            hidPath = hidPath || path.isHidden
             truncated = truncated || (!path.isHidden && path.bounds.width + 1 < path.intrinsicContentSize.width)
             guard let layer = button.layer?.presentation() else { throw Failure("the project button lost its backing layer") }
             let rendered = layer.convert(layer.bounds, to: nil)
-            let expectedWidth = width >= 510 ? full.width : button.bounds.width
-            try expect(abs(rendered.width - expectedWidth) <= 1 && abs(rendered.height - full.height) <= 1,
+            if !sidebarOpen {
+                try expect(abs(rendered.minX - renderedLeading) < tolerance,
+                           "keep the rendered project button at its leading edge at \(width) pt (\(rendered.minX), expected \(renderedLeading))")
+            }
+            let expectedWidth = shouldFit ? full.width : button.bounds.width
+            let transition = min(previousWidth, expectedWidth)...max(previousWidth, expectedWidth)
+            try expect(transition.contains(firstWidth),
+                       "resize the project button from \(previousWidth) to \(expectedWidth) pt without a dip (first layout \(firstWidth) at \(width) pt)")
+            try expect(abs(rendered.width - expectedWidth) < tolerance && abs(rendered.height - full.height) < tolerance,
                        "keep the project button at its fitted size during resize to \(width) pt (\(rendered.size), expected \(expectedWidth) x \(full.height))")
         }
-        try expect(truncated, "resize through the path truncation threshold")
+        try expect(truncated && hidPath, "resize through the widths where the path truncates and disappears")
     }
 
     private static func checkFileTitleWidth(in app: Edit, folder: URL) async throws {
@@ -407,7 +441,7 @@ enum HeaderCheck {
                   label.window === window, !label.isHiddenOrHasHiddenAncestor else {
                 throw Failure("show the current file in the visible title")
             }
-            let width = label.bounds.width
+            let width = label.visibleRect.intersection(label.bounds).width
             let naturalWidth = label.intrinsicContentSize.width
             try expect((width + 0.5 >= naturalWidth) == fits,
                        "use the available title width for \(url.lastPathComponent) (\(width) of \(naturalWidth) points)")

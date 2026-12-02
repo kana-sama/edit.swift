@@ -12,6 +12,6 @@ Click the filename in the source editor to open [file indentation settings](../s
 
 ## Acceptance
 
-- Open a nested file in a folder window, a file at its root, and a file outside it. Check the directory beside each filename and the full path on hover. With Worktree open, resize the window in both directions through the point where the path truncates. The project button must stay visible at its fitted size throughout the drag.
+- Open a nested file in a folder window, a file at its root, and a file outside it. Check the directory beside each filename and the full path on hover. With Worktree open and closed, resize the window in both directions through the points where the path truncates and disappears. The project button must keep its fitted width on every frame, including the first layout at each window size.
 - Move the primary caret through multiple lines, select backward across characters, and add a second caret. Check a line with a tab and composed characters, the empty line after a final newline, and the position after an insertion. Toggle Markdown Preview and check the position on return to the source.
 - Hold a switch between two documents with different paths and positions. Verify that the outgoing path, filename, and position match the visible buffer while the destination is pending and that the destination metadata matches its restored position on the first frame.
