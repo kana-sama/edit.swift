@@ -1,6 +1,8 @@
 # Document header
 
-The [native glass header](../../design.md#document-header) shows the file icon, filename, directory path, and caret position in that order on a single row. The path and position share the same secondary text style and baseline. In a folder window, show the parent directory relative to the open folder and omit it for files at the root. For standalone files and files outside the open folder, use the absolute directory, abbreviated with `~` under the home directory. The filename and path tooltips show the full file path. Omit the directory for untitled documents and scratches.
+The [native glass header](../../design.md#document-header) shows the file icon and filename with a compact column to their right. Stack the directory above the caret position, left-aligned in the same 9 pt secondary text. Center the column vertically beside the filename within the existing toolbar height. If only one value is visible, center that line. Hide the column when both values are absent.
+
+In a folder window, show the parent directory relative to the open folder and omit it for files at the root. For standalone files and files outside the open folder, use the absolute directory, abbreviated with `~` under the home directory. The filename and path tooltips show the full file path. Omit the directory for untitled documents and scratches.
 
 Show the active end of the primary selection as `line:column`. Both numbers start at 1. Count logical lines and user-perceived characters, with each tab counting as one character. Keep the position current during editing and navigation, including when restoring a selection or using multiple carets. Show it on text surfaces, including read-only source, and hide it in rendered Markdown and other file previews.
 

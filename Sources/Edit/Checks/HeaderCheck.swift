@@ -23,7 +23,11 @@ enum HeaderCheck {
     }
 
     private static func fileField(_ name: String, in window: NSWindow) -> NSTextField? {
-        fileTitle(in: window)?.arrangedSubviews.first { $0.identifier?.rawValue == "Edit.DocumentHeader.\(name)" } as? NSTextField
+        func find(in view: NSView) -> NSTextField? {
+            if view.identifier?.rawValue == "Edit.DocumentHeader.\(name)" { return view as? NSTextField }
+            return (view as? NSStackView)?.arrangedSubviews.lazy.compactMap(find).first
+        }
+        return fileTitle(in: window).flatMap(find)
     }
 
     static func run(in app: Edit, capture: (NSWindow) throws -> Void = { _ in }) async throws {
@@ -48,6 +52,7 @@ enum HeaderCheck {
         defer { original.window.close() }
         var document = original
         document.window.layoutIfNeeded()
+        let initialHeaderHeight = document.window.frame.height - document.window.contentLayoutRect.maxY
         try expect(fileIcon(in: document)?.image != nil, "an untitled buffer has a visible language icon")
         for sidebarVisible in [false, true, false] {
             if document.isSidebarVisible != sidebarVisible { document.performFind(.toggleSidebar) }
@@ -83,12 +88,12 @@ enum HeaderCheck {
                    "separate the folder and file hit regions with a compact gap after the icon (\(folderFrame), \(iconFrame), \(nameFrame))")
         try capture(document.window)
         try expect(!path.isHidden && path.stringValue == "Sources/" && path.toolTip == FileBuffer.canonicalURL(source).path &&
-                   pathFrame.minX > nameFrame.maxX && caretFrame.minX > pathFrame.maxX,
-                   "place the directory after the filename and the caret after the directory (\(nameFrame), \(pathFrame), \(caretFrame))")
-        let pathBaseline = pathFrame.minY + path.lastBaselineOffsetFromBottom
-        let caretBaseline = caretFrame.minY + caret.lastBaselineOffsetFromBottom
-        try expect(path.font == caret.font && abs(pathBaseline - caretBaseline) < 0.5,
-                   "the directory and caret use the same face and share a baseline (\(pathBaseline), \(caretBaseline))")
+                   pathFrame.minX > nameFrame.maxX && abs(pathFrame.minX - caretFrame.minX) <= 0.5 &&
+                   pathFrame.minY >= caretFrame.maxY - 1,
+                   "stack the directory above the caret to the right of the filename (\(nameFrame), \(pathFrame), \(caretFrame))")
+        let headerHeight = document.window.frame.height - document.window.contentLayoutRect.maxY
+        try expect(abs(headerHeight - initialHeaderHeight) <= 0.5 && abs(pathFrame.union(caretFrame).midY - nameFrame.midY) <= 1,
+                   "center both lines beside the filename within the original toolbar height")
         try expect(caret.stringValue == "2:13" && !caret.isHidden,
                    "show the one-based caret position in the source (\(caret.stringValue))")
         try expect(folderTitle.mouseDownCanMoveWindow && icon.mouseDownCanMoveWindow,
@@ -302,7 +307,13 @@ enum HeaderCheck {
 
         document.beforeInstallFileForCheck = nil
         _ = try await app.openFile(folder.appending(path: "README.md"), in: document)
-        try expect(fileField("Path", in: window)?.stringValue.isEmpty == true, "a file at the folder root has no path prefix")
+        window.layoutIfNeeded()
+        guard let path = fileField("Path", in: window), let caret = fileField("Caret", in: window),
+              let filename = fileLabel(in: window) else { throw Failure("find the root file's header labels") }
+        let caretY = caret.convert(caret.bounds, to: nil).midY
+        let filenameY = filename.convert(filename.bounds, to: nil).midY
+        try expect(path.isHidden && !caret.isHiddenOrHasHiddenAncestor && abs(caretY - filenameY) <= 1,
+                   "center the caret beside a root filename when its directory is omitted")
         editor.setSelectedRange(NSRange(location: 3, length: 0))
         document.setMarkdownPreview(true, focus: false)
         try expect(fileField("Caret", in: window)?.isHidden == true, "the rendered Markdown header hides the source caret")
@@ -373,9 +384,9 @@ enum HeaderCheck {
         split.setPosition(terminalDivider, ofDividerAt: divider)
         try expectTitle(longer, fits: true)
 
-        let nestedFolder = folder.appending(path: "Sources/Editor/Commands")
+        let nestedFolder = folder.appending(path: "Sources/Editor/Commands/Configuration")
         try FileManager.default.createDirectory(at: nestedFolder, withIntermediateDirectories: true)
-        let nestedFile = nestedFolder.appending(path: longer.lastPathComponent)
+        let nestedFile = nestedFolder.appending(path: "Brewfile")
         try Data("Sample\n".utf8).write(to: nestedFile)
         split.setPosition(terminalDivider + 65, ofDividerAt: divider)
         _ = try await app.openFile(nestedFile, in: document)

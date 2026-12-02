@@ -20,6 +20,7 @@ final class DocumentTitleBar: NSObject, NSToolbarDelegate {
     private weak var fileLabel: TitleBarLabel?
     private weak var pathLabel: TitleBarLabel?
     private weak var caretLabel: TitleBarLabel?
+    private weak var metadataColumn: NSStackView?
     private weak var fileTitle: NSStackView?
     private weak var languageIcon: TitleBarIcon?
     private weak var folderItem: NSToolbarItem?
@@ -195,6 +196,11 @@ final class DocumentTitleBar: NSObject, NSToolbarDelegate {
             let caret = makeMetadataLabel()
             caret.identifier = .init("Edit.DocumentHeader.Caret")
             caretLabel = caret
+            let metadata = NSStackView(views: [path, caret])
+            metadata.orientation = .vertical
+            metadata.alignment = .leading
+            metadata.spacing = 0
+            metadataColumn = metadata
             let icon = TitleBarIcon()
             icon.imageScaling = .scaleProportionallyDown
             icon.setAccessibilityLabel("Change Language Mode")
@@ -208,8 +214,7 @@ final class DocumentTitleBar: NSObject, NSToolbarDelegate {
             let title = FileTitleView()
             title.addArrangedSubview(icon)
             title.addArrangedSubview(label)
-            title.addArrangedSubview(path)
-            title.addArrangedSubview(caret)
+            title.addArrangedSubview(metadata)
             title.alignment = .centerY
             title.spacing = Self.metadataSpacing
             title.setCustomSpacing(2, after: icon)
@@ -234,7 +239,7 @@ final class DocumentTitleBar: NSObject, NSToolbarDelegate {
 
     private func makeMetadataLabel() -> TitleBarLabel {
         let label = makeLabel()
-        label.font = .systemFont(ofSize: 11)
+        label.font = .systemFont(ofSize: 9)
         label.textColor = .secondaryLabelColor
         label.isHidden = true
         return label
@@ -336,13 +341,11 @@ final class DocumentTitleBar: NSObject, NSToolbarDelegate {
         let truncatedFolder = min(folderIdeal, max(0, room - fileIdeal))
         let folder = truncatedFolder >= 13 ? truncatedFolder : 0
         let file = min(fileIdeal, room - folder)
-        let extra = room - folder - file
+        let metadataRoom = max(0, room - folder - file - Self.metadataSpacing)
         let caretIdeal = caretLabel.flatMap { $0.stringValue.isEmpty ? nil : ceil($0.intrinsicContentSize.width) } ?? 0
-        let showCaret = caretIdeal > 0 && extra >= caretIdeal + Self.metadataSpacing
-        // Keep the displayed path width stable as typical coordinates change.
-        let caretRoom = caretIdeal > 0 ? max(60, caretIdeal) + Self.metadataSpacing : 0
+        let showCaret = caretIdeal > 0 && caretIdeal <= metadataRoom
         let pathIdeal = pathLabel.flatMap { $0.stringValue.isEmpty ? nil : ceil($0.intrinsicContentSize.width) } ?? 0
-        let pathRoom = min(200, extra - caretRoom - Self.metadataSpacing)
+        let pathRoom = min(200, metadataRoom)
         let path = pathRoom >= min(28, pathIdeal) ? min(pathIdeal, pathRoom) : 0
 
         revisionStatus?.presentation = revision
@@ -356,6 +359,8 @@ final class DocumentTitleBar: NSObject, NSToolbarDelegate {
         if pathWidth?.constant != path { pathWidth?.constant = path }
         if let pathLabel, pathLabel.isHidden != (path == 0) { pathLabel.isHidden = path == 0 }
         if let caretLabel, caretLabel.isHidden == showCaret { caretLabel.isHidden = !showCaret }
+        let hideMetadata = path == 0 && !showCaret
+        if let metadataColumn, metadataColumn.isHidden != hideMetadata { metadataColumn.isHidden = hideMetadata }
     }
 
     func setDocumentStatus(revision: SourceControlRevisionBanner?, conflict: JJConflictPanel?) {
