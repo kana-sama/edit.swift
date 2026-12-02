@@ -336,9 +336,9 @@ enum LanguageServerCheck {
             try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: executable.path)
         }
         let expected = FileIdentity.at(second.appending(path: "zls"))
-        let selected = LanguageServerSession.executable(in: "\(second.path):\(first.path)").flatMap { FileIdentity.at($0) }
+        let selected = ShellEnvironment.executable(in: "\(second.path):\(first.path)", named: "zls").flatMap { FileIdentity.at($0) }
         try expect(expected != nil && selected == expected, "resolve PATH entries in order")
-        try expect(LanguageServerSession.executable(in: root.path) == nil, "skip executables outside PATH")
+        try expect(ShellEnvironment.executable(in: root.path, named: "zls") == nil, "skip executables outside PATH")
     }
 
     static func checkFolderSettings(in app: Edit, document: DocumentWindow) async throws {

@@ -36,6 +36,7 @@ struct ExternalOpen {
         for argument in arguments {
             switch argument {
             case "--" where options: options = false
+            case "--force-user-env" where options, "--force-disable-user-env" where options: continue
             case "-n" where options, "--new-window" where options: choice = .new
             case "-r" where options, "--reuse-window" where options: choice = .reuse
             default: paths.append(URL(filePath: argument, directoryHint: .inferFromPath))

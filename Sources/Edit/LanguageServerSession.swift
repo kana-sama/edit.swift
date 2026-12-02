@@ -1,4 +1,3 @@
-import Darwin
 import Foundation
 
 @MainActor
@@ -539,20 +538,20 @@ final class LanguageServerSession {
 
     @concurrent private nonisolated static func resolveExecutable(for server: LanguageServer, in root: URL,
                                                                   openedFolder: URL?) async throws -> Launch? {
-        let environment = await launchEnvironment()
+        let environment = await ShellEnvironment.shared.values
         guard !Task.isCancelled else { return nil }
         if server.handles(.zig), let openedFolder,
            let executable = try FolderSettings(folder: openedFolder).zigExecutable(for: server) {
             return Launch(executable: executable, environment: environment)
         }
-        if let path = environment["PATH"], let executable = executable(in: path, named: server.executable),
+        if let path = environment["PATH"], let executable = ShellEnvironment.executable(in: path, named: server.executable),
            server != .sourceKit || executable.path != "/usr/bin/sourcekit-lsp" {
             return Launch(executable: executable, environment: environment)
         }
         if server == .sourceKit,
            let result = try? await JJCommand.run(URL(fileURLWithPath: "/usr/bin/xcrun"),
                                                 arguments: ["--find", server.executable], in: root,
-                                                limit: 8_192, timeout: 3),
+                                                environment: environment, limit: 8_192, timeout: 3),
            result.status == 0, let output = String(data: result.stdout, encoding: .utf8) {
             let path = output.trimmingCharacters(in: .newlines)
             if path.hasPrefix("/"), FileManager.default.isExecutableFile(atPath: path) {
@@ -560,42 +559,5 @@ final class LanguageServerSession {
             }
         }
         return nil
-    }
-
-    @concurrent nonisolated static func launchEnvironment() async -> [String: String] {
-        var environment = ProcessInfo.processInfo.environment
-        // Launch Services starts the app through launchd. Direct executable launches retain their caller's PATH.
-        if getppid() == 1, let loginPath = await loginShellPATH() { environment["PATH"] = loginPath }
-        return environment
-    }
-
-    nonisolated static func executable(in path: String, named name: String = "zls") -> URL? {
-        guard !path.isEmpty else { return nil }
-        let files = FileManager.default
-        let current = URL(filePath: files.currentDirectoryPath, directoryHint: .isDirectory)
-        for entry in path.split(separator: ":", omittingEmptySubsequences: false) {
-            let directory = entry.isEmpty ? current : URL(filePath: String(entry), directoryHint: .isDirectory, relativeTo: current)
-            let candidate = directory.appending(path: name).standardizedFileURL
-            var isDirectory: ObjCBool = false
-            if files.fileExists(atPath: candidate.path, isDirectory: &isDirectory), !isDirectory.boolValue,
-               files.isExecutableFile(atPath: candidate.path) { return candidate }
-        }
-        return nil
-    }
-
-    private nonisolated static func loginShellPATH() async -> String? {
-        guard let path = getpwuid(getuid())?.pointee.pw_shell.map({ String(cString: $0) }),
-              FileManager.default.isExecutableFile(atPath: path) else { return nil }
-        let command = """
-        /usr/bin/printf '\\000'
-        /usr/bin/printenv PATH
-        /usr/bin/printf '\\000'
-        """
-        let home = FileManager.default.homeDirectoryForCurrentUser
-        guard let result = try? await JJCommand.run(URL(filePath: path), arguments: ["-l", "-c", command],
-                                                    in: home, limit: 64 * 1_024, timeout: 2), result.status == 0 else { return nil }
-        let fields = result.stdout.split(separator: 0, omittingEmptySubsequences: false)
-        guard fields.count >= 3, let value = String(data: Data(fields[1]), encoding: .utf8), value.last == "\n" else { return nil }
-        return String(value.dropLast())
     }
 }

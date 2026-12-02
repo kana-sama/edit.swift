@@ -206,7 +206,7 @@ enum MarkdownCheck {
     }
 
     private static func checkHistory(in app: Edit, project: URL) async throws {
-        guard let executable = JJRepository.executable else { return }
+        guard let executable = await JJRepository.executable else { return }
         try FileManager.default.createDirectory(at: project, withIntermediateDirectories: true)
         let result = try await JJCommand.run(executable, arguments: ["git", "init", "--colocate"], in: project,
                                              limit: 16_384, timeout: 12)

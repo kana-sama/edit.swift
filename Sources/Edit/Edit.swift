@@ -156,7 +156,8 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
             ?? documents.last
     }
 
-    static func main() {
+    static func main() throws {
+        if try ShellEnvironment.printIfRequested() { return }
         if OpenFilePanelHelper.runIfRequested() { return }
         let app = EditApplication.shared
         let delegate = Edit()
@@ -169,6 +170,7 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
         let app = NSApplication.shared
         // Begin reading the one atomic session file before building the launch UI.
         let saved = isAgentCheck ? nil : readStartupSession(from: sessionStore)
+        let shellResolution = ShellEnvironment.shared.resolution
         installMenus(in: app)
         windowEventMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .leftMouseDown, .rightMouseDown]) { [weak self] event in
             guard let self else { return event }
@@ -185,6 +187,7 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
                         try await checkOnly(arguments.dropFirst(), in: initial)
                         exit(EXIT_SUCCESS)
                     }
+                    try await ShellEnvironmentCheck.run()
                     let playdateWindow = makeDocument()
                     try await PlaydateCheck.run(in: playdateWindow)
                     playdateWindow.window.close()
@@ -240,8 +243,9 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
 #endif
         app.activate()
 
-        let arguments = CommandLine.arguments.dropFirst().filter { !$0.hasPrefix("-psn_") }
-        if !arguments.isEmpty { externalRequests.append(ExternalOpen(arguments: arguments[...])) }
+        let arguments = ShellEnvironment.launchArguments
+        let request = ExternalOpen(arguments: arguments[...])
+        if !request.urls.isEmpty || request.window != .automatic { externalRequests.append(request) }
 
         guard let saved else { return }
         startup = Task { @MainActor in
@@ -249,6 +253,10 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
             startup = nil
             receivedInitialSession = true
             processExternalRequests()
+            if let warning = await shellResolution?.value.warning, !isQuitting {
+                await activeDocument?.showError("Could Not Load Shell Environment",
+                    detail: "\(warning) Edit is using its launch environment. Check your shell startup files and restart Edit.")
+            }
         }
     }
 
@@ -1763,6 +1771,8 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
         guard let scope = arguments.first, arguments.count <= 2 else { throw CheckError.unknownScope }
         let screenshot = arguments.dropFirst().first
         switch scope {
+        case "shell-environment":
+            try await ShellEnvironmentCheck.run()
         case "editor":
             try EditorCheck.run(in: document)
             try checkWindow(document.window, screenshot: screenshot)

@@ -40,7 +40,7 @@ Every terminal pane has a one-point gray border, flush with the panel at its out
 
 ## Shell and display
 
-SwiftTerm renders the terminal and runs the account's login shell in a local PTY. Start in the window's folder, the current file's containing directory, or the user's home directory, in that order. A split starts in the source terminal's working directory when the shell has reported it. [SwiftTerm 1.99.3 local terminal view](https://github.com/migueldeicaza/SwiftTerm/blob/282c3c3a932b55c129628876b70f37d993af1615/Sources/SwiftTerm/Mac/MacLocalTerminalView.swift)
+SwiftTerm renders the terminal and runs the user's login shell in a local PTY with Edit's [shell environment](../shell-environment/spec.md). Start in the window's folder, the current file's containing directory, or the user's home directory, in that order. A split starts in the source terminal's working directory when the shell has reported it. [SwiftTerm 1.99.3 local terminal view](https://github.com/migueldeicaza/SwiftTerm/blob/282c3c3a932b55c129628876b70f37d993af1615/Sources/SwiftTerm/Mac/MacLocalTerminalView.swift)
 
 Command-click a [relative file link](../terminal-file-links/spec.md) in terminal output to open it in the current editor window.
 

@@ -10,7 +10,7 @@ The Zig extension for VS Code 0.6.17 identifies tests by regular expression in a
 
 ## Running a test
 
-Save the current file using the normal save flow. Start Zig only after the save succeeds and the same document and source are still active. Resolve `zig` on PATH and use the containing project as the working directory, or the file's directory for a loose file. Use the interactive login shell's exports when Edit was launched from the Dock or Finder.
+Save the current file using the normal save flow. Start Zig only after the save succeeds and the same document and source are still active. Resolve `zig` on PATH and use the containing project as the working directory, or the file's directory for a loose file. Use the shared [shell environment](../shell-environment/spec.md) for toolchain discovery and execution.
 
 With Zig 0.17, use the project's `zig build` configuration when its `test` step runs a host test artifact rooted at the current file. Reuse the artifact's modules and generated dependencies, and run the selected test through an isolated build step. The project's build script stays on disk as written. A loose file, or a file outside the project test artifact, uses `zig test` with the file as the root module. Custom test runners and multiple matching host test artifacts require the project's own invocation.
 

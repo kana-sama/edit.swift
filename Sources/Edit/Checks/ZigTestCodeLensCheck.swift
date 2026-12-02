@@ -171,9 +171,10 @@ enum ZigTestCodeLensCheck {
     }
 
     private static func runProjectCase(project: URL, file: URL, name: String, in app: Edit, document: DocumentWindow) async throws {
+        // A live ZLS build server can populate .zig-cache before the first test runs.
+        app.workspaceLanguageServers.setStopped(true, for: .zls, in: project)
         document.setFolder(project)
         try expect(try await app.openFile(file, in: document) === document, "open the module-dependent test file")
-        document.languageFeatures.perform(.stop)
         let first = try await runProjectTest(named: name, in: document)
         let second = try await runProjectTest(named: name, in: document)
         for text in [first, second] {

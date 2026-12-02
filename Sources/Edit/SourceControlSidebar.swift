@@ -189,14 +189,10 @@ final class SourceControlSidebar: NSObject {
             updateControls()
             return
         }
-        guard JJRepository.executable != nil else {
-            showGraphMessage("Jujutsu is unavailable. Install a compatible jj executable to show changes.")
-            updateControls()
-            return
-        }
         showGraphMessage("Loading changes…")
         discovery = Task { [weak self] in
-            let found = await JJRepository.discover(at: folder)
+            let available = await JJRepository.executable != nil
+            let found = available ? await JJRepository.discover(at: folder) : nil
             guard let self, !Task.isCancelled, active, self.folder == folder else { return }
             discovery = nil
             workspace = found
@@ -205,7 +201,8 @@ final class SourceControlSidebar: NSObject {
                 updateRevsetButton()
                 observe(found)
             } else {
-                showGraphMessage("No usable Jujutsu workspace was found for this folder.")
+                showGraphMessage(available ? "No usable Jujutsu workspace was found for this folder."
+                                     : "Jujutsu is unavailable. Install a compatible jj executable to show changes.")
                 updateControls()
             }
         }

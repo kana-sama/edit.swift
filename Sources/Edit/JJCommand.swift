@@ -22,6 +22,7 @@ final class JJCommand: @unchecked Sendable {
     private let executable: URL
     private let arguments: [String]
     private let directory: URL
+    private let environment: [String: String]?
     private let limit: Int
     private let timeout: TimeInterval?
 
@@ -34,18 +35,19 @@ final class JJCommand: @unchecked Sendable {
     private var exitStatus: Int32?
     private var cancelled = false
 
-    private init(executable: URL, arguments: [String], directory: URL, limit: Int, timeout: TimeInterval?) {
+    private init(executable: URL, arguments: [String], directory: URL, environment: [String: String]?, limit: Int, timeout: TimeInterval?) {
         self.executable = executable
         self.arguments = arguments
         self.directory = directory
+        self.environment = environment
         self.limit = limit
         self.timeout = timeout
     }
 
     static func run(_ executable: URL, arguments: [String], in directory: URL,
-                    limit: Int, timeout: TimeInterval?) async throws -> Output {
+                    environment: [String: String]? = nil, limit: Int, timeout: TimeInterval?) async throws -> Output {
         let command = JJCommand(executable: executable, arguments: arguments, directory: directory,
-                                limit: limit, timeout: timeout)
+                                environment: environment, limit: limit, timeout: timeout)
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
                 command.queue.async { command.start(continuation) }
@@ -65,6 +67,7 @@ final class JJCommand: @unchecked Sendable {
         let stdout = Pipe()
         let stderr = Pipe()
         process.executableURL = executable
+        process.environment = environment
         process.arguments = arguments
         process.currentDirectoryURL = directory
         process.standardInput = FileHandle.nullDevice

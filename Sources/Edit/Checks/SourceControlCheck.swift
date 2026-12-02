@@ -6,7 +6,7 @@ enum SourceControlCheck {
     private static let reviewURL = "https://example.com/review/very-long-thread-identifier-747f-bde0-fe7e80dc69da"
 
     static func run(in app: Edit, render: (NSWindow) throws -> Void) async throws {
-        guard let executable = JJRepository.executable else { return }
+        guard let executable = await JJRepository.executable else { return }
         let fixture = FileManager.default.temporaryDirectory.appending(path: "Edit Jujutsu \(UUID())")
         let folder = fixture.appending(path: "Project")
         let nested = folder.appending(path: "Notes")

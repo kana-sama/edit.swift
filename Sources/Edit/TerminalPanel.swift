@@ -83,11 +83,7 @@ final class TerminalPanel: NSObject {
 #if EDIT_AGENT_CHECKS
         if isAgentCheck { return shellForCheck }
 #endif
-        let configuredShell = getpwuid(getuid()).flatMap { entry -> String? in
-            guard let path = entry.pointee.pw_shell else { return nil }
-            return String(cString: path)
-        }
-        let shell = configuredShell ?? "/bin/zsh"
+        let shell = ShellEnvironment.systemShell(in: ProcessInfo.processInfo.environment)
         return FileManager.default.isExecutableFile(atPath: shell) ? shell : "/bin/zsh"
     }
 
@@ -762,6 +758,15 @@ private final class TerminalSessionView: LocalProcessTerminalView {
     private var linkClick: NSPoint?
     private var activatedLink = false
     weak var pane: TerminalPane?
+    var inputAwaitingShell: [UInt8]?
+
+    override func send(source: TerminalView, data: ArraySlice<UInt8>) {
+        if inputAwaitingShell != nil {
+            inputAwaitingShell?.append(contentsOf: data)
+        } else {
+            super.send(source: source, data: data)
+        }
+    }
 
     override var hasFocus: Bool {
         get { super.hasFocus }
@@ -1299,6 +1304,24 @@ private final class TerminalPane: NSView, LocalProcessTerminalViewDelegate {
             scrollView.layoutViewport(terminal.getOptimalFrameSize(), minimumColumns: fixedColumns)
         }
         restoreTranscript()
+        let environment = ShellEnvironment.shared
+        if let setting = UserDefaults.standard.object(forKey: "terminal.integrated.inheritEnv") as? NSNumber,
+           !setting.boolValue {
+            let essentials = ["HOME", "USER", "LOGNAME", "SHELL", "TMPDIR", "PATH"]
+            startShell(shell, environment: environment.inherited.filter { essentials.contains($0.key) })
+        } else if let resolution = environment.resolution {
+            terminal.inputAwaitingShell = []
+            Task { [weak self] in
+                let values = await resolution.value.values
+                guard let self, !closed else { return }
+                startShell(shell, environment: values)
+            }
+        } else {
+            startShell(shell, environment: environment.inherited)
+        }
+    }
+
+    private func startShell(_ shell: String, environment inheritedEnvironment: [String: String]) {
         let fileManager = FileManager.default
         shellName = URL(fileURLWithPath: shell).lastPathComponent
         if shellName == "zsh" || shellName == "bash" || shellName == "fish" {
@@ -1309,7 +1332,6 @@ private final class TerminalPane: NSView, LocalProcessTerminalViewDelegate {
         if !fileManager.fileExists(atPath: workingDirectory.path, isDirectory: &isDirectory) || !isDirectory.boolValue {
             workingDirectory = fileManager.homeDirectoryForCurrentUser
         }
-        let inheritedEnvironment = ProcessInfo.processInfo.environment
         let environment = inheritedEnvironment.merging([
             "TERM": "xterm-256color",
             "COLORTERM": "truecolor",
@@ -1321,6 +1343,10 @@ private final class TerminalPane: NSView, LocalProcessTerminalViewDelegate {
         terminal.startProcess(executable: shell, environment: environment.map { "\($0.key)=\($0.value)" },
                               execName: shellName.map { "-" + $0 },
                               currentDirectory: workingDirectory.path)
+        if let input = terminal.inputAwaitingShell {
+            terminal.inputAwaitingShell = nil
+            if !input.isEmpty { terminal.send(source: terminal, data: input[...]) }
+        }
     }
 
     func runTest(_ invocation: ZigTestInvocation) {

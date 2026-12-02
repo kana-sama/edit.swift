@@ -7,9 +7,8 @@ if [[ ! -x "$application/Contents/MacOS/Edit" ]]; then
     printf 'Edit executable unavailable in %s\n' "$application" >&2
     exit 1
 fi
-if (( $# == 0 )); then
-    exec /usr/bin/open "$application"
-fi
+# open forwards the caller's exports on the first launch. Later requests keep the running instance's environment.
+export EDIT_CLI=1
 
 encode_path() {
     local LC_ALL=C path="$1" byte encoded=''
@@ -31,9 +30,11 @@ encode_path() {
 request='dev-edit-swift://open?'
 window=automatic
 options=true
+launch_args=()
 for path; do
     if [[ "$options" == true ]]; then
         case "$path" in
+            --force-user-env|--force-disable-user-env) launch_args+=("$path"); continue ;;
             --) options=false; continue ;;
             -n|--new-window) window=new; continue ;;
             -r|--reuse-window) window=reuse; continue ;;
@@ -44,4 +45,11 @@ for path; do
     fi
     request+="path=$(encode_path "$path")&"
 done
-exec /usr/bin/open -a "$application" "${request}window=$window"
+targets=("$application")
+if [[ "$request" != 'dev-edit-swift://open?' || "$window" != automatic ]]; then
+    targets=(-a "$application" "${request}window=$window")
+fi
+if (( ${#launch_args[@]} )); then
+    exec /usr/bin/open "${targets[@]}" --args "${launch_args[@]}"
+fi
+exec /usr/bin/open "${targets[@]}"

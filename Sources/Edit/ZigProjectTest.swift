@@ -51,7 +51,7 @@ struct ZigProjectTest: Sendable {
             return URL(filePath: override, directoryHint: .isDirectory, relativeTo: directory).standardizedFileURL
         }
         guard let result = try? await JJCommand.run(executable, arguments: ["env"], in: directory,
-                                                    limit: 64 * 1024, timeout: 5),
+                                                    environment: environment, limit: 64 * 1024, timeout: 5),
               result.status == 0, let output = String(data: result.stdout, encoding: .utf8) else { return nil }
         for line in output.split(separator: "\n") {
             let field = line.trimmingCharacters(in: .whitespaces)

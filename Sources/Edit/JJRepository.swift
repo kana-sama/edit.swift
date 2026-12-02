@@ -95,7 +95,12 @@ enum JJRepository {
     private static let processQueue = DispatchQueue(label: "Edit.Jujutsu", qos: .utility, attributes: .concurrent)
     private static let readLimit = 32 * 1024 * 1024
     static let fileLimit = 4 * 1024 * 1024
-    static var executable: URL? { executable(in: ProcessInfo.processInfo.environment) }
+    static var executable: URL? {
+        get async {
+            let environment = await ShellEnvironment.shared.values
+            return await onProcessQueue { executable(in: environment) }
+        }
+    }
 
     static func hasWorkspace(at directory: URL) -> Bool {
         guard let location = enclosingWorkspace(of: directory) else { return false }
@@ -349,10 +354,11 @@ enum JJRepository {
     static func command(
         _ arguments: [String], in workspace: JJWorkspace, limit: Int = readLimit, timeout: TimeInterval? = 12
     ) async throws -> Data {
-        guard let executable = await onProcessQueue(body: { Self.executable }) else { throw Failure.unavailable }
+        let environment = await ShellEnvironment.shared.values
+        guard let executable = await onProcessQueue(body: { Self.executable(in: environment) }) else { throw Failure.unavailable }
         let output = try await JJCommand.run(
             executable, arguments: ["--no-pager", "--color=never", "--config", "snapshot.auto-update-stale=false"] + arguments,
-            in: workspace.root, limit: limit, timeout: timeout
+            in: workspace.root, environment: environment, limit: limit, timeout: timeout
         )
         guard output.status == 0 else {
             throw Failure.command(String(decoding: output.stderr, as: UTF8.self))
@@ -368,14 +374,9 @@ enum JJRepository {
 
     private static func executable(in environment: [String: String]) -> URL? {
         let home = FileManager.default.homeDirectoryForCurrentUser.path
-        let loginPath = (environment["PATH"] ?? "").split(separator: ":").map(String.init)
-        // Launch Services typically supplies only system paths, even when jj comes from Homebrew or Cargo.
-        for directory in loginPath + ["/opt/homebrew/bin", "/usr/local/bin", home + "/.cargo/bin", home + "/.local/bin"] {
-            guard directory.hasPrefix("/") else { continue }
-            let candidate = URL(filePath: directory, directoryHint: .isDirectory).appending(path: "jj")
-            if FileManager.default.isExecutableFile(atPath: candidate.path) { return candidate }
-        }
-        return nil
+        if let executable = ShellEnvironment.executable(in: environment["PATH"] ?? "", named: "jj") { return executable }
+        let fallback = ["/opt/homebrew/bin", "/usr/local/bin", home + "/.cargo/bin", home + "/.local/bin"]
+        return ShellEnvironment.executable(in: fallback.joined(separator: ":"), named: "jj")
     }
 
     private static func fileText(_ data: Data) -> String? {

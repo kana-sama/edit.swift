@@ -3,7 +3,7 @@ import AppKit
 @MainActor
 enum JJIndicatorCheck {
     static func run(in app: Edit, render: (NSWindow) throws -> Void) async throws {
-        guard let executable = JJRepository.executable else {
+        guard let executable = await JJRepository.executable else {
             print("Edit skipped native jj checks because jj is unavailable.")
             return
         }
