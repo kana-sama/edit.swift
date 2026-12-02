@@ -4,11 +4,11 @@ import AppKit
 struct EditorWordBoundary {
     private enum Kind { case word, separator, space }
     static let defaultSeparators = #"`~!@#$%^&*()-=+[{]}\|;:'",.<>/?"#
-    // Lean uses «…» to escape identifiers. Its other Unicode word delimiters
-    // are listed in the language configuration of the official extension.
-    static let leanDelimiters = "⟨⟩⦃⦄⟦⟧⟮⟯‹›"
+    // The Lean extension's [lean4] wordSeparators setting keeps primes,
+    // exclamation and question marks, and hash command prefixes in words.
+    static let leanSeparators = #"`~@$%^&*()-=+[{]}⟨⟩⦃⦄⟦⟧⟮⟯‹›\|;:",.<>/"#
     static let plainText = Self(separators: Set(defaultSeparators.utf16))
-    private static let lean = Self(separators: plainText.separators.union(leanDelimiters.utf16))
+    private static let lean = Self(separators: Set(leanSeparators.utf16))
     private static let lineBreaks = CharacterSet(charactersIn: "\r\n")
 
     private let separators: Set<UInt16>

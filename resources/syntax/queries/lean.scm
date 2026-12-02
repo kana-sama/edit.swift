@@ -26,8 +26,17 @@
 ["→" "->" "↔" "<->" "↦" "=>" "←" "<-" "∨" "∧" "¬" "≠" "≤" "≥"
  "∈" "∉" "⊆" "⊂" "⊇" "⊃" "=" ":=" "++" "::" "+" "-" "*" "/" "%"] @operator
 
-(def name: (identifier) @function (binders))
-(theorem name: (identifier) @function)
+[
+  (def name: (identifier) @function)
+  (abbrev name: (identifier) @function)
+  (axiom name: (identifier) @function)
+  (opaque name: (identifier) @function)
+  (theorem name: (identifier) @function)
+  (instance name: (identifier) @function)
+  (where_aux_def name: (identifier) @function)
+]
+(attributes name: (identifier) @keyword)
+(attribute_cmd name: (identifier) @keyword)
 (structure name: (identifier) @type)
 (inductive name: (identifier) @type)
 (namespace name: (identifier) @namespace)

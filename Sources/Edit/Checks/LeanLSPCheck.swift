@@ -42,6 +42,10 @@ enum LeanLSPCheck {
             example (lemma : Nat) : Nat := lemma
             macro "lemma " n:ident " : " t:term " := " b:term : command => `(theorem $n : $t := $b)
             lemma extensionLemma : True := by trivial
+            theorem use (Star : Prop) (h : Star) : Star := ‹Star›
+            @[simp] theorem auditBool (b : Bool) : (b && true) = b := by cases b <;> rfl
+            #guard 2 + 3 == 5
+            #eval! 6 * 7
 
             """
         try text.write(to: file, atomically: true, encoding: .utf8)
@@ -183,6 +187,15 @@ enum LeanLSPCheck {
         try require(semantic.contains { $0.range == localName && $0.color == .property }
                     && semantic.contains { $0.range == extensionCommand && $0.color == .keyword },
                     "use the active Lean environment to distinguish a local lemma from a registered command")
+        for key in ["#guard", "#eval!"] {
+            let range = source.range(of: key)
+            try require(semantic.contains { $0.range == range && $0.color == .keyword },
+                        "color the full command token for \(key)")
+        }
+        let angle = source.range(of: "‹Star›")
+        let name = source.range(of: "Star", options: [], range: angle)
+        try require(semantic.contains { $0.range == name && $0.color == .property },
+                    "color the variable within the Unicode brackets")
     }
 
     private static func wait(for detail: String, session: LanguageServerSession, until ready: () -> Bool) async throws {

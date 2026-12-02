@@ -3,11 +3,15 @@ import Foundation
 // Choose the word with the language pattern, then search for whole-word matches.
 enum OccurrenceSearch {
     private static let wordSeparators = Set((EditorWordBoundary.defaultSeparators + " \t\r\n").utf16)
-    private static let leanWordSeparators = wordSeparators.union(EditorWordBoundary.leanDelimiters.utf16)
+    private static let leanWordSeparators = Set((EditorWordBoundary.leanSeparators + " \t\r\n").utf16)
     private static let whitespace = #"\u0009-\u000D\u0020\u00A0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000\uFEFF"#
     private static let decimalWord = #"-?[0-9]*\.[0-9][A-Za-z_0-9]*"#
     private static let defaultWordPattern = wordPattern()
-    private static let leanWordPattern = wordPattern(excluding: EditorWordBoundary.leanDelimiters)
+    private static let leanWordPattern: NSRegularExpression? = {
+        // The Lean extension's wordPattern also excludes ! at the beginning.
+        let excluded = escapedSeparators(EditorWordBoundary.leanSeparators) + whitespace
+        return try? NSRegularExpression(pattern: "[^!\(excluded)][^\(excluded)]*")
+    }()
     private static let cWordPattern = wordPattern(allowing: "$")
     private static let scriptWordPattern = wordPattern(allowing: "#$")
     private static let htmlWordPattern = wordPattern(allowing: "#-?")
@@ -21,10 +25,18 @@ enum OccurrenceSearch {
         pattern: #"@"(?:\\.|[^"\\])*"|@?[\p{L}_][\p{L}\p{M}\p{N}_]*"#
     )
 
-    private static func wordPattern(allowing extra: String = "", excluding delimiters: String = "") -> NSRegularExpression? {
+    private static func wordPattern(allowing extra: String = "") -> NSRegularExpression? {
         let punctuation = EditorWordBoundary.defaultSeparators.filter { !extra.contains($0) }
-        let excluded = punctuation.map { "\\" + String($0) }.joined() + delimiters
+        let excluded = escapedSeparators(punctuation)
         return try? NSRegularExpression(pattern: "\(decimalWord)|[^\(excluded)\(whitespace)]+")
+    }
+
+    private static func escapedSeparators(_ separators: String) -> String {
+        separators.map { $0.isASCII ? "\\" + String($0) : String($0) }.joined()
+    }
+
+    static func leanWord(at position: Int, in text: NSString) -> NSRange? {
+        word(at: position, source: text, scope: NSRange(location: 0, length: text.length), language: .lean, pattern: nil)
     }
 
     struct Query: Equatable, Sendable {
@@ -51,8 +63,9 @@ enum OccurrenceSearch {
             return matches(query, in: source, language: language)
         }
 
-        func zigSymbolRange() -> NSRange? {
-            wordRange(in: text as NSString, language: .zig, pattern: OccurrenceSearch.zigIdentifierPattern)
+        func symbolRange(language: SyntaxLanguage) -> NSRange? {
+            if language == .lean { return wordRange(in: text as NSString, language: .lean) }
+            return wordRange(in: text as NSString, language: .zig, pattern: OccurrenceSearch.zigIdentifierPattern)
         }
 
         private func wordRange(in source: NSString, language: SyntaxLanguage, pattern: NSRegularExpression? = nil) -> NSRange? {

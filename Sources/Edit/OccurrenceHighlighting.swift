@@ -138,7 +138,7 @@ final class OccurrenceHighlighting {
         if usesSemanticWords, let semanticWordHighlights {
             wordTask = Task { [weak self] in
                 do { try await Task.sleep(for: .milliseconds(50)) } catch { return }
-                guard let word = input.zigSymbolRange() else { return }
+                guard let word = input.symbolRange(language: language) else { return }
                 let activeEnd = input.activeEnd ?? word.location
                 let offset = NSLocationInRange(activeEnd, word) ? activeEnd : word.location
                 let ranges = await semanticWordHighlights(offset).filter { range in

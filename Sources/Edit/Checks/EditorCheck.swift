@@ -8,7 +8,7 @@ enum EditorCheck {
         try expect(!window.isVisible && !NSApplication.shared.isActive, "quiet test window")
         try expect(window.firstResponder === editor && editor.string.isEmpty, "focused, empty editor")
         try expect(editor.textLayoutManager != nil, "TextKit 2 editor")
-        try checkDoubleClick(in: window, editor: editor)
+        try checkDoubleClick(in: document)
 
         guard let undo = editor.undoManager else { throw Failure("window undo manager") }
         undo.groupsByEvent = false
@@ -855,12 +855,13 @@ enum EditorCheck {
                    "Undo restores both focused pairs and their carets")
     }
 
-    private static func checkDoubleClick(in window: NSWindow, editor: EditorTextView) throws {
+    private static func checkDoubleClick(in document: DocumentWindow) throws {
+        let (window, editor) = (document.window, document.editor)
         let sample = "  playdate_mod.getEmittedDocs(),  \nnext"
-        let previousLanguage = editor.syntaxLanguage
+        let previousLanguage = document.manualSyntaxLanguage
         editor.string = sample
         defer {
-            editor.syntaxLanguage = previousLanguage
+            document.setSyntaxLanguage(previousLanguage)
             editor.string = ""
             editor.undoManager?.removeAllActions()
         }
@@ -902,7 +903,7 @@ enum EditorCheck {
                        "extend a double-click selection to \(target), got \(editor.selectedRange())")
         }
 
-        editor.syntaxLanguage = .lean
+        document.setSyntaxLanguage(.lean)
         let lean = "‹Star› ⟨Star⟩ ‹Starred› «quoted»" as NSString
         editor.string = lean as String
         editor.textLayoutManager?.textViewportLayoutController.layoutViewport()
@@ -927,6 +928,24 @@ enum EditorCheck {
         options.wholeWord = true
         try expect(matches.selectionMatches(options: options, activeFindQuery: nil, session: nil, language: .lean) == [other],
                    "exclude the longer Lean identifier from whole-word selection matches")
+
+        let command = "#eval! ‹x'› f? α₁ foo! Nat.succ !flag" as NSString
+        editor.string = command as String
+        window.layoutIfNeeded()
+        editor.textLayoutManager?.textViewportLayoutController.layoutViewport()
+        for spelling in ["#eval!", "x'", "f?", "α₁", "foo!", "succ", "!flag"] {
+            let range = command.range(of: spelling)
+            try doubleClick(at: range.location + 1)
+            try expect(editor.selectedRange() == range,
+                       "match Lean's word separators when clicking \(spelling), got \(editor.selectedRange())")
+        }
+        let flag = command.range(of: "flag")
+        try expect(OccurrenceSearch.leanWord(at: flag.location + 1, in: command) == flag,
+                   "exclude a leading exclamation mark from the Lean word pattern")
+        let first = command.range(of: "foo!")
+        editor.setSelectedRange(NSRange(location: first.location + 1, length: 0))
+        editor.selectNextOccurrence(nil)
+        try expect(editor.selectedRange() == first, "keep the suffix when selecting the next Lean occurrence")
     }
 
     private static func expect(_ condition: @autoclosure () -> Bool, _ description: String) throws {
