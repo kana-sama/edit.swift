@@ -239,6 +239,10 @@ enum HeaderCheck {
             throw Failure("clicking the filename opens indentation settings")
         }
         try expect(!window.isVisible && style.indexOfSelectedItem == 0 && width.selectedTag() == 2, "show the detected settings without activating the test window")
+        content.layoutSubtreeIfNeeded()
+        let rows = style.convert(style.bounds, to: content).union(width.convert(width.bounds, to: content))
+        try expect(!rows.isEmpty && rows.minY > content.bounds.minY && rows.maxY < content.bounds.maxY,
+                   "leave space above and below the controls on first open (\(rows) in \(content.bounds))")
         width.selectItem(withTag: 3)
         _ = width.sendAction(width.action, to: width.target)
         style.selectItem(at: 2)

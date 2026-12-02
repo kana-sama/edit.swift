@@ -52,8 +52,12 @@ final class FileIndentationPopover: NSObject {
 
     func toggle(at anchor: NSView, testing: Bool) {
         if popover.isShown { close(); return }
-        guard !testing, anchor.window != nil, let view = popover.contentViewController?.view else { return }
-        popover.contentSize = view.fittingSize
+        guard anchor.window != nil, let view = popover.contentViewController?.view else { return }
+        // AppKit uses the content view's frame during the first presentation.
+        let size = view.fittingSize
+        view.setFrameSize(size)
+        popover.contentSize = size
+        guard !testing else { return }
         popover.show(relativeTo: anchor.bounds, of: anchor, preferredEdge: .minY)
     }
 
