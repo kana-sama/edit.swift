@@ -9,6 +9,7 @@ enum PanelSessionCheck {
     }
 
     static func run(in app: Edit) async throws {
+        try checkContentButtons()
         let root = FileManager.default.temporaryDirectory.appending(path: "panel-spaces-\(UUID())", directoryHint: .isDirectory)
         let first = root.appending(path: "First", directoryHint: .isDirectory)
         let second = root.appending(path: "Second", directoryHint: .isDirectory)
@@ -54,8 +55,8 @@ enum PanelSessionCheck {
               rightAfter.selectedSpace == rightBefore.spaces[0].id, rightAfter.spaces == rightBefore.spaces,
               bottomAfter.selectedSpace == bottomBefore.spaces[1].id,
               case .split(.down, _, _, _) = bottomAfter.spaces[1].layout,
-              let chooser = document.window.firstResponder as? NSPopUpButton,
-              chooser.identifier?.rawValue == "Edit.Panel.ChooseContent" else {
+              let choice = document.window.firstResponder as? NSButton,
+              choice.identifier?.rawValue == "Edit.Panel.Choose.terminal" else {
             throw Failure("Execute Split Frame Down from the selected bottom preview while the right log keeps its own space and layout.")
         }
         try fill(.log, in: document)
@@ -95,6 +96,32 @@ enum PanelSessionCheck {
         let revealed = try saved(.below, in: reopened)
         guard revealed.spaces.count == 2, revealed.selectedSpace == originalBottom.selectedSpace,
               reopened.isPanelVisible(.right) else { throw Failure("Reveal the saved split without changing the right panel.") }
+    }
+
+    private static func checkContentButtons() throws {
+        let frame = PanelFrameView(id: UUID())
+        let kinds: [PanelFrameKind] = [.terminal, .preview, .log]
+        let buttons = try kinds.map { kind -> NSButton in
+            guard let button = find("Edit.Panel.Choose.\(kind.rawValue)", in: frame) as? NSButton,
+                  button.imagePosition == .imageOnly, button.image != nil, button.toolTip == kind.title,
+                  button.accessibilityLabel() == kind.title, button.acceptsFirstResponder else {
+                throw Failure("Show an accessible icon button for \(kind.title).")
+            }
+            return button
+        }
+        for size in [NSSize(width: 260, height: 120), NSSize(width: 69, height: 48)] {
+            frame.setFrameSize(size)
+            frame.needsLayout = true
+            frame.layoutSubtreeIfNeeded()
+            let area = NSRect(x: 0, y: 0, width: size.width, height: frame.header.frame.minY)
+            let rects = buttons.map { $0.convert($0.bounds, to: frame) }
+            let group = rects.reduce(NSRect.null) { $0.union($1) }
+            guard area.contains(group), abs(group.midX - area.midX) < 0.5, abs(group.midY - area.midY) < 0.5,
+                  rects.allSatisfy({ $0.width > 0 && $0.height > 0 }),
+                  zip(rects, rects.dropFirst()).allSatisfy({ $0.0.maxX <= $0.1.minX }) else {
+                throw Failure("Center the three separate choices below the header, including in narrow frames.")
+            }
+        }
     }
 
     private static func checkLegacySession(in app: Edit, directory: URL) throws {
@@ -152,10 +179,12 @@ enum PanelSessionCheck {
     }
 
     private static func fill(_ kind: PanelFrameKind, in document: DocumentWindow) throws {
-        guard let chooser = document.window.firstResponder as? NSPopUpButton,
-              chooser.identifier?.rawValue == "Edit.Panel.ChooseContent" else { throw Failure("Focus the empty frame's chooser.") }
-        chooser.selectItem(withTitle: kind.title)
-        try activate(chooser)
+        guard let focused = document.window.firstResponder as? NSButton,
+              focused.identifier?.rawValue == "Edit.Panel.Choose.terminal",
+              let frame = PanelFrameView.containing(focused), frame.kind == .empty else {
+            throw Failure("Focus the first content button in the empty frame.")
+        }
+        try press("Edit.Panel.Choose.\(kind.rawValue)", in: frame)
     }
 
     private static func press(_ identifier: String, in root: NSView) throws {

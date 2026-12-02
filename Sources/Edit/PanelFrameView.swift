@@ -20,9 +20,15 @@ class PanelFrameView: NSView, NSMenuDelegate {
     let id: UUID
     weak var panel: TerminalPanel?
     let header = PanelFrameHeader()
+    let outline = PanelFrameBorder()
     private let titleLabel = NSTextField(labelWithString: "")
     private let options = NSButton()
-    private let chooser = NSPopUpButton(frame: .zero, pullsDown: true)
+    private let chooser = NSView()
+    private let contentButtons = [
+        ContentButton(.terminal, symbol: "terminal"),
+        ContentButton(.preview, symbol: "gamecontroller"),
+        ContentButton(.log, symbol: "list.bullet.rectangle"),
+    ]
     private let highlight = DropHighlight()
     private(set) var kind: PanelFrameKind = .empty
     private(set) var body: NSView?
@@ -56,16 +62,18 @@ class PanelFrameView: NSView, NSMenuDelegate {
         header.addSubview(options)
         addSubview(header)
         chooser.identifier = .init("Edit.Panel.ChooseContent")
-        chooser.controlSize = .small
-        chooser.addItem(withTitle: "Choose Content…")
-        chooser.addItems(withTitles: [PanelFrameKind.terminal, .preview, .log].map(\.title))
-        chooser.target = self
-        chooser.action = #selector(choose)
-        chooser.sizeToFit()
-        chooser.setAccessibilityLabel("Choose frame content")
+        for button in contentButtons {
+            button.target = self
+            button.action = #selector(choose(_:))
+            chooser.addSubview(button)
+        }
         addSubview(chooser)
         addSubview(highlight)
         highlight.isHidden = true
+        // Paint above the header and live content, including SwiftTerm's clearing viewport.
+        outline.frame = bounds
+        outline.autoresizingMask = [.width, .height]
+        addSubview(outline)
         registerForDraggedTypes([Self.pasteboardType])
         display(nil, kind: .empty, title: PanelFrameKind.empty.title)
     }
@@ -100,11 +108,19 @@ class PanelFrameView: NSView, NSMenuDelegate {
         return nil
     }
 
-    static func recordFocus(_ responder: NSResponder?) { containing(responder)?.onContentFocus?() }
+    func invalidateOutline() {
+        outline.needsDisplay = true
+        // The split draws the shared edge for both of its children.
+        var ancestor = superview
+        while let view = ancestor, view !== panel?.view {
+            if let split = view as? NSSplitView { split.needsDisplay = true }
+            ancestor = view.superview
+        }
+    }
 
     override func mouseDown(with event: NSEvent) { onFocus?() }
 
-    func focusChooser() { window?.makeFirstResponder(chooser) }
+    func focusChooser() { window?.makeFirstResponder(contentButtons[0]) }
 
     override func layout() {
         super.layout()
@@ -114,15 +130,37 @@ class PanelFrameView: NSView, NSMenuDelegate {
         titleLabel.frame = NSRect(x: 7, y: (headerHeight - 16) / 2, width: max(0, options.frame.minX - 10), height: 16)
         let area = NSRect(x: 0, y: 0, width: bounds.width, height: max(0, bounds.height - headerHeight))
         body?.frame = area
-        let size = chooser.intrinsicContentSize
-        let width = min(size.width, max(0, bounds.width - 4))
-        chooser.frame = NSRect(x: (bounds.width - width) / 2, y: max(0, (area.height - size.height) / 2),
-                               width: width, height: min(size.height, area.height))
+        let count = CGFloat(contentButtons.count)
+        let spacing = min(6, max(0, (area.width - 24 * count) / (count - 1)))
+        let size = min(34, area.height, max(0, (area.width - spacing * (count - 1)) / count))
+        let width = size * count + spacing * (count - 1)
+        chooser.frame = NSRect(x: area.midX - width / 2, y: area.midY - size / 2, width: width, height: size)
+        for (index, button) in contentButtons.enumerated() {
+            button.frame = NSRect(x: CGFloat(index) * (size + spacing), y: 0, width: size, height: size)
+        }
     }
 
-    @objc private func choose() {
-        guard let kind = PanelFrameKind.allCases.first(where: { $0.title == chooser.titleOfSelectedItem }), kind != .empty else { return }
-        onChoose?(kind)
+    @objc private func choose(_ button: ContentButton) { onChoose?(button.kind) }
+
+    private final class ContentButton: NSButton {
+        let kind: PanelFrameKind
+
+        init(_ kind: PanelFrameKind, symbol: String) {
+            self.kind = kind
+            super.init(frame: .zero)
+            identifier = .init("Edit.Panel.Choose.\(kind.rawValue)")
+            bezelStyle = .accessoryBarAction
+            showsBorderOnlyWhileMouseInside = true
+            imagePosition = .imageOnly
+            image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
+                .withSymbolConfiguration(.init(pointSize: 17, weight: .regular))
+            imageScaling = .scaleProportionallyDown
+            toolTip = kind.title
+            setAccessibilityLabel(kind.title)
+        }
+
+        required init?(coder: NSCoder) { nil }
+        override var acceptsFirstResponder: Bool { true }
     }
 
     @objc private func showMenu() {

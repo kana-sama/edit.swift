@@ -24,7 +24,7 @@ SwiftTerm renders the terminal and runs the user's login shell in a local PTY wi
 
 Command-click a [relative file link](../terminal-file-links/spec.md) in terminal output to open it in the current editor window.
 
-A terminal shows a thin gray outline, with the system accent color on the focused terminal. Adjacent frames share their divider. Focus changes preserve the terminal grid size.
+A terminal uses the same focus outline around its content and header as every other [panel frame](../panel-spaces/spec.md#arranging-a-space). Focus changes preserve the terminal grid size.
 
 When a shell exits, fails to start, or is killed through its context menu, the frame becomes empty. All other frames keep their sizes and running processes. Use Close Frame in the frame header to remove its place in the layout and end its shell.
 

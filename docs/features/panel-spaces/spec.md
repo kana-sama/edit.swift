@@ -12,7 +12,11 @@ The right panel uses the native trailing inspector, with its space controls in t
 
 Each panel has its own list of spaces. Selecting one displays that space's split tree with its saved divider proportions. Creating a space or showing a panel for the first time presents one empty frame. The terminal shortcut can create a space with a shell directly.
 
-An empty frame offers Terminal, Playdate Preview and Playdate Log. Split Right and Split Down add an empty frame beside the chosen frame and focus the new chooser. Dividers can be dragged and splits can nest. Each frame has a slim header with its title at the leading edge and its menu at the trailing edge.
+An empty frame centers a row of three icon buttons in the area below its header. A single click opens Terminal, Playdate Preview or Playdate Log. Each button has a tooltip and an accessibility label. Split Right and Split Down add an empty frame beside the chosen frame and focus its Terminal button.
+
+Each frame has a slim header with its title at the leading edge and its menu at the trailing edge. A one-point gray border surrounds the entire frame, including the top edge of the uppermost header. When keyboard focus enters a frame, its whole outline takes the system accent color. Adjacent frames share one border and only the part touching the focused frame is accented.
+
+Dragging a divider resizes the frames touching it. All other parallel dividers stay at their positions in the space, including dividers nested on either side. The drag stops when a neighboring frame reaches its minimum along that axis. Allow a row to shrink to 32 points so the header stays accessible and three stacked frames can still be adjusted at the default bottom-panel height. The minimum column width is 72 points. Resizing the whole panel uses the saved split proportions.
 
 Drag the header to move the live frame within the current space or into the visible space on the other panel. Dropping on a frame edge splits that side of the target. An empty target can receive the frame in its place. Show the destination during the drag. A cancelled drag leaves both layouts intact. Use Move to Space in the frame menu to send it to an existing space. Moving a terminal preserves its shell, working directory and scrollback. Moving a preview or log preserves its device session.
 
@@ -28,6 +32,8 @@ Save both panels with the owning window and folder, including independent visibi
 
 - Show both panels from Command Mode. Toggle each from the document header while all three sidebars are open. Check its saved dimensions, the other panel's selection and the editor viewport.
 - In a new space put the Playdate preview in the first frame, split right for the log, then split down for a terminal. Resize both dividers. Observe the mirror and log while using the shell. Switch spaces in one panel and keep the other panel visible.
+- Focus an empty frame, a terminal, the preview and the log in turn. Check all four edges, including the header and any shared divider, then return focus to the editor.
+- Stack three frames, drag the lower divider and check that the upper divider stays in place. Repeat with the upper divider, with side-by-side frames and after restoring the space.
 - Drag a running terminal onto the other panel and move it to another space through its menu. Check its process and transcript. Cancel a second drag and check both layouts.
 - Exit the shell and check the empty chooser at the same coordinates. Choose another content type there. Close that frame and check that its sibling expands. Repeat on the last frame.
 - Save a window with both panels populated. Reopen it, switch folders and return. Verify the layouts and game path, restored terminal history, fresh shells and independence from a second window.

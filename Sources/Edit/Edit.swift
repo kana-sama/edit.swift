@@ -1826,7 +1826,9 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
             }
         case "terminal":
             try await TerminalCheck.checkFolderSessions(in: self)
-            try await TerminalCheck.run(in: self)
+            try await TerminalCheck.run(in: self) { panel in
+                try checkWindow(panel, screenshot: screenshot)
+            }
         case "playdate":
             try await PlaydateCheck.run(in: document) { panel in
                 try checkWindow(panel, screenshot: screenshot)

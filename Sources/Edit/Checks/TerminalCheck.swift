@@ -7,7 +7,7 @@ enum TerminalCheck {
     private static let titleControls = ["Edit.Terminal.Spaces", "Edit.Terminal.NewSpace", "Edit.Terminal.DeleteSpace",
                                         "Edit.Terminal.SplitRight", "Edit.Terminal.SplitDown"]
 
-    static func run(in app: Edit) async throws {
+    static func run(in app: Edit, capture: (NSWindow) throws -> Void = { _ in }) async throws {
         let document = app.makeDocument()
         let window = document.window
         defer { window.close() }
@@ -16,6 +16,7 @@ enum TerminalCheck {
         window.setFrame(roomyFrame, display: false)
         try checkToolbar(in: window)
         try checkTranscriptStyleBounds()
+        try PanelDividerCheck.run(in: app)
 
         func key(_ characters: String, _ modifiers: NSEvent.ModifierFlags, code: UInt16) throws -> NSEvent {
             try require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: modifiers, timestamp: 0,
@@ -85,11 +86,14 @@ enum TerminalCheck {
                    view("Edit.Panel.ChooseContent", in: bottom.view) != nil,
                    "move a live terminal to the other panel and leave an empty frame in its place")
         let rightPanel = controller.view
+        try PanelFrameOutlineCheck.run(in: document, responder: terminal)
         try press("Edit.Terminal.SplitRight", in: rightHeaderView)
         let right = try chooseTerminal(in: rightPanel)
         try expect(right !== terminal && windowPosition(of: terminal).maxX < windowPosition(of: right).minX,
                    "fill an empty split to the right (source \(windowPosition(of: terminal)), destination \(windowPosition(of: right)))")
         try press("Edit.Terminal.SplitDown", in: rightHeaderView)
+        window.layoutIfNeeded()
+        try capture(window)
         let below = try chooseTerminal(in: rightPanel)
         try expect(below !== right && windowPosition(of: below).maxY < windowPosition(of: right).minY,
                    "nest a split below its source")
@@ -123,6 +127,8 @@ enum TerminalCheck {
         try expect(NSApp.sendAction(try require(add.action, "connect add-space action"), to: add.target, from: add),
                    "create a second space")
         try expect(window.firstResponder !== right, "focus the shell in the new space")
+        let emptyChoice = try require(window.firstResponder as? NSButton, "focus the new empty frame")
+        try PanelFrameOutlineCheck.run(in: document, responder: emptyChoice)
         let spaces = try require(view("Edit.Terminal.Spaces", in: header) as? NSPopUpButton, "find the space picker")
         try expect(spaces.numberOfItems == 2, "keep the two spaces independently selectable")
         spaces.selectItem(at: 0)
@@ -670,7 +676,7 @@ enum TerminalCheck {
         let window = document.window
         window.layoutIfNeeded()
         let panes = try terminals.map {
-            try require($0.enclosingScrollView?.superview, "find the pane surrounding the terminal viewport")
+            try require(PanelFrameView.containing($0), "find the frame surrounding the terminal and its header")
         }
         let frames = terminals.map { windowPosition(of: $0) }
         let grids = terminals.map { $0.terminalInputStateSnapshot()?.dimensions }
@@ -1432,9 +1438,8 @@ enum TerminalCheck {
     }
 
     private static func chooseTerminal(in panel: NSView) throws -> LocalProcessTerminalView {
-        let chooser = try require(view("Edit.Panel.ChooseContent", in: panel) as? NSPopUpButton, "find an empty frame")
-        chooser.selectItem(withTitle: "Terminal")
-        try activate(chooser)
+        let chooser = try require(view("Edit.Panel.ChooseContent", in: panel), "find an empty frame")
+        try press("Edit.Panel.Choose.terminal", in: chooser)
         panel.window?.layoutIfNeeded()
         panel.layoutSubtreeIfNeeded()
         return try require(panel.window?.firstResponder as? LocalProcessTerminalView, "focus the new shell")

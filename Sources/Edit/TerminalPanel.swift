@@ -404,7 +404,6 @@ final class TerminalPanel: NSObject {
     private func installTerminal(in frame: PanelFrame, state: TerminalPaneState? = nil, isTestOutput: Bool = false) {
         let pane = TerminalPane(id: frame.id, directory: state?.workingDirectory ?? frame.startDirectory ?? directory(),
                                 shell: shell, restoredState: state, isTestOutput: isTestOutput)
-        pane.outerEdges = frame.outerEdges
         pane.terminal.onFileLink = onFileLink
         pane.onClose = { [weak frame] pane in
             guard let frame, let panel = frame.panel, pane === frame.terminalPane else { return }
@@ -422,10 +421,6 @@ final class TerminalPanel: NSObject {
             guard let frame, let pane else { return }
             frame.updateTitle(pane.title)
             frame.panel?.updatePickerNames()
-        }
-        pane.terminal.onFocusChange = { [weak frame, weak pane] focused in
-            pane?.showsFocusOutline = focused
-            if focused, let frame { frame.panel?.remember(frame) }
         }
         frame.display(pane, kind: .terminal, title: pane.title)
     }
@@ -616,10 +611,6 @@ private final class PanelFrame: PanelFrameView {
     var startDirectory: URL?
     var terminalPane: TerminalPane? { body as? TerminalPane }
     var deviceView: PlaydateDevicePanelView? { body as? PlaydateDevicePanelView }
-    var outerEdges: TerminalPaneEdges = .all {
-        didSet { terminalPane?.outerEdges = outerEdges }
-    }
-
     func snapshot() -> TerminalLayoutState {
         if let terminalPane { return .pane(terminalPane.snapshot()) }
         return .frame(id: id, content: kind, directory: startDirectory)
@@ -660,21 +651,11 @@ private final class TerminalSpace {
     }
 }
 
-private struct TerminalPaneEdges: OptionSet {
-    let rawValue: UInt8
-
-    static let left = Self(rawValue: 1 << 0)
-    static let right = Self(rawValue: 1 << 1)
-    static let bottom = Self(rawValue: 1 << 2)
-    static let top = Self(rawValue: 1 << 3)
-    static let all: Self = [.left, .right, .bottom, .top]
-    static let borderWidth: CGFloat = 1
-}
-
 @MainActor
 private final class TerminalSlot: NSView {
     private var content: NSView?
-    var outerEdges: TerminalPaneEdges = .all {
+    var split: TerminalSplitView? { content as? TerminalSplitView }
+    var outerEdges: PanelFrameEdges = .all {
         didSet { if outerEdges != oldValue { applyOuterEdges() } }
     }
 
@@ -690,7 +671,7 @@ private final class TerminalSlot: NSView {
     }
 
     private func applyOuterEdges() {
-        (content as? PanelFrame)?.outerEdges = outerEdges
+        (content as? PanelFrameView)?.outline.edges = outerEdges
         (content as? TerminalSplitView)?.setOuterEdges(outerEdges)
     }
 
@@ -721,6 +702,12 @@ private final class TerminalSplitView: NSSplitView, NSSplitViewDelegate {
     let second = TerminalSlot()
     private let direction: TerminalSplitDirection
     private var firstFraction: CGFloat
+    private var minimumLength: CGFloat { isVertical ? 72 : 32 }
+    private enum FixedSide {
+        case first(CGFloat), second(CGFloat)
+    }
+    private var fixedSide: FixedSide?
+    private var dragRange: ClosedRange<CGFloat>?
 
     init(frame: NSRect, direction: TerminalSplitDirection, firstFraction: CGFloat = 0.5) {
         self.direction = direction
@@ -736,11 +723,11 @@ private final class TerminalSplitView: NSSplitView, NSSplitViewDelegate {
 
     required init?(coder: NSCoder) { nil }
 
-    override var dividerThickness: CGFloat { TerminalPaneEdges.borderWidth }
+    override var dividerThickness: CGFloat { PanelFrameEdges.borderWidth }
 
-    func setOuterEdges(_ edges: TerminalPaneEdges) {
-        let firstSharedEdge: TerminalPaneEdges = isVertical ? .right : (isFlipped ? .bottom : .top)
-        let secondSharedEdge: TerminalPaneEdges = isVertical ? .left : (isFlipped ? .top : .bottom)
+    func setOuterEdges(_ edges: PanelFrameEdges) {
+        let firstSharedEdge: PanelFrameEdges = isVertical ? .right : (isFlipped ? .bottom : .top)
+        let secondSharedEdge: PanelFrameEdges = isVertical ? .left : (isFlipped ? .top : .bottom)
         first.outerEdges = edges.subtracting(firstSharedEdge)
         second.outerEdges = edges.subtracting(secondSharedEdge)
     }
@@ -749,18 +736,19 @@ private final class TerminalSplitView: NSSplitView, NSSplitViewDelegate {
         NSColor.separatorColor.setFill()
         NSBezierPath.fill(rect)
 
-        guard let terminal = window?.firstResponder as? TerminalSessionView,
-              let pane = terminal.enclosingScrollView?.superview as? TerminalPane,
-              pane.isDescendant(of: self) else { return }
-        let paneBounds = convert(pane.bounds, from: pane)
+        guard let frame = (window as? EditorDocumentWindow)?.focusedPanelFrame,
+              frame.isDescendant(of: self) else { return }
+        let frameBounds = convert(frame.bounds, from: frame)
+        // Include the corner where this divider meets a divider in a child split.
+        let outlineBounds = frameBounds.insetBy(dx: -dividerThickness, dy: -dividerThickness)
         let adjacent: Bool
         let strip: NSRect
         if isVertical {
-            adjacent = abs(paneBounds.maxX - rect.minX) < 0.5 || abs(paneBounds.minX - rect.maxX) < 0.5
-            strip = NSRect(x: rect.minX, y: paneBounds.minY, width: rect.width, height: paneBounds.height)
+            adjacent = abs(frameBounds.maxX - rect.minX) < 0.5 || abs(frameBounds.minX - rect.maxX) < 0.5
+            strip = NSRect(x: rect.minX, y: outlineBounds.minY, width: rect.width, height: outlineBounds.height)
         } else {
-            adjacent = abs(paneBounds.maxY - rect.minY) < 0.5 || abs(paneBounds.minY - rect.maxY) < 0.5
-            strip = NSRect(x: paneBounds.minX, y: rect.minY, width: paneBounds.width, height: rect.height)
+            adjacent = abs(frameBounds.maxY - rect.minY) < 0.5 || abs(frameBounds.minY - rect.maxY) < 0.5
+            strip = NSRect(x: outlineBounds.minX, y: rect.minY, width: outlineBounds.width, height: rect.height)
         }
         guard adjacent else { return }
         NSColor.controlAccentColor.setFill()
@@ -777,17 +765,67 @@ private final class TerminalSplitView: NSSplitView, NSSplitViewDelegate {
     }
 
     override func mouseDown(with event: NSEvent) {
-        super.mouseDown(with: event)
-        guard availableLength > 0, let first = arrangedSubviews.first else { return }
-        let length = isVertical ? first.frame.width : first.frame.height
-        firstFraction = length / availableLength
+        withLocalResize { super.mouseDown(with: event) }
+    }
+
+    override func setPosition(_ position: CGFloat, ofDividerAt dividerIndex: Int) {
+        withLocalResize {
+            let target = dragRange.map { min(max(position, $0.lowerBound), $0.upperBound) } ?? position
+            super.setPosition(target, ofDividerAt: dividerIndex)
+        }
+    }
+
+    private func length(of view: NSView) -> CGFloat {
+        isVertical ? view.frame.width : view.frame.height
+    }
+
+    private func withLocalResize(_ move: () -> Void) {
+        guard dragRange == nil, arrangedSubviews.count == 2, availableLength > 0 else {
+            move()
+            return
+        }
+        let original = length(of: first)
+        var pinned: [TerminalSplitView] = []
+        let before = shrinkableLength(of: first, fromStart: false, pinned: &pinned)
+        let after = shrinkableLength(of: second, fromStart: true, pinned: &pinned)
+        dragRange = (original - before)...(original + after)
+        move()
+        layoutSubtreeIfNeeded()
+        let moved = original != length(of: first)
+        for split in pinned + [self] {
+            if moved && split.availableLength > 0 {
+                split.firstFraction = split.length(of: split.first) / split.availableLength
+            }
+            split.fixedSide = nil
+        }
+        dragRange = nil
+    }
+
+    // Follow the moving edge down the tree. A parallel divider keeps its far side at
+    // its original size. At a perpendicular divider both branches meet the moving edge.
+    private func shrinkableLength(of slot: TerminalSlot, fromStart: Bool, pinned: inout [TerminalSplitView]) -> CGFloat {
+        guard let child = slot.split else { return max(0, length(of: slot) - minimumLength) }
+        if child.isVertical == isVertical {
+            child.fixedSide = fromStart ? .second(length(of: child.second)) : .first(length(of: child.first))
+            pinned.append(child)
+            return shrinkableLength(of: fromStart ? child.first : child.second, fromStart: fromStart, pinned: &pinned)
+        }
+        let first = shrinkableLength(of: child.first, fromStart: fromStart, pinned: &pinned)
+        let second = shrinkableLength(of: child.second, fromStart: fromStart, pinned: &pinned)
+        return min(first, second)
     }
 
     func splitView(_ splitView: NSSplitView, resizeSubviewsWithOldSize oldSize: NSSize) {
         guard arrangedSubviews.count == 2 else { return }
         let available = availableLength
-        let minimum = min(72, available / 2)
-        let first = min(max((available * firstFraction).rounded(), minimum), available - minimum)
+        let first: CGFloat
+        switch fixedSide {
+        case .first(let length): first = min(length, available)
+        case .second(let length): first = available - min(length, available)
+        case nil:
+            let minimum = min(minimumLength, available / 2)
+            first = min(max((available * firstFraction).rounded(), minimum), available - minimum)
+        }
         let remaining = available - first
         if isVertical {
             let gap = min(bounds.width, dividerThickness)
@@ -802,12 +840,12 @@ private final class TerminalSplitView: NSSplitView, NSSplitViewDelegate {
 
     func splitView(_ splitView: NSSplitView, constrainMinCoordinate proposedMinimumPosition: CGFloat,
                    ofSubviewAt dividerIndex: Int) -> CGFloat {
-        max(proposedMinimumPosition, min(72, availableLength / 2))
+        max(proposedMinimumPosition, dragRange?.lowerBound ?? min(minimumLength, availableLength / 2))
     }
 
     func splitView(_ splitView: NSSplitView, constrainMaxCoordinate proposedMaximumPosition: CGFloat,
                    ofSubviewAt dividerIndex: Int) -> CGFloat {
-        min(proposedMaximumPosition, availableLength - min(72, availableLength / 2))
+        min(proposedMaximumPosition, dragRange?.upperBound ?? (availableLength - min(minimumLength, availableLength / 2)))
     }
 
     func splitView(_ splitView: NSSplitView, effectiveRect proposedEffectiveRect: NSRect,
@@ -818,7 +856,6 @@ private final class TerminalSplitView: NSSplitView, NSSplitViewDelegate {
 
 @MainActor
 private final class TerminalSessionView: LocalProcessTerminalView {
-    var onFocusChange: ((Bool) -> Void)?
     var onFileLink: ((RelativeFileReference) -> Void)?
     var hasRemoteDirectory = false
     private var commandClick: NSPoint?
@@ -832,14 +869,6 @@ private final class TerminalSessionView: LocalProcessTerminalView {
             inputAwaitingShell?.append(contentsOf: data)
         } else {
             super.send(source: source, data: data)
-        }
-    }
-
-    override var hasFocus: Bool {
-        get { super.hasFocus }
-        set {
-            super.hasFocus = newValue
-            onFocusChange?(newValue)
         }
     }
 
@@ -958,17 +987,6 @@ final class TerminalScrollView: NSScrollView {
 }
 
 @MainActor
-private final class TerminalPaneBorder: NSView {
-    weak var pane: TerminalPane?
-
-    override func hitTest(_ point: NSPoint) -> NSView? { nil }
-
-    override func draw(_ dirtyRect: NSRect) {
-        pane?.drawOutline(in: bounds)
-    }
-}
-
-@MainActor
 private final class TerminalPane: NSView, LocalProcessTerminalViewDelegate {
     private static let defaultFontSize: CGFloat = 12
     private static let maximumSavedScrollbackRows = 2_000
@@ -979,20 +997,6 @@ private final class TerminalPane: NSView, LocalProcessTerminalViewDelegate {
     var onClose: ((TerminalPane) -> Void)?
     var onSplit: ((TerminalPane, TerminalSplitDirection) -> Void)?
     var onTitleChange: (() -> Void)?
-    var outerEdges: TerminalPaneEdges = .all {
-        didSet { if outerEdges != oldValue { border.needsDisplay = true } }
-    }
-    var showsFocusOutline = false {
-        didSet {
-            guard showsFocusOutline != oldValue else { return }
-            border.needsDisplay = true
-            var container = superview
-            while let view = container {
-                (view as? TerminalSplitView)?.needsDisplay = true
-                container = view.superview
-            }
-        }
-    }
     private(set) var workingDirectory: URL {
         didSet { if workingDirectory != oldValue { onTitleChange?() } }
     }
@@ -1013,7 +1017,6 @@ private final class TerminalPane: NSView, LocalProcessTerminalViewDelegate {
 
     private let shell: String?
     private let scrollView = TerminalScrollView()
-    private let border = TerminalPaneBorder()
     private var fixedColumns: Int?
     private var pendingHorizontalOffset: CGFloat?
     private var startedShell = false
@@ -1058,88 +1061,9 @@ private final class TerminalPane: NSView, LocalProcessTerminalViewDelegate {
         scrollView.verticalScrollElasticity = .none
         scrollView.documentView = terminal
         addSubview(scrollView)
-
-        // SwiftTerm clears its viewport while drawing. Keep the inward curves above it.
-        border.pane = self
-        border.frame = bounds
-        border.autoresizingMask = [.width, .height]
-        addSubview(border)
     }
 
     required init?(coder: NSCoder) { nil }
-
-    override func viewDidChangeEffectiveAppearance() {
-        super.viewDidChangeEffectiveAppearance()
-        border.needsDisplay = true
-    }
-
-    override var cornerConfiguration: NSViewCornerConfiguration? {
-        .corners(topLeftRadius: .fixed(0), topRightRadius: .fixed(0),
-                 bottomLeftRadius: .containerConcentric, bottomRightRadius: .containerConcentric)
-    }
-
-    override func viewDidChangeEffectiveCornerRadii() {
-        super.viewDidChangeEffectiveCornerRadii()
-        border.needsDisplay = true
-    }
-
-    fileprivate func drawOutline(in bounds: NSRect) {
-        let width = TerminalPaneEdges.borderWidth
-        let corners = bottomCornerRadii()
-        let outline = NSBezierPath()
-        if outerEdges.contains(.left) {
-            outline.appendRect(NSRect(x: bounds.minX, y: bounds.minY + corners.left,
-                                      width: width, height: bounds.height - corners.left))
-        }
-        if outerEdges.contains(.right) {
-            outline.appendRect(NSRect(x: bounds.maxX - width, y: bounds.minY + corners.right,
-                                      width: width, height: bounds.height - corners.right))
-        }
-        if outerEdges.contains(.bottom) {
-            outline.appendRect(NSRect(x: bounds.minX + corners.left, y: bounds.minY,
-                                      width: bounds.width - corners.left - corners.right, height: width))
-        }
-        if outerEdges.contains(.top) {
-            outline.appendRect(NSRect(x: bounds.minX, y: bounds.maxY - width, width: bounds.width, height: width))
-        }
-        let color = showsFocusOutline ? NSColor.controlAccentColor : NSColor.separatorColor
-        color.setFill()
-        outline.fill()
-
-        let arcs = NSBezierPath()
-        if corners.left > 0 {
-            let center = NSPoint(x: bounds.minX + corners.left, y: bounds.minY + corners.left)
-            arcs.move(to: NSPoint(x: bounds.minX + width / 2, y: center.y))
-            arcs.appendArc(withCenter: center, radius: corners.left - width / 2,
-                           startAngle: 180, endAngle: 270)
-        }
-        if corners.right > 0 {
-            let center = NSPoint(x: bounds.maxX - corners.right, y: bounds.minY + corners.right)
-            arcs.move(to: NSPoint(x: center.x, y: bounds.minY + width / 2))
-            arcs.appendArc(withCenter: center, radius: corners.right - width / 2,
-                           startAngle: 270, endAngle: 360)
-        }
-        arcs.lineWidth = width
-        color.setStroke()
-        arcs.stroke()
-    }
-
-    private func bottomCornerRadii() -> (left: CGFloat, right: CGFloat) {
-        guard outerEdges.contains(.bottom), let window, !window.styleMask.contains(.fullScreen),
-              let content = window.contentView, let radii = effectiveCornerRadii else { return (0, 0) }
-
-        let paneFrame = convert(bounds, to: nil)
-        let contentFrame = content.convert(content.bounds, to: nil)
-        guard abs(paneFrame.minY - contentFrame.minY) < 0.5 else { return (0, 0) }
-
-        let limit = min(bounds.width / 2, bounds.height)
-        let minimum = TerminalPaneEdges.borderWidth
-        let left = outerEdges.contains(.left) && abs(paneFrame.minX - contentFrame.minX) < 0.5
-            ? min(radii.bottomLeft, limit) : 0
-        let right = outerEdges.contains(.right) && abs(paneFrame.maxX - contentFrame.maxX) < 0.5
-            ? min(radii.bottomRight, limit) : 0
-        return (left >= minimum ? left : 0, right >= minimum ? right : 0)
-    }
 
     override func mouseDown(with event: NSEvent) {
         focus()
@@ -1170,7 +1094,7 @@ private final class TerminalPane: NSView, LocalProcessTerminalViewDelegate {
     }
 
     private func layoutTerminal() {
-        let inset = TerminalPaneEdges.borderWidth
+        let inset = PanelFrameEdges.borderWidth
         let viewport = NSRect(x: bounds.minX + inset, y: bounds.minY + inset,
                               width: max(0, bounds.width - 2 * inset), height: max(0, bounds.height - 2 * inset))
         scrollView.layoutViewport(viewport, minimumColumns: fixedColumns)

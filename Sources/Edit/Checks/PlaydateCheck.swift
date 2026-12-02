@@ -36,10 +36,9 @@ enum PlaydateCheck {
         }
         try activate(button)
         guard let empty = find(PanelFrameView.self, in: panel.view, where: { $0.kind == .empty }),
-              let chooser = find(NSPopUpButton.self, in: empty, where: { $0.identifier?.rawValue == "Edit.Panel.ChooseContent" }),
-              chooser.item(withTitle: kind.title) != nil else { throw Failure("Choose content for the empty frame.") }
-        chooser.selectItem(withTitle: kind.title)
-        try activate(chooser)
+              let choice = find(NSButton.self, in: empty, where: { $0.identifier?.rawValue == "Edit.Panel.Choose.\(kind.rawValue)" })
+        else { throw Failure("Find the content button for \(kind.title) in the empty frame.") }
+        try activate(choice)
     }
 
     private struct Layout {
@@ -86,6 +85,12 @@ enum PlaydateCheck {
             try? FileManager.default.removeItem(at: shell)
         }
         let layout = try open(in: document)
+        try PanelFrameOutlineCheck.run(in: document, responder: layout.preview)
+        guard let gamePath = find(NSTextField.self, in: layout.preview, where: { $0.accessibilityLabel() == "Playdate game path" }) else {
+            throw Failure("Find the editable path in the preview frame.")
+        }
+        try PanelFrameOutlineCheck.run(in: document, responder: gamePath)
+        try PanelFrameOutlineCheck.run(in: document, responder: layout.logs)
         try await wait("Start the shell beside both device frames.", timeout: .seconds(8)) { layout.shell.process.running }
         let pid = layout.shell.process.shellPid
         let path = FileManager.default.temporaryDirectory.appending(path: "future-build.pdx", directoryHint: .isDirectory)

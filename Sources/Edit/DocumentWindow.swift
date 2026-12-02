@@ -49,11 +49,20 @@ final class EditorDocumentWindow: NSWindow {
         super.becomeKey()
     }
 
+    private(set) weak var focusedPanelFrame: PanelFrameView?
+
     @discardableResult
     override func makeFirstResponder(_ responder: NSResponder?) -> Bool {
-        let accepted = super.makeFirstResponder(responder)
-        if accepted { PanelFrameView.recordFocus(firstResponder) }
-        return accepted
+        guard super.makeFirstResponder(responder) else { return false }
+        let frame = PanelFrameView.containing(firstResponder)
+        if frame !== focusedPanelFrame {
+            let previous = focusedPanelFrame
+            focusedPanelFrame = frame
+            previous?.invalidateOutline()
+            frame?.invalidateOutline()
+        }
+        frame?.onContentFocus?()
+        return true
     }
 
     override func cursorUpdate(with event: NSEvent) {
