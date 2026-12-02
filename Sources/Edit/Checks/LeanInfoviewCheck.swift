@@ -35,7 +35,7 @@ enum LeanInfoviewCheck {
         let tactic = (source as NSString).range(of: "exact h.right")
         editor.setSelectedRange(NSRange(location: tactic.location, length: 0))
         func showsGoal(_ goal: String) -> Bool {
-            guard case let .result(_, goals, _, _, _) = model.state else { return false }
+            guard case let .result(_, goals, _, _) = model.state else { return false }
             return goals?.contains { $0.target == goal } == true
         }
         try await wait("automatically show the hypotheses and target at the caret") {
@@ -66,8 +66,9 @@ enum LeanInfoviewCheck {
         let check = (source as NSString).range(of: "#check")
         editor.setSelectedRange(NSRange(location: check.location, length: 0))
         try await wait("display a Lean info message at its source line") {
-            guard case let .result(_, _, _, messages, line) = model.state else { return false }
-            return line == 5 && messages.contains { $0.range.start.line == line && $0.message.contains("And.intro") }
+            guard case let .result(position, _, _, messages) = model.state else { return false }
+            return position == LSPPosition(line: 5, character: 0)
+                && messages.contains { $0.range.start.line == position.line && $0.message.contains("And.intro") }
         }
         document.languageFeatures.perform(.stop)
         try await wait("clear proof state on Stop") { if case .status(let status) = model.state { status.contains("Stopped") } else { false } }
@@ -154,8 +155,8 @@ enum LeanInfoviewCheck {
         document.window.setContentSize(NSSize(width: 1060, height: 520))
         document.window.appearance = NSAppearance(named: .darkAqua)
         try await wait("show the expected type, command results and completed theorem in the reference proof") {
-            guard case let .result(location, _, expected, messages, _) = document.leanInfoview.model.state else { return false }
-            return location == "d1.lean:6:4" && expected?.target == "42 = 42" && messages.contains { $0.message == "42 : Nat" }
+            guard case let .result(position, _, expected, messages) = document.leanInfoview.model.state else { return false }
+            return position == LSPPosition(line: 5, character: 4) && expected?.target == "42 = 42" && messages.contains { $0.message == "42 : Nat" }
                 && messages.contains { $0.message == "5" } && messages.contains { $0.isSilent && $0.message.contains("Goals accomplished") }
         }
         try capture(document.window)

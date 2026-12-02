@@ -217,19 +217,18 @@ enum PanelSessionCheck {
         }
         let model = document.leanInfoview.model
         let position = LSPPosition(line: 7, character: 3)
+        let localPosition = LSPPosition(line: 7, character: 1)
         let otherPosition = LSPPosition(line: 2, character: 0)
-        guard let local = LeanMessage(.init(range: .init(start: position, end: position), severity: 3, message: "Nat")),
+        guard let local = LeanMessage(.init(range: .init(start: localPosition, end: localPosition), severity: 3, message: "Nat")),
               let earlier = LeanMessage(.init(range: .init(start: otherPosition, end: otherPosition), severity: 1, message: "unknown identifier"))
         else { throw Failure("Construct Lean check and error messages.") }
         let goal = LeanGoal(name: "intro", hypotheses: [.init(names: ["x"], type: "Nat")], target: "x = x")
-        model.fileName = "Example.lean"
-        model.sourcePosition = position
         model.sourceRevision = 1
-        model.display(.result(location: "Example.lean:8:3", goals: [goal], expectedType: .init(target: "Prop"),
-                              messages: [earlier, local], line: 7))
-        guard field("Current.Tactic.Goal.0")?.stringValue == "case intro\nx : Nat\n⊢ x = x",
+        model.display(.result(position: position, goals: [goal], expectedType: .init(target: "Prop"), messages: [earlier, local]))
+        guard try button("Current").title == "8:3",
+              field("Current.Tactic.Goal.0")?.stringValue == "case intro\nx : Nat\n⊢ x = x",
               field("Current.Expected.Goal.0")?.stringValue == "⊢ Prop",
-              try button("Current.Messages.7.3.0").title == "Example.lean:8:3", field("Current.Messages.7.3.0.Body")?.stringValue == "Nat",
+              try button("Current.Messages.7.1.0").title == "8:1", field("Current.Messages.7.1.0.Body")?.stringValue == "Nat",
               field("AllMessages.2.0.0.Body") == nil, find("Edit.Lean.Current.Tactic", in: other) == nil else {
             throw Failure("Show the current goals, expected type and local messages independently in each window.")
         }
@@ -239,7 +238,10 @@ enum PanelSessionCheck {
         }
         try activate(button("Current.Expected"))
         try activate(button("AllMessages"))
-        guard field("AllMessages.2.0.0.Body")?.stringValue == "unknown identifier" else { throw Failure("Expand all messages.") }
+        guard try button("AllMessages.2.0.0").title == "3:0",
+              field("AllMessages.2.0.0.Body")?.stringValue == "unknown identifier" else {
+            throw Failure("Expand all messages and show each source location as line and column.")
+        }
         var revealed: LeanMessage?
         model.onRevealMessage = { revealed = $0 }
         let jump = try button("AllMessages.2.0.0.Action.0")
@@ -270,10 +272,10 @@ enum PanelSessionCheck {
         guard info.pointSize == base else { throw Failure("Reset the zoom level.") }
 
         try activate(button("Current.Action.1"))
-        model.display(.result(location: "Example.lean:9:0", goals: [], expectedType: nil, messages: [], line: 8))
-        guard try button("Current").title.contains("(paused)"), field("Current.Tactic.Goal.0") != nil else { throw Failure("Keep a paused proof state.") }
+        model.display(.result(position: .init(line: 8, character: 0), goals: [], expectedType: nil, messages: []))
+        guard try button("Current").title == "8:3 (paused)", field("Current.Tactic.Goal.0") != nil else { throw Failure("Keep a paused proof state.") }
         try activate(button("Current.Action.1"))
-        guard field("Current.Tactic.Count")?.stringValue == "No goals", field("Current.Tactic.Goal.0") == nil else {
+        guard try button("Current").title == "9:0", field("Current.Tactic.Count")?.stringValue == "No goals", field("Current.Tactic.Goal.0") == nil else {
             throw Failure("Resume at the current proof state.")
         }
         model.reset()

@@ -620,8 +620,8 @@ enum TerminalCheck {
         document.togglePanel(.right)
         try PanelSessionCheck.fill(.leanInfoview, in: document)
         let report = try require(window.firstResponder as? LeanInfoviewView, "focus the new Lean Infoview")
-        document.leanInfoview.model.display(.result(location: "d1.lean:7:0", goals: nil, expectedType: nil,
-                                                    messages: [], line: 6))
+        document.leanInfoview.model.display(.result(position: .init(line: 6, character: 0), goals: nil,
+                                                    expectedType: nil, messages: []))
         window.layoutIfNeeded()
         let contents = try require(report.documentView, "find the Lean report contents")
         func clickReport(_ target: NSView, at location: NSPoint, description: String) throws {

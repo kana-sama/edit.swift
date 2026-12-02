@@ -77,7 +77,7 @@ final class DocumentLeanInfoview {
             model.display(.idle)
             return
         }
-        guard let url else {
+        guard url != nil else {
             cancel()
             model.display(.status("Save the Lean file to see its proof state."))
             return
@@ -90,7 +90,7 @@ final class DocumentLeanInfoview {
             return
         }
         if next == query {
-            if let result { display(result, for: next) }
+            if let result { display(result) }
             return
         }
         let hadResult = result != nil
@@ -104,10 +104,10 @@ final class DocumentLeanInfoview {
                 do { try await Task.sleep(for: .milliseconds(350)) } catch { return }
                 guard let self else { return }
                 pendingIndicator = nil
-                model.display(.status("Checking " + url.lastPathComponent + "…"))
+                model.display(.status("Checking…"))
             }
         } else if pendingIndicator == nil {
-            model.display(.status("Checking " + url.lastPathComponent + "…"))
+            model.display(.status("Checking…"))
         }
         request = Task { [weak self] in
             do {
@@ -121,7 +121,7 @@ final class DocumentLeanInfoview {
                 pendingIndicator = nil
                 result = info
                 request = nil
-                display(info, for: next)
+                display(info)
             } catch {
                 guard !Task.isCancelled, let self, query == next, currentQuery() == next else { return }
                 pendingIndicator?.cancel()
@@ -132,12 +132,8 @@ final class DocumentLeanInfoview {
         }
     }
 
-    private func display(_ info: LeanInfo, for query: Query) {
-        let pos = info.position
-        model.fileName = query.url.lastPathComponent
-        model.sourcePosition = pos
-        model.display(.result(location: "\(query.url.lastPathComponent):\(pos.line + 1):\(pos.character)",
-                              goals: info.goals, expectedType: info.expectedType,
-                              messages: document.languageFeatures.session.leanMessages, line: pos.line))
+    private func display(_ info: LeanInfo) {
+        model.display(.result(position: info.position, goals: info.goals, expectedType: info.expectedType,
+                              messages: document.languageFeatures.session.leanMessages))
     }
 }

@@ -1,9 +1,13 @@
 import AppKit
 
+private extension LSPPosition {
+    var leanCoordinates: String { "\(line + 1):\(character)" }
+}
+
 enum LeanInfoviewState: Equatable {
     case idle
     case status(String)
-    case result(location: String, goals: [LeanGoal]?, expectedType: LeanGoal?, messages: [LeanMessage], line: Int)
+    case result(position: LSPPosition, goals: [LeanGoal]?, expectedType: LeanGoal?, messages: [LeanMessage])
 }
 
 /// All frames in one window follow the same editor and share one request for its proof state.
@@ -11,8 +15,6 @@ enum LeanInfoviewState: Equatable {
 final class LeanInfoviewModel {
     let preferences: LeanGoalPreferences
     var sourceRevision: Int?
-    var sourcePosition: LSPPosition?
-    var fileName: String?
     var onRevealPosition: ((LSPPosition) -> Void)?
     var onVisibilityChange: (() -> Void)?
     var onRevealMessage: ((LeanMessage) -> Void)?
@@ -46,8 +48,6 @@ final class LeanInfoviewModel {
 
     func reset() {
         context += 1
-        sourcePosition = nil
-        fileName = nil
         state = .idle
         locationsCurrent = false
         for group in views.values { for view in group { view.refresh() } }
@@ -59,8 +59,6 @@ final class LeanInfoviewView: NSScrollView, NSMenuItemValidation {
     private struct Report: Equatable {
         let state: LeanInfoviewState
         let revision: Int?
-        let position: LSPPosition?
-        let fileName: String?
     }
 
     private let contents = LeanReportContents()
@@ -149,7 +147,7 @@ final class LeanInfoviewView: NSScrollView, NSMenuItemValidation {
             frozenMessages = nil
             expanded.removeAll()
         }
-        let report = Report(state: model.state, revision: model.sourceRevision, position: model.sourcePosition, fileName: model.fileName)
+        let report = Report(state: model.state, revision: model.sourceRevision)
         guard live != report else { return }
         live = report
         if !isPaused { displayed = report }
@@ -176,7 +174,7 @@ final class LeanInfoviewView: NSScrollView, NSMenuItemValidation {
     }
 
     private func canReveal(_ message: LeanMessage, revision: Int?) -> Bool {
-        guard canReveal(revision: revision), case let .result(_, _, _, messages, _) = live?.state else { return false }
+        guard canReveal(revision: revision), case let .result(_, _, _, messages) = live?.state else { return false }
         return messages.contains(message)
     }
 
@@ -189,7 +187,7 @@ final class LeanInfoviewView: NSScrollView, NSMenuItemValidation {
             addReport(pin.report, id: pin.id.uuidString, pin: pin.id)
         }
         addReport(displayed, id: "Current", pin: nil)
-        if let report = frozenMessages ?? live, case let .result(_, _, _, messages, line) = report.state {
+        if let report = frozenMessages ?? live, case let .result(position, _, _, messages) = report.state {
             let all = messages.filter { !$0.isSilent }
             let id = "AllMessages"
             let sort = sortByProximity ? "Sort by message location" : "Sort by proximity to text cursor"
@@ -198,7 +196,7 @@ final class LeanInfoviewView: NSScrollView, NSMenuItemValidation {
                 ("arrow.up.arrow.down", sort, .sort),
                 (paused ? "play" : "pause", paused ? "Resume All Messages" : "Pause All Messages", .pauseMessages),
             ])
-            if open { addMessages(all, report: report, section: id, depth: 1, line: sortByProximity ? line : nil) }
+            if open { addMessages(all, report: report, section: id, depth: 1, line: sortByProximity ? position.line : nil) }
         }
         contents.endUpdates(width: contentSize.width, minHeight: contentSize.height)
         updateTargets()
@@ -211,26 +209,24 @@ final class LeanInfoviewView: NSScrollView, NSMenuItemValidation {
             addText(id, text: "Open a Lean file to see its proof state.", depth: 0, gap: 0, subdued: true)
         case let .status(message):
             addText(id, text: message, depth: 0, gap: 0, subdued: true)
-        case let .result(location, goals, expectedType, messages, line):
+        case let .result(position, goals, expectedType, messages):
             var actions: [LeanRowAction] = []
             if let pin {
-                if let p = report.position {
-                    actions.append(("arrow.up.right.square", "Go to pinned location", .goToPosition(p, report.revision)))
-                }
+                actions.append(("arrow.up.right.square", "Go to pinned location", .goToPosition(position, report.revision)))
                 actions.append(("pin.slash", "Unpin position", .unpin(pin)))
             } else {
                 actions.append(("pin", "Pin position", .pin))
                 actions.append((isPaused ? "play" : "pause", isPaused ? "Resume updating" : "Pause updating", .pause))
             }
             let suffix = pin != nil ? " (pinned)" : isPaused ? " (paused)" : ""
-            guard addHeader(id, title: location + suffix, depth: 0, gap: contents.rows.isEmpty ? 0 : 12, actions: actions) else { return }
+            guard addHeader(id, title: position.leanCoordinates + suffix, depth: 0, gap: contents.rows.isEmpty ? 0 : 12, actions: actions) else { return }
             if let goals { addGoals(goals, section: .tactic, group: id) }
             if let expectedType { addGoals([expectedType], section: .expected, group: id) }
-            let local = messages.filter { $0.covers(line: line) }
+            let local = messages.filter { $0.covers(line: position.line) }
             if !local.isEmpty {
                 let key = id + ".Messages"
                 if addHeader(key, title: "Messages" + tally(local), depth: 1, gap: 13) {
-                    addMessages(local, report: report, section: key, depth: 2, line: line)
+                    addMessages(local, report: report, section: key, depth: 2, line: position.line)
                 }
             } else if goals == nil && expectedType == nil {
                 addText(id + ".Empty", text: "No information at this position.", depth: 2, gap: 5, subdued: true)
@@ -301,8 +297,7 @@ final class LeanInfoviewView: NSScrollView, NSMenuItemValidation {
             case 3: .systemGreen
             default: .secondaryLabelColor
             }
-            let address = (report.fileName.map { $0 + ":" } ?? "") + "\(p.line + 1):\(p.character)"
-            if addHeader(id, title: address, depth: depth, gap: 4, color: color,
+            if addHeader(id, title: p.leanCoordinates, depth: depth, gap: 4, color: color,
                          actions: [("arrow.up.right.square", "Go to source location of message", .goToMessage(message, report.revision))]) {
                 addText(id + ".Body", text: message.message, depth: depth + 1, gap: 6)
             }
