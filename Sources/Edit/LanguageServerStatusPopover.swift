@@ -29,6 +29,7 @@ final class LanguageServerStatusPopover: NSObject {
     private let popover = NSPopover()
     private let stack = NSStackView()
     private let perform: (LanguageServer, LanguageServerCommand) -> Void
+    private let selectZigServer: (LanguageServer) -> Void
     private var rows: [LanguageServer: ServerPopoverRow] = [:]
     private var visibleServers: [LanguageServer] = []
 
@@ -39,7 +40,9 @@ final class LanguageServerStatusPopover: NSObject {
         let enabled: Set<LanguageServerCommand>
     }
 
-    init(perform: @escaping (LanguageServer, LanguageServerCommand) -> Void) {
+    init(perform: @escaping (LanguageServer, LanguageServerCommand) -> Void,
+         selectZigServer: @escaping (LanguageServer) -> Void) {
+        self.selectZigServer = selectZigServer
         self.perform = perform
         super.init()
 
@@ -72,7 +75,7 @@ final class LanguageServerStatusPopover: NSObject {
                 row = existing
             } else {
                 let server = status.server
-                row = ServerPopoverRow(server: server) { [perform] in perform(server, $0) }
+                row = ServerPopoverRow(server: server, selectZigServer: selectZigServer) { [perform] in perform(server, $0) }
                 rows[server] = row
             }
             return row.update(status)
@@ -139,7 +142,8 @@ private final class ServerPopoverRow: NSView {
             return image
         }
         var logos: [LanguageServer: NSImage] = [:]
-        logos[.zig] = load("zls.svg")
+        logos[.zls] = load("zls.svg")
+        logos[.zigAnalyzer] = load("zig-analyzer.svg")
         if let swiftlang = load("swiftlang.png"), let clangd = load("clangd.svg") {
             let height: CGFloat = 16
             let spacing: CGFloat = 4
@@ -157,7 +161,8 @@ private final class ServerPopoverRow: NSView {
         return logos
     }()
     private let server: LanguageServer
-    private let name: NSTextField
+    private let name: NSView
+    private let selectZigServer: (LanguageServer) -> Void
     private let detail = NSTextField(labelWithString: "")
     private let logo = NSImageView()
     private let toggleControl = ServerActionButton()
@@ -165,11 +170,28 @@ private final class ServerPopoverRow: NSView {
     private let perform: (LanguageServerCommand) -> Void
     private var toggleCommand = LanguageServerCommand.start
 
-    init(server: LanguageServer, perform: @escaping (LanguageServerCommand) -> Void) {
+    init(server: LanguageServer, selectZigServer: @escaping (LanguageServer) -> Void,
+         perform: @escaping (LanguageServerCommand) -> Void) {
         self.server = server
         self.perform = perform
-        name = NSTextField(labelWithString: server.name)
+        self.selectZigServer = selectZigServer
+        if server.handles(.zig) {
+            let picker = NSPopUpButton(frame: .zero, pullsDown: false)
+            picker.identifier = .init("Edit.LanguageServer.zigServer")
+            picker.controlSize = .small
+            picker.addItems(withTitles: LanguageServer.zigServers.map(\.name))
+            picker.setAccessibilityLabel("Zig language server")
+            name = picker
+        } else {
+            let label = NSTextField(labelWithString: server.name)
+            label.font = .systemFont(ofSize: NSFont.systemFontSize, weight: .semibold)
+            name = label
+        }
         super.init(frame: .zero)
+        if let picker = name as? NSPopUpButton {
+            picker.target = self
+            picker.action = #selector(chooseZigServer(_:))
+        }
         configure(toggleControl, identifier: "Edit.LanguageServer.toggle", action: #selector(performToggle(_:)))
         configure(restartControl, identifier: "Edit.LanguageServer.restart", action: #selector(performRestart(_:)))
         setActionImage("play.fill", for: toggleControl, command: .start)
@@ -196,6 +218,7 @@ private final class ServerPopoverRow: NSView {
         let statusDescription = descriptions.isEmpty
             ? state.failureReason ?? state.title
             : ([state.title] + descriptions).joined(separator: ", ")
+        (name as? NSPopUpButton)?.selectItem(withTitle: server.name)
         name.toolTip = statusDescription
         detail.toolTip = statusDescription
         detail.setAccessibilityLabel(statusDescription)
@@ -233,7 +256,6 @@ private final class ServerPopoverRow: NSView {
     }
 
     private func prepareContent() {
-        name.font = .systemFont(ofSize: NSFont.systemFontSize, weight: .semibold)
         detail.identifier = .init("Edit.LanguageServer.detail")
         detail.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
         detail.textColor = .secondaryLabelColor
@@ -245,7 +267,7 @@ private final class ServerPopoverRow: NSView {
         identity.spacing = 1
         logo.identifier = .init("Edit.LanguageServer.logo")
         logo.image = Self.logos[server]
-        let logoAspectRatio = (logo.image ?? Self.logos[.zig]).map { $0.size.width / $0.size.height } ?? 1
+        let logoAspectRatio = (logo.image ?? Self.logos[.zls]).map { $0.size.width / $0.size.height } ?? 1
         logo.imageAlignment = .alignCenter
         logo.imageScaling = .scaleProportionallyUpOrDown
         for orientation in [NSLayoutConstraint.Orientation.horizontal, .vertical] {
@@ -286,6 +308,12 @@ private final class ServerPopoverRow: NSView {
             actionBackground.topAnchor.constraint(equalTo: restartControl.topAnchor),
             actionBackground.bottomAnchor.constraint(equalTo: restartControl.bottomAnchor),
         ])
+    }
+
+    @objc private func chooseZigServer(_ sender: NSPopUpButton) {
+        let index = sender.indexOfSelectedItem
+        guard LanguageServer.zigServers.indices.contains(index) else { return }
+        selectZigServer(LanguageServer.zigServers[index])
     }
 
     @objc private func performToggle(_ sender: NSButton) { perform(toggleCommand) }

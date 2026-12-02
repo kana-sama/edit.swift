@@ -579,7 +579,7 @@ final class LanguageServerConnection: @unchecked Sendable {
                     ]
                 ]
             ]
-            if server == .solidity {
+            if server.sendsDidSave {
                 textDocument["synchronization"] = ["didSave": true]
             }
             var params: [String: Any] = [
@@ -655,7 +655,8 @@ final class LanguageServerConnection: @unchecked Sendable {
                 if dropsClosedFilesFromWorkspace { workspaceSymbolsNeedRefresh = true }
             }
             if let url = snapshot.url, let language = snapshot.language {
-                try notify("textDocument/didOpen", ["textDocument": ["uri": url.absoluteString, "languageId": language.rawValue,
+                let languageID = server == .zigAnalyzer && url.pathExtension.lowercased() == "zon" ? "zon" : language.rawValue
+                try notify("textDocument/didOpen", ["textDocument": ["uri": url.absoluteString, "languageId": languageID,
                                                                    "version": snapshot.revision, "text": snapshot.text]])
             }
         } else if let url = snapshot.url, previous != nil, capabilities.change != .none {

@@ -50,7 +50,7 @@ enum EditorHoverPresentation: Sendable {
             self = .structured(sections)
             return
         }
-        guard isMarkdown, server != .odin, let hover = ZLSHover(markdown: text) else {
+        guard isMarkdown, server == .zls, let hover = ZLSHover(markdown: text) else {
             self = .markdown(EditorHoverContent(text: text, isMarkdown: isMarkdown))
             return
         }

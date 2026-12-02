@@ -53,7 +53,7 @@ final class ZigTestInvocation: Sendable {
             throw RunError.zigUnavailable
         }
         let parent = file.deletingLastPathComponent()
-        let discoveredRoot = LanguageServer.zig.projectRoot(in: folder ?? parent, activeFile: file, previousRoot: nil,
+        let discoveredRoot = LanguageServer.zls.projectRoot(in: folder ?? parent, activeFile: file, previousRoot: nil,
                                                              searchesParents: folder == nil) ?? parent
         let root = FileBuffer.canonicalURL(discoveredRoot)
         let project = await ZigProjectTest.find(executable: executable, environment: environment, directory: root, file: file)

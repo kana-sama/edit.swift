@@ -24,7 +24,7 @@ final class LanguageServerSession {
         }
     }
 
-    let server: LanguageServer
+    private(set) var server: LanguageServer
     var onStateChange: (() -> Void)?
     var onProgressChange: (() -> Void)?
     var onSemanticTokensRefresh: (() -> Void)?
@@ -62,7 +62,7 @@ final class LanguageServerSession {
     }
     var canPreviewSemanticTokens: Bool {
         // SourceKit computes file-wide semantic tokens even for a range request.
-        isReady && server == .zig && capabilities?.semanticTokens?.full == true
+        isReady && server.handles(.zig) && capabilities?.semanticTokens?.full == true
             && capabilities?.semanticTokens?.range == true && document.text.utf8.count >= 64 * 1_024
     }
     var supportsDocumentSymbols: Bool { isReady && capabilities?.documentSymbols == true }
@@ -95,7 +95,7 @@ final class LanguageServerSession {
     private var root: URL?
     private let workspacePreferences: WorkspaceLanguageServers
     private var isManuallyStopped = false
-    private var preferenceWorkspace: URL? {
+    var preferenceWorkspace: URL? {
         guard let root, let recognizedScope else { return nil }
         return recognizedScope.searchesParentProjects ? root : recognizedScope.directory
     }
@@ -205,7 +205,7 @@ final class LanguageServerSession {
     }
 
     func didSave(_ url: URL, text: String) {
-        guard server == .solidity, isReady, document.url?.path == url.path,
+        guard server.sendsDidSave, isReady, document.url?.standardizedFileURL == url.standardizedFileURL,
               document.text.utf8.elementsEqual(text.utf8) else { return }
         connection?.didSave(document)
     }
@@ -234,7 +234,8 @@ final class LanguageServerSession {
 
     func workspacePreferenceDidChange() {
         guard isEligible, let workspace = preferenceWorkspace,
-              isManuallyStopped != workspacePreferences.isStopped(server, in: workspace) else { return }
+              (server.handles(.zig) && server != workspacePreferences.zigServer(in: workspace))
+                || isManuallyStopped != workspacePreferences.isStopped(server, in: workspace) else { return }
         activate(root: root, scope: recognizedScope)
     }
 
@@ -382,11 +383,15 @@ final class LanguageServerSession {
 
     private func activate(root: URL?, scope: Scope?) {
         let previousRoot = self.root
-        let settingsFolderChanged = server == .zig && root != nil && recognizedScope?.openedFolder != scope?.openedFolder
+        let settingsFolderChanged = server.handles(.zig) && root != nil && recognizedScope?.openedFolder != scope?.openedFolder
         recognizedScope = scope
         self.root = root
+        let previousServer = server
+        if server.handles(.zig), let workspace = preferenceWorkspace {
+            server = workspacePreferences.zigServer(in: workspace)
+        }
         let stopped = preferenceWorkspace.map { workspacePreferences.isStopped(server, in: $0) } ?? false
-        if previousRoot == root && stopped == isManuallyStopped && !settingsFolderChanged {
+        if previousServer == server && previousRoot == root && stopped == isManuallyStopped && !settingsFolderChanged {
             if phase == .ready { connection?.updateDocument(document) }
             onStateChange?()
             return
@@ -536,7 +541,8 @@ final class LanguageServerSession {
                                                                   openedFolder: URL?) async throws -> Launch? {
         let environment = await launchEnvironment()
         guard !Task.isCancelled else { return nil }
-        if server == .zig, let openedFolder, let executable = try FolderSettings(folder: openedFolder).zlsExecutable() {
+        if server.handles(.zig), let openedFolder,
+           let executable = try FolderSettings(folder: openedFolder).zigExecutable(for: server) {
             return Launch(executable: executable, environment: environment)
         }
         if let path = environment["PATH"], let executable = executable(in: path, named: server.executable),

@@ -1,11 +1,15 @@
 import Foundation
 
-enum LanguageServer: CaseIterable, Sendable {
-    case zig, sourceKit, odin, solidity
+enum LanguageServer: Sendable {
+    case zls, zigAnalyzer, sourceKit, odin, solidity
+
+    static let defaultServers: [Self] = [.zls, .sourceKit, .odin, .solidity]
+    static let zigServers: [Self] = [.zls, .zigAnalyzer]
 
     var name: String {
         switch self {
-        case .zig: "ZLS"
+        case .zls: "ZLS"
+        case .zigAnalyzer: "zig-analyzer"
         case .sourceKit: "SourceKit-LSP"
         case .odin: "OLS"
         case .solidity: "Solar"
@@ -14,7 +18,8 @@ enum LanguageServer: CaseIterable, Sendable {
 
     var executable: String {
         switch self {
-        case .zig: "zls"
+        case .zls: "zls"
+        case .zigAnalyzer: "zig-analyzer"
         case .sourceKit: "sourcekit-lsp"
         case .odin: "ols"
         case .solidity: "forge"
@@ -23,15 +28,15 @@ enum LanguageServer: CaseIterable, Sendable {
 
     var arguments: [String] { self == .solidity ? ["lsp", "--stdio"] : [] }
 
-    var usesCanonicalFileURLs: Bool { self != .zig }
+    var usesCanonicalFileURLs: Bool { self != .zls }
+    var sendsDidSave: Bool { self == .solidity || self == .zigAnalyzer }
 
-    init?(language: SyntaxLanguage) {
-        switch language {
-        case .zig: self = .zig
-        case .swift, .c, .cpp, .objectiveC, .objectiveCPP: self = .sourceKit
-        case .odin: self = .odin
-        case .solidity: self = .solidity
-        default: return nil
+    func handles(_ language: SyntaxLanguage) -> Bool {
+        switch self {
+        case .zls, .zigAnalyzer: language == .zig
+        case .sourceKit: [.swift, .c, .cpp, .objectiveC, .objectiveCPP].contains(language)
+        case .odin: language == .odin
+        case .solidity: language == .solidity
         }
     }
 }

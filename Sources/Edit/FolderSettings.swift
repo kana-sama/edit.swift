@@ -3,20 +3,18 @@ import Foundation
 struct FolderSettings {
     let folder: URL
 
-    private struct Zig: Decodable {
-        let zlsPath: String?
-
-        enum CodingKeys: String, CodingKey {
-            case zlsPath = "zls_path"
-        }
-    }
-
     private struct SettingsError: LocalizedError {
         let errorDescription: String?
         init(_ reason: String) { errorDescription = ".edit/zig.json: \(reason)" }
     }
 
-    func zlsExecutable() throws -> URL? {
+    func zigExecutable(for server: LanguageServer) throws -> URL? {
+        let key: String
+        switch server {
+        case .zls: key = "zls_path"
+        case .zigAnalyzer: key = "zig_analyzer_path"
+        default: return nil
+        }
         let file = folder.appending(path: ".edit/zig.json", directoryHint: .notDirectory)
         let data: Data
         do {
@@ -31,15 +29,13 @@ struct FolderSettings {
             throw SettingsError(error.localizedDescription)
         }
 
-        let settings: Zig
-        do {
-            settings = try JSONDecoder().decode(Zig.self, from: data)
-        } catch {
-            throw SettingsError("Expected a JSON object with an optional string named zls_path.")
+        guard let settings = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
+            throw SettingsError("Expected a JSON object.")
         }
-        guard let path = settings.zlsPath else { return nil }
+        guard let value = settings[key], !(value is NSNull) else { return nil }
+        guard let path = value as? String else { throw SettingsError("\(key) must be a string.") }
         guard !path.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, !path.utf8.contains(0) else {
-            throw SettingsError("zls_path must contain a file path.")
+            throw SettingsError("\(key) must contain a file path.")
         }
         let expanded = (path as NSString).expandingTildeInPath
         let base = URL(filePath: folder.path, directoryHint: .isDirectory)
@@ -47,7 +43,7 @@ struct FolderSettings {
         let target = executable.resolvingSymlinksInPath()
         guard (try? target.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true,
               FileManager.default.isExecutableFile(atPath: target.path) else {
-            throw SettingsError("zls_path does not point to an executable file: \(executable.path)")
+            throw SettingsError("\(key) does not point to an executable file: \(executable.path)")
         }
         return executable
     }

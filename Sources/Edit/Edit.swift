@@ -1865,6 +1865,10 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
                 let file = URL(fileURLWithPath: screenshot).deletingPathExtension().path + suffix
                 try self.captureCheckView(view, screenshot: file)
             })
+        case "lsp-zig-analyzer":
+            try await LanguageServerCheck.checkZigAnalyzer(in: self, replacing: document) { view in
+                try self.captureCheckView(view, screenshot: screenshot)
+            }
         case "lsp-progress":
             try await LanguageServerProgressCheck.run(in: self, document: document) { view, suffix in
                 guard let screenshot else { return }

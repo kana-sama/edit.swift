@@ -4,7 +4,7 @@ import Foundation
 extension LanguageServer {
     private var manifests: [String] {
         switch self {
-        case .zig: ["build.zig", "build.zig.zon"]
+        case .zls, .zigAnalyzer: ["build.zig", "build.zig.zon"]
         case .sourceKit: ["Package.swift", "buildServer.json", "compile_commands.json", "compile_flags.txt"]
         case .odin: ["ols.json"]
         case .solidity: ["foundry.toml", "remappings.txt"]
@@ -12,13 +12,15 @@ extension LanguageServer {
     }
 
     func projectRoot(in directory: URL, activeFile: URL?, previousRoot: URL?, searchesParents: Bool) -> URL? {
-        let folder = if usesCanonicalFileURLs {
+        // Keep the project identity stable when switching Zig providers or rechecking the same folder.
+        let canonicalRoot = !handles(.zig)
+        let folder = if canonicalRoot {
             URL(filePath: FileBuffer.canonicalURL(directory).path, directoryHint: .isDirectory)
         } else {
             directory.resolvingSymlinksInPath().standardizedFileURL
         }
         let active = activeFile.map { file in
-            usesCanonicalFileURLs ? FileBuffer.canonicalURL(file) : file.resolvingSymlinksInPath().standardizedFileURL
+            canonicalRoot ? FileBuffer.canonicalURL(file) : file.resolvingSymlinksInPath().standardizedFileURL
         }
         if let file = active,
            contains(file, in: folder), FileManager.default.fileExists(atPath: file.path) {
@@ -113,7 +115,7 @@ extension LanguageServer {
     }
 
     private func isSource(_ file: URL) -> Bool {
-        LanguageServer(language: .detected(at: file)) == self
+        handles(.detected(at: file))
     }
 
     private func contains(_ url: URL, in folder: URL) -> Bool {

@@ -146,7 +146,7 @@ enum OdinLSPCheck {
         lsp.perform(.stop)
         try await wait("stop OLS") { session.state == .stopped }
         try require(app.workspaceLanguageServers.isStopped(.odin, in: root)
-                    && !app.workspaceLanguageServers.isStopped(.zig, in: root)
+                    && !app.workspaceLanguageServers.isStopped(.zls, in: root)
                     && !app.workspaceLanguageServers.isStopped(.sourceKit, in: root),
                     "save the stop preference for OLS only")
         try #"{"enable_checker":false,"enable_semantic_tokens":false}"#.write(to: config, atomically: true, encoding: .utf8)

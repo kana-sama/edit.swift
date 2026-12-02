@@ -149,11 +149,11 @@ final class DocumentSymbolRename {
                 }
                 let text = source.text as NSString
                 let sourceName = text.substring(with: range)
-                let quoted = source.server == .zig && range.location >= 2 && range.upperBound < text.length &&
+                let quoted = source.language == .zig && range.location >= 2 && range.upperBound < text.length &&
                     text.substring(with: NSRange(location: range.location - 2, length: 2)) == "@\"" &&
                     text.character(at: range.upperBound) == 34
                 let spelling = quoted ? "@\"\(sourceName)\"" : sourceName
-                let name = if source.server == .zig {
+                let name = if source.language == .zig {
                     ZigRenameName.decoded(spelling) ?? prepared.placeholder ?? sourceName
                 } else {
                     sourceName

@@ -58,7 +58,7 @@ enum LanguageServerStateCheck {
                 session.isEligible && session.state == .stopped && lsp.statusIndicatorForCheck == .stopped
             }
             try require(lsp.canPerform(.start), "offer an explicit start after restoration")
-            try require(!app.workspaceLanguageServers.isStopped(.zig, in: workspace), "keep ZLS enabled independently")
+            try require(!app.workspaceLanguageServers.isStopped(.zls, in: workspace), "keep ZLS enabled independently")
             try await checkHeaderColors(in: document, text: text)
             lsp.perform(.start)
             try await wait("explicitly start the restored server") { session.state == .ready }

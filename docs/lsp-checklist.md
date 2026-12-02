@@ -4,16 +4,16 @@
 
 ✓ works in Edit. A blank cell means the server supports the method and Edit could add it. ✗ means the server does not support the method. The SourceKit-LSP column describes Swift. C-family support uses clangd and can expose different methods. Implemented methods come first, then implementation candidates, then methods unavailable on the listed servers.
 
-Checked November 25, 2026 against ZLS 0.17.0 and SourceKit-LSP bundled with Apple Swift 6.4 (swiftlang-6.4.0.33.1). OLS was checked November 26, 2026 against dev-2026-11. See [Solar](#solar) for the Foundry integration checked with Forge 1.10.0. Some methods depend on client capabilities, server settings or project indexing. The table covers [LSP 3.18][lsp] editor features and the messages that enable them. It is a catalog of options for Edit. [OLS request handlers][ols-handlers]
+Checked November 25, 2026 against ZLS 0.17.0 and SourceKit-LSP bundled with Apple Swift 6.4 (swiftlang-6.4.0.33.1). OLS was checked November 26, 2026 against dev-2026-11. See [zig-analyzer](#zig-analyzer) for the alternative Zig server. See [Solar](#solar) for the Foundry integration checked with Forge 1.10.0. Some methods depend on client capabilities, server settings or project indexing. The table covers [LSP 3.18][lsp] editor features and the messages that enable them. It is a catalog of options for Edit. [OLS request handlers][ols-handlers]
 
 Edit ranks comparable [workspace symbol matches](features/lsp-symbol-navigation/spec.md#go-to-workspace-symbol) by their proximity to the active folder's root across the connected servers.
 
-Edit uses full [semantic token results](features/lsp-highlighting/spec.md) for scrolling and a concurrent visible-range preview for large ZLS files. It also supports range-only providers and deltas.
+Edit uses full [semantic token results](features/lsp-highlighting/spec.md) for scrolling and a concurrent visible-range preview for large Zig files with a range provider. It also supports range-only providers and deltas.
 
 Edit [underlines published errors and shows their messages after the affected lines](features/lsp-diagnostics/spec.md). While the server checks an edit, these marks briefly follow the surviving text.
 The [Worktree marks files and collapsed folders with published errors](features/lsp-worktree-diagnostics/spec.md).
 
-[Completion, signature help, and formatting](features/lsp-editing/spec.md) use shared commands for ZLS, OLS, Solar, and SourceKit-LSP, including clangd-backed C-family files.
+[Completion, signature help, and formatting](features/lsp-editing/spec.md) use shared commands for ZLS, zig-analyzer, OLS, Solar, and SourceKit-LSP, including clangd-backed C-family files.
 The [Format on Save switch](features/format-on-save/spec.md) runs document formatting on an explicit Save.
 
 | Method                                                                       | ZLS   | SourceKit-LSP | OLS   |
@@ -155,6 +155,10 @@ Update this checklist in the same change as an Edit LSP feature or server integr
 - [x] Display full-document semantic tokens when OLS enables them. [Edit specification](features/odin-lsp/spec.md)
 - [ ] Surface Odin compiler diagnostics and checker profiles. [OLS configuration][ols-config]
 - [ ] Show inferred types, parameter names, and default arguments through OLS inlay hints. [OLS configuration][ols-config]
+
+## zig-analyzer
+
+The [Zig server selector](features/zig-analyzer/spec.md) connects Edit to zig-analyzer. The shared client supports definitions, references, document highlights, document and workspace symbols, prepare/rename, completion and resolve, signature help, and formatting. The hover displays the original server Markdown. Diagnostics use published errors, and semantic highlighting uses the advertised range, full and delta methods. [Server capabilities](https://github.com/jinzhongjia/zig-analyzer/blob/v0.5.2/src/server/Server.zig)
 
 ## Solar
 

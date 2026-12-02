@@ -165,7 +165,7 @@ enum ZigTestCodeLensCheck {
         if let fixture = environment["EDIT_ZIG_TEST_PROJECT_FILE"], let name = environment["EDIT_ZIG_TEST_PROJECT_CASE"] {
             let file = FileBuffer.canonicalURL(URL(filePath: fixture))
             let parent = file.deletingLastPathComponent()
-            let root = LanguageServer.zig.projectRoot(in: parent, activeFile: file, previousRoot: nil, searchesParents: true) ?? parent
+            let root = LanguageServer.zls.projectRoot(in: parent, activeFile: file, previousRoot: nil, searchesParents: true) ?? parent
             try await runProjectCase(project: root, file: file, name: name, in: app, document: document)
         }
     }

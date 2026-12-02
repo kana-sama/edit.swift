@@ -2,9 +2,9 @@ import AppKit
 
 @MainActor
 enum LanguageServerCheck {
-    private struct Failure: LocalizedError {
+    struct Failure: LocalizedError {
         let errorDescription: String?
-        init(_ message: String) { errorDescription = "ZLS check: \(message)" }
+        init(_ message: String) { errorDescription = "Zig LSP check: \(message)" }
     }
 
     static func run(in app: Edit, document: DocumentWindow, capture: (NSWindow) throws -> Void,
@@ -623,7 +623,7 @@ enum LanguageServerCheck {
 
             Log a debug message. This log level is intended to be used for messages which are only useful for debugging.
             """
-        let presentation = EditorHoverPresentation(text: raw, isMarkdown: true)
+        let presentation = EditorHoverPresentation(text: raw, isMarkdown: true, server: .zls)
         guard let screen = owner.screen ?? NSScreen.main else { throw Failure("find a screen for the sections") }
         let area = screen.visibleFrame
         let anchor = NSRect(x: area.midX, y: area.midY, width: 20, height: 14)
@@ -711,7 +711,7 @@ enum LanguageServerCheck {
 
         let typeOnly = raw.replacingOccurrences(of: referenceLine + "\n\n", with: "")
         guard let typePanel = EditorHoverPopover(owner: owner, appearance: owner.effectiveAppearance, anchor: anchor,
-                                                  presentation: EditorHoverPresentation(text: typeOnly, isMarkdown: true),
+                                                  presentation: EditorHoverPresentation(text: typeOnly, isMarkdown: true, server: .zls),
                                                   onNavigate: { _ in }, onEnter: {}, onExit: {}),
               let typeView = typePanel.window.contentView,
               let label = descend(typeView, matching: { $0.identifier?.rawValue == "EditorLanguageHover.Type.label" }) as? NSTextField,
@@ -727,7 +727,7 @@ enum LanguageServerCheck {
         try capture(typeView, "hover-type-only")
 
         let longDocumentation = raw + String(repeating: "\n\nA documentation paragraph in a long hover.", count: 20)
-        let longPresentation = EditorHoverPresentation(text: longDocumentation, isMarkdown: true)
+        let longPresentation = EditorHoverPresentation(text: longDocumentation, isMarkdown: true, server: .zls)
         guard let longPanel = EditorHoverPopover(owner: owner, appearance: owner.effectiveAppearance, anchor: anchor,
                                                   presentation: longPresentation, onNavigate: { _ in }, onEnter: {}, onExit: {}),
               let longView = longPanel.window.contentView, let lastSection = hoverBody(.references, in: longView),
@@ -747,7 +747,7 @@ enum LanguageServerCheck {
         try expect(builtin?.types.isEmpty == true && builtin?.documentation == "See **coercion**.", "preserve builtin documentation")
         for unfamiliar in ["| Decimal | Hex |\n|---|---|\n| 8 | 0x8 |", alternatives + "\n\n" + alternatives,
                            "```zig\nx\n```\n```zig\nmissing wrapper\n```"] {
-            let fallback = EditorHoverPresentation(text: unfamiliar, isMarkdown: true)
+            let fallback = EditorHoverPresentation(text: unfamiliar, isMarkdown: true, server: .zls)
             guard case .markdown(let content) = fallback else { throw Failure("keep unsupported ZLS Markdown in the generic hover") }
             try expect(content.attributedText().length > 0, "keep fallback content visible")
         }
@@ -822,7 +822,7 @@ enum LanguageServerCheck {
         }
     }
 
-    private static func hoverMouseEvent(_ type: NSEvent.EventType, at point: NSPoint, in window: NSWindow) throws -> NSEvent {
+    static func hoverMouseEvent(_ type: NSEvent.EventType, at point: NSPoint, in window: NSWindow) throws -> NSEvent {
         guard let event = NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
                                              timestamp: ProcessInfo.processInfo.systemUptime,
                                              windowNumber: window.windowNumber, context: nil, eventNumber: 1,
@@ -855,7 +855,7 @@ enum LanguageServerCheck {
         descend(view, matching: { $0.identifier?.rawValue == "EditorLanguageHover.\(kind.rawValue).body" }) as? NSTextView
     }
 
-    private static func descend(_ view: NSView?, matching predicate: (NSView) -> Bool) -> NSView? {
+    static func descend(_ view: NSView?, matching predicate: (NSView) -> Bool) -> NSView? {
         guard let view else { return nil }
         if predicate(view) { return view }
         for child in view.subviews {
@@ -864,14 +864,14 @@ enum LanguageServerCheck {
         return nil
     }
 
-    private static func wait(_ message: String, until condition: () -> Bool) async throws {
+    static func wait(_ message: String, until condition: () -> Bool) async throws {
         let clock = ContinuousClock()
         let deadline = clock.now + .seconds(12)
         while !condition(), clock.now < deadline { try await Task.sleep(for: .milliseconds(20)) }
         try expect(condition(), message)
     }
 
-    private static func expect(_ condition: Bool, _ message: String) throws {
+    static func expect(_ condition: Bool, _ message: String) throws {
         if !condition { throw Failure(message) }
     }
 }

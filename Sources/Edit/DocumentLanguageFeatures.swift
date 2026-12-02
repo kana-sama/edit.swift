@@ -50,17 +50,22 @@ final class DocumentLanguageFeatures: NSObject, NSUserInterfaceValidations {
         return session
     }
     var session: LanguageServerSession {
-        sourceServer.flatMap { session(for: $0) }
-            ?? workspaceSessions.first ?? sessions.first(where: \.isEligible) ?? sessions[0]
+        sourceSession ?? workspaceSessions.first ?? sessions.first(where: \.isEligible) ?? sessions[0]
     }
 
     private func session(for server: LanguageServer) -> LanguageServerSession? {
         sessions.first { $0.server == server }
     }
-    private lazy var symbolRename = DocumentSymbolRename(document: document, app: app)
-    private lazy var status = LanguageServerStatusPopover { [weak self] server, command in
-        self?.perform(command, for: server)
+    private func session(forLanguage language: SyntaxLanguage) -> LanguageServerSession? {
+        sessions.first { $0.server.handles(language) }
     }
+
+    private lazy var symbolRename = DocumentSymbolRename(document: document, app: app)
+    private lazy var status = LanguageServerStatusPopover(perform: { [weak self] server, command in
+        self?.perform(command, for: server)
+    }, selectZigServer: { [weak self] server in
+        self?.selectZigServer(server)
+    })
     var statusButton: NSButton { status.button }
 #if EDIT_AGENT_CHECKS
     var statusPopoverForCheck: NSView? { status.contentForCheck }
@@ -69,7 +74,7 @@ final class DocumentLanguageFeatures: NSObject, NSUserInterfaceValidations {
 #endif
     private var sourceURL: URL?
     private var sourceLanguage: SyntaxLanguage?
-    private var sourceServer: LanguageServer? { sourceLanguage.flatMap(LanguageServer.init(language:)) }
+    private var sourceSession: LanguageServerSession?
     private var sourceFolder: URL?
     private var searchesParentProjects = false
     private var navigationTask: Task<Void, Never>?
@@ -82,7 +87,7 @@ final class DocumentLanguageFeatures: NSObject, NSUserInterfaceValidations {
     init(document: DocumentWindow, app: Edit) {
         self.document = document
         self.app = app
-        sessions = LanguageServer.allCases.map {
+        sessions = LanguageServer.defaultServers.map {
             LanguageServerSession(server: $0, workspacePreferences: app.workspaceLanguageServers)
         }
         super.init()
@@ -124,8 +129,8 @@ final class DocumentLanguageFeatures: NSObject, NSUserInterfaceValidations {
     func updateDocument() {
         guard !isClosed, !app.isQuitting else { return }
         let language = document.resolvedSyntaxLanguage
-        let server = LanguageServer(language: language)
-        let url = document.hasEditableTextDocument && server != nil ? document.fileURL : nil
+        let activeSession = session(forLanguage: language)
+        let url = document.hasEditableTextDocument && activeSession != nil ? document.fileURL : nil
         let sourceLanguage = url == nil ? nil : language
         let folder = document.folderURL ?? document.displayedFileURL?.deletingLastPathComponent()
         let inferRoot = document.folderURL == nil
@@ -139,14 +144,15 @@ final class DocumentLanguageFeatures: NSObject, NSUserInterfaceValidations {
         document.editor.languageAssistance?.contextChanged()
         sourceURL = url
         self.sourceLanguage = sourceLanguage
+        sourceSession = url == nil ? nil : activeSession
         sourceFolder = folder
         searchesParentProjects = inferRoot
         cancelLookup()
         document.editor.invalidateLanguageInteraction()
         let text = url == nil ? "" : document.textWithConflictPrefixes
         for session in sessions {
-            session.setDocument(url: session.server == sourceServer ? url : nil,
-                                language: session.server == sourceServer ? sourceLanguage : nil,
+            session.setDocument(url: session === activeSession ? url : nil,
+                                language: session === activeSession ? sourceLanguage : nil,
                                 folder: folder, searchesParentProjects: inferRoot, text: text)
         }
         document.editor.setDiagnostics([])
@@ -169,8 +175,8 @@ final class DocumentLanguageFeatures: NSObject, NSUserInterfaceValidations {
     }
 
     func documentDidSave(_ url: URL, text: String) {
-        guard !isClosed, sourceServer == .solidity, sourceURL == url else { return }
-        session.didSave(url, text: text)
+        guard !isClosed, sourceURL == url else { return }
+        sourceSession?.didSave(url, text: text)
     }
 
     func workspaceSymbols(query: String) async throws -> [LSPSymbol] {
@@ -268,6 +274,22 @@ final class DocumentLanguageFeatures: NSObject, NSUserInterfaceValidations {
         case .start: return session.canStart
         case .stop: return session.canStop
         case .restart: return session.canRestart
+        }
+    }
+
+    private func selectZigServer(_ selection: LanguageServer) {
+        guard !isClosed, !app.isQuitting, let zig = session(forLanguage: .zig),
+              zig.isEligible, let workspace = zig.preferenceWorkspace else { return }
+        app.workspaceLanguageServers.selectZigServer(selection, in: workspace)
+        for window in app.documents {
+            let features = window.languageFeatures
+            guard !features.isClosed, let session = features.session(forLanguage: .zig) else { continue }
+            let previous = session.server
+            session.workspacePreferenceDidChange()
+            if session.server != previous, session === features.sourceSession {
+                features.navigationID &+= 1
+                features.cancelLookup()
+            }
         }
     }
 
