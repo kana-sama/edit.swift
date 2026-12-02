@@ -75,9 +75,7 @@ struct LSPSemanticTokens: Sendable {
 
     func spans(in index: LSPTextIndex, legend: LSPSemanticTokenOptions.Legend, language: SyntaxLanguage?) throws -> [SyntaxSpan] {
         guard data.count.isMultiple(of: 5) else { throw LSPFailure.invalidMessage }
-        let colors = legend.tokenTypes.map { Self.color($0, language: language) }
-        let readonly = legend.tokenModifiers.firstIndex(of: "readonly")
-        let readonlyMask: UInt32 = readonly.map { 1 << $0 } ?? 0
+        let colors = legend.tokenTypes.map(Self.color)
         var spans: [SyntaxSpan] = []
         spans.reserveCapacity(data.count / 5)
         var line = 0
@@ -92,9 +90,7 @@ struct LSPSemanticTokens: Sendable {
             guard colors.indices.contains(type) else { throw LSPFailure.invalidMessage }
             guard var color = colors[type], let range = index.semanticTokenRange(line: line, column: column, length: Int(data[i + 2])),
                   range.location >= lastEnd else { continue }
-            if legend.tokenTypes[type] == "variable" && data[i + 4] & readonlyMask != 0 {
-                color = .property
-            } else if legend.tokenTypes[type] == "leanSorryLike" {
+            if legend.tokenTypes[type] == "leanSorryLike" {
                 // Lean also uses this token for stop and #exit.
                 let spelling = index.substring(in: range)
                 if spelling == "sorry" || spelling == "admit" { color = .proofPlaceholder }
@@ -112,9 +108,8 @@ struct LSPSemanticTokens: Sendable {
         return spans
     }
 
-    private static func color(_ type: String, language: SyntaxLanguage?) -> SyntaxColor? {
+    private static func color(_ type: String) -> SyntaxColor? {
         switch type {
-        case "variable": language == .lean ? .property : .plain
         case "namespace", "type", "class", "enum", "interface", "struct", "typeParameter",
              "concept", "union", "opaque", "errorTag": .type
         case "function", "method", "builtin": .function
@@ -123,7 +118,7 @@ struct LSPSemanticTokens: Sendable {
         case "comment": .comment
         case "string", "regexp", "character": .string
         case "number": .number
-        case "property", "enumMember", "event", "field", "member", "parameter": .property
+        case "variable", "property", "enumMember", "event", "field", "member", "parameter": .property
         case "decorator", "attribute": .attribute
         default: nil
         }

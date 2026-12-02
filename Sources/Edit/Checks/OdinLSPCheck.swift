@@ -218,7 +218,7 @@ enum OdinLSPCheck {
             ("Record{Constant, twice", "twice", nil, .function),
             ("Scalar(2)", "Scalar", nil, .type),
             ("item.callback(3)", "callback", nil, .property),
-            ("callback_value(4)", "callback_value", nil, .plain),
+            ("callback_value(4)", "callback_value", nil, .property),
             ("Direction.Right", "Right", nil, .property),
             ("_ = format.println", "println", nil, .function),
             ("format.println(item.field)", "println", nil, .function),

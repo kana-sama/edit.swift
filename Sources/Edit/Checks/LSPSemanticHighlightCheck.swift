@@ -63,8 +63,8 @@ enum LSPSemanticHighlightCheck {
         try require(hasColor("ZigWidget", in: document, color: .type) && hasColor("ZigWidget", in: document, layer: .lsp, color: .type)
                     && paintedColor("ZigWidget", in: document) == SyntaxColor.type.nativeColor,
                     "use the same type color for a direct container declaration")
-        try require(!hasColor("Counter", in: document) && hasColor("Counter", in: document, layer: .lsp, color: .plain)
-                    && paintedColor("Counter", in: document) == .textColor &&
+        try require(!hasColor("Counter", in: document) && hasColor("Counter", in: document, layer: .lsp, color: .property)
+                    && paintedColor("Counter", in: document) == SyntaxColor.property.nativeColor &&
                     !hasColor("WidgetAlias", in: document) && paintedColor("WidgetAlias", in: document) == SyntaxColor.type.nativeColor,
                     "let ZLS classify ambiguous declarations while Tree-sitter paints syntax")
 
@@ -80,8 +80,8 @@ enum LSPSemanticHighlightCheck {
         try require(paintedColor("@sizeOf", in: document) == SyntaxColor.function.nativeColor,
                     "keep the built-in function color when removing the semantic overlay")
         try require(paintedColor("ZigWidget", in: document) == SyntaxColor.type.nativeColor
-                    && paintedColor("WidgetAlias", in: document) == .textColor,
-                    "keep the direct type declaration colored and leave the alias to ZLS")
+                    && paintedColor("WidgetAlias", in: document) == .textColor && paintedColor("Counter", in: document) == .textColor,
+                    "keep the direct type declaration colored and leave the alias and variable to ZLS")
         try await wait("keep Tree-sitter in both windows") {
             [document, swiftWindow].allSatisfy {
                 $0.editor.syntaxHighlighting?.usesLSPForCheck == false
@@ -245,7 +245,7 @@ enum LSPSemanticHighlightCheck {
         guard let highlighting = editor.syntaxHighlighting else { throw Failure(detail: "attach typing highlighting") }
         let prefix = (source as NSString).range(of: "erro", options: .backwards)
         try await wait("classify the incomplete identifier with ZLS") {
-            highlighting.semanticSpansForCheck.contains { $0.range == prefix && $0.color == .plain }
+            highlighting.semanticSpansForCheck.contains { $0.range == prefix && $0.color == .property }
                 && hasSemanticColor("Stable", in: document)
         }
 
@@ -503,11 +503,13 @@ enum LSPSemanticHighlightCheck {
         // Exercise the opposite completion order to the error-tag checks above.
         holdSemantic = false
         try await wait("install ZLS while Tree-sitter is held for retur") { !highlighting.needsFullSemanticTokensForCheck }
-        try SyntaxCheck.requireGlyphColors(in: shortenedReturn, document: document, expected: .plain)
+        try require(highlighting.semanticSpansForCheck.contains { $0.range == shortenedReturn && $0.color == .property },
+                    "apply the variable color once ZLS classifies retur")
+        try SyntaxCheck.requireGlyphColors(in: shortenedReturn, document: document, expected: .property)
         try capture(window, "backspace-retur-zls")
         holdTree = false
         try await wait("install Tree-sitter for retur") { heldTree == 0 }
-        try SyntaxCheck.requireGlyphColors(in: shortenedReturn, document: document, expected: .plain)
+        try SyntaxCheck.requireGlyphColors(in: shortenedReturn, document: document, expected: .property)
         try capture(window, "backspace-retur-settled")
     }
 
@@ -620,8 +622,10 @@ enum LSPSemanticHighlightCheck {
                     LSPRange(start: .init(line: 0, character: 0), end: .init(line: 1, character: 5)),
                     "request complete visible lines using UTF-16 positions")
         let spans = try delta.tokens(updating: tokens).spans(in: index, legend: legend, language: .swift)
-        try require(spans.count == 2 && spans[0].start == 3 && spans[0].end == 6 && spans[0].color == .type && spans[1].color == .plain,
+        try require(spans.count == 2 && spans[0].start == 3 && spans[0].end == 6 && spans[0].color == .type && spans[1].color == .property,
                     "apply unordered deltas with UTF-16 and CRLF")
+        let readonly = try tokens.spans(in: index, legend: legend, language: .swift)
+        try require(readonly.last?.color == .property, "use the same color for read-only and mutable variables")
         let errorTags = LSPSemanticTokens(resultID: nil, data: [0, 6, 2, 0, 0, 1, 6, 4, 0, 0])
         let wholeTags = try errorTags.spans(in: LSPTextIndex("error.Hello\r\nerror.Hell"), legend: legend, language: .zig)
         try require(wholeTags.count == 1 && wholeTags.first?.range == NSRange(location: 19, length: 4),
