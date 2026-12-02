@@ -15,6 +15,7 @@ final class DocumentTitleBar: NSObject, NSToolbarDelegate {
     private static let leadingInset: CGFloat = 8
     private static let itemSpacing: CGFloat = 7
     private static let iconWidth: CGFloat = 17
+    private static let iconSpacing: CGFloat = 2
     private static let titleFontSize = NSFont.titleBarFont(ofSize: 0).pointSize
 
     private unowned let document: DocumentWindow
@@ -218,6 +219,7 @@ final class DocumentTitleBar: NSObject, NSToolbarDelegate {
         title.alignment = .centerY
         title.spacing = 0
         title.setCustomSpacing(Self.itemSpacing, after: button)
+        title.setCustomSpacing(Self.iconSpacing, after: icon)
         title.setCustomSpacing(Self.itemSpacing, after: caret)
         // Give AppKit a compressible slot while the stack keeps the project button at its fitted width.
         title.widthAnchor.constraint(greaterThanOrEqualToConstant: 1).isActive = true
@@ -368,7 +370,8 @@ final class DocumentTitleBar: NSObject, NSToolbarDelegate {
         let serverWidth = languageServerVisible ? ceil(button.intrinsicContentSize.width) + 12 : 0
         // Leave room for native toolbar item spacing and the language icon.
         let buttonsWidth = (Self.panelButtonWidth + 8) * (terminalDocked ? 1 : 2)
-        let width = max(0, floor(exposed.maxX - max(exposed.minX, controls) - 40 - serverWidth - buttonsWidth))
+        let iconSpacing = document.showsEmptyFolder ? 0 : Self.iconSpacing
+        let width = max(0, floor(exposed.maxX - max(exposed.minX, controls) - 40 - iconSpacing - serverWidth - buttonsWidth))
         let fileIdeal = document.showsEmptyFolder ? 0 : fileLabel?.intrinsicContentSize.width ?? 0
         let folderIdeal = document.folderURL == nil ? 0 : min(folderButton?.intrinsicContentSize.width ?? 0, 160)
 
@@ -402,7 +405,7 @@ final class DocumentTitleBar: NSObject, NSToolbarDelegate {
         // Align the project bezel with the sidebar title when the sidebar collapses.
         let inset: CGFloat = hideFolder ? Self.leadingInset : 6
         if let fileTitle, fileTitle.edgeInsets.left != inset { fileTitle.edgeInsets.left = inset }
-        let iconWidth = document.showsEmptyFolder ? 0 : Self.iconWidth
+        let iconWidth = document.showsEmptyFolder ? 0 : Self.iconWidth + iconSpacing
         let gap = hideFolder || document.showsEmptyFolder ? 0 : Self.itemSpacing
         let revisionWidth = revisionStatus.map { $0.width(for: revision) + Self.itemSpacing } ?? 0
         // AppKit centers the view in a whole-point toolbar slot. Round up to keep its leading edge fixed.
