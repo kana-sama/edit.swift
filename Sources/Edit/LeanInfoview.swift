@@ -183,20 +183,22 @@ final class LeanInfoviewView: NSScrollView, NSMenuItemValidation {
     private func render() {
         guard let displayed else { return }
         contents.beginUpdates()
+        addReport(displayed, id: "Current", pin: nil)
         for pin in pins {
             addReport(pin.report, id: pin.id.uuidString, pin: pin.id)
         }
-        addReport(displayed, id: "Current", pin: nil)
         if let report = frozenMessages ?? live, case let .result(_, position, _, _, messages) = report.state {
             let all = messages.filter { !$0.isSilent }
             let id = "AllMessages"
             let sort = sortByProximity ? "Sort by message location" : "Sort by proximity to text cursor"
             let paused = frozenMessages != nil
-            let open = addHeader(id, title: "All Messages" + tally(all), depth: 0, gap: 14, initiallyOpen: false, actions: [
+            let open = addDisclosure(id, title: "All Messages" + tally(all), depth: 1, gap: 12, initiallyOpen: false, actions: [
                 ("arrow.up.arrow.down", sort, .sort),
                 (paused ? "play" : "pause", paused ? "Resume All Messages" : "Pause All Messages", .pauseMessages),
             ])
-            if open { addMessages(all, report: report, section: id, depth: 1, line: sortByProximity ? position.line : nil) }
+            if open {
+                addMessages(sortedMessages(all, line: sortByProximity ? position.line : nil), report: report, section: id, depth: 2)
+            }
         }
         contents.endUpdates(width: contentSize.width, minHeight: contentSize.height)
         updateTargets()
@@ -210,6 +212,9 @@ final class LeanInfoviewView: NSScrollView, NSMenuItemValidation {
         case let .status(message):
             addText(id, text: message, depth: 0, gap: 0, subdued: true)
         case let .result(fileName, position, goals, expectedType, messages):
+            let current = pin == nil
+            var local = sortedMessages(messages.filter { $0.covers(line: position.line) }, line: position.line)
+            let primaryMessage = current && goals == nil && expectedType == nil && !local.isEmpty ? local.removeFirst().element : nil
             var actions: [LeanRowAction] = []
             if let pin {
                 actions.append(("arrow.up.right.square", "Go to pinned location", .goToPosition(position, report.revision)))
@@ -217,33 +222,48 @@ final class LeanInfoviewView: NSScrollView, NSMenuItemValidation {
             } else {
                 actions.append(("pin", "Pin position", .pin))
                 actions.append((isPaused ? "play" : "pause", isPaused ? "Resume updating" : "Pause updating", .pause))
+                if goals != nil {
+                    actions.append(LeanGoalSection.tactic.settingsAction)
+                } else if expectedType != nil {
+                    actions.append(LeanGoalSection.expected.settingsAction)
+                } else if let primaryMessage {
+                    actions.append(messageLink(primaryMessage, report: report))
+                }
             }
             let suffix = pin != nil ? " (pinned)" : isPaused ? " (paused)" : ""
             let title = "\(fileName):\(position.leanCoordinates)\(suffix)"
-            guard addHeader(id, title: title, depth: 0, gap: contents.rows.isEmpty ? 0 : 12, actions: actions) else { return }
-            if let goals { addGoals(goals, section: .tactic, group: id) }
-            if let expectedType { addGoals([expectedType], section: .expected, group: id) }
-            let local = messages.filter { $0.covers(line: position.line) }
+            if current {
+                let heading = contents.row(id, depth: 0, gap: 0, kind: .heading)
+                heading.showHeader(title: title, color: .labelColor, pointSize: pointSize, actions: actions, target: self)
+            } else if !addDisclosure(id, title: title, depth: 1, gap: 12, actions: actions) { return }
+            if let goals { addGoals(goals, section: .tactic, group: id, primary: current, categoryDepth: current ? 1 : 2) }
+            if let expectedType {
+                addGoals([expectedType], section: .expected, group: id, primary: current && goals == nil, categoryDepth: current ? 1 : 2)
+            }
+            if let primaryMessage {
+                addText(id + ".Message", text: primaryMessage.message, depth: 0, gap: 4)
+            } else if goals == nil && expectedType == nil && local.isEmpty {
+                addText(id + ".Empty", text: "No information at this position.", depth: current ? 0 : 2, gap: 4, subdued: true)
+            }
             if !local.isEmpty {
                 let key = id + ".Messages"
-                if addHeader(key, title: "Messages" + tally(local), depth: 1, gap: 13) {
-                    addMessages(local, report: report, section: key, depth: 2, line: position.line)
+                let depth = current ? 1 : 2
+                if addDisclosure(key, title: "Messages" + tally(local.map(\.element)), depth: depth, gap: 10, initiallyOpen: !current) {
+                    addMessages(local, report: report, section: key, depth: depth + 1)
                 }
-            } else if goals == nil && expectedType == nil {
-                addText(id + ".Empty", text: "No information at this position.", depth: 2, gap: 5, subdued: true)
             }
         }
     }
 
-    private func addGoals(_ goals: [LeanGoal], section: LeanGoalSection, group: String) {
+    private func addGoals(_ goals: [LeanGoal], section: LeanGoalSection, group: String, primary: Bool, categoryDepth: Int) {
         let id = group + "." + section.rawValue
-        guard let options = settings[section],
-              addHeader(id, title: section == .tactic ? "Tactic state" : "Expected type", depth: 1, gap: 4,
-                        actions: [("gearshape", "Configure " + (section == .tactic ? "tactic state" : "expected type"), .settings(section))])
-        else { return }
+        guard let options = settings[section] else { return }
+        if !primary && !addDisclosure(id, title: section.title, depth: categoryDepth, gap: 8, initiallyOpen: categoryDepth > 1,
+                                      actions: [section.settingsAction]) { return }
+        let depth = primary ? 0 : categoryDepth + 1
         if section == .tactic {
             let count = goals.isEmpty ? "No goals" : "\(goals.count) " + (goals.count == 1 ? "goal" : "goals")
-            addText(id + ".Count", text: count, depth: 2, gap: 3, color: .systemBlue)
+            addText(id + ".Count", text: count, depth: depth, gap: 3, color: .systemBlue)
         }
         for (index, goal) in goals.enumerated() {
             let size = max(6, pointSize - (options.emphasizeFirstGoal && index > 0 ? 2 : 0))
@@ -269,7 +289,7 @@ final class LeanInfoviewView: NSScrollView, NSMenuItemValidation {
                 } else { append(hypothesis) }
             }
             if !options.targetFirst { target() }
-            let row = contents.row(id + ".Goal.\(index)", depth: 2, gap: index == 0 ? 4 : 9, isTitle: false)
+            let row = contents.row(id + ".Goal.\(index)", depth: depth, gap: index == 0 ? 4 : 9, kind: .text)
             row.showText(output)
         }
     }
@@ -283,13 +303,20 @@ final class LeanInfoviewView: NSScrollView, NSMenuItemValidation {
         return groups.isEmpty ? "" : " (" + groups.joined(separator: "  ") + ")"
     }
 
-    private func addMessages(_ messages: [LeanMessage], report: Report, section: String, depth: Int, line: Int?) {
-        let sorted = messages.enumerated().sorted { a, b in
+    private func sortedMessages(_ messages: [LeanMessage], line: Int?) -> [(offset: Int, element: LeanMessage)] {
+        messages.enumerated().sorted { a, b in
             let lhs = a.element.range.start, rhs = b.element.range.start
             if let line, abs(lhs.line - line) != abs(rhs.line - line) { return abs(lhs.line - line) < abs(rhs.line - line) }
             return lhs == rhs ? a.offset < b.offset : lhs < rhs
         }
-        for (index, message) in sorted {
+    }
+
+    private func messageLink(_ message: LeanMessage, report: Report) -> LeanRowAction {
+        ("arrow.up.right.square", "Go to message at " + message.range.start.leanCoordinates, .goToMessage(message, report.revision))
+    }
+
+    private func addMessages(_ messages: [(offset: Int, element: LeanMessage)], report: Report, section: String, depth: Int) {
+        for (index, message) in messages {
             let p = message.range.start
             let id = section + ".\(p.line).\(p.character).\(index)"
             let color: NSColor = switch message.severity {
@@ -298,25 +325,22 @@ final class LeanInfoviewView: NSScrollView, NSMenuItemValidation {
             case 3: .systemGreen
             default: .secondaryLabelColor
             }
-            if addHeader(id, title: p.leanCoordinates, depth: depth, gap: 4, color: color,
-                         actions: [("arrow.up.right.square", "Go to source location of message", .goToMessage(message, report.revision))]) {
-                addText(id + ".Body", text: message.message, depth: depth + 1, gap: 6)
+            if addDisclosure(id, title: p.leanCoordinates, depth: depth, gap: 3, color: color, actions: [messageLink(message, report: report)]) {
+                addText(id + ".Body", text: message.message, depth: depth + 1, gap: 4)
             }
         }
     }
 
-    @discardableResult
-    private func addHeader(_ id: String, title: String, depth: Int, gap: CGFloat, color: NSColor = .labelColor,
-                           initiallyOpen: Bool = true, actions: [LeanRowAction] = []) -> Bool {
+    private func addDisclosure(_ id: String, title: String, depth: Int, gap: CGFloat, color: NSColor = .labelColor,
+                               initiallyOpen: Bool = true, actions: [LeanRowAction] = []) -> Bool {
         let open = isOpen(id, byDefault: initiallyOpen)
-        let row = contents.row(id, depth: depth, gap: gap, isTitle: true)
-        row.showHeader(title: title, open: open, color: color, pointSize: pointSize,
-                       command: .disclose(id, !open), actions: actions, target: self)
+        let row = contents.row(id, depth: depth, gap: gap, kind: .disclosure)
+        row.showHeader(title: title, open: open, color: color, pointSize: pointSize, actions: actions, target: self)
         return open
     }
 
     private func addText(_ id: String, text: String, depth: Int, gap: CGFloat, subdued: Bool = false, color: NSColor = .labelColor) {
-        let row = contents.row(id, depth: depth, gap: gap, isTitle: false)
+        let row = contents.row(id, depth: depth, gap: gap, kind: .text)
         let font: NSFont = subdued ? .systemFont(ofSize: pointSize) : .monospacedSystemFont(ofSize: pointSize, weight: .regular)
         row.showText(NSAttributedString(string: text, attributes: [.font: font, .foregroundColor: subdued ? .secondaryLabelColor : color]))
     }
@@ -373,7 +397,12 @@ final class LeanInfoviewView: NSScrollView, NSMenuItemValidation {
     }
 }
 
-fileprivate enum LeanGoalSection: String { case tactic = "Tactic", expected = "Expected" }
+fileprivate enum LeanGoalSection: String {
+    case tactic = "Tactic", expected = "Expected"
+
+    var title: String { self == .tactic ? "Tactic state" : "Expected type" }
+    var settingsAction: LeanRowAction { ("gearshape", "Configure " + title.lowercased(), .settings(self)) }
+}
 
 fileprivate enum LeanReportCommand {
     case disclose(String, Bool), settings(LeanGoalSection), pin, unpin(UUID), pause, sort, pauseMessages
@@ -425,13 +454,13 @@ private final class LeanReportContents: NSView {
         rows.removeAll(keepingCapacity: true)
     }
 
-    func row(_ id: String, depth: Int, gap: CGFloat, isTitle: Bool) -> LeanReportRow {
+    func row(_ id: String, depth: Int, gap: CGFloat, kind: LeanReportRow.Kind) -> LeanReportRow {
         let row: LeanReportRow
-        if let existing = previous[id], existing.isTitle == isTitle {
+        if let existing = previous[id], existing.kind == kind {
             previous[id] = nil
             row = existing
         } else {
-            row = LeanReportRow(key: id, isTitle: isTitle)
+            row = LeanReportRow(key: id, kind: kind)
             addSubview(row)
         }
         row.depth = depth
@@ -454,10 +483,10 @@ private final class LeanReportContents: NSView {
     func arrange(width: CGFloat, minHeight: CGFloat) {
         guard !updating else { return }
         var y: CGFloat = 9
-        let left = min(18, max(4, floor(width * 0.05)))
+        let margin: CGFloat = 7
         for row in rows {
-            let x = left + CGFloat(row.depth) * 16
-            let available = max(0, width - x - left)
+            let x = margin + CGFloat(row.depth) * 8
+            let available = max(0, width - x - margin)
             y += row.gap
             let height = row.height(for: available)
             row.frame = NSRect(x: x, y: y, width: available, height: height)
@@ -470,8 +499,10 @@ private final class LeanReportContents: NSView {
 
 @MainActor
 private final class LeanReportRow: NSView {
+    enum Kind { case heading, disclosure, text }
+
     let key: String
-    let isTitle: Bool
+    let kind: Kind
     var depth = 0
     var gap: CGFloat = 0
     private var pointSize: CGFloat = 13
@@ -481,11 +512,12 @@ private final class LeanReportRow: NSView {
     private(set) var actions: [LeanReportButton] = []
     var visibleText: String { headerTitle?.title ?? body?.stringValue ?? "" }
 
-    init(key: String, isTitle: Bool) {
+    init(key: String, kind: Kind) {
         self.key = key
-        self.isTitle = isTitle
+        self.kind = kind
         super.init(frame: .zero)
-        if isTitle {
+        switch kind {
+        case .disclosure:
             let button = LeanReportButton()
             button.setButtonType(.pushOnPushOff)
             button.bezelStyle = .disclosure
@@ -510,7 +542,13 @@ private final class LeanReportRow: NSView {
             title.action = #selector(NSButton.performClick(_:))
             addSubview(title)
             headerTitle = title
-        } else {
+        case .heading:
+            let label = NSTextField(labelWithString: "")
+            label.lineBreakMode = .byTruncatingMiddle
+            label.identifier = .init("Edit.Lean." + key + ".Title")
+            addSubview(label)
+            body = label
+        case .text:
             let text = NSTextField(wrappingLabelWithString: "")
             text.isSelectable = true
             text.allowsEditingTextAttributes = true
@@ -528,19 +566,24 @@ private final class LeanReportRow: NSView {
         if body?.attributedStringValue != value { body?.attributedStringValue = value }
     }
 
-    func showHeader(title: String, open: Bool, color: NSColor, pointSize: CGFloat,
-                    command: LeanReportCommand, actions: [LeanRowAction], target: LeanInfoviewView) {
-        guard let disclosure, let headerTitle else { return }
+    func showHeader(title: String, open: Bool? = nil, color: NSColor, pointSize: CGFloat,
+                    actions: [LeanRowAction], target: LeanInfoviewView) {
         self.pointSize = pointSize
-        let font = NSFont.systemFont(ofSize: pointSize, weight: depth == 0 ? .semibold : .medium)
-        headerTitle.attributedTitle = NSAttributedString(string: title, attributes: [.font: font, .foregroundColor: color])
-        headerTitle.toolTip = title
-        disclosure.controlSize = pointSize < 12 ? .small : pointSize > 17 ? .large : .regular
-        let state: NSControl.StateValue = open ? .on : .off
-        if disclosure.state != state { disclosure.state = state }
-        disclosure.setAccessibilityLabel(title)
-        disclosure.setAccessibilityExpanded(open)
-        configure(disclosure, command: command, target: target)
+        let font = NSFont.systemFont(ofSize: pointSize, weight: kind == .heading ? .semibold : .medium)
+        let label = NSAttributedString(string: title, attributes: [.font: font, .foregroundColor: color])
+        if let disclosure, let open {
+            headerTitle?.attributedTitle = label
+            headerTitle?.toolTip = title
+            disclosure.controlSize = pointSize < 12 ? .small : pointSize > 17 ? .large : .regular
+            let state: NSControl.StateValue = open ? .on : .off
+            if disclosure.state != state { disclosure.state = state }
+            disclosure.setAccessibilityLabel(title)
+            disclosure.setAccessibilityExpanded(open)
+            configure(disclosure, command: .disclose(key, !open), target: target)
+        } else {
+            showText(label)
+            body?.toolTip = title
+        }
         while self.actions.count > actions.count { self.actions.removeLast().removeFromSuperview() }
         for (index, action) in actions.enumerated() {
             let button: LeanReportButton
@@ -560,6 +603,7 @@ private final class LeanReportRow: NSView {
             button.setAccessibilityLabel(action.title)
             button.identifier = .init("Edit.Lean." + key + ".Action.\(index)")
             if case .settings(let section) = action.command { button.menu = target.settingsMenu(for: section) }
+            else { button.menu = nil }
             configure(button, command: action.command, target: target)
         }
         needsLayout = true
@@ -572,7 +616,7 @@ private final class LeanReportRow: NSView {
     }
 
     func height(for width: CGFloat) -> CGFloat {
-        if let cell = body?.cell {
+        if kind == .text, let cell = body?.cell {
             return ceil(cell.cellSize(forBounds: NSRect(x: 0, y: 0, width: max(1, width), height: .greatestFiniteMagnitude)).height)
         }
         return max(ceil(pointSize + 8), disclosure?.fittingSize.height ?? 0)
@@ -580,16 +624,23 @@ private final class LeanReportRow: NSView {
 
     override func layout() {
         super.layout()
-        body?.frame = bounds
-        guard let disclosure, let headerTitle else { return }
+        if kind == .text {
+            body?.frame = bounds
+            return
+        }
         let actionWidth = min(max(20, ceil(pointSize + 10)), bounds.width / CGFloat(actions.count + 1))
         var x = bounds.maxX
         for button in actions.reversed() {
             x -= actionWidth
             button.frame = NSRect(x: x, y: 0, width: actionWidth, height: bounds.height)
         }
-        let indicatorWidth = min(disclosure.fittingSize.width + 3, x)
-        disclosure.frame = NSRect(x: 0, y: 0, width: indicatorWidth, height: bounds.height)
-        headerTitle.frame = NSRect(x: indicatorWidth, y: 0, width: max(0, x - indicatorWidth - 2), height: bounds.height)
+        if let disclosure {
+            let indicatorWidth = min(disclosure.fittingSize.width + 3, x)
+            disclosure.frame = NSRect(x: 0, y: 0, width: indicatorWidth, height: bounds.height)
+            headerTitle?.frame = NSRect(x: indicatorWidth, y: 0, width: max(0, x - indicatorWidth - 2), height: bounds.height)
+        } else if let body {
+            let height = min(bounds.height, body.fittingSize.height)
+            body.frame = NSRect(x: 0, y: floor((bounds.height - height) / 2), width: max(0, x - 2), height: height)
+        }
     }
 }

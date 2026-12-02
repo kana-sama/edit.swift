@@ -226,18 +226,25 @@ enum PanelSessionCheck {
         let goal = LeanGoal(name: "intro", hypotheses: [.init(names: ["x"], type: "Nat")], target: "x = x")
         model.sourceRevision = 1
         model.display(.result(fileName: "Proof.lean", position: position, goals: [goal], expectedType: .init(target: "Prop"), messages: [earlier, local]))
-        guard try title("Current") == "Proof.lean:8:3",
+        guard field("Current.Title")?.stringValue == "Proof.lean:8:3",
               field("Current.Tactic.Goal.0")?.stringValue == "case intro\nx : Nat\n⊢ x = x",
-              field("Current.Expected.Goal.0")?.stringValue == "⊢ Prop",
-              try title("Current.Messages.7.1.0") == "8:1", field("Current.Messages.7.1.0.Body")?.stringValue == "Nat",
-              field("AllMessages.2.0.0.Body") == nil, find("Edit.Lean.Current.Tactic", in: other) == nil else {
-            throw Failure("Show the current goals, expected type and local messages independently in each window.")
+              field("Current.Expected.Goal.0") == nil, field("Current.Messages.7.1.0.Body") == nil,
+              find("Edit.Lean.Current.Tactic", in: info) == nil,
+              find("Edit.Lean.Current.Title", in: other) == nil else {
+            throw Failure("Show the current goals directly while leaving the secondary sections closed.")
         }
         let expected = try button("Current.Expected")
+        let messages = try button("Current.Messages")
         let all = try button("AllMessages")
-        guard expected.bezelStyle == .disclosure, expected.state == .on, all.state == .off,
+        guard expected.bezelStyle == .disclosure, expected.state == .off, messages.state == .off, all.state == .off,
               expected.accessibilityLabel() == "Expected type" else {
-            throw Failure("Expose the open goal and closed message sections as named native disclosure buttons.")
+            throw Failure("Expose the secondary sections as named native disclosure buttons.")
+        }
+        expected.performClick(nil)
+        messages.performClick(nil)
+        guard field("Current.Expected.Goal.0")?.stringValue == "⊢ Prop",
+              try title("Current.Messages.7.1.0") == "8:1", field("Current.Messages.7.1.0.Body")?.stringValue == "Nat" else {
+            throw Failure("Show the expected type and local messages when their categories are opened.")
         }
         expected.performClick(nil)
         guard expected.state == .off, field("Current.Expected.Goal.0") == nil, field("Current.Tactic.Goal.0") != nil else {
@@ -268,7 +275,7 @@ enum PanelSessionCheck {
         try activate(jump)
         guard revealed == earlier else { throw Failure("Navigate from the message to its reported source location.") }
 
-        let gear = try button("Current.Tactic.Action.0")
+        let gear = try button("Current.Action.2")
         guard let item = gear.menu?.item(withTitle: "Display target before assumptions"), let action = item.action,
               NSApp.sendAction(action, to: item.target, from: item), field("Current.Tactic.Goal.0")?.stringValue == "case intro\n⊢ x = x\nx : Nat",
               gear.menu?.item(withTitle: item.title)?.state == .on else { throw Failure("Change goal presentation from its settings gear.") }
@@ -296,14 +303,29 @@ enum PanelSessionCheck {
         try activate(button("Current.Action.0"))
         try activate(button("Current.Action.1"))
         model.display(.result(fileName: "Proof.lean", position: .init(line: 8, character: 0), goals: [], expectedType: nil, messages: []))
-        guard try title("Current") == "Proof.lean:8:3 (paused)", field("Current.Tactic.Goal.0") != nil else {
+        guard field("Current.Title")?.stringValue == "Proof.lean:8:3 (paused)", field("Current.Tactic.Goal.0") != nil else {
             throw Failure("Keep the filename together with the paused proof position.")
         }
         try activate(button("Current.Action.1"))
-        guard try title("Current") == "Proof.lean:9:0", info.previewLines.first == "Proof.lean:8:3 (pinned)",
+        guard info.previewLines.starts(with: ["Proof.lean:9:0", "No goals", "Proof.lean:8:3 (pinned)"]),
               field("Current.Tactic.Count")?.stringValue == "No goals", field("Current.Tactic.Goal.0") == nil else {
             throw Failure("Resume at the current proof state.")
         }
+        model.display(.result(fileName: "Proof.lean", position: position, goals: nil, expectedType: .init(target: "Prop"), messages: [local]))
+        guard info.previewLines.starts(with: ["Proof.lean:8:3", "⊢ Prop"]),
+              find("Edit.Lean.Current.Expected", in: info) == nil,
+              try button("Current.Action.2").menu?.item(withTitle: "Display target before assumptions")?.state == .off else {
+            throw Failure("Promote the expected type and keep its own display settings.")
+        }
+        let second = LeanMessage(.init(range: .init(start: position, end: position), severity: 2, message: "another message"))
+        guard let second else { throw Failure("Construct a second message at the caret.") }
+        model.display(.result(fileName: "Proof.lean", position: position, goals: nil, expectedType: nil, messages: [local, second]))
+        guard info.previewLines.starts(with: ["Proof.lean:8:3", "Nat"]),
+              field("Current.Messages.7.1.0.Body") == nil, field("Current.Messages.7.3.1.Body")?.stringValue == second.message else {
+            throw Failure("Show the first local message directly and keep the remaining messages in their category.")
+        }
+        try activate(button("Current.Action.2"))
+        guard revealed == local else { throw Failure("Navigate to the source of the promoted message.") }
         model.reset()
         guard !info.isPaused, field("Current")?.stringValue.contains("Open a Lean file") == true else {
             throw Failure("Clear proof data on document change.")

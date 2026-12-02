@@ -41,6 +41,11 @@ enum LeanInfoviewCheck {
         try await wait("automatically show the hypotheses and target at the caret") {
             document.isPanelVisible(.right) && showsGoal("q")
         }
+        func primaryText(_ key: String) -> String? {
+            (PanelSessionCheck.find("Edit.Lean.Current." + key, in: document.window.contentView) as? NSTextField)?.stringValue
+        }
+        guard let previousHeading = currentHeading(in: document), let previousGoal = primaryText("Tactic.Goal.0"),
+              previousGoal.contains("⊢ q") else { throw Failure("render the tactic goal and filename directly") }
         guard document.window.firstResponder === editor else { throw Failure("preserve typing focus on automatic open") }
 
         let previous = model.state
@@ -56,12 +61,15 @@ enum LeanInfoviewCheck {
         }
         let lastTactic = (source as NSString).range(of: "exact h.left")
         editor.setSelectedRange(NSRange(location: lastTactic.location, length: 0))
-        guard model.state == previous && !model.locationsCurrent else { throw Failure("keep the last goal and location together") }
+        guard model.state == previous && !model.locationsCurrent, currentHeading(in: document) == previousHeading,
+              primaryText("Tactic.Goal.0") == previousGoal else { throw Failure("keep the last visible goal and location together") }
         try await wait("receive and hold the new goal") { pending }
         try await wait("expire a stale goal") { if case .status = model.state { true } else { false } }
         resume.finish()
         document.leanInfoview.beforeDisplayForCheck = nil
-        try await wait("display the current goal after the held reply") { showsGoal("p") }
+        try await wait("display the current goal after the held reply") {
+            showsGoal("p") && currentHeading(in: document) == "Proof.lean:4:4" && primaryText("Tactic.Goal.0")?.contains("⊢ p") == true
+        }
 
         let check = (source as NSString).range(of: "#check")
         editor.setSelectedRange(NSRange(location: check.location, length: 0))
@@ -69,6 +77,7 @@ enum LeanInfoviewCheck {
             guard case let .result(_, position, _, _, messages) = model.state else { return false }
             return position == LSPPosition(line: 5, character: 0)
                 && messages.contains { $0.range.start.line == position.line && $0.message.contains("And.intro") }
+                && primaryText("Message")?.contains("And.intro") == true
         }
         document.languageFeatures.perform(.stop)
         try await wait("clear proof state on Stop") { if case .status(let status) = model.state { status.contains("Stopped") } else { false } }
@@ -230,7 +239,7 @@ enum LeanInfoviewCheck {
     }
 
     private static func currentHeading(in document: DocumentWindow) -> String? {
-        (PanelSessionCheck.find("Edit.Lean.Current.Title", in: document.window.contentView) as? NSButton)?.title
+        (PanelSessionCheck.find("Edit.Lean.Current.Title", in: document.window.contentView) as? NSTextField)?.stringValue
     }
 
     private static func checkUnicode(in document: DocumentWindow) async throws {

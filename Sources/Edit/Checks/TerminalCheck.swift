@@ -639,17 +639,18 @@ enum TerminalCheck {
             let blank = contents.convert(NSPoint(x: visible.midX, y: visible.maxY - 10), to: nil)
             try clickReport(contents, at: blank, description: "report background")
         }
-        let disclosure = try require(view("Edit.Lean.Current", in: report) as? NSButton, "find the proof disclosure")
+        let disclosure = try require(view("Edit.Lean.AllMessages", in: report) as? NSButton, "find the All Messages disclosure")
         try PanelFrameOutlineCheck.run(in: document, responder: report) {
             let rect = windowPosition(of: disclosure)
             try clickReport(disclosure, at: NSPoint(x: rect.midX, y: rect.midY), description: "report disclosure")
         }
-        try expect(view("Edit.Lean.Current.Empty", in: report) == nil, "collapse the report on the same click that focuses it")
-        let title = try require(view("Edit.Lean.Current.Title", in: report) as? NSButton, "find the proof disclosure's title")
+        try expect(disclosure.state == .on && view("Edit.Lean.Current.Empty", in: report) != nil,
+                   "open the category on the same click that focuses it and keep the primary text visible")
+        let title = try require(view("Edit.Lean.AllMessages.Title", in: report) as? NSButton, "find the All Messages title")
         let titleFrame = windowPosition(of: title)
         try clickReport(title, at: NSPoint(x: titleFrame.midX, y: titleFrame.midY), description: "report title")
-        try expect(disclosure.state == .on && view("Edit.Lean.Current.Empty", in: report) != nil,
-                   "expand the same report by clicking its title")
+        try expect(disclosure.state == .off && view("Edit.Lean.Current.Empty", in: report) != nil,
+                   "close the same category by clicking its title")
 
         let goals = ["first", "second"].map { LeanGoal(name: $0, hypotheses: [.init(names: ["hyp"], type: "Bool")], target: "True") }
         document.leanInfoview.model.display(.result(fileName: "Proof.lean", position: .init(line: 6, character: 0),
@@ -657,6 +658,13 @@ enum TerminalCheck {
         window.layoutIfNeeded()
         let first = try require(view("Edit.Lean.Current.Tactic.Goal.0", in: report) as? NSTextField, "find the first tactic goal")
         let second = try require(view("Edit.Lean.Current.Tactic.Goal.1", in: report) as? NSTextField, "find the second tactic goal")
+        let heading = try require(view("Edit.Lean.Current.Title", in: report) as? NSTextField, "find the current file and position")
+        let firstFrame = windowPosition(of: first)
+        let headingFrame = windowPosition(of: heading)
+        let disclosureFrame = windowPosition(of: disclosure)
+        try expect(firstFrame.minX == headingFrame.minX && firstFrame.minX > windowPosition(of: report).minX &&
+                   firstFrame.minX < disclosureFrame.minX && disclosureFrame.maxY < windowPosition(of: second).minY,
+                   "align the primary proof with the filename and put the indented category after both goals")
         func checkInk(_ text: NSAttributedString) throws {
             for (token, color) in [("case", NSColor.systemBlue), ("hyp", .systemOrange), ("⊢", .systemBlue)] {
                 let offset = (text.string as NSString).range(of: token).location
