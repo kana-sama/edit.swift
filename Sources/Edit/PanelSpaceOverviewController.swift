@@ -347,7 +347,7 @@ final class PanelSpaceOverviewController: NSViewController {
         }
         override func draw(_ dirtyRect: NSRect) {
             let circle = NSBezierPath(ovalIn: bounds.insetBy(dx: 2, dy: 2))
-            NSColor.controlBackgroundColor.setFill()
+            NSColor.controlBackgroundColor.withAlphaComponent(1).setFill()
             circle.fill()
             NSColor.separatorColor.setStroke()
             circle.stroke()
@@ -368,7 +368,6 @@ final class PanelSpaceOverviewController: NSViewController {
                 updateClose()
                 needsDisplay = true
                 needsLayout = true
-                noteFocusRingMaskChanged()
             }
         }
 
@@ -376,6 +375,8 @@ final class PanelSpaceOverviewController: NSViewController {
             self.space = space
             super.init(frame: .zero)
             identifier = .init("Edit.Panel.SpaceCard.\(space.id.uuidString)")
+            // Keep the focus outline on the thumbnail layer, beneath its close button.
+            focusRingType = .none
             wantsLayer = true
             layerContentsRedrawPolicy = .onSetNeedsDisplay
             layerContentsPlacement = .scaleProportionallyToFit
@@ -425,12 +426,18 @@ final class PanelSpaceOverviewController: NSViewController {
         override func mouseExited(with event: NSEvent) { hovered = false; updateClose() }
         override func becomeFirstResponder() -> Bool {
             let result = super.becomeFirstResponder()
-            if result { close?.isHidden = transitioning || close?.isEnabled != true }
+            if result {
+                close?.isHidden = transitioning || close?.isEnabled != true
+                needsDisplay = true
+            }
             return result
         }
         override func resignFirstResponder() -> Bool {
             let result = super.resignFirstResponder()
-            if result { DispatchQueue.main.async { [weak self] in self?.updateClose() } }
+            if result {
+                needsDisplay = true
+                DispatchQueue.main.async { [weak self] in self?.updateClose() }
+            }
             return result
         }
 
@@ -438,8 +445,6 @@ final class PanelSpaceOverviewController: NSViewController {
             close?.isHidden = transitioning || close?.isEnabled != true ||
                 !(current || hovered || window?.firstResponder === self || window?.firstResponder === close)
         }
-
-        override func drawFocusRingMask() { if !transitioning { super.drawFocusRingMask() } }
 
         override var wantsUpdateLayer: Bool { true }
 
@@ -473,8 +478,13 @@ final class PanelSpaceOverviewController: NSViewController {
             }
             layer.contents = preparedPixels
             layer.contentsGravity = .resizeAspect
-            layer.borderWidth = current ? 2 : 1
-            layer.borderColor = (current ? NSColor.controlAccentColor : NSColor.separatorColor).cgColor
+            if window?.firstResponder === self {
+                layer.borderWidth = 3
+                layer.borderColor = NSColor.keyboardFocusIndicatorColor.withAlphaComponent(1).cgColor
+            } else {
+                layer.borderWidth = current ? 2 : 1
+                layer.borderColor = (current ? NSColor.controlAccentColor : NSColor.separatorColor).cgColor
+            }
         }
     }
 }

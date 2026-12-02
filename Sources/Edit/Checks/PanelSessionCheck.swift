@@ -564,6 +564,29 @@ enum PanelSessionCheck {
             }
             try await Task.sleep(for: .milliseconds(32))
         }
+        let currentID = current.uuidString
+        guard let card = find("Edit.Panel.SpaceCard." + currentID, in: shown.view) as? NSButton,
+              let close = find("Edit.Panel.DeleteSpace." + currentID, in: shown.view) as? NSButton,
+              window.makeFirstResponder(card), !close.isHidden else {
+            throw Failure("Show the close button over the focused thumbnail.")
+        }
+        func pixel(in view: NSView, at point: NSPoint) throws -> NSColor {
+            let rect = shown.view.convert(NSRect(origin: point, size: NSSize(width: 1, height: 1)), from: view)
+            guard let bitmap = shown.view.bitmapImageRepForCachingDisplay(in: rect) else { throw Failure("Capture the overview.") }
+            shown.view.cacheDisplay(in: rect, to: bitmap)
+            guard let color = bitmap.colorAt(x: 0, y: 0)?.usingColorSpace(.deviceRGB) else { throw Failure("Read the overview pixel.") }
+            return color
+        }
+        let covered = try pixel(in: card, at: NSPoint(x: 9, y: 1))
+        let buttonFill = try pixel(in: close, at: NSPoint(x: 8, y: 5))
+        let outline = try pixel(in: card, at: NSPoint(x: card.bounds.midX, y: 2))
+        guard abs(covered.redComponent - buttonFill.redComponent) < 0.06,
+              abs(covered.greenComponent - buttonFill.greenComponent) < 0.06,
+              abs(covered.blueComponent - buttonFill.blueComponent) < 0.06,
+              abs(outline.redComponent - covered.redComponent) + abs(outline.greenComponent - covered.greenComponent)
+                  + abs(outline.blueComponent - covered.blueComponent) > 0.2 else {
+            throw Failure("Cover the visible focus outline with the close button's opaque fill.")
+        }
         try capture(window)
         let point = NSPoint(x: tile.midX, y: tile.midY)
         canvas.magnify(state: .began, amount: 0, at: point)
