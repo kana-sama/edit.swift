@@ -59,6 +59,10 @@ final class LanguageServerSession {
         guard supportsLeanInfo, let documentErrors, documentErrors.revision == revision else { return [] }
         return documentErrors.leanMessages
     }
+    var leanInlineOutputs: [LeanInlineOutput] {
+        guard supportsLeanInfo, let documentErrors, documentErrors.revision == revision else { return [] }
+        return documentErrors.leanOutputs
+    }
     var supportsDocumentHighlight: Bool { isReady && capabilities?.documentHighlight == true }
     var supportsSemanticTokens: Bool {
         guard isReady, let options = capabilities?.semanticTokens else { return false }

@@ -92,7 +92,7 @@ final class EditorLanguageInteraction: NSObject {
         }
         cancelProbe()
         setLink(nil)
-        if !editor.diagnostics.isEmpty, let point = editorPoint(at: location), let diagnostic = editor.diagnosticHover(at: point) {
+        if editor.hasDiagnosticDecorations, let point = editorPoint(at: location), let diagnostic = editor.diagnosticHover(at: point) {
             updateDiagnosticHover(diagnostic, pointerX: point.x)
         } else {
             updateHover(for: hit(at: location))
@@ -311,7 +311,7 @@ final class EditorLanguageInteraction: NSObject {
             hoverTask = nil
             diagnosticHoverX = nil
             closePopover(restoreFocus: true)
-            show(.diagnostics(diagnostic.messages), at: diagnostic.anchor, pointerX: x)
+            show(.diagnostics(diagnostic.messages, isInformation: diagnostic.isInformation), at: diagnostic.anchor, pointerX: x)
             if popover != nil { popoverTarget = key }
         }
     }

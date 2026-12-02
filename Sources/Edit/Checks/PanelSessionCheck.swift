@@ -193,63 +193,93 @@ enum PanelSessionCheck {
         guard window.firstResponder === buttons[0] else { throw Failure("Restore keyboard access as the frame grows.") }
     }
 
-    private static func checkLeanFrame(in app: Edit) throws {
+    static func checkLeanFrame(in app: Edit) throws {
         let document = app.makeDocument()
         defer { document.window.close() }
         document.togglePanel(.right)
         try fill(.leanInfoview, in: document)
-        guard let text = document.window.firstResponder as? NSTextView,
-              let frame = PanelFrameView.containing(text), let panel = frame.panel,
-              let info = frame.body as? LeanInfoviewView, panel.hasVisibleLeanInfoview,
-              text.string.contains("Open a Lean file") else {
-            throw Failure("Choose a Lean Infoview in the inspector and focus its selectable text.")
+        guard let info = document.window.firstResponder as? LeanInfoviewView,
+              PanelFrameView.containing(info)?.panel?.hasVisibleLeanInfoview == true else {
+            throw Failure("Choose a Lean Infoview in the inspector and focus its contents.")
         }
         let saved = document.sessionDocument().terminal
         let restored = app.makeDocument()
         defer { restored.window.close() }
         restored.restoreTerminal(saved)
-        guard let otherText = restored.window.firstResponder as? NSTextView,
-              PanelFrameView.containing(otherText)?.kind == .leanInfoview else {
+        guard let other = restored.window.firstResponder as? LeanInfoviewView else {
             throw Failure("Restore the Lean frame and its keyboard focus in the saved inspector.")
         }
 
+        func field(_ key: String) -> NSTextField? { find("Edit.Lean." + key, in: info) as? NSTextField }
+        func button(_ key: String) throws -> NSButton {
+            guard let button = find("Edit.Lean." + key, in: info) as? NSButton else { throw Failure("Find the Lean control " + key) }
+            return button
+        }
         let model = document.leanInfoview.model
         let position = LSPPosition(line: 7, character: 3)
         let otherPosition = LSPPosition(line: 2, character: 0)
         guard let local = LeanMessage(.init(range: .init(start: position, end: position), severity: 3, message: "Nat")),
               let earlier = LeanMessage(.init(range: .init(start: otherPosition, end: otherPosition), severity: 1, message: "unknown identifier"))
         else { throw Failure("Construct Lean check and error messages.") }
-        model.display(.result(location: "Example.lean:8:4", goals: ["x : Nat\n⊢ x = x"], expectedType: "Prop",
+        let goal = LeanGoal(name: "intro", hypotheses: [.init(names: ["x"], type: "Nat")], target: "x = x")
+        model.fileName = "Example.lean"
+        model.sourcePosition = position
+        model.sourceRevision = 1
+        model.display(.result(location: "Example.lean:8:3", goals: [goal], expectedType: .init(target: "Prop"),
                               messages: [earlier, local], line: 7))
-        guard text.string.contains("⊢ x = x"), text.string.contains("Expected type\nProp"), text.string.contains("Info · 8:4\nNat"),
-              !text.string.contains("unknown identifier"), text.string.contains("All Messages (2)"),
-              !otherText.string.contains("⊢") else {
+        guard field("Current.Tactic.Goal.0")?.stringValue == "case intro\nx : Nat\n⊢ x = x",
+              field("Current.Expected.Goal.0")?.stringValue == "⊢ Prop",
+              try button("Current.Messages.7.3.0").title == "Example.lean:8:3", field("Current.Messages.7.3.0.Body")?.stringValue == "Nat",
+              field("AllMessages.2.0.0.Body") == nil, find("Edit.Lean.Current.Tactic", in: other) == nil else {
             throw Failure("Show the current goals, expected type and local messages independently in each window.")
         }
-        func clickLink(_ title: String) throws {
-            let index = (text.string as NSString).range(of: title).location
-            guard index != NSNotFound, let link = text.textStorage?.attribute(.link, at: index, effectiveRange: nil),
-                  info.textView(text, clickedOnLink: link, at: index) else { throw Failure("Follow the Infoview link for \(title).") }
+        try activate(button("Current.Expected"))
+        guard field("Current.Expected.Goal.0") == nil, field("Current.Tactic.Goal.0") != nil else {
+            throw Failure("Collapse only the Expected type section.")
         }
-        try clickLink("All Messages")
-        guard text.string.contains("unknown identifier") else { throw Failure("Expand messages from other lines.") }
+        try activate(button("Current.Expected"))
+        try activate(button("AllMessages"))
+        guard field("AllMessages.2.0.0.Body")?.stringValue == "unknown identifier" else { throw Failure("Expand all messages.") }
         var revealed: LeanMessage?
         model.onRevealMessage = { revealed = $0 }
+        let jump = try button("AllMessages.2.0.0.Action.0")
         model.setLocationsCurrent(false)
-        try clickLink("Error · 3:1")
-        guard revealed == nil else { throw Failure("Disable old diagnostic targets while a replacement is pending.") }
-        model.setLocationsCurrent(true)
-        try clickLink("Error · 3:1")
-        guard revealed == earlier else { throw Failure("Open the reported document position for a selected message.") }
+        guard !jump.isEnabled else { throw Failure("Disable stale diagnostic locations.") }
+        // An edit can leave the rendered proof and all diagnostic strings unchanged.
+        model.sourceRevision = 2
+        model.display(model.state)
+        guard jump.isEnabled else { throw Failure("Refresh message targets even for an identical proof in a new revision.") }
+        try activate(jump)
+        guard revealed == earlier else { throw Failure("Navigate from the message to its reported source location.") }
 
-        info.togglePause()
-        model.display(.result(location: "Example.lean:9:1", goals: [], expectedType: nil, messages: [], line: 8))
-        guard text.string.contains("(paused)"), text.string.contains("⊢ x = x") else { throw Failure("Keep a paused proof state.") }
-        info.togglePause()
-        guard text.string.contains("No goals"), !text.string.contains("⊢") else { throw Failure("Resume at the current proof state.") }
-        info.togglePause()
+        let gear = try button("Current.Tactic.Action.0")
+        guard let item = gear.menu?.item(withTitle: "Display target before assumptions"), let action = item.action,
+              NSApp.sendAction(action, to: item.target, from: item), field("Current.Tactic.Goal.0")?.stringValue == "case intro\n⊢ x = x\nx : Nat",
+              gear.menu?.item(withTitle: item.title)?.state == .on else { throw Failure("Change goal presentation from its settings gear.") }
+        let base = info.pointSize
+        guard let key = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [.command, .shift], timestamp: 0,
+            windowNumber: document.window.windowNumber, context: nil, characters: "+", charactersIgnoringModifiers: "+",
+            isARepeat: false, keyCode: 24), document.handleTerminalKey(key), info.pointSize == base + 1,
+              other.pointSize == base else { throw Failure("Zoom only the focused Infoview frame.") }
+        guard let frame = PanelFrameView.containing(info) else { throw Failure("Find the active Lean frame.") }
+        document.window.layoutIfNeeded()
+        try press("Edit.Lean.ZoomOut", in: frame.header)
+        guard info.pointSize == base else { throw Failure("Decrease the text from the frame header.") }
+        try press("Edit.Lean.ZoomIn", in: frame.header)
+        info.resetTextSize(nil)
+        guard info.pointSize == base else { throw Failure("Reset the zoom level.") }
+
+        try activate(button("Current.Action.1"))
+        model.display(.result(location: "Example.lean:9:0", goals: [], expectedType: nil, messages: [], line: 8))
+        guard try button("Current").title.contains("(paused)"), field("Current.Tactic.Goal.0") != nil else { throw Failure("Keep a paused proof state.") }
+        try activate(button("Current.Action.1"))
+        guard field("Current.Tactic.Count")?.stringValue == "No goals", field("Current.Tactic.Goal.0") == nil else {
+            throw Failure("Resume at the current proof state.")
+        }
         model.reset()
-        guard !info.isPaused, !text.string.contains("Example.lean") else { throw Failure("Clear paused data on document change.") }
+        guard !info.isPaused, field("Current")?.stringValue.contains("Open a Lean file") == true else {
+            throw Failure("Clear proof data on document change.")
+        }
         document.togglePanel(.right)
         guard !model.isPresented else { throw Failure("Release demand for Lean requests when the last frame is hidden.") }
     }

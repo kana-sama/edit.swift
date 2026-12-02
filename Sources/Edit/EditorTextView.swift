@@ -313,7 +313,7 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
         if let replacementString, !allowsConflictEdit(in: affectedCharRange, replacement: replacementString) { return false }
         let allowed = super.shouldChangeText(in: affectedCharRange, replacementString: replacementString)
         if allowed, let replacementString {
-            if !automaticPairs.isEmpty || !diagnostics.isEmpty {
+            if !automaticPairs.isEmpty || hasDiagnosticDecorations {
                 nativeKeyInput?.edit = EditorTextChange(range: affectedCharRange,
                                                         delta: replacementString.utf16.count - affectedCharRange.length)
             }
@@ -340,7 +340,7 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
         }
         let allowed = super.shouldChangeText(inRanges: affectedRanges, replacementStrings: replacementStrings)
         if allowed, let replacementStrings {
-            if !automaticPairs.isEmpty || !diagnostics.isEmpty, affectedRanges.count == 1 {
+            if !automaticPairs.isEmpty || hasDiagnosticDecorations, affectedRanges.count == 1 {
                 let range = affectedRanges[0].rangeValue
                 nativeKeyInput?.edit = EditorTextChange(range: range, delta: replacementStrings[0].utf16.count - range.length)
             }
@@ -1620,13 +1620,16 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
         // the baseline onto which the real replacements will be applied.
         guard !updatingComposition else { return }
         testCodeLens?.sourceDidEdit(changes)
-        if !diagnostics.isEmpty {
+        if hasDiagnosticDecorations {
             // A single textDidChange can commit several storage edits. Draw once with the new revision.
             let firstEdit = min(editedDiagnostics?.firstEdit ?? NSNotFound, keyChanges.first?.range.location ?? 0)
             let errors = (editedDiagnostics?.errors ?? diagnostics).compactMap {
                 $0.remapped(after: keyChanges, in: storage.mutableString)
             }
-            editedDiagnostics = (errors, firstEdit)
+            let outputs = (editedDiagnostics?.outputs ?? leanInlineOutputs).compactMap {
+                $0.remapped(after: keyChanges, in: storage.mutableString)
+            }
+            editedDiagnostics = (errors, outputs, firstEdit)
         }
         onNavigationTextEdit?(storage.editedRange)
         if !replacingConflictStructure, !conflictEdits.isEmpty {
@@ -1687,7 +1690,7 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
     override func textViewportLayoutControllerDidLayout(_ controller: NSTextViewportLayoutController) {
         defer { layingOutViewport = false }
         super.textViewportLayoutControllerDidLayout(controller)
-        if !diagnostics.isEmpty {
+        if hasDiagnosticDecorations {
             refreshDiagnosticForeground(redraw: true)
             invalidateOverscrollBackground()
         }
@@ -1751,7 +1754,7 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
             self.jjInlineDiff?.layout()
             self.jjConflictDecorations?.layout()
             self.testCodeLens?.layout()
-            if self.testCodeLens != nil, !self.diagnostics.isEmpty { self.refreshDiagnosticForeground(redraw: true) }
+            if self.testCodeLens != nil, self.hasDiagnosticDecorations { self.refreshDiagnosticForeground(redraw: true) }
             if let scroll = self.enclosingScrollView { self.jjDecorations?.layout(in: scroll) }
             self.renameShade?.update()
             self.updateMarkdownToolTips()
@@ -1969,24 +1972,26 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
     }
 
     private(set) var diagnostics: [LSPError] = []
-    private var editedDiagnostics: (errors: [LSPError], firstEdit: Int)?
+    private(set) var leanInlineOutputs: [LeanInlineOutput] = []
+    var hasDiagnosticDecorations: Bool { !diagnostics.isEmpty || !leanInlineOutputs.isEmpty }
+    private var editedDiagnostics: (errors: [LSPError], outputs: [LeanInlineOutput], firstEdit: Int)?
     private var diagnosticExpiry: Task<Void, Never>?
     var diagnosticsArePending: Bool { diagnosticExpiry != nil }
     var diagnosticMessagesByLineEnd: [Int: DiagnosticMessage] = [:]
     var diagnosticMinimumWidth: CGFloat = 0
     private var diagnosticForeground: EditorDiagnosticForeground?
 
-    func setDiagnostics(_ errors: [LSPError]) {
+    func setDiagnostics(_ errors: [LSPError], leanOutputs: [LeanInlineOutput] = []) {
         diagnosticExpiry?.cancel()
         diagnosticExpiry = nil
         editedDiagnostics = nil
-        displayDiagnostics(errors)
+        displayDiagnostics(errors, leanOutputs: leanOutputs)
     }
 
     func finishDiagnosticEdit(revisionChanged: Bool) {
         defer { editedDiagnostics = nil }
-        guard revisionChanged, !diagnostics.isEmpty else { return }
-        guard let editedDiagnostics, !editedDiagnostics.errors.isEmpty else {
+        guard revisionChanged, hasDiagnosticDecorations else { return }
+        guard let editedDiagnostics, !editedDiagnostics.errors.isEmpty || !editedDiagnostics.outputs.isEmpty else {
             setDiagnostics([])
             return
         }
@@ -1997,17 +2002,18 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
                 self?.setDiagnostics([])
             }
         }
-        if editedDiagnostics.errors != diagnostics {
-            displayDiagnostics(editedDiagnostics.errors)
+        if editedDiagnostics.errors != diagnostics || editedDiagnostics.outputs != leanInlineOutputs {
+            displayDiagnostics(editedDiagnostics.errors, leanOutputs: editedDiagnostics.outputs)
         } else if let last = diagnostics.last, editedDiagnostics.firstEdit <= last.lineEnd {
             // Equal UTF-16 lengths can paint at different widths, for example a space replaced with a tab.
             updateDiagnosticWidth()
         }
     }
 
-    private func displayDiagnostics(_ errors: [LSPError]) {
-        guard errors != diagnostics else { return }
+    private func displayDiagnostics(_ errors: [LSPError], leanOutputs: [LeanInlineOutput]) {
+        guard errors != diagnostics || leanOutputs != leanInlineOutputs else { return }
         diagnostics = errors
+        leanInlineOutputs = leanOutputs
         rebuildDiagnosticMessages()
         languageInteraction.diagnosticsDidChange()
         refreshDiagnosticForeground(redraw: true)
@@ -2016,7 +2022,7 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
     }
 
     fileprivate func refreshDiagnosticForeground(redraw: Bool = false) {
-        guard !diagnostics.isEmpty else {
+        guard hasDiagnosticDecorations else {
             diagnosticForeground?.removeFromSuperview()
             diagnosticForeground = nil
             return
@@ -2160,7 +2166,7 @@ private final class EditorScrollView: NSScrollView {
         let width = max(1, contentView.bounds.width - contentInsets.left - contentInsets.right)
         guard editor.frame.width != width else { return }
         editor.setFrameSize(NSSize(width: width, height: editor.frame.height))
-        if !editor.diagnostics.isEmpty { editor.setNeedsDisplay(editor.visibleRect) }
+        if editor.hasDiagnosticDecorations { editor.setNeedsDisplay(editor.visibleRect) }
     }
 
     override func reflectScrolledClipView(_ clipView: NSClipView) {
@@ -2183,7 +2189,7 @@ private final class EditorScrollView: NSScrollView {
 
     private func refreshScrollDecorations() {
         guard let editor = documentView as? EditorTextView else { return }
-        if !editor.diagnostics.isEmpty { editor.refreshDiagnosticForeground() }
+        if editor.hasDiagnosticDecorations { editor.refreshDiagnosticForeground() }
         if editor.renameRange != nil { editor.requestLineRefresh() }
         editor.jjDecorations?.layout(in: self)
         editor.jjConflictDecorations?.alignActionsHorizontally(in: self)

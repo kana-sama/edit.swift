@@ -86,6 +86,7 @@ struct EditorHoverContent: Sendable {
         var indentation = 0
         var isQuote = false
         var isCode = false
+        var isRule = false
         var codeLanguage: SyntaxLanguage?
         var codeSpans: [SyntaxSpan] = []
         var soliditySignature: SolidityHoverSignature?
@@ -145,9 +146,10 @@ struct EditorHoverContent: Sendable {
                         if block.listMarker == nil { block.listMarker = isOrdered ? "\(ordinal). " : "• " }
                         block.indentation += 1
                     case .blockQuote: block.isQuote = true
+                    case .thematicBreak: block.isRule = true
                     case .codeBlock(let hint):
                         block.isCode = true
-                        block.codeLanguage = hint.flatMap { SyntaxLanguage(rawValue: $0.lowercased()) }
+                        block.codeLanguage = hint.flatMap { $0.lowercased() == "lean4" ? .lean : SyntaxLanguage(rawValue: $0.lowercased()) }
                     case .table(let columns): table = (component.identity, columns)
                     case .tableHeaderRow: row = 0
                     case .tableRow(let index): row = index
@@ -286,7 +288,7 @@ struct EditorHoverContent: Sendable {
 
     @MainActor
     func attributedText(maximumWidth: CGFloat = .greatestFiniteMagnitude,
-                        natSpecLayout: NatSpecLayout? = nil) -> NSAttributedString {
+                        natSpecLayout: NatSpecLayout? = nil, decoratesBlocks: Bool = false) -> NSAttributedString {
         let result = NSMutableAttributedString()
         let codeBackground = NSColor.labelColor.withAlphaComponent(0.075)
         var tables: [Int: NSTextTable] = [:]
@@ -310,6 +312,11 @@ struct EditorHoverContent: Sendable {
             if block.isQuote {
                 paragraph.firstLineHeadIndent += 12
                 paragraph.headIndent += 12
+            }
+            if decoratesBlocks && block.isCode {
+                paragraph.firstLineHeadIndent += HoverTextView.codeInset.width
+                paragraph.headIndent += HoverTextView.codeInset.width
+                paragraph.tailIndent = -HoverTextView.codeInset.width
             }
             let fieldName = natSpecLayout == nil ? nil : block.natSpecName
             if let natSpecLayout, let column = natSpecLayout.descriptionColumn {
@@ -361,7 +368,8 @@ struct EditorHoverContent: Sendable {
                 }
                 if run.crossedOut { attributes[.strikethroughStyle] = NSUnderlineStyle.single.rawValue }
                 if let link = run.link { attributes[.link] = link }
-                result.append(NSAttributedString(string: run.text, attributes: attributes))
+                let text = decoratesBlocks && block.isRule ? "\n" : run.text
+                result.append(NSAttributedString(string: text, attributes: attributes))
             }
             for span in block.codeSpans where start + span.end <= result.length {
                 result.addAttribute(.foregroundColor, value: span.color.nativeColor,
@@ -383,6 +391,10 @@ struct EditorHoverContent: Sendable {
             if block.isCode, result.length > start, result.mutableString.hasSuffix("\n") {
                 result.deleteCharacters(in: NSRange(location: result.length - 1, length: 1))
             }
+            if decoratesBlocks && result.length > start && (block.isCode || block.isRule) {
+                let key = block.isCode ? HoverTextView.codeKey : HoverTextView.ruleKey
+                result.addAttribute(key, value: index, range: NSRange(location: start, length: result.length - start))
+            }
             if (index < blocks.count - 1 || block.cell != nil), block.isCode || !result.mutableString.hasSuffix("\n") {
                 result.append(NSAttributedString(string: "\n", attributes: base))
             }
@@ -392,6 +404,10 @@ struct EditorHoverContent: Sendable {
                 leadingParagraph.setParagraphStyle(paragraph)
                 leadingParagraph.paragraphSpacingBefore = previous.isCode && block.isCode ? 4 : 7
                 if previous.indentation > 0 && block.indentation > 0 { leadingParagraph.paragraphSpacingBefore = 2 }
+                if decoratesBlocks {
+                    if block.isCode { leadingParagraph.paragraphSpacingBefore += HoverTextView.codeInset.height }
+                    if previous.isCode { leadingParagraph.paragraphSpacingBefore += HoverTextView.codeInset.height }
+                }
                 let first = result.mutableString.paragraphRange(for: NSRange(location: blockStart, length: 0))
                 result.addAttribute(.paragraphStyle, value: leadingParagraph, range: first)
             }
@@ -571,6 +587,15 @@ private final class HoverSurface: AnchoredPopoverSurface, NSTextViewDelegate {
 }
 
 final class HoverTextView: NSTextView {
+    static let codeInset = NSSize(width: 6, height: 4)
+    static let codeKey = NSAttributedString.Key("Edit.HoverCodeBlock")
+    static let ruleKey = NSAttributedString.Key("Edit.HoverThematicBreak")
+    static let codeBackground = NSColor(name: nil) { appearance in
+        appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+            ? NSColor.white.withAlphaComponent(0.065) : NSColor.black.withAlphaComponent(0.075)
+    }
+    private var codeRanges: [NSRange] = []
+    private var ruleRanges: [NSRange] = []
     private(set) var selecting = false
 
     convenience init(width: CGFloat, text: NSAttributedString, inset: NSSize) {
@@ -595,6 +620,13 @@ final class HoverTextView: NSTextView {
         textContainer?.heightTracksTextView = false
         linkTextAttributes = [.foregroundColor: NSColor.linkColor, .underlineStyle: NSUnderlineStyle.single.rawValue]
         textStorage?.setAttributedString(text)
+        let range = NSRange(location: 0, length: text.length)
+        text.enumerateAttribute(Self.codeKey, in: range) { value, span, _ in
+            if value != nil { codeRanges.append(span) }
+        }
+        text.enumerateAttribute(Self.ruleKey, in: range) { value, span, _ in
+            if value != nil { ruleRanges.append(span) }
+        }
     }
 
     override var needsPanelToBecomeKey: Bool { true }
@@ -623,8 +655,52 @@ final class HoverTextView: NSTextView {
             layout.ensureLayout(for: container)
             used = layout.usedRect(for: container)
         } else { return nil }
-        return NSSize(width: ceil(used.maxX) + textContainerInset.width * 2,
+        let trailingPadding = codeRanges.isEmpty ? 0 : Self.codeInset.width
+        return NSSize(width: ceil(used.maxX) + trailingPadding + textContainerInset.width * 2,
                       height: ceil(used.maxY) + textContainerInset.height * 2)
+    }
+
+    // Paint behind the selectable text. One background follows the entire block
+    // across wrapped lines; the glyphs retain their syntax and selection colors.
+    override func draw(_ dirtyRect: NSRect) {
+        let left = textContainerOrigin.x
+        let width = bounds.width - left * 2
+        for range in codeRanges {
+            guard let lines = lineBounds(for: range) else { continue }
+            let frame = NSRect(x: left, y: lines.minY - Self.codeInset.height,
+                               width: width, height: lines.height + 2 * Self.codeInset.height)
+            if dirtyRect.intersects(frame) {
+                Self.codeBackground.setFill()
+                NSBezierPath(roundedRect: frame, xRadius: 6, yRadius: 6).fill()
+            }
+        }
+        for range in ruleRanges {
+            guard let line = lineBounds(for: range) else { continue }
+            let frame = NSRect(x: left, y: floor(line.midY), width: width, height: 1)
+            if dirtyRect.intersects(frame) {
+                NSColor.separatorColor.setFill()
+                frame.fill()
+            }
+        }
+        super.draw(dirtyRect)
+    }
+
+    private func lineBounds(for range: NSRange) -> NSRect? {
+        var union = NSRect.null
+        if let layout = textLayoutManager,
+           let start = layout.location(layout.documentRange.location, offsetBy: range.location),
+           let end = layout.location(start, offsetBy: range.length),
+           let selected = NSTextRange(location: start, end: end) {
+            layout.enumerateTextSegments(in: selected, type: .standard, options: .rangeNotRequired) { _, rect, _, _ in
+                union = union.union(rect)
+                return true
+            }
+        } else if let layout = layoutManager, let container = textContainer {
+            let glyphs = layout.glyphRange(forCharacterRange: range, actualCharacterRange: nil)
+            union = layout.boundingRect(forGlyphRange: glyphs, in: container)
+        }
+        guard !union.isNull, union.height > 0 else { return nil }
+        return union.offsetBy(dx: textContainerOrigin.x, dy: textContainerOrigin.y)
     }
 
     func pointerCursor(atWindowPoint point: NSPoint) -> NSCursor {

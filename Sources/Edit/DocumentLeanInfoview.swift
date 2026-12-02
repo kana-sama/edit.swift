@@ -10,7 +10,7 @@ final class DocumentLeanInfoview {
     }
 
     private unowned let document: DocumentWindow
-    let model = LeanInfoviewModel()
+    let model: LeanInfoviewModel
     private var source: URL?
     private var query: Query?
     private var result: LeanInfo?
@@ -20,9 +20,15 @@ final class DocumentLeanInfoview {
     var beforeDisplayForCheck: (() async -> Void)?
 #endif
 
-    init(document: DocumentWindow) {
+    init(document: DocumentWindow, preferences: LeanGoalPreferences) {
+        model = LeanInfoviewModel(preferences: preferences)
         self.document = document
         model.onVisibilityChange = { [weak self] in self?.refresh() }
+        model.onRevealPosition = { [weak self] position in
+            guard let self, query == currentQuery(), result != nil,
+                  let range = LSPRange(start: position, end: position).nsRange(in: document.editor.sourceString) else { return }
+            document.navigate(to: range, from: document.navigationLocation)
+        }
         model.onRevealMessage = { [weak self] message in
             guard let self, let query, query == currentQuery(), result != nil,
                   let range = message.range.nsRange(in: document.editor.sourceString) else { return }
@@ -34,6 +40,7 @@ final class DocumentLeanInfoview {
         cancel()
         model.onVisibilityChange = nil
         model.onRevealMessage = nil
+        model.onRevealPosition = nil
     }
 
     private func cancel() {
@@ -63,6 +70,7 @@ final class DocumentLeanInfoview {
             source = url
             model.reset()
         }
+        model.sourceRevision = document.languageFeatures.session.revision
         guard model.isPresented else { cancel(); return }
         guard lean else {
             cancel()
@@ -126,7 +134,9 @@ final class DocumentLeanInfoview {
 
     private func display(_ info: LeanInfo, for query: Query) {
         let pos = info.position
-        model.display(.result(location: "\(query.url.lastPathComponent):\(pos.line + 1):\(pos.character + 1)",
+        model.fileName = query.url.lastPathComponent
+        model.sourcePosition = pos
+        model.display(.result(location: "\(query.url.lastPathComponent):\(pos.line + 1):\(pos.character)",
                               goals: info.goals, expectedType: info.expectedType,
                               messages: document.languageFeatures.session.leanMessages, line: pos.line))
     }

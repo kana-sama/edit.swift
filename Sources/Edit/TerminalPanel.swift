@@ -738,6 +738,15 @@ final class TerminalPanel: NSObject {
                              #selector(LeanInfoviewView.togglePause), symbol: info.isPaused ? "play" : "pause")
             if info.canPause { pause.target = info } else { pause.action = nil }
             menu.addItem(pause)
+            for (title, action, symbol) in [
+                ("Increase Text Size", #selector(LeanInfoviewView.increaseTextSize(_:)), "plus.magnifyingglass"),
+                ("Decrease Text Size", #selector(LeanInfoviewView.decreaseTextSize(_:)), "minus.magnifyingglass"),
+                ("Reset Text Size", #selector(LeanInfoviewView.resetTextSize(_:)), "textformat.size"),
+            ] {
+                let command = item(title, action, symbol: symbol)
+                command.target = info
+                menu.addItem(command)
+            }
             menu.addItem(.separator())
         }
         let types = NSMenu()

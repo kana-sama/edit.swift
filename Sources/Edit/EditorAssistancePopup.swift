@@ -220,7 +220,7 @@ final class EditorCompletionChoices: NSObject, NSTableViewDataSource, NSTableVie
             documentation.documentView = nil
             return
         }
-        let text = documentationContent.attributedText(maximumWidth: width - 24)
+        let text = documentationContent.attributedText(maximumWidth: width - 24, decoratesBlocks: true)
         let view = HoverTextView(width: width, text: text, inset: NSSize(width: 12, height: 10))
         view.isSelectable = false
         if let height = view.measure(at: width)?.height {

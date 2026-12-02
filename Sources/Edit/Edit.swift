@@ -95,6 +95,7 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
     private lazy var sessionStore = SessionStore.application()
     lazy var draftRecovery = DraftRecoveryStore(directory: storageFolder.appending(path: "DraftRecovery", directoryHint: .isDirectory))
     lazy var syntaxOverrides = SyntaxLanguageOverrides(defaults: isAgentCheck ? nil : .standard)
+    lazy var leanGoalPreferences = LeanGoalPreferences(defaults: isAgentCheck ? nil : .standard)
     lazy var fileWordWrap = FileWordWrap(defaults: isAgentCheck ? nil : .standard)
     lazy var fileIndentation = FileIndentationOverrides(defaults: isAgentCheck ? nil : .standard)
     lazy var workspaceLanguageServers = WorkspaceLanguageServers(defaults: isAgentCheck ? nil : .standard)
@@ -1952,9 +1953,13 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
                 try self.checkWindow(window, screenshot: target)
             }
         case "lsp-lean":
+            try PanelSessionCheck.checkLeanFrame(in: self)
             try await LeanLSPCheck.run(in: self, document: document)
             try await LeanInfoviewCheck.run(in: self, document: makeDocument()) { window in
                 try checkWindow(window, screenshot: screenshot)
+            } captureHover: { view in
+                let target = screenshot.map { URL(filePath: $0).deletingPathExtension().path + "-hover.png" }
+                try self.captureCheckView(view, screenshot: target)
             }
         case "lsp-odin":
             try await OdinLSPCheck.run(in: self, document: document) { view, suffix in

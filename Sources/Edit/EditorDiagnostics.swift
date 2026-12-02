@@ -4,6 +4,7 @@ import CoreText
 struct EditorDiagnosticHover: Equatable {
     let anchor: NSRect
     let messages: [String]
+    var isInformation = false
 }
 
 extension EditorTextView {
@@ -21,12 +22,19 @@ extension EditorTextView {
         func textLine(_ text: String) -> CTLine {
             CTLineCreateWithAttributedString(NSAttributedString(string: text, attributes: attributes))
         }
-        diagnosticMessagesByLineEnd = Dictionary(grouping: diagnostics, by: \.lineEnd).compactMapValues { errors in
-            let messages = diagnosticMessages(errors)
+        func makeMessage(_ messages: [String], isInformation: Bool) -> DiagnosticMessage? {
             guard let first = messages.first else { return nil }
             let summary = first.split(whereSeparator: \.isWhitespace).joined(separator: " ")
             let suffix = messages.count > 1 ? "  +\(messages.count - 1)" : ""
-            return DiagnosticMessage(messages: messages, line: textLine(summary + suffix), truncation: textLine("…" + suffix))
+            return DiagnosticMessage(messages: messages, isInformation: isInformation,
+                                     line: textLine(summary + suffix), truncation: textLine("…" + suffix))
+        }
+        diagnosticMessagesByLineEnd = Dictionary(grouping: diagnostics, by: \.lineEnd).compactMapValues {
+            makeMessage(diagnosticMessages($0), isInformation: false)
+        }
+        for (end, outputs) in Dictionary(grouping: leanInlineOutputs, by: { $0.sourceLine.upperBound })
+            where diagnosticMessagesByLineEnd[end] == nil {
+            diagnosticMessagesByLineEnd[end] = makeMessage(outputs.map(\.message), isInformation: true)
         }
         updateDiagnosticWidth()
     }
@@ -64,12 +72,13 @@ extension EditorTextView {
 
     struct DiagnosticMessage {
         let messages: [String]
+        let isInformation: Bool
         let line: CTLine
         let truncation: CTLine
     }
 
     private var diagnosticViewport: NSRange? {
-        guard !diagnostics.isEmpty, renameRange == nil, !hasMarkedText(), conflictEdits.isEmpty,
+        guard hasDiagnosticDecorations, renameRange == nil, !hasMarkedText(), conflictEdits.isEmpty,
               let manager = textLayoutManager, let viewport = manager.textViewportLayoutController.viewportRange else { return nil }
         return charRange(viewport, in: manager)
     }
@@ -138,7 +147,7 @@ extension EditorTextView {
         for row in diagnosticRows(in: visible) where row.bounds.minY <= point.y && point.y < row.bounds.maxY {
             let lens = messageFrame(for: row).intersection(visibleRect)
             if lens.contains(point) {
-                return EditorDiagnosticHover(anchor: lens, messages: row.message.messages)
+                return EditorDiagnosticHover(anchor: lens, messages: row.message.messages, isInformation: row.message.isInformation)
             }
         }
 
@@ -162,10 +171,10 @@ extension EditorTextView {
 
     func drawDiagnosticBackground(in clip: NSRect) {
         guard let visible = diagnosticViewport, !clip.isEmpty else { return }
-        let lineTint = NSColor(srgbRed: 228 / 255, green: 84 / 255, blue: 84 / 255,
-                               alpha: (usesDarkDiagnosticColors ? 27 : 32) / 255)
-        lineTint.setFill()
+        let error = NSColor(srgbRed: 228 / 255, green: 84 / 255, blue: 84 / 255, alpha: (usesDarkDiagnosticColors ? 27 : 32) / 255)
+        let information = NSColor(srgbRed: 0, green: 183 / 255, blue: 228 / 255, alpha: 32 / 255)
         for row in diagnosticRows(in: visible) where row.bounds.minY < clip.maxY && row.bounds.maxY > clip.minY {
+            (row.message.isInformation ? information : error).setFill()
             let band = NSRect(x: clip.minX, y: row.bounds.minY, width: clip.width, height: row.bounds.height)
             band.intersection(clip).fill()
         }
@@ -173,9 +182,12 @@ extension EditorTextView {
 
     private func drawDiagnosticMessages(in clip: NSRect, visible: NSRange) {
         // Dark uses Error Lens's foreground. Use a deeper red against the tinted light background.
-        let foreground = usesDarkDiagnosticColors
+        let error = usesDarkDiagnosticColors
             ? NSColor(srgbRed: 1, green: 100 / 255, blue: 100 / 255, alpha: 1)
             : NSColor(srgbRed: 174 / 255, green: 49 / 255, blue: 49 / 255, alpha: 1)
+        let information = usesDarkDiagnosticColors
+            ? NSColor(srgbRed: 0, green: 183 / 255, blue: 228 / 255, alpha: 1)
+            : NSColor(srgbRed: 0, green: 104 / 255, blue: 137 / 255, alpha: 1)
         guard let context = NSGraphicsContext.current?.cgContext else { return }
         for row in diagnosticRows(in: visible) where row.bounds.minY < clip.maxY && row.bounds.maxY > clip.minY {
             let area = messageFrame(for: row)
@@ -195,7 +207,7 @@ extension EditorTextView {
             context.scaleBy(x: 1, y: -1)
             context.textMatrix = .identity
             context.textPosition = .zero
-            context.setFillColor(foreground.cgColor)
+            context.setFillColor((row.message.isInformation ? information : error).cgColor)
             CTLineDraw(displayed, context)
             context.restoreGState()
         }

@@ -33,6 +33,8 @@ final class PanelFrameHeader: NSView, NSDraggingSource, NSMenuDelegate {
     private let title = NSTextField(labelWithString: "")
     private let options = NSButton()
     private let chooseGame = NSButton()
+    private let smallerText = NSButton()
+    private let largerText = NSButton()
     private let buttons = PanelFrameAction.allCases.map { (action: $0, button: NSButton()) }
     private static let buttonWidth: CGFloat = 24
     private static let trailingInset: CGFloat = 2
@@ -54,6 +56,10 @@ final class PanelFrameHeader: NSView, NSDraggingSource, NSMenuDelegate {
         addSubview(title)
         configure(chooseGame, title: "Choose Playdate Game…", symbol: "folder", identifier: "Edit.Playdate.ChooseGame", action: #selector(browseGame))
         chooseGame.isHidden = true
+        configure(smallerText, title: "Decrease Text Size", symbol: "minus", identifier: "Edit.Lean.ZoomOut", action: #selector(zoomOut))
+        configure(largerText, title: "Increase Text Size", symbol: "plus", identifier: "Edit.Lean.ZoomIn", action: #selector(zoomIn))
+        smallerText.isHidden = true
+        largerText.isHidden = true
         for (action, button) in buttons {
             let item = action.presentation
             configure(button, title: item.title, symbol: item.symbol, identifier: item.identifier, action: #selector(performAction(_:)))
@@ -104,7 +110,11 @@ final class PanelFrameHeader: NSView, NSDraggingSource, NSMenuDelegate {
 
     var showsGameButton: Bool { kind == .preview && bounds.width >= Self.trailingInset + 2 * Self.buttonWidth }
 
-    private var fixedButtonsWidth: CGFloat { Self.buttonWidth * (showsGameButton ? 2 : 1) }
+    private var showsZoomButtons: Bool { kind == .leanInfoview && bounds.width >= 200 }
+
+    private var fixedButtonsWidth: CGFloat {
+        Self.buttonWidth * (1 + (showsGameButton ? 1 : 0) + (showsZoomButtons ? 2 : 0))
+    }
 
     private var availableSlots: Int {
         // Reserve the leading part for the type, title and drag target. In a shallow
@@ -125,6 +135,13 @@ final class PanelFrameHeader: NSView, NSDraggingSource, NSMenuDelegate {
         if showsGameButton {
             chooseGame.frame = NSRect(x: x, y: 0, width: Self.buttonWidth, height: bounds.height)
             x += Self.buttonWidth
+        }
+        for zoom in [smallerText, largerText] {
+            zoom.isHidden = !showsZoomButtons
+            if showsZoomButtons {
+                zoom.frame = NSRect(x: x, y: 0, width: Self.buttonWidth, height: bounds.height)
+                x += Self.buttonWidth
+            }
         }
         for (action, button) in buttons {
             let hidden = action.rawValue > slots
@@ -152,6 +169,9 @@ final class PanelFrameHeader: NSView, NSDraggingSource, NSMenuDelegate {
         guard let action = PanelFrameAction(rawValue: sender.tag) else { return }
         owner?.onAction?(action)
     }
+
+    @objc private func zoomOut() { (owner?.body as? LeanInfoviewView)?.zoom(.decrease) }
+    @objc private func zoomIn() { (owner?.body as? LeanInfoviewView)?.zoom(.increase) }
 
     @objc private func browseGame() { (owner?.body as? PlaydatePreviewView)?.chooseGame() }
 

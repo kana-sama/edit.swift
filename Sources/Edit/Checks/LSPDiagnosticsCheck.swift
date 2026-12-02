@@ -676,7 +676,7 @@ enum LSPDiagnosticsCheck {
         return (0.04...0.13).contains(tint)
     }
 
-    private static func hasPixels(in rects: [NSRect], document: DocumentWindow, matching: (NSColor) -> Bool) throws -> Bool {
+    static func hasPixels(in rects: [NSRect], document: DocumentWindow, matching: (NSColor) -> Bool) throws -> Bool {
         try hasPixels(in: rects, editor: document.editor, scroll: document.scrollView, matching: matching)
     }
 

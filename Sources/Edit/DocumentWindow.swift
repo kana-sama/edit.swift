@@ -134,7 +134,7 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
     let documentSplitView = NSSplitView(frame: .zero)
     private var documentSplit: NSSplitViewController?
     private var panels: [TerminalDock: TerminalPanel] = [:]
-    private(set) lazy var leanInfoview = DocumentLeanInfoview(document: self)
+    private(set) lazy var leanInfoview = DocumentLeanInfoview(document: self, preferences: app.leanGoalPreferences)
     private var openedLeanScopes: Set<URL> = []
     private var lastUsedPanel: TerminalDock = .below
     private(set) var playdateSession: PlaydatePanelSession?
@@ -636,6 +636,10 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
                 if let terminal { hidePanel(terminal.dock) }
                 else { showTerminal() }
             }
+            return true
+        }
+        if let info = PanelFrameView.containing(responder)?.body as? LeanInfoviewView, let zoom = TerminalShortcuts.zoom(event) {
+            info.zoom(zoom)
             return true
         }
         guard let terminal else { return false }

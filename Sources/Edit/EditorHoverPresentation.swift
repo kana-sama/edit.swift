@@ -45,7 +45,7 @@ enum EditorHoverPresentation: Sendable {
 
     case markdown(EditorHoverContent)
     case structured([Section])
-    case diagnostics([String])
+    case diagnostics([String], isInformation: Bool)
 
     var maximumWidth: CGFloat {
         switch self {
@@ -105,7 +105,7 @@ struct EditorHoverLayout {
         switch presentation {
         case .markdown(let content):
             let inset = NSSize(width: 12, height: 10)
-            let attributed = content.attributedText(maximumWidth: maximumWidth - 2 * inset.width)
+            let attributed = content.attributedText(maximumWidth: maximumWidth - 2 * inset.width, decoratesBlocks: true)
             guard attributed.length > 0 else { return nil }
             let text = HoverTextView(width: maximumWidth, text: attributed, inset: inset)
             guard let natural = text.measure(at: maximumWidth) else { return nil }
@@ -118,8 +118,8 @@ struct EditorHoverLayout {
             guard let contents = HoverSectionsView(sections, maximumWidth: maximumWidth) else { return nil }
             view = contents
             textViews = contents.textViews
-        case .diagnostics(let messages):
-            guard let contents = DiagnosticHoverRows(messages: messages, maximumWidth: maximumWidth) else { return nil }
+        case .diagnostics(let messages, let isInformation):
+            guard let contents = DiagnosticHoverRows(messages: messages, isInformation: isInformation, maximumWidth: maximumWidth) else { return nil }
             view = contents
             textViews = contents.textViews
         }
@@ -132,7 +132,7 @@ private final class DiagnosticHoverRows: NSView {
 
     override var isFlipped: Bool { true }
 
-    init?(messages: [String], maximumWidth: CGFloat) {
+    init?(messages: [String], isInformation: Bool, maximumWidth: CGFloat) {
         let inset: CGFloat = 12
         let rowPadding: CGFloat = 8
         let iconSize: CGFloat = 14
@@ -156,7 +156,7 @@ private final class DiagnosticHoverRows: NSView {
         textViews = rows
         super.init(frame: .zero)
 
-        let icon = NSImage(systemSymbolName: "xmark.circle", accessibilityDescription: nil)?
+        let icon = NSImage(systemSymbolName: isInformation ? "info.circle" : "xmark.circle", accessibilityDescription: nil)?
             .withSymbolConfiguration(.init(pointSize: iconSize, weight: .medium))
         var top: CGFloat = 0
         for (index, text) in rows.enumerated() {
@@ -172,11 +172,11 @@ private final class DiagnosticHoverRows: NSView {
             let symbol = NSImageView(frame: NSRect(x: inset, y: bodyTop + baseline - font.capHeight / 2 - iconSize / 2,
                                                    width: iconSize, height: iconSize))
             symbol.image = icon
-            symbol.contentTintColor = .systemRed
+            symbol.contentTintColor = isInformation ? .systemBlue : .systemRed
             symbol.setAccessibilityElement(false)
             addSubview(symbol)
 
-            text.setAccessibilityLabel("Error")
+            text.setAccessibilityLabel(isInformation ? "Information" : "Error")
             text.frame = NSRect(x: textLeading, y: bodyTop, width: textWidth, height: size.height)
             addSubview(text)
             top = max(symbol.frame.maxY, text.frame.maxY) + rowPadding
@@ -189,13 +189,6 @@ private final class DiagnosticHoverRows: NSView {
 
 @MainActor
 private final class HoverSectionsView: NSView {
-    private static let codeBackgroundColor = NSColor(name: nil) { appearance in
-        if appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua {
-            return NSColor.white.withAlphaComponent(0.065)
-        }
-        return NSColor.black.withAlphaComponent(0.075)
-    }
-
     private static let fieldHeadingColor = NSColor(name: nil) { appearance in
         let isDark = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
         return NSColor(white: isDark ? 0.76 : 0.31, alpha: 1)
@@ -211,7 +204,7 @@ private final class HoverSectionsView: NSView {
         let fieldGroupSpacing: CGFloat = 16
         let columnSpacing: CGFloat = 14
         let quoteInset: CGFloat = 12
-        let codePadding = NSSize(width: 6, height: 4)
+        let codePadding = HoverTextView.codeInset
         let textWidth = maximumWidth - 2 * inset - codePadding.width
         let sideLabelFont = NSFont.systemFont(ofSize: NSFont.smallSystemFontSize, weight: .medium)
         let fieldFont = NSFont.monospacedSystemFont(ofSize: 10.5, weight: .regular)
@@ -233,7 +226,7 @@ private final class HoverSectionsView: NSView {
 
             let bodyWidth = textWidth - (kind.isCode ? codePadding.width : 0)
             let text = section.content.attributedText(maximumWidth: bodyWidth,
-                                                       natSpecLayout: kind.showsHeading ? natSpecLayout : nil)
+                                                       natSpecLayout: kind.showsHeading ? natSpecLayout : nil, decoratesBlocks: !kind.isCode)
             let body = HoverTextView(width: maximumWidth, text: text, inset: .zero)
             body.identifier = .init("EditorLanguageHover.\(name).body")
             if label.isHidden { body.setAccessibilityLabel(name) }
@@ -298,7 +291,7 @@ private final class HoverSectionsView: NSView {
                 background.titlePosition = .noTitle
                 background.borderWidth = 0
                 background.cornerRadius = 6
-                background.fillColor = Self.codeBackgroundColor
+                background.fillColor = HoverTextView.codeBackground
                 background.setAccessibilityElement(false)
                 addSubview(background)
             }

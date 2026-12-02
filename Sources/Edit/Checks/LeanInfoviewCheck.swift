@@ -7,7 +7,8 @@ enum LeanInfoviewCheck {
         init(_ detail: String) { errorDescription = "Lean Infoview check: " + detail }
     }
 
-    static func run(in app: Edit, document: DocumentWindow, capture: (NSWindow) throws -> Void) async throws {
+    static func run(in app: Edit, document: DocumentWindow, capture: (NSWindow) throws -> Void,
+                    captureHover: (NSView) throws -> Void) async throws {
         let root = FileBuffer.canonicalURL(FileManager.default.temporaryDirectory.appending(path: "Lean Infoview"))
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer {
@@ -35,13 +36,12 @@ enum LeanInfoviewCheck {
         editor.setSelectedRange(NSRange(location: tactic.location, length: 0))
         func showsGoal(_ goal: String) -> Bool {
             guard case let .result(_, goals, _, _, _) = model.state else { return false }
-            return goals?.contains { $0.contains(goal) } == true
+            return goals?.contains { $0.target == goal } == true
         }
         try await wait("automatically show the hypotheses and target at the caret") {
-            document.isPanelVisible(.right) && showsGoal("⊢ q")
+            document.isPanelVisible(.right) && showsGoal("q")
         }
         guard document.window.firstResponder === editor else { throw Failure("preserve typing focus on automatic open") }
-        try capture(document.window)
 
         let previous = model.state
         let (held, resume) = AsyncStream<Void>.makeStream()
@@ -61,7 +61,7 @@ enum LeanInfoviewCheck {
         try await wait("expire a stale goal") { if case .status = model.state { true } else { false } }
         resume.finish()
         document.leanInfoview.beforeDisplayForCheck = nil
-        try await wait("display the current goal after the held reply") { showsGoal("⊢ p") }
+        try await wait("display the current goal after the held reply") { showsGoal("p") }
 
         let check = (source as NSString).range(of: "#check")
         editor.setSelectedRange(NSRange(location: check.location, length: 0))
@@ -131,6 +131,82 @@ enum LeanInfoviewCheck {
         let commandReturn = try returnKey(.command)
         guard let forwardedReturn = app.routeWindowEvent(commandReturn), menu.performKeyEquivalent(with: forwardedReturn),
               editor.string == "\nNotes\n" else { throw Failure("keep Command-Return bound to Insert Line Below in Lean") }
+        try await checkReferenceExample(in: app, document: document, root: root, capture: capture, captureHover: captureHover)
+        try await checkGoalSettings(in: app, document: document, root: root)
+    }
+
+    private static func checkReferenceExample(in app: Edit, document: DocumentWindow, root: URL,
+                                              capture: (NSWindow) throws -> Void, captureHover: (NSView) throws -> Void) async throws {
+        let file = root.appending(path: "d1.lean")
+        let source = """
+        #check 42
+
+        #eval 2 + 3
+
+        theorem x : 42 = 42 :=
+            rfl
+        """
+        try source.write(to: file, atomically: true, encoding: .utf8)
+        guard try await app.openFile(file, in: document) === document else { throw Failure("open the reference proof") }
+        let editor = document.editor
+        let word = (source as NSString).range(of: "rfl")
+        editor.setSelectedRange(NSRange(location: word.location, length: 0))
+        document.window.setContentSize(NSSize(width: 1060, height: 520))
+        document.window.appearance = NSAppearance(named: .darkAqua)
+        try await wait("show the expected type, command results and completed theorem in the reference proof") {
+            guard case let .result(location, _, expected, messages, _) = document.leanInfoview.model.state else { return false }
+            return location == "d1.lean:6:4" && expected?.target == "42 = 42" && messages.contains { $0.message == "42 : Nat" }
+                && messages.contains { $0.message == "5" } && messages.contains { $0.isSilent && $0.message.contains("Goals accomplished") }
+        }
+        try capture(document.window)
+        if let layout = editor.textLayoutManager { layout.ensureLayout(for: layout.documentRange) }
+        guard let rect = editor.highlightRects(for: [word]).first else { throw Failure("lay out rfl for the native hover") }
+        let point = editor.convert(NSPoint(x: rect.midX, y: rect.midY), to: nil)
+        editor.mouseMoved(with: try LanguageServerCheck.hoverMouseEvent(.mouseMoved, at: point, in: document.window))
+        try await wait("open the documentation for rfl") { editor.languageHoverWindowForCheck?.contentView != nil }
+        guard let hover = editor.languageHoverWindowForCheck?.contentView else { throw Failure("capture the rfl hover") }
+        hover.layoutSubtreeIfNeeded()
+        try captureHover(hover)
+    }
+
+    private static func checkGoalSettings(in app: Edit, document: DocumentWindow, root: URL) async throws {
+        let file = root.appending(path: "Settings.lean")
+        let source = """
+        theorem settingsExample (α : Type) [i : Inhabited α] (a : α) : True ∧ True := by
+          let b := a
+          constructor
+          · exact True.intro
+          · exact True.intro
+        """
+        try source.write(to: file, atomically: true, encoding: .utf8)
+        guard try await app.openFile(file, in: document) === document else { throw Failure("open the display settings proof") }
+        let session = document.languageFeatures.session
+        try await wait("initialize the display settings proof") { session.supportsLeanInfo }
+        let offset = (source as NSString).range(of: "exact True.intro").location
+        let info = try await session.leanInfo(at: offset)
+        guard let goal = info.goals?.first, goal.name == "left", goal.target == "True",
+              goal.hypotheses.contains(where: { $0.names == ["α"] && $0.isType }),
+              goal.hypotheses.contains(where: { $0.names == ["i"] && $0.isInstance }),
+              goal.hypotheses.contains(where: { $0.names == ["b"] && $0.value == "a" }) else {
+            throw Failure("obtain type, instance, let value and case name from the running Lean server")
+        }
+        var options = LeanGoalDisplaySettings()
+        options.hideTypes = true
+        options.hideInstances = true
+        options.hideLetValues = true
+        options.targetFirst = true
+        guard options.hypotheses(of: goal) == ["b : α", "a : α"] else { throw Failure("filter and reverse the local context") }
+        options.hideInaccessible = true
+        let grouped = LeanGoal(hypotheses: [LeanHypothesis(names: ["x✝¹", "y"], type: "Nat")], target: "True")
+        guard options.hypotheses(of: grouped) == ["y : Nat"] else { throw Failure("keep accessible names in a mixed bundle") }
+
+        let suite = "Edit.LeanGoalCheck." + UUID().uuidString
+        guard let defaults = UserDefaults(suiteName: suite) else { throw Failure("create isolated preferences") }
+        defer { defaults.removePersistentDomain(forName: suite) }
+        options.hideGoalNames = true
+        options.emphasizeFirstGoal = true
+        LeanGoalPreferences(defaults: defaults).saved = options
+        guard LeanGoalPreferences(defaults: defaults).saved == options else { throw Failure("reload all seven saved preferences") }
     }
 
     private static func checkUnicode(in document: DocumentWindow) async throws {

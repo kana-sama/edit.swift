@@ -135,6 +135,7 @@ struct LSPDocumentErrors: Sendable {
     let revision: Int
     let errors: [LSPError]
     let leanMessages: [LeanMessage]
+    let leanOutputs: [LeanInlineOutput]
 }
 
 struct LSPDiagnosticUpdate: Sendable {

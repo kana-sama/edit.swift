@@ -13,6 +13,7 @@ enum LanguageServerCheck {
         try checkCardMarginsOnOpen()
         try checkHoverPlacement()
         try checkHoverLayout(in: document.window, capture: captureHover)
+        try checkMarkdownBlocks(in: document.window, capture: captureHover)
         try checkStructuredHover(in: document.window, capture: captureHover)
         try checkSymbolRanking()
         let folder = FileManager.default.temporaryDirectory.appending(path: "ZLS fixture \(UUID().uuidString)", directoryHint: .isDirectory)
@@ -617,6 +618,71 @@ enum LanguageServerCheck {
         try expect(insets.allSatisfy { abs($0.top - $0.bottom) < 2 }, "fit the hover with balanced vertical padding (\(insets))")
         try expect(!hasCodeBackground, "avoid text background stripes in fenced code")
         try expect(codeLineGap.map { abs($0) < 1 } == true, "keep consecutive code lines at the normal line height")
+    }
+
+    private static func checkMarkdownBlocks(in owner: NSWindow, capture: (NSView, String) throws -> Void) throws {
+        let declaration = "rfl.{u} {α : Sort u} {a : α} : a = a"
+        let docs = "A [linked declaration](file:///tmp/Prelude.lean#L3) and an inline `example`. "
+        let markdown = "---\n\n" + docs + String(repeating: "Wrapped documentation. ", count: 7) + "\n\n***\n\n_import Init.Prelude_"
+        let fragments: [Any] = [["language": "lean", "value": declaration + "\n---"], markdown]
+        let data = try JSONSerialization.data(withJSONObject: ["contents": fragments])
+        let hover = try JSONDecoder().decode(LSPHover.self, from: data)
+        let presentation = EditorHoverPresentation(text: hover.content, isMarkdown: hover.isMarkdown, server: .lean)
+        guard let screen = owner.screen ?? NSScreen.main else { throw Failure("find a screen for Markdown hover") }
+        let anchor = NSRect(x: screen.visibleFrame.midX, y: screen.visibleFrame.midY, width: 10, height: 15)
+        for (appearanceName, suffix) in [(NSAppearance.Name.aqua, "light"), (.darkAqua, "dark")] {
+            guard let appearance = NSAppearance(named: appearanceName),
+                  let popover = EditorHoverPopover(owner: owner, appearance: appearance, anchor: anchor,
+                                                  presentation: presentation, onNavigate: { _ in }, onEnter: {}, onExit: {}),
+                  let surface = popover.window.contentView,
+                  let text = descend(surface, matching: { $0 is HoverTextView }) as? HoverTextView,
+                  let storage = text.textStorage else { throw Failure("show the generic Markdown hover") }
+            defer { popover.close(restoreFocus: false) }
+            let plain = text.string as NSString
+            let link = plain.range(of: "linked declaration")
+            try expect(plain.hasPrefix(declaration + "\n---\n\n") && !plain.contains("⸻") && link.location != NSNotFound &&
+                       storage.attribute(.link, at: link.location, effectiveRange: nil) as? URL == URL(string: "file:///tmp/Prelude.lean#L3"),
+                       "keep the code, links and separated paragraphs in one selectable text view")
+            var ruleRanges = IndexSet()
+            storage.enumerateAttribute(HoverTextView.ruleKey, in: NSRange(location: 0, length: plain.length)) { value, range, _ in
+                if value != nil { ruleRanges.insert(integersIn: range.location..<NSMaxRange(range)) }
+            }
+            try expect(ruleRanges.count == 2, "recognize thematic breaks outside fenced code")
+            try capture(surface, "hover-markdown-" + suffix)
+
+            let bounds = surface.bounds
+            guard let image = surface.bitmapImageRepForCachingDisplay(in: bounds) else { throw Failure("capture Markdown hover") }
+            surface.cacheDisplay(in: bounds, to: image)
+            func sample(_ x: CGFloat, _ y: CGFloat) -> CGFloat {
+                let column = Int((x - bounds.minX) * CGFloat(image.pixelsWide) / bounds.width)
+                let row = Int((surface.isFlipped ? y - bounds.minY : bounds.maxY - y) * CGFloat(image.pixelsHigh) / bounds.height)
+                return image.colorAt(x: column, y: row)?.usingColorSpace(.sRGB)?.redComponent ?? -1
+            }
+            func midpoint(_ index: Int) -> CGFloat {
+                let rect = text.firstRect(forCharacterRange: NSRange(location: index, length: 1), actualRange: nil)
+                return surface.convert(popover.window.convertFromScreen(rect), from: nil).midY
+            }
+            let y = midpoint(0)
+            let contrast = sample(bounds.maxX - 18, y) - sample(6, y)
+            try expect(suffix == "dark" ? contrast > 0.025 : contrast < -0.025,
+                       "paint the entire code block in \(suffix) appearance")
+            for offset in ruleRanges {
+                let center = midpoint(offset)
+                try expect((-2...2).contains { delta in
+                    let y = center + CGFloat(delta)
+                    return [18, bounds.midX, bounds.maxX - 18].allSatisfy { abs(sample($0, y) - sample(6, y)) > 0.035 }
+                }, "draw a full-width horizontal rule in \(suffix) appearance")
+            }
+
+            let pasteboard = NSPasteboard.withUniqueName()
+            defer { pasteboard.releaseGlobally() }
+            text.selectAll(nil)
+            guard let type = [.string, NSPasteboard.PasteboardType("NSStringPboardType")].first(where: text.writablePasteboardTypes.contains)
+            else { throw Failure("find the plain-text copy type") }
+            pasteboard.declareTypes([type], owner: nil)
+            try expect(text.writeSelection(to: pasteboard, type: type) && pasteboard.string(forType: type) == text.string,
+                       "copy from the fenced signature across both rules and wrapped documentation")
+        }
     }
 
     private static func checkHoverPlacement() throws {

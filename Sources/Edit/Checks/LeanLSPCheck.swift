@@ -26,6 +26,8 @@ enum LeanLSPCheck {
 
             def partialSum : Nat := /- 🦜 -/ tripleIt 2
             #check tripleIt
+            #check 42
+            #eval 2 + 3
 
             """
         try text.write(to: file, atomically: true, encoding: .utf8)
@@ -50,12 +52,13 @@ enum LeanLSPCheck {
         let ns = text as NSString
         let tactic = ns.range(of: "exact h")
         let goal = try await session.leanInfo(at: tactic.location)
-        try require(goal.position == LSPPosition(line: 4, character: 2) && goal.goals == ["p : Prop\nh : p\n⊢ p"],
+        try require(goal.position == LSPPosition(line: 4, character: 2) && goal.goals?.map(\.target) == ["p"]
+                    && goal.goals.map { LeanGoalDisplaySettings().hypotheses(of: $0[0]) } == ["p : Prop", "h : p"],
                     "show the local hypothesis and tactic target")
         try require(try await session.leanInfo(at: NSMaxRange(tactic)).goals == [], "distinguish a completed proof")
         let use = ns.range(of: "tripleIt 2")
         let term = try await session.leanInfo(at: use.location + 1)
-        try require(term.goals == nil && term.expectedType == "⊢ Nat", "show the expected type outside a tactic")
+        try require(term.goals == nil && term.expectedType?.target == "Nat", "show the expected type outside a tactic")
         let declaration = ns.range(of: "tripleIt")
         let locations = try await session.definition(at: use.location + 1)
         try require(locations.first?.range.nsRange(in: text) == declaration, "resolve a symbol after a non-BMP character")
@@ -76,7 +79,7 @@ enum LeanLSPCheck {
         let end = NSRange(location: ns.length, length: 0)
         editor.insertText("theorem unfinished : False := by\n  skip\n", replacementRange: end)
         let unsavedGoal = (editor.string as NSString).range(of: "skip")
-        try require(try await session.leanInfo(at: unsavedGoal.location).goals == ["⊢ False"],
+        try require(try await session.leanInfo(at: unsavedGoal.location).goals?.map(\.target) == ["False"],
                     "synchronize an unsaved proof before the goal request")
         try await wait(for: "the unsolved goal diagnostic", session: session) {
             session.leanMessages.contains { $0.severity == 1 && $0.message.contains("unsolved goals") }
@@ -87,6 +90,7 @@ enum LeanLSPCheck {
         try await wait(for: "superseding diagnostics after Undo", session: session) {
             session.leanMessages.contains { $0.severity == 3 } && !session.leanMessages.contains { $0.severity == 1 }
         }
+        try await LeanInlineOutputCheck.run(in: document, source: text)
         try require(!document.window.isVisible && document.window.alphaValue == 0 && !NSApp.isActive, "keep the check hidden")
     }
 

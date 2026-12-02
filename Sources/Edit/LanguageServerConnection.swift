@@ -13,8 +13,8 @@ struct LSPDocument: Sendable {
 struct LeanInfo: Equatable, Sendable {
     let position: LSPPosition
     // A missing report means the position is outside a tactic. An empty array is a finished proof.
-    let goals: [String]?
-    let expectedType: String?
+    let goals: [LeanGoal]?
+    let expectedType: LeanGoal?
 }
 
 struct LSPWorkDoneActivity: Equatable, Sendable {
@@ -134,9 +134,24 @@ enum LSPFailure: LocalizedError {
 /// Owns one process and its ordered LSP byte streams. Process state, framing, and pending
 /// continuations are confined to queue. DispatchIO keeps stalled reads and writes off that queue.
 final class LanguageServerConnection: @unchecked Sendable {
+    private enum LeanGoalMethod: String, Sendable {
+        case tactic = "Lean.Widget.getInteractiveGoals"
+        case term = "Lean.Widget.getInteractiveTermGoal"
+    }
+
+    private struct LeanRPCSession {
+        let connect: Task<String, Error>
+        var id: String?
+    }
+
+    private enum LeanRPCError: LocalizedError {
+        case needsReconnect
+        var errorDescription: String? { "The Lean RPC session expired." }
+    }
+
     private enum Request: Sendable {
         case initialize, definition(Int), references(Int, Bool), hover(Int)
-        case leanPlainGoal(Int), leanPlainTermGoal(Int)
+        case leanConnect(URL), leanGoal(LeanGoalMethod, offset: Int, session: String)
         case documentHighlight(Int), documentSymbols, workspaceSymbols(String)
         case semanticTokensFull, semanticTokensDelta(String), semanticTokensRange(NSRange?)
         case prepareRename(Int), rename(Int, String)
@@ -149,8 +164,8 @@ final class LanguageServerConnection: @unchecked Sendable {
             case .definition: "textDocument/definition"
             case .references: "textDocument/references"
             case .hover: "textDocument/hover"
-            case .leanPlainGoal: "$/lean/plainGoal"
-            case .leanPlainTermGoal: "$/lean/plainTermGoal"
+            case .leanConnect: "$/lean/rpc/connect"
+            case .leanGoal: "$/lean/rpc/call"
             case .documentHighlight: "textDocument/documentHighlight"
             case .semanticTokensFull: "textDocument/semanticTokens/full"
             case .semanticTokensDelta: "textDocument/semanticTokens/full/delta"
@@ -193,7 +208,10 @@ final class LanguageServerConnection: @unchecked Sendable {
     }
 
     private struct Message: Decodable {
-        struct Failure: Decodable { let message: String }
+        struct Failure: Decodable {
+            let message: String
+            let code: Int?
+        }
         let id: MessageID?
         let method: String?
         let error: Failure?
@@ -283,6 +301,7 @@ final class LanguageServerConnection: @unchecked Sendable {
     private var workspaceSymbolsNeedRefresh = false
     private var document: LSPDocument?
     private var index: LSPTextIndex?
+    private var leanRPC: LeanRPCSession?
 
     init(server: LanguageServer, executable: URL, arguments: [String], root: URL, environment: [String: String],
          onSemanticTokensRefresh: @escaping @Sendable () -> Void = {},
@@ -382,18 +401,58 @@ final class LanguageServerConnection: @unchecked Sendable {
     }
 
     func leanInfo(at offset: Int, in snapshot: LSPDocument) async throws -> LeanInfo {
-        struct TacticState: Decodable { let goals: [String] }
-        struct TermGoal: Decodable { let goal: String }
+        do {
+            return try await requestLeanInfo(at: offset, in: snapshot)
+        } catch LeanRPCError.needsReconnect {
+            try Task.checkCancellation()
+            return try await requestLeanInfo(at: offset, in: snapshot)
+        }
+    }
+
+    private func requestLeanInfo(at offset: Int, in snapshot: LSPDocument) async throws -> LeanInfo {
+        struct TacticState: Decodable { let goals: [LeanGoal] }
+        let id = try await leanRPCSession(for: snapshot)
         // Lean waits for elaboration up to the requested position, including the document's imports.
-        async let tactic = request(.leanPlainGoal(offset), document: snapshot, timeout: nil)
-        async let term = request(.leanPlainTermGoal(offset), document: snapshot, timeout: nil)
+        async let tactic = request(.leanGoal(.tactic, offset: offset, session: id), document: snapshot, timeout: nil)
+        async let term = request(.leanGoal(.term, offset: offset, session: id), document: snapshot, timeout: nil)
         let goals = try await decodeReply(TacticState.self, from: tactic)?.goals
-        let expectedType = try await decodeReply(TermGoal.self, from: term)?.goal
+        let expectedType = try await decodeReply(LeanGoal.self, from: term)
         return try await onQueue {
             guard self.document?.revision == snapshot.revision, let position = self.index?.position(at: offset) else {
                 throw CancellationError()
             }
             return LeanInfo(position: position, goals: goals, expectedType: expectedType)
+        }
+    }
+
+    private func leanRPCSession(for snapshot: LSPDocument) async throws -> String {
+        struct Connected: Decodable { let sessionId: String }
+        let connect = try await onQueue {
+            guard !self.closed, !self.stopping, let url = snapshot.url else { throw CancellationError() }
+            try self.synchronize(snapshot)
+            if let active = self.leanRPC { return active.connect }
+            let connect = Task {
+                let response = try await self.request(.leanConnect(url), timeout: 15)
+                guard let id = try self.decodeReply(Connected.self, from: response)?.sessionId,
+                      UInt64(id) != nil else { throw LSPFailure.invalidMessage }
+                return id
+            }
+            self.leanRPC = LeanRPCSession(connect: connect)
+            return connect
+        }
+        let id: String
+        do {
+            id = try await connect.value
+        } catch {
+            try await onQueue { if self.leanRPC?.connect == connect { self.leanRPC = nil } }
+            throw error
+        }
+        try Task.checkCancellation()
+        return try await onQueue {
+            guard !self.closed, !self.stopping, self.document?.revision == snapshot.revision else { throw CancellationError() }
+            guard self.leanRPC?.connect == connect else { throw LeanRPCError.needsReconnect }
+            self.leanRPC?.id = id
+            return id
         }
     }
 
@@ -533,7 +592,11 @@ final class LanguageServerConnection: @unchecked Sendable {
 
     private func request(_ request: Request, document snapshot: LSPDocument? = nil,
                          timeout: TimeInterval? = 5) async throws -> Data {
-        let id = UUID().uuidString
+        // Keep the release route in the echoed request ID. A cancelled call can still deliver a result
+        // carrying live references after its continuation is gone.
+        let id: String
+        if case let .leanGoal(_, _, session) = request { id = session + "/" + UUID().uuidString }
+        else { id = UUID().uuidString }
         let cancelled = Mutex(false)
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
@@ -620,7 +683,7 @@ final class LanguageServerConnection: @unchecked Sendable {
                               "semanticTokens": ["refreshSupport": true]],
                 "textDocument": textDocument
             ]
-            if server == .lean { clientCapabilities["lean"] = ["silentDiagnosticSupport": true] }
+            if server == .lean { clientCapabilities["lean"] = ["silentDiagnosticSupport": true, "rpcWireFormat": "v1"] as [String: Any] }
             var params: [String: Any] = [
                 "processId": ProcessInfo.processInfo.processIdentifier, "rootUri": root.absoluteString,
                 "workspaceFolders": [workspace], "clientInfo": ["name": "Edit"],
@@ -631,6 +694,10 @@ final class LanguageServerConnection: @unchecked Sendable {
             return params
         }
         if case .workspaceSymbols(let query) = request { return ["query": query] }
+        if case .leanConnect(let url) = request {
+            guard document?.url == url else { throw CancellationError() }
+            return ["uri": url.absoluteString]
+        }
         if case .resolveCompletion(let wire) = request {
             guard let item = try JSONSerialization.jsonObject(with: wire) as? [String: Any] else {
                 throw LSPFailure.invalidMessage
@@ -641,7 +708,7 @@ final class LanguageServerConnection: @unchecked Sendable {
         var params: [String: Any] = ["textDocument": ["uri": url.absoluteString]]
         let offset: Int
         switch request {
-        case .initialize, .workspaceSymbols, .resolveCompletion: return [:]
+        case .initialize, .workspaceSymbols, .resolveCompletion, .leanConnect: return [:]
         case .documentSymbols, .semanticTokensFull: return params
         case .formatting(let tabSize, let insertSpaces):
             params["options"] = ["tabSize": tabSize, "insertSpaces": insertSpaces]
@@ -655,10 +722,14 @@ final class LanguageServerConnection: @unchecked Sendable {
             return params
         case .definition(let value), .references(let value, _), .hover(let value), .documentHighlight(let value),
              .prepareRename(let value), .rename(let value, _), .completion(let value, _, _),
-             .signatureHelp(let value, _, _), .leanPlainGoal(let value), .leanPlainTermGoal(let value): offset = value
+             .signatureHelp(let value, _, _), .leanGoal(_, let value, _): offset = value
         }
         guard let position = index?.position(at: offset) else { throw LSPFailure.invalidPosition }
         params["position"] = position.parameters
+        if case let .leanGoal(method, _, session) = request {
+            guard leanRPC?.id == session else { throw LeanRPCError.needsReconnect }
+            return params.merging(["sessionId": session, "method": method.rawValue, "params": params]) { _, value in value }
+        }
         if case .references(_, let include) = request { params["context"] = ["includeDeclaration": include] }
         if case .rename(_, let name) = request { params["newName"] = name }
         if case .completion(_, let trigger, let retriggering) = request {
@@ -683,6 +754,8 @@ final class LanguageServerConnection: @unchecked Sendable {
         }
         let previous = document
         if previous?.url != snapshot.url || previous?.language != snapshot.language, capabilities.openClose {
+            leanRPC?.connect.cancel()
+            leanRPC = nil
             if let previousURL = previous?.url {
                 try notify("textDocument/didClose", ["textDocument": ["uri": previousURL.absoluteString]])
                 if dropsClosedFilesFromWorkspace { workspaceSymbolsNeedRefresh = true }
@@ -857,18 +930,47 @@ final class LanguageServerConnection: @unchecked Sendable {
                 try send(["id": id, "error": ["code": -32601, "message": "Unsupported method"]])
             }
         } else if case .string(let id) = message.id {
+            if let session = leanRPC?.id, id.hasPrefix(session + "/"), let url = document?.url {
+                if message.error?.code == -32900 { leanRPC = nil }
+                if message.error == nil {
+                    try releaseLeanReferences(in: data, uri: url, session: session)
+                }
+            }
             if id == shutdownID {
                 shutdownID = nil
                 try send(["method": "exit"])
                 input?.close()
             } else if let request = pending.removeValue(forKey: id) {
                 request.timeout?.cancel()
-                if let error = message.error {
+                if message.error?.code == -32900, server == .lean {
+                    request.continuation.resume(throwing: LeanRPCError.needsReconnect)
+                } else if let error = message.error {
                     request.continuation.resume(throwing: LSPFailure.server(error.message))
                 } else {
                     request.continuation.resume(returning: data)
                 }
             }
+        }
+    }
+
+    private func releaseLeanReferences(in data: Data, uri: URL, session: String) throws {
+        guard let reply = try JSONSerialization.jsonObject(with: data) as? [String: Any], let result = reply["result"] else { return }
+        var nodes = [result]
+        var references: [[String: Any]] = []
+        while let node = nodes.popLast() {
+            if let fields = node as? [String: Any] {
+                // v0 and v1 use different keys. Reference counts include each occurrence.
+                if fields.count == 1, fields["__rpcref"] != nil || fields["p"] != nil {
+                    references.append(fields)
+                } else {
+                    nodes.append(contentsOf: fields.values)
+                }
+            } else if let items = node as? [Any] {
+                nodes.append(contentsOf: items)
+            }
+        }
+        if !references.isEmpty {
+            try notify("$/lean/rpc/release", ["uri": uri.absoluteString, "sessionId": session, "refs": references])
         }
     }
 
@@ -881,8 +983,10 @@ final class LanguageServerConnection: @unchecked Sendable {
         if let document, path == activePath, let index {
             guard let errors = report.errors(for: document, index: index) else { return }
             let messages = server == .lean ? report.diagnostics.compactMap(LeanMessage.init) : []
+            let outputs = messages.compactMap { LeanInlineOutput($0, in: index) }
             diagnosticUpdates.yield(.init(path: path, hasErrors: !errors.isEmpty,
-                                          documentErrors: .init(revision: document.revision, errors: errors, leanMessages: messages)))
+                                          documentErrors: .init(revision: document.revision, errors: errors,
+                                                                leanMessages: messages, leanOutputs: outputs)))
         } else {
             diagnosticUpdates.yield(.init(path: path, hasErrors: report.hasErrors, documentErrors: nil))
         }
@@ -977,6 +1081,8 @@ final class LanguageServerConnection: @unchecked Sendable {
     private func finish(error: Error) {
         guard !closed else { return }
         closed = true
+        leanRPC?.connect.cancel()
+        leanRPC = nil
         progressUpdates.finish()
         diagnosticUpdates.finish()
         workDone.removeAll()

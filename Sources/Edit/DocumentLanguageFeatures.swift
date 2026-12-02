@@ -242,10 +242,10 @@ final class DocumentLanguageFeatures: NSObject, NSUserInterfaceValidations {
         let isCurrent = sourceURL != nil && sourceURL == document.fileURL
             && sourceLanguage == document.resolvedSyntaxLanguage && document.editor.conflictEdits.isEmpty
         if let errors = isCurrent ? session.diagnostics : [] {
-            document.editor.setDiagnostics(errors)
+            document.editor.setDiagnostics(errors, leanOutputs: isCurrent ? session.leanInlineOutputs : [])
         }
         document.editor.languageInteractionEnabled = sourceURL != nil && (session.supportsDefinition || session.supportsHover
-            || session.supportsReferences || session.supportsRename || !document.editor.diagnostics.isEmpty)
+            || session.supportsReferences || session.supportsRename || document.editor.hasDiagnosticDecorations)
         updateWorktreeDiagnostics()
         document.leanInfoview.refresh()
     }
