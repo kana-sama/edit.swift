@@ -1,43 +1,54 @@
 import AppKit
 
 // Default macOS VS Code word commands (no custom separators or segmenter locales).
-enum EditorWordBoundary {
+struct EditorWordBoundary {
     private enum Kind { case word, separator, space }
-    private static let separators = Set(#"`~!@#$%^&*()-=+[{]}\|;:'",.<>/?"#.utf16)
+    static let defaultSeparators = #"`~!@#$%^&*()-=+[{]}\|;:'",.<>/?"#
+    // Lean uses «…» to escape identifiers. Its other Unicode word delimiters
+    // are listed in the language configuration of the official extension.
+    static let leanDelimiters = "⟨⟩⦃⦄⟦⟧⟮⟯‹›"
+    static let plainText = Self(separators: Set(defaultSeparators.utf16))
+    private static let lean = Self(separators: plainText.separators.union(leanDelimiters.utf16))
     private static let lineBreaks = CharacterSet(charactersIn: "\r\n")
 
-    private static func kind(at offset: Int, in text: NSString) -> Kind {
+    private let separators: Set<UInt16>
+
+    static func forLanguage(_ language: SyntaxLanguage) -> Self {
+        language == .lean ? .lean : .plainText
+    }
+
+    private func kind(at offset: Int, in text: NSString) -> Kind {
         let unit = text.character(at: offset)
         if unit == 0x20 || unit == 0x09 { return .space }
         return separators.contains(unit) ? .separator : .word
     }
 
     // VS Code's model uses CR, LF, and CRLF, not Foundation's additional Unicode line breaks.
-    private static func line(at offset: Int, in text: NSString) -> Range<Int> {
-        let before = text.rangeOfCharacter(from: lineBreaks, options: .backwards,
+    private func line(at offset: Int, in text: NSString) -> Range<Int> {
+        let before = text.rangeOfCharacter(from: Self.lineBreaks, options: .backwards,
                                            range: NSRange(location: 0, length: offset))
-        let after = text.rangeOfCharacter(from: lineBreaks,
+        let after = text.rangeOfCharacter(from: Self.lineBreaks,
                                           range: NSRange(location: offset, length: text.length - offset))
         let start = before.location == NSNotFound ? 0 : before.location + 1
         let end = after.location == NSNotFound ? text.length : after.location
         return start..<end
     }
 
-    private static func previousLineEnd(before start: Int, in text: NSString) -> Int {
+    private func previousLineEnd(before start: Int, in text: NSString) -> Int {
         if start >= 2, text.character(at: start - 1) == 0x0A, text.character(at: start - 2) == 0x0D {
             return start - 2
         }
         return start - 1
     }
 
-    private static func nextLineStart(after end: Int, in text: NSString) -> Int {
+    private func nextLineStart(after end: Int, in text: NSString) -> Int {
         if end + 1 < text.length, text.character(at: end) == 0x0D, text.character(at: end + 1) == 0x0A {
             return end + 2
         }
         return end + 1
     }
 
-    private static func skip(_ target: Kind, from position: Int, toward limit: Int, in text: NSString) -> Int {
+    private func skip(_ target: Kind, from position: Int, toward limit: Int, in text: NSString) -> Int {
         let backward = limit < position
         var index = position
         while index != limit, kind(at: backward ? index - 1 : index, in: text) == target {
@@ -46,18 +57,18 @@ enum EditorWordBoundary {
         return index
     }
 
-    static func wordRange(containing offset: Int, within bounds: Range<Int>, in text: NSString) -> NSRange? {
+    func wordRange(containing offset: Int, within bounds: Range<Int>, in text: NSString) -> NSRange? {
         guard bounds.contains(offset), kind(at: offset, in: text) == .word else { return nil }
         return run(.word, at: offset, within: bounds, in: text)
     }
 
-    private static func run(_ kind: Kind, at offset: Int, within bounds: Range<Int>, in text: NSString) -> NSRange {
+    private func run(_ kind: Kind, at offset: Int, within bounds: Range<Int>, in text: NSString) -> NSRange {
         let start = skip(kind, from: offset, toward: bounds.lowerBound, in: text)
         let end = skip(kind, from: offset, toward: bounds.upperBound, in: text)
         return NSRange(location: start, length: end - start)
     }
 
-    static func clickSelection(at offset: Int, in text: NSString) -> NSRange {
+    func clickSelection(at offset: Int, in text: NSString) -> NSRange {
         let bounds = line(at: offset, in: text)
         // A word owns the caret immediately after it. A separator only owns
         // positions before or inside its run, so it yields to a following word or space.
@@ -68,7 +79,7 @@ enum EditorWordBoundary {
         return run(right, at: offset, within: bounds, in: text)
     }
 
-    static func dragSelection(from initial: NSRange, to offset: Int, in text: NSString) -> (anchor: Int, head: Int) {
+    func dragSelection(from initial: NSRange, to offset: Int, in text: NSString) -> (anchor: Int, head: Int) {
         if (initial.location...initial.upperBound).contains(offset) {
             return (initial.location, initial.upperBound)
         }
@@ -78,7 +89,7 @@ enum EditorWordBoundary {
         return (initial.location, interior?.upperBound ?? offset)
     }
 
-    static func move(from offset: Int, backward: Bool, multipleCarets: Bool, in text: NSString) -> Int {
+    func move(from offset: Int, backward: Bool, multipleCarets: Bool, in text: NSString) -> Int {
         var position = offset
         var bounds = line(at: offset, in: text)
         if backward, position == bounds.lowerBound, position > 0 {
@@ -106,7 +117,7 @@ enum EditorWordBoundary {
         return end
     }
 
-    static func deletion(from offset: Int, backward: Bool, in text: NSString) -> NSRange {
+    func deletion(from offset: Int, backward: Bool, in text: NSString) -> NSRange {
         let bounds = line(at: offset, in: text)
         let limit = backward ? bounds.lowerBound : bounds.upperBound
         let nonSpace = skip(.space, from: offset, toward: limit, in: text)
@@ -132,6 +143,8 @@ enum EditorWordBoundary {
 }
 
 final class EditorWordNavigation: NSTextSelectionNavigation {
+    var wordBoundary = EditorWordBoundary.plainText
+
     override func destinationSelection(
         for selection: NSTextSelection, direction: Direction, destination: Destination, extending: Bool, confined: Bool
     ) -> NSTextSelection? {
@@ -153,7 +166,7 @@ final class EditorWordNavigation: NSTextSelectionNavigation {
         let head = upstream ? original.location : original.endLocation
         let offset = layout.offset(from: start, to: head)
         guard 0...text.length ~= offset else { return nil }
-        let destination = EditorWordBoundary.move(from: offset, backward: direction == .left || direction == .backward,
+        let destination = wordBoundary.move(from: offset, backward: direction == .left || direction == .backward,
                                                   multipleCarets: multipleCarets, in: text)
         guard let target = layout.location(start, offsetBy: destination) else { return nil }
         if !extending { return NSTextSelection(target, affinity: .downstream) }

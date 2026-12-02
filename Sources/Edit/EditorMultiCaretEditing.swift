@@ -55,7 +55,7 @@ extension EditorTextView {
             if let indent = indentation[caret] { return [indent] }
             if word, let source {
                 guard 0...source.length ~= caret.location else { return [] }
-                return [EditorWordBoundary.deletion(from: caret.location, backward: backward, in: source)]
+                return [wordBoundary.deletion(from: caret.location, backward: backward, in: source)]
             }
             guard let text = textRange(caret, in: layout) else { return [] }
             let selection = NSTextSelection(range: text, affinity: .downstream, granularity: .character)

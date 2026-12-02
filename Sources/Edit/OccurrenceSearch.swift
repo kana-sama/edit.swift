@@ -1,11 +1,13 @@
 import Foundation
 
-// VS Code chooses the word using the language pattern, then searches with its default word separators.
+// Choose the word with the language pattern, then search for whole-word matches.
 enum OccurrenceSearch {
-    private static let wordSeparators = Set("`~!@#$%^&*()-=+[{]}\\|;:'\",.<>/? \t\r\n".utf16)
+    private static let wordSeparators = Set((EditorWordBoundary.defaultSeparators + " \t\r\n").utf16)
+    private static let leanWordSeparators = wordSeparators.union(EditorWordBoundary.leanDelimiters.utf16)
     private static let whitespace = #"\u0009-\u000D\u0020\u00A0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000\uFEFF"#
     private static let decimalWord = #"-?[0-9]*\.[0-9][A-Za-z_0-9]*"#
     private static let defaultWordPattern = wordPattern()
+    private static let leanWordPattern = wordPattern(excluding: EditorWordBoundary.leanDelimiters)
     private static let cWordPattern = wordPattern(allowing: "$")
     private static let scriptWordPattern = wordPattern(allowing: "#$")
     private static let htmlWordPattern = wordPattern(allowing: "#-?")
@@ -19,9 +21,9 @@ enum OccurrenceSearch {
         pattern: #"@"(?:\\.|[^"\\])*"|@?[\p{L}_][\p{L}\p{M}\p{N}_]*"#
     )
 
-    private static func wordPattern(allowing extra: String = "") -> NSRegularExpression? {
-        let punctuation = "`~!@#$%^&*()-=+[{]}\\|;:'\",.<>/?".filter { !extra.contains($0) }
-        let excluded = punctuation.map { "\\" + String($0) }.joined()
+    private static func wordPattern(allowing extra: String = "", excluding delimiters: String = "") -> NSRegularExpression? {
+        let punctuation = EditorWordBoundary.defaultSeparators.filter { !extra.contains($0) }
+        let excluded = punctuation.map { "\\" + String($0) }.joined() + delimiters
         return try? NSRegularExpression(pattern: "\(decimalWord)|[^\(excluded)\(whitespace)]+")
     }
 
@@ -46,7 +48,7 @@ enum OccurrenceSearch {
             let source = text as NSString
             guard let activeWord = wordRange(in: source, language: language) else { return [] }
             let query = Query(text: source.substring(with: activeWord), caseSensitive: true, wholeWord: true)
-            return matches(query, in: source)
+            return matches(query, in: source, language: language)
         }
 
         func zigSymbolRange() -> NSRange? {
@@ -65,7 +67,7 @@ enum OccurrenceSearch {
                 word(at: position, source: source, scope: scope, language: language, pattern: pattern)
         }
 
-        func selectionMatches(options: FindOptions, activeFindQuery: String?, session: Query?) -> [NSRange] {
+        func selectionMatches(options: FindOptions, activeFindQuery: String?, session: Query?, language: SyntaxLanguage = .plainText) -> [NSRange] {
             let source = text as NSString
             guard let group = selections.last, let primary = singleLineSelection(group, in: source) else { return [] }
             let query = session ?? Query(text: source.substring(with: primary),
@@ -89,7 +91,7 @@ enum OccurrenceSearch {
                 if first.location == second.location { return first.length < second.length }
                 return first.location < second.location
             }
-            return excludingSelections(ranges, from: matches(query, in: source))
+            return excludingSelections(ranges, from: matches(query, in: source, language: language))
         }
 
         private func singleLineSelection(_ group: [NSRange], in source: NSString) -> NSRange? {
@@ -118,9 +120,10 @@ enum OccurrenceSearch {
             scopes ?? [NSRange(location: 0, length: source.length)]
         }
 
-        private func matches(_ query: Query, in source: NSString) -> [NSRange] {
+        private func matches(_ query: Query, in source: NSString, language: SyntaxLanguage) -> [NSRange] {
             let length = query.text.utf16.count
             let options: NSString.CompareOptions = query.caseSensitive ? [.literal] : [.literal, .caseInsensitive]
+            let separators = language == .lean ? leanWordSeparators : wordSeparators
             var results: [NSRange] = []
             // Each Focus block contributes whole logical lines, separated by a line break.
             // These queries are single-line, so scanning blocks independently preserves their source offsets.
@@ -138,7 +141,7 @@ enum OccurrenceSearch {
                         // Foundation case folding accepts expansions such as ß and SS. VS Code does not.
                         offset = match.location + 1
                     } else {
-                        if !query.wholeWord || isWholeWord(match, in: source, scope: scope) {
+                        if !query.wholeWord || isWholeWord(match, in: source, scope: scope, separators: separators) {
                             results.append(match)
                         }
                         offset = match.upperBound
@@ -169,6 +172,7 @@ enum OccurrenceSearch {
         case .javascript, .javascriptJSX, .typescript, .tsx: scriptWordPattern
         case .css: cssWordPattern
         case .html: htmlWordPattern
+        case .lean: leanWordPattern
         case .markdown: markdownWordPattern
         default: defaultWordPattern
         }
@@ -182,11 +186,11 @@ enum OccurrenceSearch {
         return result
     }
 
-    private static func isWholeWord(_ range: NSRange, in text: NSString, scope: NSRange) -> Bool {
-        let left = range.location == scope.location || wordSeparators.contains(text.character(at: range.location - 1))
-            || wordSeparators.contains(text.character(at: range.location))
-        let right = range.upperBound == scope.upperBound || wordSeparators.contains(text.character(at: range.upperBound))
-            || wordSeparators.contains(text.character(at: range.upperBound - 1))
+    private static func isWholeWord(_ range: NSRange, in text: NSString, scope: NSRange, separators: Set<UInt16>) -> Bool {
+        let left = range.location == scope.location || separators.contains(text.character(at: range.location - 1))
+            || separators.contains(text.character(at: range.location))
+        let right = range.upperBound == scope.upperBound || separators.contains(text.character(at: range.upperBound))
+            || separators.contains(text.character(at: range.upperBound - 1))
         return left && right
     }
 

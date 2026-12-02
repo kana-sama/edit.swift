@@ -95,13 +95,13 @@ struct LSPError: Hashable, Sendable {
             }
             let line = LineEditing.line(at: anchor, in: text)
             let mapped = NSRange(location: anchor, length: 0)
-            let word = EditorWordBoundary.wordRange(containing: anchor, within: line.start..<line.contentEnd, in: text)
+            let word = EditorWordBoundary.plainText.wordRange(containing: anchor, within: line.start..<line.contentEnd, in: text)
             return LSPError(range: mapped, lineEnd: line.contentEnd, message: message, displayRange: word ?? mapped)
         }
         let line = LineEditing.line(at: start, in: text)
         let bounds = line.start..<line.contentEnd
         if appendedLength > 0, end > start,
-           let word = EditorWordBoundary.wordRange(containing: end - 1, within: bounds, in: text) {
+           let word = EditorWordBoundary.plainText.wordRange(containing: end - 1, within: bounds, in: text) {
             end = min(word.upperBound, end + appendedLength)
         }
         let mapped = NSRange(location: start, length: end - start)

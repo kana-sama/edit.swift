@@ -181,7 +181,9 @@ extension EditorTextView {
         guard let text = textStorage?.mutableString, let primary = caretSelections.last else { return }
         if selectFocusedOccurrences(skipping ? .skip : .next, in: text) { return }
         if primary.length == 0 {
-            var word = selectionRange(forProposedRange: primary, granularity: .selectByWord)
+            var word = syntaxLanguage == .lean
+                ? wordBoundary.clickSelection(at: primary.location, in: text)
+                : selectionRange(forProposedRange: primary, granularity: .selectByWord)
             if let scope = focusRanges {
                 guard let range = scope.first(where: { $0.location <= primary.location && primary.location <= $0.upperBound })
                 else { return }

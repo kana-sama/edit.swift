@@ -71,7 +71,7 @@ struct LSPTextIndex: @unchecked Sendable {
     func diagnosticDisplayRange(_ range: NSRange, on line: Int) -> NSRange {
         guard range.length == 0, lineStarts.indices.contains(line) else { return range }
         let bounds = lineStarts[line]..<lineEnds[line]
-        return EditorWordBoundary.wordRange(containing: range.location, within: bounds, in: text) ?? range
+        return EditorWordBoundary.plainText.wordRange(containing: range.location, within: bounds, in: text) ?? range
     }
 
     func position(at offset: Int) -> LSPPosition? {

@@ -130,7 +130,10 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
     var preferredLineEnding = "\n"
     private(set) var indentationSettings = Indentation.standard
     var leanUnicodeInput: LeanUnicodeInput?
-    var syntaxLanguage: SyntaxLanguage = .plainText
+    var syntaxLanguage: SyntaxLanguage = .plainText {
+        didSet { (textLayoutManager?.textSelectionNavigation as? EditorWordNavigation)?.wordBoundary = wordBoundary }
+    }
+    var wordBoundary: EditorWordBoundary { .forLanguage(syntaxLanguage) }
 
     var hasBufferFocus: Bool { window?.isKeyWindow == true && window?.firstResponder === self }
 
@@ -672,7 +675,8 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
         guard isSelectable, !hasMarkedText(), let window, let text = textStorage?.mutableString else { return false }
         let offset = characterIndexForInsertion(at: convert(event.locationInWindow, from: nil))
         guard offset <= text.length, window.makeFirstResponder(self) else { return false }
-        let initial = EditorWordBoundary.clickSelection(at: offset, in: text)
+        let boundary = wordBoundary
+        let initial = boundary.clickSelection(at: offset, in: text)
         setSelectedRange(initial, affinity: .downstream, stillSelecting: false)
 
         var drag: NSEvent?
@@ -687,7 +691,7 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
             _ = self.autoscroll(with: location)
             let offset = self.characterIndexForInsertion(at: self.convert(location.locationInWindow, from: nil))
             guard offset <= text.length else { return }
-            let (anchor, head) = EditorWordBoundary.dragSelection(from: initial, to: offset, in: text)
+            let (anchor, head) = boundary.dragSelection(from: initial, to: offset, in: text)
             self.setSelectedRange(NSRange(location: min(anchor, head), length: abs(head - anchor)),
                                   affinity: head < anchor ? .upstream : .downstream, stillSelecting: false)
         }

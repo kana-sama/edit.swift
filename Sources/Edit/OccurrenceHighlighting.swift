@@ -75,7 +75,9 @@ final class OccurrenceHighlighting {
         guard self.language != language else { return }
         self.language = language
         wordRanges = []
-        refreshWords(input())
+        let selection = input()
+        refreshWords(selection)
+        refreshSelection(selection)
         layout()
     }
 
@@ -165,6 +167,7 @@ final class OccurrenceHighlighting {
             return
         }
         let generation = selectionGeneration
+        let language = self.language
         let options = findOptions
         let activeQuery = activeFindQuery
         let session = occurrenceSession?.search
@@ -172,7 +175,7 @@ final class OccurrenceHighlighting {
             if delay > .zero {
                 do { try await Task.sleep(for: delay) } catch { return }
             }
-            let ranges = input.selectionMatches(options: options, activeFindQuery: activeQuery, session: session)
+            let ranges = input.selectionMatches(options: options, activeFindQuery: activeQuery, session: session, language: language)
             if !Task.isCancelled { await self?.applySelection(ranges, generation: generation) }
         }
     }

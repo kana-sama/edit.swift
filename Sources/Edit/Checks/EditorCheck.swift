@@ -857,8 +857,10 @@ enum EditorCheck {
 
     private static func checkDoubleClick(in window: NSWindow, editor: EditorTextView) throws {
         let sample = "  playdate_mod.getEmittedDocs(),  \nnext"
+        let previousLanguage = editor.syntaxLanguage
         editor.string = sample
         defer {
+            editor.syntaxLanguage = previousLanguage
             editor.string = ""
             editor.undoManager?.removeAllActions()
         }
@@ -899,6 +901,32 @@ enum EditorCheck {
             try expect(editor.selectedRange() == NSRange(start..<end) && editor.selectionAffinity == affinity,
                        "extend a double-click selection to \(target), got \(editor.selectedRange())")
         }
+
+        editor.syntaxLanguage = .lean
+        let lean = "‹Star› ⟨Star⟩ ‹Starred› «quoted»" as NSString
+        editor.string = lean as String
+        editor.textLayoutManager?.textViewportLayoutController.layoutViewport()
+        let name = lean.range(of: "Star")
+        let other = lean.range(of: "Star", options: [], range: lean.range(of: "⟨Star⟩"))
+        let quoted = lean.range(of: "«quoted»")
+        for range in [name, other, quoted] {
+            try doubleClick(at: range.location + 1)
+            try expect(editor.selectedRange() == range, "select only \(lean.substring(with: range)) in Lean")
+        }
+        try doubleClick(at: name.location + 1, draggingTo: other.location + 1)
+        try expect(editor.selectedRange() == NSUnionRange(name, other), "extend Lean word selection without the closing bracket")
+        editor.setSelectedRange(NSRange(location: name.location, length: 0))
+        editor.moveWordRight(nil)
+        try expect(editor.selectedRange() == NSRange(location: name.upperBound, length: 0), "stop at the end of the Lean name")
+        editor.deleteWordBackward(nil)
+        try expect(editor.string == "‹› ⟨Star⟩ ‹Starred› «quoted»", "delete the Lean name without its brackets")
+
+        let matches = OccurrenceSearch.Input(text: lean as String, scopes: nil, selections: [[name]], activeEnd: name.upperBound)
+        try expect(matches.wordMatches(language: .lean) == [name, other], "highlight the same Lean word beside both Unicode brackets")
+        var options = FindOptions()
+        options.wholeWord = true
+        try expect(matches.selectionMatches(options: options, activeFindQuery: nil, session: nil, language: .lean) == [other],
+                   "exclude the longer Lean identifier from whole-word selection matches")
     }
 
     private static func expect(_ condition: @autoclosure () -> Bool, _ description: String) throws {

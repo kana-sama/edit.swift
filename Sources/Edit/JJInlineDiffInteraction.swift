@@ -124,7 +124,8 @@ final class JJInlineDiffInteraction {
         let granularity: NSSelectionGranularity = event.clickCount >= 3 ? .selectByParagraph
             : event.clickCount == 2 ? .selectByWord : .selectByCharacter
         let wordText = granularity == .selectByWord ? layout.textLayout()?.text : nil
-        let initial = wordText.map { EditorWordBoundary.clickSelection(at: offset, in: $0) }
+        let boundary = editor.wordBoundary
+        let initial = wordText.map { boundary.clickSelection(at: offset, in: $0) }
             ?? selectionRange(at: offset, granularity: granularity, editor: editor)
         if modifiers == .shift {
             _ = select(from: previous.anchor, to: hit)
@@ -152,7 +153,7 @@ final class JJInlineDiffInteraction {
                 let anchor: Int
                 let head: Int
                 if let wordText {
-                    (anchor, head) = EditorWordBoundary.dragSelection(from: initial, to: end, in: wordText)
+                    (anchor, head) = boundary.dragSelection(from: initial, to: end, in: wordText)
                 } else {
                     let range = self.selectionRange(at: end, granularity: granularity, editor: editor)
                     let backwards = end < initial.location
