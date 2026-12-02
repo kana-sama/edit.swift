@@ -13,6 +13,13 @@ struct PanelFrameEdges: OptionSet {
 
 @MainActor
 final class PanelFrameBorder: NSView {
+    static var restingDividerColor: NSColor {
+        let separator = NSColor.separatorColor
+        guard !NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast,
+              let color = separator.usingColorSpace(.sRGB) else { return separator }
+        return color.withAlphaComponent(color.alphaComponent * 0.5)
+    }
+
 #if EDIT_AGENT_CHECKS
     var didPaintForCheck: ((NSRect) -> Void)?
 #endif
@@ -38,6 +45,8 @@ final class PanelFrameBorder: NSView {
     }
 
     override func draw(_ dirtyRect: NSRect) {
+        guard let focused = (window as? EditorDocumentWindow)?.focusedPanelFrame,
+              focused === superview else { return }
         let width = PanelFrameEdges.borderWidth
         let corners = bottomCornerRadii()
         let outline = NSBezierPath()
@@ -56,8 +65,7 @@ final class PanelFrameBorder: NSView {
         if edges.contains(.top) {
             outline.appendRect(NSRect(x: bounds.minX, y: bounds.maxY - width, width: bounds.width, height: width))
         }
-        let focused = (window as? EditorDocumentWindow)?.focusedPanelFrame
-        let color = focused != nil && focused === superview ? NSColor.keyboardFocusIndicatorColor : NSColor.separatorColor
+        let color = NSColor.keyboardFocusIndicatorColor
         color.setFill()
         outline.fill()
 

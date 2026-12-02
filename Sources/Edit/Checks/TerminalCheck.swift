@@ -16,6 +16,7 @@ enum TerminalCheck {
         try checkTranscriptStyleBounds()
         try PanelDividerCheck.run(in: app)
         try PanelFrameDragCheck.run(in: app)
+        try checkLeanFrameClicks(in: app)
 
         func key(_ characters: String, _ modifiers: NSEvent.ModifierFlags, code: UInt16) throws -> NSEvent {
             try require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: modifiers, timestamp: 0,
@@ -108,6 +109,7 @@ enum TerminalCheck {
         let outer = try require(view("Edit.Terminal.Split", in: rightPanel) as? NSSplitView, "find the left and right split")
         let inner = try require(view("Edit.Terminal.Split", in: outer.arrangedSubviews[1]) as? NSSplitView,
                                 "find the nested top and bottom split")
+        document.focusContent()
         try checkSharedDivider(outer)
         try checkSharedDivider(inner)
         try checkFocusOutline(in: document, terminals: [terminal, right, below])
@@ -568,25 +570,26 @@ enum TerminalCheck {
         window.toolbar?.items.first { $0.itemIdentifier == DocumentTitleBar.inspectorSpacesItemIdentifier }?.view as? NSButton
     }
 
-    private static func checkInspectorToolbar(in host: NSWindow, document: DocumentWindow, panel: TerminalPanel) throws {
-        func click(at point: NSPoint) throws {
-            func event(_ type: NSEvent.EventType) throws -> NSEvent {
-                try require(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
-                    timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: host.windowNumber, context: nil,
-                    eventNumber: 0, clickCount: 1, pressure: type == .leftMouseDown ? 1 : 0), "click the inspector toolbar")
-            }
-            let down = try event(.leftMouseDown)
-            NSApp.postEvent(try event(.leftMouseUp), atStart: true)
-            host.sendEvent(down)
-            if let up = NSApp.nextEvent(matching: .leftMouseUp, until: .distantPast, inMode: .default, dequeue: true) {
-                host.sendEvent(up)
-            }
+    private static func click(at point: NSPoint, in host: NSWindow, directlyOn hit: NSView? = nil) throws {
+        func event(_ type: NSEvent.EventType) throws -> NSEvent {
+            try require(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: host.windowNumber, context: nil,
+                eventNumber: 0, clickCount: 1, pressure: type == .leftMouseDown ? 1 : 0), "click inside the document window")
         }
+        let down = try event(.leftMouseDown)
+        NSApp.postEvent(try event(.leftMouseUp), atStart: true)
+        if let hit { hit.mouseDown(with: down) } else { host.sendEvent(down) }
+        if let up = NSApp.nextEvent(matching: .leftMouseUp, until: .distantPast, inMode: .default, dequeue: true) {
+            if let hit { hit.mouseUp(with: up) } else { host.sendEvent(up) }
+        }
+    }
+
+    private static func checkInspectorToolbar(in host: NSWindow, document: DocumentWindow, panel: TerminalPanel) throws {
         let spaces = try require(spacesButton(in: host), "find All spaces in the inspector toolbar")
         try expect(spaces.title == "All spaces" && spaces.image == nil, "label the overview with plain All spaces text")
         let spacesFrame = windowPosition(of: spaces)
         for open in [true, false] {
-            try click(at: NSPoint(x: spacesFrame.midX, y: spacesFrame.midY))
+            try click(at: NSPoint(x: spacesFrame.midX, y: spacesFrame.midY), in: host)
             try expect((panel.overviewForCheck != nil) == open, "open and close the overview through All spaces")
         }
 
@@ -596,7 +599,7 @@ enum TerminalCheck {
         try expect(right.window === host && (0...22).contains(inset), "keep the sidebar toggle at the window edge (inset \(inset))")
         let point = NSPoint(x: openFrame.midX, y: openFrame.midY)
         for open in [false, true] {
-            try click(at: point)
+            try click(at: point, in: host)
             host.layoutIfNeeded()
             let toggle = try panelToggle(.right, in: host)
             let bounds = windowPosition(of: toggle)
@@ -605,6 +608,46 @@ enum TerminalCheck {
                        "open and close the sidebar from the same toolbar position (open \(openFrame), now \(bounds))")
             try expect((spacesButton(in: host) != nil) == open, "show All spaces only in the open inspector")
         }
+    }
+
+    private static func checkLeanFrameClicks(in app: Edit) throws {
+        let document = app.makeDocument()
+        let window = document.window
+        defer { window.close() }
+        window.setFrame(NSRect(x: -10_000, y: -10_000, width: 1024, height: 620), display: false)
+        window.orderBack(nil)
+        try expect(window.alphaValue == 0 && !NSApp.isActive, "keep the Lean focus check invisible")
+        document.togglePanel(.right)
+        try PanelSessionCheck.fill(.leanInfoview, in: document)
+        let report = try require(window.firstResponder as? LeanInfoviewView, "focus the new Lean Infoview")
+        document.leanInfoview.model.display(.result(location: "d1.lean:7:0", goals: nil, expectedType: nil,
+                                                    messages: [], line: 6))
+        window.layoutIfNeeded()
+        let contents = try require(report.documentView, "find the Lean report contents")
+        func clickReport(_ target: NSView, at location: NSPoint, description: String) throws {
+            let root = try require(window.contentView?.superview, "find the mouse hit root")
+            let point = root.superview?.convert(location, from: nil) ?? location
+            let hit = try require(root.hitTest(point), "hit the \(description)")
+            try expect(hit === target, "hit the \(description) at \(location), found \(type(of: hit))")
+            // The isolated document stays non-key. Deliver the click to its actual hit view
+            // so AppKit's first-click window activation does not consume the mouse down.
+            try click(at: location, in: window, directlyOn: hit)
+            try expect(window.focusedPanelFrame === PanelFrameView.containing(report), "focus the frame by clicking the \(description)")
+        }
+        try PanelFrameOutlineCheck.run(in: document, responder: report) {
+            let visible = report.documentVisibleRect
+            let blank = contents.convert(NSPoint(x: visible.midX, y: visible.maxY - 10), to: nil)
+            try clickReport(contents, at: blank, description: "report background")
+        }
+        let disclosure = try require(view("Edit.Lean.Current", in: report) as? NSButton, "find the proof disclosure")
+        try PanelFrameOutlineCheck.run(in: document, responder: report) {
+            let rect = windowPosition(of: disclosure)
+            try clickReport(disclosure, at: NSPoint(x: rect.midX, y: rect.midY), description: "report disclosure")
+        }
+        try expect(view("Edit.Lean.Current.Empty", in: report) == nil, "collapse the report on the same click that focuses it")
+        document.focusContent()
+        try expect(window.firstResponder === document.editor && window.focusedPanelFrame == nil,
+                   "release the Lean focus outline when returning to the editor")
     }
 
     private static func checkTitleButtonHover(in window: NSWindow) throws {
@@ -742,11 +785,6 @@ enum TerminalCheck {
 
         document.focusContent()
         let resting = try panes.enumerated().map { try edgeColor(of: $0.element, leading: $0.offset == 0) }
-        try expect(resting.allSatisfy {
-            let brightest = max($0.redComponent, $0.greenComponent, $0.blueComponent)
-            let darkest = min($0.redComponent, $0.greenComponent, $0.blueComponent)
-            return $0.alphaComponent > 0.02 && brightest - darkest < 0.1
-        }, "paint a visible gray border before any terminal takes focus")
 
         func check(_ focused: Int?) throws {
             window.layoutIfNeeded()
@@ -757,7 +795,7 @@ enum TerminalCheck {
                     abs(color.redComponent - gray.redComponent) + abs(color.greenComponent - gray.greenComponent) +
                     abs(color.blueComponent - gray.blueComponent)
                 try expect(index == focused ? difference > 0.1 : difference < 0.05,
-                           "accent only the focused pane and keep the other borders gray")
+                           "accent only the focused pane and preserve the other outer edges")
             }
             try expect(terminals.map { windowPosition(of: $0) } == frames &&
                        terminals.map { $0.terminalInputStateSnapshot()?.dimensions } == grids,
@@ -781,6 +819,23 @@ enum TerminalCheck {
             : NSRect(x: split.bounds.minX, y: first.maxY, width: split.bounds.width, height: second.minY - first.maxY)
         let width = split.isVertical ? drawn.width : drawn.height
         try expect(abs(width - 1) < 0.5 && split.dividerThickness == 1, "give adjacent panes one shared one-point edge")
+        let bitmap = try require(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 2, pixelsHigh: 1, bitsPerSample: 8,
+            samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0),
+            "sample the shared divider")
+        let graphics = try require(NSGraphicsContext(bitmapImageRep: bitmap), "draw the divider beside a native separator")
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = graphics
+        split.effectiveAppearance.performAsCurrentDrawingAppearance {
+            split.drawDivider(in: NSRect(x: 0, y: 0, width: 1, height: 1))
+            NSColor.separatorColor.setFill()
+            NSRect(x: 1, y: 0, width: 1, height: 1).fill()
+        }
+        NSGraphicsContext.restoreGraphicsState()
+        let tint = try require(bitmap.colorAt(x: 0, y: 0)?.alphaComponent, "read the divider opacity")
+        let standard = try require(bitmap.colorAt(x: bitmap.pixelsWide - 1, y: 0)?.alphaComponent, "read the native separator opacity")
+        let highContrast = NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
+        try expect(tint > 0 && (highContrast ? abs(tint - standard) < 0.01 : tint < standard),
+                   "use a subdued resting separator and respect increased contrast")
         let effective = split.delegate?.splitView?(split, effectiveRect: drawn, forDrawnRect: drawn, ofDividerAt: 0) ?? drawn
         try expect(effective.contains(NSPoint(x: drawn.midX, y: drawn.midY)), "resize panes at their shared edge")
         try checkDividerCursor(split, index: 0, grip: 3.5)

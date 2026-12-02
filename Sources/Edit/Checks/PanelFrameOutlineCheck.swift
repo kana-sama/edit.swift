@@ -128,7 +128,7 @@ enum PanelFrameOutlineCheck {
         try checkPaint("window resize")
     }
 
-    static func run(in document: DocumentWindow, responder: NSView) throws {
+    static func run(in document: DocumentWindow, responder: NSView, focus: (() throws -> Void)? = nil) throws {
         let window = document.window
         guard let frame = PanelFrameView.containing(responder), let surface = frame.panel?.view else {
             throw Failure("Find the panel containing the requested control.")
@@ -178,12 +178,21 @@ enum PanelFrameOutlineCheck {
         }
 
         let resting = try samples.map { try pixel($0.1) }
-        let insideHeader = try pixel(NSPoint(x: centerX, y: bounds.maxY - 3))
-        guard distance(resting[0], insideHeader) > 0.03 else {
-            throw Failure("Show the resting top edge above the \(frame.kind.title) header.")
+        frame.outline.isHidden = true
+        let background = try samples.map { try pixel($0.1) }
+        frame.outline.isHidden = false
+        guard zip(resting, background).allSatisfy({ distance($0, $1) < 0.03 }) else {
+            throw Failure("Leave the outer edges of an unfocused \(frame.kind.title) frame unpainted.")
         }
-        guard window.makeFirstResponder(responder), PanelFrameView.containing(window.firstResponder) === frame else {
+        let headerRect = frame.header.frame
+        let bodyRect = frame.body?.frame
+        if let focus { try focus() } else { window.makeFirstResponder(responder) }
+        window.layoutIfNeeded()
+        guard window.focusedPanelFrame === frame, PanelFrameView.containing(window.firstResponder) === frame else {
             throw Failure("Focus \(frame.kind.title) through its content.")
+        }
+        guard frame.bounds == bounds, frame.header.frame == headerRect, frame.body?.frame == bodyRect else {
+            throw Failure("Keep the \(frame.kind.title) frame, header and contents in place as the focus outline appears.")
         }
         for ((edge, point), before) in zip(samples, resting) {
             guard try distance(pixel(point), before) > 0.12 else {
