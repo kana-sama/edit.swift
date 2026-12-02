@@ -659,12 +659,16 @@ enum TerminalCheck {
         let first = try require(view("Edit.Lean.Current.Tactic.Goal.0", in: report) as? NSTextField, "find the first tactic goal")
         let second = try require(view("Edit.Lean.Current.Tactic.Goal.1", in: report) as? NSTextField, "find the second tactic goal")
         let heading = try require(view("Edit.Lean.Current.Title", in: report) as? NSTextField, "find the current file and position")
+        let divider = try require(view("Edit.Lean.SectionDivider", in: report) as? NSBox, "find the divider before the categories")
         let firstFrame = windowPosition(of: first)
         let headingFrame = windowPosition(of: heading)
         let disclosureFrame = windowPosition(of: disclosure)
+        let dividerFrame = windowPosition(of: divider)
         try expect(firstFrame.minX == headingFrame.minX && firstFrame.minX > windowPosition(of: report).minX &&
-                   firstFrame.minX < disclosureFrame.minX && disclosureFrame.maxY < windowPosition(of: second).minY,
-                   "align the primary proof with the filename and put the indented category after both goals")
+                   (disclosureFrame.minX...disclosureFrame.midX).contains(firstFrame.minX),
+                   "align the leading disclosure with the primary proof and filename")
+        try expect(!divider.isHidden && disclosureFrame.maxY < dividerFrame.minY && dividerFrame.maxY < windowPosition(of: second).minY,
+                   "separate the categories from the primary proof with a divider and space on both sides")
         func checkInk(_ text: NSAttributedString) throws {
             for (token, color) in [("case", NSColor.systemBlue), ("hyp", .systemOrange), ("⊢", .systemBlue)] {
                 let offset = (text.string as NSString).range(of: token).location

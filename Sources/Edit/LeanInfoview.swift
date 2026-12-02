@@ -192,12 +192,12 @@ final class LeanInfoviewView: NSScrollView, NSMenuItemValidation {
             let id = "AllMessages"
             let sort = sortByProximity ? "Sort by message location" : "Sort by proximity to text cursor"
             let paused = frozenMessages != nil
-            let open = addDisclosure(id, title: "All Messages" + tally(all), depth: 1, gap: 12, initiallyOpen: false, actions: [
+            let open = addDisclosure(id, title: "All Messages" + tally(all), depth: 0, gap: 12, initiallyOpen: false, actions: [
                 ("arrow.up.arrow.down", sort, .sort),
                 (paused ? "play" : "pause", paused ? "Resume All Messages" : "Pause All Messages", .pauseMessages),
             ])
             if open {
-                addMessages(sortedMessages(all, line: sortByProximity ? position.line : nil), report: report, section: id, depth: 2)
+                addMessages(sortedMessages(all, line: sortByProximity ? position.line : nil), report: report, section: id, depth: 1)
             }
         }
         contents.endUpdates(width: contentSize.width, minHeight: contentSize.height)
@@ -235,19 +235,19 @@ final class LeanInfoviewView: NSScrollView, NSMenuItemValidation {
             if current {
                 let heading = contents.row(id, depth: 0, gap: 0, kind: .heading)
                 heading.showHeader(title: title, color: .labelColor, pointSize: pointSize, actions: actions, target: self)
-            } else if !addDisclosure(id, title: title, depth: 1, gap: 12, actions: actions) { return }
-            if let goals { addGoals(goals, section: .tactic, group: id, primary: current, categoryDepth: current ? 1 : 2) }
+            } else if !addDisclosure(id, title: title, depth: 0, gap: 12, actions: actions) { return }
+            if let goals { addGoals(goals, section: .tactic, group: id, primary: current, categoryDepth: current ? 0 : 1) }
             if let expectedType {
-                addGoals([expectedType], section: .expected, group: id, primary: current && goals == nil, categoryDepth: current ? 1 : 2)
+                addGoals([expectedType], section: .expected, group: id, primary: current && goals == nil, categoryDepth: current ? 0 : 1)
             }
             if let primaryMessage {
                 addText(id + ".Message", text: primaryMessage.message, depth: 0, gap: 4)
             } else if goals == nil && expectedType == nil && local.isEmpty {
-                addText(id + ".Empty", text: "No information at this position.", depth: current ? 0 : 2, gap: 4, subdued: true)
+                addText(id + ".Empty", text: "No information at this position.", depth: current ? 0 : 1, gap: 4, subdued: true)
             }
             if !local.isEmpty {
                 let key = id + ".Messages"
-                let depth = current ? 1 : 2
+                let depth = current ? 0 : 1
                 if addDisclosure(key, title: "Messages" + tally(local.map(\.element)), depth: depth, gap: 10, initiallyOpen: !current) {
                     addMessages(local, report: report, section: key, depth: depth + 1)
                 }
@@ -258,7 +258,7 @@ final class LeanInfoviewView: NSScrollView, NSMenuItemValidation {
     private func addGoals(_ goals: [LeanGoal], section: LeanGoalSection, group: String, primary: Bool, categoryDepth: Int) {
         let id = group + "." + section.rawValue
         guard let options = settings[section] else { return }
-        if !primary && !addDisclosure(id, title: section.title, depth: categoryDepth, gap: 8, initiallyOpen: categoryDepth > 1,
+        if !primary && !addDisclosure(id, title: section.title, depth: categoryDepth, gap: 8, initiallyOpen: categoryDepth > 0,
                                       actions: [section.settingsAction]) { return }
         let depth = primary ? 0 : categoryDepth + 1
         if section == .tactic {
@@ -442,7 +442,17 @@ private final class LeanReportContents: NSView {
     override var isFlipped: Bool { true }
     private(set) var rows: [LeanReportRow] = []
     private var previous: [String: LeanReportRow] = [:]
+    private let divider = NSBox()
     private var updating = false
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        divider.boxType = .separator
+        divider.identifier = .init("Edit.Lean.SectionDivider")
+        addSubview(divider)
+    }
+
+    required init?(coder: NSCoder) { nil }
 
     override func mouseDown(with event: NSEvent) {
         (enclosingScrollView as? LeanInfoviewView)?.focus()
@@ -484,8 +494,17 @@ private final class LeanReportContents: NSView {
         guard !updating else { return }
         var y: CGFloat = 9
         let margin: CGFloat = 7
+        let firstSection = rows.first { $0.kind == .disclosure && $0.depth == 0 }
+        divider.isHidden = firstSection == nil
         for row in rows {
-            let x = margin + CGFloat(row.depth) * 8
+            if row === firstSection {
+                y += 12
+                divider.frame = NSRect(x: margin, y: y, width: max(0, width - 2 * margin), height: 1)
+                y += divider.frame.height
+            }
+            // The native disclosure bezel has more leading space than the text field.
+            let bezelInset: CGFloat = row.kind == .disclosure ? 3 : 0
+            let x = margin + CGFloat(row.depth) * 8 - bezelInset
             let available = max(0, width - x - margin)
             y += row.gap
             let height = row.height(for: available)
