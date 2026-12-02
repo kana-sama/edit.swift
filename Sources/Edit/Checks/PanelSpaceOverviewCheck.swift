@@ -132,6 +132,7 @@ enum PanelSpaceOverviewCheck {
         guard let pixels = try greenBounds(), abs(pixels.width / pixels.height - 4) < 0.3 else {
             throw Failure("Fit the original snapshot without stretching it after a resize.")
         }
+        try checkBackdrop(in: host, gallery: controller, card: portrait)
         controller.setTransitionSpace(ids[0])
         guard try greenBounds() == nil, controller.thumbnailRect(for: ids[0], in: host) == portrait else {
             throw Failure("Leave room for the animated picture at exactly the same destination.")
@@ -174,5 +175,48 @@ enum PanelSpaceOverviewCheck {
         try press(kVK_Delete)
         guard try !button("DeleteSpace", 3).isEnabled, closed.count == 2
         else { throw Failure("Keep a single empty destination available after closing the other spaces.") }
+    }
+
+    private static func checkBackdrop(in host: NSView, gallery: PanelSpaceOverviewController, card: NSRect) throws {
+        func swatch(_ color: NSColor) -> NSImageView {
+            let view = NSImageView(image: NSImage(size: NSSize(width: 4, height: 4), flipped: false) { rect in
+                color.setFill()
+                rect.fill()
+                return true
+            })
+            view.imageScaling = .scaleAxesIndependently
+            return view
+        }
+        // Mark the glass surface to detect an opaque overlay independent of system appearance.
+        let glass = NSGlassEffectView(frame: host.bounds)
+        glass.cornerRadius = 0
+        let marker = swatch(.blue)
+        marker.frame = glass.bounds
+        glass.contentView = marker
+        host.addSubview(glass, positioned: .below, relativeTo: gallery.view)
+        defer { glass.removeFromSuperview() }
+        host.layoutSubtreeIfNeeded()
+
+        func pixel(_ point: NSPoint) throws -> NSColor {
+            let rect = NSRect(origin: point, size: NSSize(width: 1, height: 1))
+            guard let bitmap = host.bitmapImageRepForCachingDisplay(in: rect) else { throw Failure("Capture the panel surface.") }
+            host.cacheDisplay(in: rect, to: bitmap)
+            guard let color = bitmap.colorAt(x: bitmap.pixelsWide / 2, y: bitmap.pixelsHigh / 2)?.usingColorSpace(.deviceRGB)
+            else { throw Failure("Read the panel surface pixel.") }
+            return color
+        }
+        func checkPixels() throws {
+            let gap = try pixel(NSPoint(x: 3, y: card.midY))
+            let preview = try pixel(NSPoint(x: card.midX, y: card.midY))
+            guard gap.blueComponent - max(gap.redComponent, gap.greenComponent) > 0.5,
+                  preview.greenComponent > 0.75, preview.greenComponent - max(preview.redComponent, preview.blueComponent) > 0.4 else {
+                throw Failure("Show the glass marker between cards and the snapshot inside its card (gap \(gap), card \(preview)).")
+            }
+        }
+        try checkPixels()
+        let staged = swatch(.red)
+        gallery.stage(staged)
+        defer { gallery.unstage(staged) }
+        try checkPixels()
     }
 }

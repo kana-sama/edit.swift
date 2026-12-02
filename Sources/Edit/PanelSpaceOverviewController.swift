@@ -32,7 +32,7 @@ final class PanelSpaceOverviewController: NSViewController {
     required init?(coder: NSCoder) { nil }
 
     override func loadView() {
-        view = Background()
+        view = Grid()
         view.identifier = .init("Edit.Panel.SpaceOverview")
         view.setAccessibilityLabel("Spaces")
         add.identifier = .init("Edit.Panel.NewSpace")
@@ -43,13 +43,16 @@ final class PanelSpaceOverviewController: NSViewController {
         add.overview = self
         grid.addSubview(add)
 
-        scroll.drawsBackground = true
-        scroll.backgroundColor = .windowBackgroundColor
+        scroll.drawsBackground = false
         scroll.hasVerticalScroller = true
         scroll.scrollerStyle = .overlay
         scroll.autohidesScrollers = true
         scroll.automaticallyAdjustsContentInsets = false
         scroll.documentView = grid
+        // Keep the staged hierarchy attached for native drawing without compositing
+        // its full-size contents over the panel's glass between preview updates.
+        captureHost.wantsLayer = true
+        captureHost.alphaValue = 0
         captureHost.setAccessibilityHidden(true)
         view.addSubview(captureHost)
         view.addSubview(scroll)
@@ -85,7 +88,6 @@ final class PanelSpaceOverviewController: NSViewController {
             RunLoop.current.currentMode != .eventTracking && ContinuousClock.now - resizedAt > .milliseconds(550)
     }
 
-    /// The opaque gallery stays above this layout throughout its sampled display frame.
     func stage(_ layout: NSView) {
         captureHost.frame = view.bounds
         layout.isHidden = true
@@ -285,14 +287,7 @@ final class PanelSpaceOverviewController: NSViewController {
         let close: CloseButton
     }
 
-    private class Grid: NSView { override var isFlipped: Bool { true } }
-    private final class Background: Grid {
-        override var isOpaque: Bool { true }
-        override func draw(_ dirtyRect: NSRect) {
-            NSColor.windowBackgroundColor.setFill()
-            dirtyRect.fill()
-        }
-    }
+    private final class Grid: NSView { override var isFlipped: Bool { true } }
 
     private class OverviewButton: NSButton {
         weak var overview: PanelSpaceOverviewController?
@@ -327,6 +322,8 @@ final class PanelSpaceOverviewController: NSViewController {
     private final class AddButton: TileButton {
         override func draw(_ dirtyRect: NSRect) {
             let path = outline
+            NSColor.windowBackgroundColor.setFill()
+            path.fill()
             NSColor.labelColor.withAlphaComponent(isHighlighted ? 0.09 : 0.035).setFill()
             path.fill()
             NSColor.separatorColor.setStroke()

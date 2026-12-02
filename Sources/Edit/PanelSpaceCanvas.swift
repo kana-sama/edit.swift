@@ -130,7 +130,7 @@ final class PanelSpaceCanvas: NSView {
 
     private func showLiveLayout(_ visible: Bool) {
         guard let layout = liveLayout else { return }
-        // The opaque overview owns divider tracking. Reflow the hidden terminal
+        // The overview owns divider tracking. Reflow the hidden terminal
         // once at the new size when it is sampled or brought back on screen.
         layout.autoresizingMask = visible ? [.width, .height] : []
         if visible, layout.frame != plane.bounds { layout.frame = plane.bounds }
@@ -138,9 +138,13 @@ final class PanelSpaceCanvas: NSView {
     }
 
     func withLiveLayoutForCapture<T>(_ capture: () -> T) -> T {
-        guard liveLayout?.isHidden == true else { return capture() }
+        guard let layout = liveLayout, layout.isHidden else { return capture() }
+        layout.alphaValue = 0
         showLiveLayout(true)
-        defer { showLiveLayout(false) }
+        defer {
+            showLiveLayout(false)
+            layout.alphaValue = 1
+        }
         return capture()
     }
 
@@ -305,6 +309,9 @@ final class PanelSpaceCanvas: NSView {
             image.backgroundColor = NSColor.textBackgroundColor.cgColor
             layer.addSublayer(image)
             previewImage = image
+            // Early keyboard input can mount the destination before the bitmap
+            // finishes expanding. Only the tile should cover the glass during zoom.
+            layout.alphaValue = 0
         } else { return nil }
         gallery.setTransitionSpace(id)
         let zoom = Zoom(gallery: gallery, plane: layer, image: previewImage, id: id, tile: tile, full: bounds)
@@ -369,6 +376,7 @@ final class PanelSpaceCanvas: NSView {
         CATransaction.setDisableActions(true)
         set(zoom, transform: .identity)
         zoom.tileImage?.removeFromSuperlayer()
+        if zoom.tileImage != nil { liveLayout?.alphaValue = 1 }
         liveLayout?.layer?.setAffineTransform(.identity)
         liveLayout?.layer?.zPosition = 0
         liveLayout?.layer?.removeAnimation(forKey: "newSpace")
