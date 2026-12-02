@@ -20,7 +20,7 @@ Reuse generated runner and build configuration files at stable paths for the sam
 
 Store these files in Edit's own cache. After a run, expire groups unused for 14 days and remove the least recently used groups until the cache fits within 1 GiB and 24 project and toolchain groups. Active runs and groups just released by a terminal are skipped during cleanup.
 
-Print the working directory and the actual Zig executable and arguments before launching. Reveal live output and the exit status in the current window's **Tests** terminal space, while keeping keyboard focus in the editor. Clicking Run test while a test in that window is running reveals the current output. Control-C in the test terminal interrupts the process. Keep the transcript after the run and inherit the [terminal's folder and window lifecycle](../terminal/spec.md).
+Print the working directory and the actual Zig executable and arguments before launching. Send live output and the exit status to a **Tests** frame in the current window, keeping keyboard focus in the editor. Prefer a Tests frame in a visible space, using the most recently focused panel to break ties. Within that space use the selected frame if it holds Tests, otherwise the first Tests frame in layout order. If necessary, reveal an existing Tests frame in another space or panel. When the window has none, create one in its own space. Clicking Run test while a test in that window is running reveals the current output. Control-C in the test terminal interrupts the process. Keep the transcript after the run and inherit the [terminal's folder and window lifecycle](../terminal/spec.md).
 
 ## Acceptance
 

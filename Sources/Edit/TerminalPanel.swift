@@ -132,7 +132,8 @@ final class TerminalPanel: NSObject {
     }
 
     var hasTerminal: Bool { spaces.contains { $0.interactiveTerminal != nil } }
-    var hasTestOutput: Bool { spaces.contains { $0.frames.contains { $0.terminalPane?.isTestOutput == true } } }
+    var hasTestFrame: Bool { spaces.contains { $0.testFrame != nil } }
+    var hasVisibleTestFrame: Bool { visible && selectedSpace?.testFrame != nil }
     var hasVisibleTerminal: Bool { selectedSpace?.interactiveTerminal != nil }
 
     func focusLastTerminal() {
@@ -169,16 +170,15 @@ final class TerminalPanel: NSObject {
 
     func runTest(_ invocation: ZigTestInvocation) {
         guard !closed else { return }
-        for space in spaces {
-            if let frame = space.frames.first(where: { $0.terminalPane?.isTestOutput == true }) {
-                select(space)
-                space.last = frame
-                frame.terminalPane?.runTest(invocation)
-                return
-            }
+        let destination = selectedSpace?.testFrame != nil ? selectedSpace : spaces.first { $0.testFrame != nil }
+        if let space = destination, let frame = space.testFrame {
+            if space !== selectedSpace { select(space) }
+            space.last = frame
+            frame.terminalPane?.runTest(invocation)
+            return
         }
         let frame = makeFrame(directory: invocation.directory)
-        installTerminal(in: frame, isTestOutput: true)
+        fill(frame, with: .tests)
         let space = TerminalSpace(frame)
         spaces.append(space)
         select(space)
@@ -392,7 +392,7 @@ final class TerminalPanel: NSObject {
     private func fill(_ frame: PanelFrame, with kind: PanelFrameKind) {
         switch kind {
         case .empty: frame.display(nil, kind: .empty, title: kind.title)
-        case .terminal: installTerminal(in: frame)
+        case .terminal, .tests: installTerminal(in: frame, isTestOutput: kind == .tests)
         case .preview, .log:
             let body = playdateSession().makeView(for: kind == .preview ? .preview : .log)
             frame.display(body, kind: kind, title: kind.title)
@@ -422,7 +422,7 @@ final class TerminalPanel: NSObject {
             frame.updateTitle(pane.title)
             frame.panel?.updatePickerNames()
         }
-        frame.display(pane, kind: .terminal, title: pane.title)
+        frame.display(pane, kind: pane.isTestOutput ? .tests : .terminal, title: pane.title)
     }
 
     private func dispose(_ frame: PanelFrame) {
@@ -624,6 +624,10 @@ private final class TerminalSpace {
     var last: PanelFrame
     var lastTerminal: UUID?
     var frames: [PanelFrame] { root.frames }
+
+    var testFrame: PanelFrame? {
+        last.kind == .tests ? last : frames.first { $0.kind == .tests }
+    }
 
     var interactiveTerminal: PanelFrame? {
         if last.terminalPane?.isTestOutput == false { return last }
@@ -1005,7 +1009,7 @@ private final class TerminalPane: NSView, LocalProcessTerminalViewDelegate {
         didSet { if foregroundCommand != oldValue { onTitleChange?() } }
     }
     var title: String {
-        if isTestOutput { return "Tests" }
+        if isTestOutput { return PanelFrameKind.tests.title }
         if let foregroundCommand { return foregroundCommand }
         let folder = workingDirectory.lastPathComponent
         return folder.isEmpty ? workingDirectory.path : folder

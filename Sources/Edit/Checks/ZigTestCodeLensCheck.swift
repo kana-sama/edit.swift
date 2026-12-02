@@ -44,6 +44,7 @@ enum ZigTestCodeLensCheck {
         try expect(isPositioned("exact", keyword: "\ntest\n", in: editor), "anchor to the keyword above the name and brace")
         try expect(isPositioned("exactExtra", keyword: "\ntest \"exactExtra\"", in: editor), "place the button after the code")
         try capture(document.window)
+        let testsFrame = try configureTestsFrame(in: document)
 
         let incomplete = "test \"partial\" {\n"
         let end = (editor.string as NSString).length
@@ -78,6 +79,9 @@ enum ZigTestCodeLensCheck {
         try expect(!output(in: document.window).contains("NeighborRan") && !output(in: document.window).contains("UnnamedRan"),
                    "leave similarly named and unnamed siblings unexecuted")
         try expect(document.window.firstResponder === editor, "keep keyboard focus in the editor")
+        try expect(testsFrame.window === document.window && testsFrame.panel?.snapshot().spaces.count == 2 &&
+                   !document.isPanelVisible(.right), "reuse the configured Tests frame in the visible split")
+        try checkRestoredFrame(testsFrame, in: document, app: app)
 
         try require(button("exactExtra", in: editor), "find the neighboring test").performClick(nil)
         try await waitForOutput("run again in the same terminal and retain the failure", in: document.window) { text in
@@ -121,6 +125,35 @@ enum ZigTestCodeLensCheck {
                    "clear the action on the first presentation of the new file")
 
         try await checkProject(in: app, document: document, under: root)
+    }
+
+    private static func configureTestsFrame(in document: DocumentWindow) throws -> PanelFrameView {
+        document.togglePanel(.below)
+        try PanelSessionCheck.fill(.tests, in: document)
+        let panel = try require(PanelFrameView.containing(document.window.firstResponder)?.panel, "find the bottom panel")
+        try PanelSessionCheck.press("Edit.Terminal.NewSpace", in: panel.view)
+        try PanelSessionCheck.fill(.terminal, in: document)
+        try PanelSessionCheck.press("Edit.Terminal.SplitRight", in: panel.view)
+        try PanelSessionCheck.fill(.tests, in: document)
+        let frame = try require(PanelFrameView.containing(document.window.firstResponder), "choose Tests beside the shell")
+        try expect(frame.kind == .tests, "identify Tests separately from the shell")
+        // The most recently focused panel also has a Tests frame, but is now hidden.
+        document.togglePanel(.right)
+        try PanelSessionCheck.fill(.tests, in: document)
+        document.togglePanel(.right)
+        return frame
+    }
+
+    private static func checkRestoredFrame(_ original: PanelFrameView, in document: DocumentWindow, app: Edit) throws {
+        let saved = try require(document.sessionDocument().terminal, "save the configured Tests frame")
+        let restored = app.makeDocument()
+        defer { restored.window.close() }
+        restored.restoreTerminal(saved)
+        restored.window.layoutIfNeeded()
+        let terminal = try require(testsTerminal(in: restored.window.contentView), "restore a Tests frame in the visible split")
+        try expect(PanelFrameView.containing(terminal)?.id == original.id && !terminal.process.running &&
+                   output(in: restored.window).contains("Zig exited with status 0."),
+                   "restore test output in its original frame after the process has finished")
     }
 
     private static func checkProject(in app: Edit, document: DocumentWindow, under root: URL) async throws {
@@ -256,12 +289,17 @@ enum ZigTestCodeLensCheck {
         return abs(button.frame.minY - row.minY) < 0.5 && button.frame.minX > row.maxX
     }
 
-    private static func output(in window: NSWindow) -> String {
-        func terminal(in view: NSView) -> LocalProcessTerminalView? {
-            (view as? LocalProcessTerminalView) ?? view.subviews.lazy.compactMap(terminal).first
+    private static func testsTerminal(in root: NSView?) -> LocalProcessTerminalView? {
+        guard let root else { return nil }
+        if let terminal = root as? LocalProcessTerminalView, PanelFrameView.containing(terminal)?.kind == .tests {
+            return terminal
         }
-        guard let view = window.contentView, let terminal = terminal(in: view) else { return "" }
-        return terminal.terminalContentSnapshot(region: .history(maximumScrollbackRows: 100))?.rows.reduce(into: "") { text, row in
+        return root.subviews.lazy.compactMap { testsTerminal(in: $0) }.first
+    }
+
+    private static func output(in window: NSWindow) -> String {
+        guard let terminal = testsTerminal(in: window.contentView) else { return "" }
+        return terminal.terminalContentSnapshot(region: .all)?.rows.reduce(into: "") { text, row in
             if !row.isWrapped { text += "\n" }
             text += row.text
         } ?? ""

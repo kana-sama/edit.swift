@@ -28,6 +28,7 @@ class PanelFrameView: NSView, NSMenuDelegate {
         ContentButton(.terminal, symbol: "terminal"),
         ContentButton(.preview, symbol: "gamecontroller"),
         ContentButton(.log, symbol: "list.bullet.rectangle"),
+        ContentButton(.tests, symbol: "testtube.2"),
     ]
     private let highlight = DropHighlight()
     private(set) var kind: PanelFrameKind = .empty

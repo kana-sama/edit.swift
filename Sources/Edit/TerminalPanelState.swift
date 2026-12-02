@@ -6,7 +6,7 @@ enum DockPanelMode: String, Codable, CaseIterable {
 }
 
 enum PanelFrameKind: String, Codable, Sendable, CaseIterable {
-    case empty, terminal, preview, log
+    case empty, terminal, preview, log, tests
 
     var title: String {
         switch self {
@@ -14,6 +14,7 @@ enum PanelFrameKind: String, Codable, Sendable, CaseIterable {
         case .terminal: "Terminal"
         case .preview: "Playdate Preview"
         case .log: "Playdate Log"
+        case .tests: "Tests"
         }
     }
 }

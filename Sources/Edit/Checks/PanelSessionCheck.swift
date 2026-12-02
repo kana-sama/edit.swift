@@ -100,7 +100,7 @@ enum PanelSessionCheck {
 
     private static func checkContentButtons() throws {
         let frame = PanelFrameView(id: UUID())
-        let kinds: [PanelFrameKind] = [.terminal, .preview, .log]
+        let kinds = PanelFrameKind.allCases.filter { $0 != .empty }
         let buttons = try kinds.map { kind -> NSButton in
             guard let button = find("Edit.Panel.Choose.\(kind.rawValue)", in: frame) as? NSButton,
                   button.imagePosition == .imageOnly, button.image != nil, button.toolTip == kind.title,
@@ -119,7 +119,7 @@ enum PanelSessionCheck {
             guard area.contains(group), abs(group.midX - area.midX) < 0.5, abs(group.midY - area.midY) < 0.5,
                   rects.allSatisfy({ $0.width > 0 && $0.height > 0 }),
                   zip(rects, rects.dropFirst()).allSatisfy({ $0.0.maxX <= $0.1.minX }) else {
-                throw Failure("Center the three separate choices below the header, including in narrow frames.")
+                throw Failure("Center all content choices below the header, including in narrow frames.")
             }
         }
     }
@@ -178,7 +178,7 @@ enum PanelSessionCheck {
         return header
     }
 
-    private static func fill(_ kind: PanelFrameKind, in document: DocumentWindow) throws {
+    static func fill(_ kind: PanelFrameKind, in document: DocumentWindow) throws {
         guard let focused = document.window.firstResponder as? NSButton,
               focused.identifier?.rawValue == "Edit.Panel.Choose.terminal",
               let frame = PanelFrameView.containing(focused), frame.kind == .empty else {
@@ -187,7 +187,7 @@ enum PanelSessionCheck {
         try press("Edit.Panel.Choose.\(kind.rawValue)", in: frame)
     }
 
-    private static func press(_ identifier: String, in root: NSView) throws {
+    static func press(_ identifier: String, in root: NSView) throws {
         guard let button = find(identifier, in: root) as? NSButton else { throw Failure("Find \(identifier).") }
         try activate(button)
     }

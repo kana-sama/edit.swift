@@ -713,7 +713,9 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
                                                                       cacheRoot: ZigTestCache.location(isolated: app.isAgentCheck))
                 guard isCurrent() else { return }
                 preparePanels()
-                guard let panel = orderedPanels.first(where: { $0.hasTestOutput }) ?? panels[lastUsedPanel] else { return }
+                let ordered = orderedPanels
+                guard let panel = ordered.first(where: { $0.hasVisibleTestFrame })
+                        ?? ordered.first(where: { $0.hasTestFrame }) ?? ordered.first else { return }
                 panel.runTest(invocation)
                 showPanel(panel)
             } catch {
