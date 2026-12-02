@@ -3,7 +3,7 @@ import AppKit
 @MainActor
 enum PanelThumbnail {
     /// Capture the live hierarchy at thumbnail resolution without changing its size or parent.
-    static func capture(_ view: NSView, maxSize: NSSize) -> NSImage? {
+    static func capture(_ view: NSView, maxSize: NSSize, background: NSColor? = nil) -> NSImage? {
         let bounds = view.bounds
         guard let window = view.window, !bounds.isEmpty, !view.isHiddenOrHasHiddenAncestor else { return nil }
         view.layoutSubtreeIfNeeded()
@@ -16,12 +16,12 @@ enum PanelThumbnail {
         else { return nil }
         bitmap.size = bounds.size
         view.cacheDisplay(in: bounds, to: bitmap)
-        // The live panel shows through translucent views, including the shell. Composite that
-        // backing color beneath the complete native capture, preserving its glyphs and chrome.
-        if let context = NSGraphicsContext(bitmapImageRep: bitmap)?.cgContext {
+        // Space previews composite over the panel's material. A dragged thumbnail
+        // supplies its own backing while it travels outside the panel.
+        if let background, let context = NSGraphicsContext(bitmapImageRep: bitmap)?.cgContext {
             view.effectiveAppearance.performAsCurrentDrawingAppearance {
                 context.setBlendMode(.destinationOver)
-                context.setFillColor(NSColor.windowBackgroundColor.cgColor)
+                context.setFillColor(background.cgColor)
                 context.fill(context.boundingBoxOfClipPath)
             }
         }

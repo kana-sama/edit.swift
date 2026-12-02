@@ -52,18 +52,18 @@ struct PanelSpacePreview {
             NSGraphicsContext.saveGraphicsState()
             defer { NSGraphicsContext.restoreGraphicsState() }
             NSBezierPath(rect: rect).addClip()
-            NSColor.textBackgroundColor.setFill()
-            rect.fill()
+            if kind == .preview {
+                PlaydatePreviewView.caseColor.setFill()
+                rect.fill()
+            }
             let ink: NSColor = switch kind {
             case .empty: .secondaryLabelColor
-            case .preview: .systemOrange
+            case .preview: .black.withAlphaComponent(0.75)
             case .log: .systemTeal
             case .tests: .systemPurple
             case .leanInfoview: .systemBlue
             case .terminal: .labelColor
             }
-            ink.withAlphaComponent(kind == .empty ? 0.035 : 0.065).setFill()
-            rect.fill()
 
             let inside = rect.insetBy(dx: 4, dy: 3)
             guard inside.width >= 6, inside.height >= 6 else { return }
@@ -94,7 +94,7 @@ struct PanelSpacePreview {
             if showTitle && titleBox.width > 4 {
                 (title as NSString).draw(in: titleBox, withAttributes: [
                     .font: NSFont.systemFont(ofSize: 9, weight: .medium),
-                    .foregroundColor: kind == .empty ? NSColor.secondaryLabelColor : NSColor.labelColor, .paragraphStyle: paragraph,
+                    .foregroundColor: kind == .preview || kind == .empty ? ink : NSColor.labelColor, .paragraphStyle: paragraph,
                 ])
             }
             guard hasBody else { return }

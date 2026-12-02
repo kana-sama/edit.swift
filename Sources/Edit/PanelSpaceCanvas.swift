@@ -31,7 +31,6 @@ final class PanelSpaceCanvas: NSView {
         let full: NSRect
         var animationStart: CGAffineTransform?
         var generation = 0
-        var filledLiveBackground = false
 
         init(gallery: PanelSpaceOverviewController, plane: CALayer, image: CALayer?, id: UUID?, tile: NSRect, full: NSRect) {
             self.gallery = gallery
@@ -280,7 +279,6 @@ final class PanelSpaceCanvas: NSView {
         guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion, !bounds.isEmpty, !tile.isEmpty,
               let layer = plane.layer, let layout = liveLayout, let liveLayer = layout.layer else { return nil }
         var previewImage: CALayer?
-        var filledBackground = false
         if id == nil || id == selectedID?() {
             // Park the mounted layout at the card once. Scaling its common parent then brings
             // it to full size without moving views, reflowing the shell or capturing a bitmap.
@@ -289,12 +287,6 @@ final class PanelSpaceCanvas: NSView {
             showLiveLayout(true)
             let anchor = CGPoint(x: layout.bounds.width * liveLayer.anchorPoint.x, y: layout.bounds.height * liveLayer.anchorPoint.y)
             liveLayer.zPosition = 1
-            if liveLayer.backgroundColor == nil {
-                layout.effectiveAppearance.performAsCurrentDrawingAppearance {
-                    liveLayer.backgroundColor = NSColor.windowBackgroundColor.cgColor
-                }
-                filledBackground = true
-            }
             liveLayer.setAffineTransform(Zoom.map(bounds, to: tile, anchor: anchor))
             CATransaction.commit()
         } else if let id, let preview = gallery.spaces.first(where: { $0.id == id }) {
@@ -311,15 +303,13 @@ final class PanelSpaceCanvas: NSView {
             image.zPosition = 2
             image.contentsGravity = .resizeAspect
             image.contents = pixels
-            image.backgroundColor = NSColor.textBackgroundColor.cgColor
             layer.addSublayer(image)
             previewImage = image
-            // Only the tile should cover the glass during zoom.
+            // The thumbnail supplies the foreground over the panel's existing material.
             layout.alphaValue = 0
         } else { return nil }
         gallery.setTransitionSpace(id)
         let zoom = Zoom(gallery: gallery, plane: layer, image: previewImage, id: id, tile: tile, full: bounds)
-        zoom.filledLiveBackground = filledBackground
         motion = zoom
         return zoom
     }
@@ -361,13 +351,17 @@ final class PanelSpaceCanvas: NSView {
             }
         }
         zoom.plane.add(animation, forKey: "spaceZoom")
-        if zoom.id == nil, current == .identity, let layer = liveLayout?.layer {
-            // The plus remains visible on the first frame and gives way to the new space.
-            let reveal = CABasicAnimation(keyPath: "opacity")
-            reveal.fromValue = 0
-            reveal.toValue = 1
-            reveal.duration = animation.duration * 0.35
-            layer.add(reveal, forKey: "newSpace")
+        if zoom.id == nil, current == .identity {
+            // Transparent regions of the new space reveal the glass as the plus fades away.
+            CATransaction.setDisableActions(true)
+            zoom.gallery.newTileLayer?.opacity = 0
+            for (layer, appears) in [(liveLayout?.layer, true), (zoom.gallery.newTileLayer, false)] {
+                let fade = CABasicAnimation(keyPath: "opacity")
+                fade.fromValue = appears ? 0 : 1
+                fade.toValue = appears ? 1 : 0
+                fade.duration = animation.duration * 0.35
+                layer?.add(fade, forKey: "newSpace")
+            }
         }
         CATransaction.commit()
     }
@@ -383,7 +377,10 @@ final class PanelSpaceCanvas: NSView {
         liveLayout?.layer?.setAffineTransform(.identity)
         liveLayout?.layer?.zPosition = 0
         liveLayout?.layer?.removeAnimation(forKey: "newSpace")
-        if zoom.filledLiveBackground { liveLayout?.layer?.backgroundColor = nil }
+        if zoom.id == nil {
+            zoom.gallery.newTileLayer?.removeAnimation(forKey: "newSpace")
+            zoom.gallery.newTileLayer?.opacity = 1
+        }
         // Commit the destination with the retiring thumbnail. Revealing the old
         // space first would redraw both live hierarchies in the handoff frame.
         let focus = mountDestination()

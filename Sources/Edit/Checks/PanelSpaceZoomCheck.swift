@@ -30,7 +30,14 @@ enum PanelSpaceZoomCheck {
         window.ignoresMouseEvents = true
         window.isReleasedWhenClosed = false
         let canvas = PanelSpaceCanvas(frame: NSRect(origin: .zero, size: size))
+        canvas.wantsLayer = true
+        canvas.layer?.backgroundColor = NSColor.blue.cgColor
         let live = NSView(frame: canvas.bounds)
+        // The colored content remains visible with the panel material behind it.
+        let marker = NSView(frame: live.bounds.insetBy(dx: size.width * 0.43, dy: size.height * 0.43))
+        marker.wantsLayer = true
+        marker.layer?.backgroundColor = NSColor.green.cgColor
+        live.addSubview(marker)
         let destination = Input()
         live.addSubview(destination)
         let chooser = ChooserButton(title: "Terminal", target: nil, action: nil)
@@ -43,9 +50,12 @@ enum PanelSpaceZoomCheck {
         window.contentView = canvas
         window.orderBack(nil)
         defer { window.orderOut(nil); window.close() }
+        guard let snapshot = PanelThumbnail.capture(live, maxSize: size) else { throw Failure("Capture the marked live content.") }
         var spaces = (0..<24).map { _ in
             PanelSpacePreview(id: UUID(), layout: .frame(kind: .empty, title: "Empty Frame"))
         }
+        // Open one captured space and one restored space still using its drawn preview.
+        spaces[spaces.count - 2].snapshot = snapshot
         var selected = spaces[0].id
         canvas.selectedID = { selected }
         var builds = 0
@@ -109,6 +119,29 @@ enum PanelSpaceZoomCheck {
             return (from, stage.convert(image.bounds, from: image))
         }
 
+        // Render the submitted end of the zoom before AppKit's completion swaps views.
+        // The same sampler also reads a held, interactive pinch and the settled live panel.
+        func checkBackdrop(in rect: CGRect, showsMarker: Bool = true) throws {
+            guard let layer = canvas.layer,
+                  let bitmap = CGContext(data: nil, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
+                                         space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
+                  let bytes = bitmap.data?.assumingMemoryBound(to: UInt8.self) else { throw Failure("Sample the panel compositor.") }
+            func channels(at point: CGPoint) -> (red: Int, green: Int, blue: Int) {
+                bitmap.clear(CGRect(x: 0, y: 0, width: 1, height: 1))
+                bitmap.saveGState()
+                bitmap.translateBy(x: -point.x, y: -point.y)
+                layer.render(in: bitmap)
+                bitmap.restoreGState()
+                return (Int(bytes[0]), Int(bytes[1]), Int(bytes[2]))
+            }
+            let content = channels(at: CGPoint(x: rect.midX, y: rect.midY))
+            let glass = channels(at: CGPoint(x: rect.minX + rect.width * 0.77, y: rect.midY))
+            guard (!showsMarker || content.green - max(content.red, content.blue) > 160),
+                  glass.blue - max(glass.red, glass.green) > 160 else {
+                throw Failure("Show both the frame content and underlying panel material during the return (content \(content), backdrop \(glass)).")
+            }
+        }
+
         canvas.prepareOverviewWhenIdle()
         for step in 0..<8 {
             canvas.setFrameSize(NSSize(width: size.width - CGFloat(step % 2), height: size.height))
@@ -155,6 +188,7 @@ enum PanelSpaceZoomCheck {
             guard same(from, clicked), same(to, canvas.bounds) else {
                 throw Failure("Expand the clicked tile from \(clicked) to the panel, observed \(from) → \(to).")
             }
+            try checkBackdrop(in: to, showsMarker: step != 1)
             if step == 0 {
                 guard selected == destinationID, mounted != selected, window.firstResponder === canvas,
                       let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
@@ -187,12 +221,15 @@ enum PanelSpaceZoomCheck {
         }
         let point = NSPoint(x: tile.midX, y: tile.midY)
         canvas.magnify(state: .began, amount: 0, at: point)
-        canvas.magnify(state: .changed, amount: 0.28, at: point)
-        canvas.magnify(state: .ended, amount: 0.28, at: point)
+        canvas.magnify(state: .changed, amount: 0.425, at: point)
+        guard let nearlyFull = canvas.zoomFrameForCheck else { throw Failure("Hold the last part of an interactive return.") }
+        try checkBackdrop(in: nearlyFull)
+        canvas.magnify(state: .ended, amount: 0.425, at: point)
         guard canvas.isTransitioning, window.firstResponder === canvas else {
             throw Failure("Restore native focus after the gesture's final zoom has settled.")
         }
         try await waitForMotion()
+        try checkBackdrop(in: canvas.bounds)
         guard window.firstResponder === chooser else { throw Failure("Focus the chooser at its final position after a pinch.") }
 
         canvas.open()
@@ -205,6 +242,7 @@ enum PanelSpaceZoomCheck {
         guard let interior else { throw Failure("Observe the gallery partway between the full panel and its card.") }
         canvas.close(to: selected) {}
         let (reversal, full) = try endpoints()
+        try checkBackdrop(in: full)
         guard same(reversal, interior, tolerance: 3), same(full, canvas.bounds) else {
             throw Failure("Reverse from the presented frame \(interior), got \(reversal).")
         }

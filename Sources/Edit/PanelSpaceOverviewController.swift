@@ -36,6 +36,7 @@ final class PanelSpaceOverviewController: NSViewController {
         view.identifier = .init("Edit.Panel.SpaceOverview")
         view.setAccessibilityLabel("Spaces")
         add.identifier = .init("Edit.Panel.NewSpace")
+        add.wantsLayer = true
         add.setAccessibilityLabel("New Space")
         add.toolTip = "New Space"
         add.target = self
@@ -127,6 +128,8 @@ final class PanelSpaceOverviewController: NSViewController {
     func thumbnailPixels(for id: UUID) -> CGImage? {
         cards.first { $0.open.space.id == id }?.open.preparedPixels
     }
+
+    var newTileLayer: CALayer? { add.layer }
 
     func newTileRect(in host: NSView) -> NSRect? {
         view.layoutSubtreeIfNeeded()
@@ -470,7 +473,6 @@ final class PanelSpaceOverviewController: NSViewController {
             }
             layer.contents = preparedPixels
             layer.contentsGravity = .resizeAspect
-            layer.backgroundColor = NSColor.textBackgroundColor.cgColor
             layer.borderWidth = current ? 2 : 1
             layer.borderColor = (current ? NSColor.controlAccentColor : NSColor.separatorColor).cgColor
         }

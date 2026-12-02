@@ -192,7 +192,8 @@ final class PanelFrameHeader: NSView, NSDraggingSource, NSMenuDelegate {
     override func mouseDragged(with event: NSEvent) {
         guard let down, let owner, let panel = owner.panel, window != nil,
               hypot(event.locationInWindow.x - down.locationInWindow.x, event.locationInWindow.y - down.locationInWindow.y) > 3,
-              let image = PanelThumbnail.capture(owner, maxSize: NSSize(width: 224, height: 144)) else { return }
+              let image = PanelThumbnail.capture(owner, maxSize: NSSize(width: 224, height: 144),
+                                                 background: .windowBackgroundColor) else { return }
         self.down = nil
         let item = NSPasteboardItem()
         item.setString(owner.id.uuidString, forType: PanelFrameView.pasteboardType)
