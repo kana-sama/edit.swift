@@ -1,14 +1,14 @@
 #!/bin/bash
 set -euo pipefail
 usage() {
-    printf 'Usage: %s [--only editor|syntax|inline-diff|files|external-open|shell-environment|terminal|playdate|playdate-live|zig-test|markdown|results|workspace-search|control|jj|source-control|folder-settings|lsp|lsp-rename|lsp-zig-analyzer|lsp-progress|lsp-state|lsp-highlight|lsp-diagnostics|lsp-swift|lsp-c-family|lsp-odin|lsp-solidity|lsp-editing|worktree] [screenshot-path]\n' "$0" >&2
+    printf 'Usage: %s [--only editor|syntax|inline-diff|files|external-open|shell-environment|terminal|panel-motion|playdate|playdate-live|zig-test|markdown|results|workspace-search|control|jj|source-control|folder-settings|lsp|lsp-rename|lsp-zig-analyzer|lsp-progress|lsp-state|lsp-highlight|lsp-diagnostics|lsp-swift|lsp-c-family|lsp-odin|lsp-solidity|lsp-editing|worktree] [screenshot-path]\n' "$0" >&2
     exit 2
 }
 
 agent_args=(--agent-check)
 if [[ "${1:-}" == --only ]]; then
     case "${2:-}" in
-        editor|syntax|inline-diff|files|external-open|shell-environment|terminal|playdate|playdate-live|zig-test|markdown|results|workspace-search|control|jj|source-control|folder-settings|lsp|lsp-rename|lsp-zig-analyzer|lsp-progress|lsp-state|lsp-highlight|lsp-diagnostics|lsp-swift|lsp-c-family|lsp-odin|lsp-solidity|lsp-editing|worktree) agent_args+=(--only "$2") ;;
+        editor|syntax|inline-diff|files|external-open|shell-environment|terminal|panel-motion|playdate|playdate-live|zig-test|markdown|results|workspace-search|control|jj|source-control|folder-settings|lsp|lsp-rename|lsp-zig-analyzer|lsp-progress|lsp-state|lsp-highlight|lsp-diagnostics|lsp-swift|lsp-c-family|lsp-odin|lsp-solidity|lsp-editing|worktree) agent_args+=(--only "$2") ;;
         *) usage ;;
     esac
     shift 2
@@ -22,8 +22,10 @@ if [[ -n "$screenshot" ]]; then
 fi
 cd "$(dirname "$0")/.."
 
-EDIT_AGENT_BUILD=1 ./script/build
-agent_app="${EDIT_BUILD_DIR:-$PWD/.build}/app/debug/Edit Agent.app"
+configuration=debug
+if [[ "${agent_args[2]:-}" == panel-motion ]]; then configuration=release; fi
+EDIT_AGENT_BUILD=1 ./script/build "$configuration"
+agent_app="${EDIT_BUILD_DIR:-$PWD/.build}/app/$configuration/Edit Agent.app"
 profile="$(mktemp -d)"
 trap 'rm -rf -- "$profile"' EXIT
 export JJ_CONFIG= JJ_USER="Edit Agent" JJ_EMAIL=edit-agent@example.invalid GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null

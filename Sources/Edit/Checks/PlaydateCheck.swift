@@ -30,11 +30,8 @@ enum PlaydateCheck {
         }
     }
 
-    private static func split(_ id: String, choosing kind: PanelFrameKind, in panel: TerminalPanel) throws {
-        guard let button = find(NSButton.self, in: panel.view, where: { $0.identifier?.rawValue == id }) else {
-            throw Failure("Find the frame split action.")
-        }
-        try activate(button)
+    private static func split(_ action: String, choosing kind: PanelFrameKind, in panel: TerminalPanel) throws {
+        try PanelSessionCheck.frameAction(action, in: panel.view)
         guard let empty = find(PanelFrameView.self, in: panel.view, where: { $0.kind == .empty }) else {
             throw Failure("Find the new empty frame.")
         }
@@ -55,9 +52,9 @@ enum PlaydateCheck {
         guard let shell = document.window.firstResponder as? LocalProcessTerminalView,
               let frame = find(PanelFrameView.self, in: host, where: { shell.isDescendant(of: $0) }),
               let panel = frame.panel else { throw Failure("Open a terminal in its frame.") }
-        try split("Edit.Terminal.SplitRight", choosing: .preview, in: panel)
+        try split("Split Right", choosing: .preview, in: panel)
         document.window.makeFirstResponder(shell)
-        try split("Edit.Terminal.SplitDown", choosing: .log, in: panel)
+        try split("Split Down", choosing: .log, in: panel)
         guard let preview = find(PlaydatePreviewView.self, in: panel.view),
               let logs = find(NSTextView.self, in: panel.view, where: { $0.accessibilityLabel() == "Playdate device logs" }),
               let session = document.playdateSession, shell.window === document.window else {

@@ -142,8 +142,9 @@ enum PanelSpaceOverviewCheck {
         controller.update(spaces: spaces, selected: ids[12])
         controller.focusSelection()
         let last = try button("SpaceCard", 12)
-        guard window.firstResponder === last, last.visibleRect.contains(last.bounds),
-              !first.visibleRect.intersects(first.bounds),
+        guard window.firstResponder === last,
+              let viewport = last.enclosingScrollView?.documentVisibleRect, viewport.contains(last.frame),
+              !viewport.intersects(first.frame),
               controller.view.frame.size == rightSize else {
             throw Failure("Reveal the current space on a deep row while the overview stays compact.")
         }

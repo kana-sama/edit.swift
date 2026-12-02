@@ -57,7 +57,7 @@ final class PanelFrameBorder: NSView {
             outline.appendRect(NSRect(x: bounds.minX, y: bounds.maxY - width, width: bounds.width, height: width))
         }
         let focused = (window as? EditorDocumentWindow)?.focusedPanelFrame
-        let color = focused != nil && focused === superview ? NSColor.controlAccentColor : NSColor.separatorColor
+        let color = focused != nil && focused === superview ? NSColor.keyboardFocusIndicatorColor : NSColor.separatorColor
         color.setFill()
         outline.fill()
 

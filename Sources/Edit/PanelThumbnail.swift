@@ -2,8 +2,6 @@ import AppKit
 
 @MainActor
 enum PanelThumbnail {
-    static let spaceSize = NSSize(width: 800, height: 600)
-
     /// Capture the live hierarchy at thumbnail resolution without changing its size or parent.
     static func capture(_ view: NSView, maxSize: NSSize) -> NSImage? {
         let bounds = view.bounds

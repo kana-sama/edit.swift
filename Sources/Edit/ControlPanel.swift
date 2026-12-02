@@ -588,7 +588,7 @@ final class ControlPanel: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSTab
             return entries
         }
         guard let menu = NSApplication.shared.mainMenu else { return [] }
-        let terminalSplits = ControlCommand.terminalCommands(for: document).filter {
+        let panelCommands = ControlCommand.terminalCommands(for: document).filter {
             $0.isAvailable(in: document, focus: originalFocus)
         }
         let available = (ControlCommand.fromMenu(menu) + ControlCommand.editorCommands(for: document)
@@ -597,7 +597,7 @@ final class ControlPanel: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSTab
                          + ControlCommand.languageServerCommands(for: document)).filter {
             $0.isAvailable(in: document, focus: originalFocus)
         }
-        let arranged = terminalSplits + history.arrange(available)
+        let arranged = panelCommands + history.arrange(available)
         commands = Dictionary(arranged.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         var ids: Set<String> = []
         return arranged.filter { ids.insert($0.id).inserted }.map(\.result)
@@ -655,10 +655,10 @@ final class ControlPanel: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSTab
     func checkTerminalCommands(in document: DocumentWindow, expected: Bool, executing id: String? = nil) throws {
         show(in: document, mode: .commands)
         defer { dismiss(restoreFocus: false) }
-        let splitIDs = Set(["terminal.split-right", "terminal.split-down"])
-        let shown = Set(entries.prefix(2).map(\.entry.id))
-        let found = entries.contains { splitIDs.contains($0.entry.id) }
-        guard expected ? shown == splitIDs : !found else { throw CheckFailure.shortcutEscaped }
+        let panelIDs = Set(["terminal.split-right", "terminal.split-down", "panel.show-all-spaces"])
+        let shown = Set(entries.prefix(panelIDs.count).map(\.entry.id))
+        let found = entries.contains { panelIDs.contains($0.entry.id) }
+        guard expected ? shown == panelIDs : !found else { throw CheckFailure.shortcutEscaped }
         if let id {
             guard let row = entries.firstIndex(where: { $0.entry.id == id }) else { throw CheckFailure.shortcutEscaped }
             activate(row: row)

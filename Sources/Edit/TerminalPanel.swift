@@ -27,20 +27,17 @@ final class TerminalPanel: NSObject {
     weak var peer: TerminalPanel?
     var onFrameFocus: (() -> Void)?
     private let content = TerminalSlot()
-    private let header = NSView()
-    private var headerConstraints: [NSLayoutConstraint] = []
-    private let overviewButton = NSButton()
     private let canvas = PanelSpaceCanvas()
-    private let splitButtons = NSStackView()
-    private lazy var dockedButtonWidth = overviewButton.widthAnchor.constraint(lessThanOrEqualToConstant: 0)
     private let directory: () -> URL
     private let onFileLink: (RelativeFileReference) -> Void
     private let playdateSession: () -> PlaydatePanelSession
     private let shell: String?
     private var spaces: [TerminalSpace] = []
     private var selectedSpace: TerminalSpace?
+    private var nextEmptySpace: TerminalSpace?
     private var frameDrag: FrameDrag?
     private var foregroundProcessTask: Task<Void, Never>?
+    private var previewTask: Task<Void, Never>?
     private var visible = false
     private var closed = false
 
@@ -131,12 +128,14 @@ final class TerminalPanel: NSObject {
 
     func containsFrameResponder(_ responder: NSResponder?) -> Bool {
         if let drag = frameDrag, responder === drag.window.firstResponder { return drag.hadPanelFocus }
+        if responder === canvas { return true }
         if let gallery = canvas.overview, let view = responder as? NSView,
            view.isDescendant(of: gallery.view) { return true }
         return frame(containing: responder) != nil
     }
 
     func containsTerminalResponder(_ responder: NSResponder?) -> Bool {
+        if responder === canvas { return selectedSpace?.last.terminalPane != nil }
         guard let pane = frame(containing: responder)?.terminalPane, let responder = responder as? NSView else { return false }
         return responder === pane.terminal || responder.isDescendant(of: pane.terminal)
     }
@@ -254,6 +253,7 @@ final class TerminalPanel: NSObject {
         self.visible = visible
         updatePresentedDevices()
         if visible {
+            canvas.prepareOverviewWhenIdle()
             foregroundProcessTask = Task { @MainActor [weak self] in
                 while !Task.isCancelled, self != nil {
                     await self?.updateForegroundProcesses()
@@ -269,9 +269,11 @@ final class TerminalPanel: NSObject {
     }
 
     private func updatePresentedDevices() {
+        let inGallery = canvas.overview.map { Set($0.visibleSpaceIDs) }
         for space in spaces {
+            let presented = visible && (inGallery?.contains(space.id) ?? (space === selectedSpace))
             for frame in space.frames {
-                if let device = frame.deviceView { playdateSession().setPresented(device, visible && space === selectedSpace) }
+                if let device = frame.deviceView { playdateSession().setPresented(device, presented, inOverview: inGallery != nil) }
             }
         }
     }
@@ -290,106 +292,20 @@ final class TerminalPanel: NSObject {
         view.identifier = .init("Edit.Terminal.Panel")
         view.setAccessibilityLabel(dock == .below ? "Bottom Panel" : "Right Panel")
         view.clipsToBounds = true
-        overviewButton.identifier = .init("Edit.Terminal.Spaces")
-        overviewButton.target = self
-        overviewButton.action = #selector(toggleOverview)
-        overviewButton.image = NSImage(systemSymbolName: "square.grid.2x2", accessibilityDescription: nil)
-        overviewButton.imagePosition = .imageTrailing
-        overviewButton.imageHugsTitle = true
-        overviewButton.isBordered = false
-        overviewButton.alignment = .left
-        overviewButton.controlSize = .small
-        overviewButton.font = .systemFont(ofSize: NSFont.systemFontSize, weight: .semibold)
-        overviewButton.toolTip = "Show All Spaces"
-        overviewButton.setAccessibilityLabel("Show All Spaces")
-        overviewButton.cell?.lineBreakMode = .byTruncatingTail
-        overviewButton.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-
-        let splitRight = headerButton(symbol: "rectangle.split.2x1", label: "Split Frame Right",
-                                      action: #selector(Self.splitRight(_:)))
-        splitRight.identifier = .init("Edit.Terminal.SplitRight")
-        let splitDown = headerButton(symbol: "rectangle.split.1x2", label: "Split Frame Down",
-                                     action: #selector(Self.splitDown(_:)))
-        splitDown.identifier = .init("Edit.Terminal.SplitDown")
-        header.identifier = .init("Edit.Terminal.Header")
-        header.translatesAutoresizingMaskIntoConstraints = false
         content.identifier = .init("Edit.Terminal.Content")
         canvas.identifier = .init("Edit.Panel.Canvas")
         canvas.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(canvas)
         canvas.install(content)
         canvas.selectedID = { [weak self] in self?.selectedSpace?.id }
-        canvas.makeOverview = { [weak self] in self?.makeOverview() }
+        canvas.makeOverview = { [weak self] reusable, presenting in self?.makeOverview(reusing: reusable, presenting: presenting) }
         canvas.returnToSpace = { [weak self] id in self?.openSpace(id) }
-        canvas.modeChanged = { [weak self] in self?.updateHeader() }
-        splitButtons.orientation = .horizontal
-        splitButtons.spacing = 2
-        splitButtons.addArrangedSubview(splitRight)
-        splitButtons.addArrangedSubview(splitDown)
-        for subview in [overviewButton, splitButtons] {
-            subview.translatesAutoresizingMaskIntoConstraints = false
-            header.addSubview(subview)
-        }
         NSLayoutConstraint.activate([
-            overviewButton.leadingAnchor.constraint(equalTo: header.leadingAnchor,
-                constant: dock == .below ? 7 : SidebarMenuItem.titleLeadingPadding),
-            overviewButton.centerYAnchor.constraint(equalTo: header.centerYAnchor),
-            overviewButton.heightAnchor.constraint(equalToConstant: 24),
-            splitButtons.leadingAnchor.constraint(equalTo: overviewButton.trailingAnchor, constant: 8),
-            splitButtons.centerYAnchor.constraint(equalTo: header.centerYAnchor),
-            splitButtons.trailingAnchor.constraint(lessThanOrEqualTo: header.trailingAnchor, constant: -6),
+            canvas.topAnchor.constraint(equalTo: view.topAnchor),
             canvas.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor),
             canvas.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor),
             canvas.bottomAnchor.constraint(equalTo: view.bottomAnchor),
         ])
-        placeHeader(in: nil)
-        updateSpaceControl()
-    }
-
-    func fitDockedHeader(to sidebarWidth: CGFloat) {
-        dockedButtonWidth.constant = max(32, sidebarWidth - 76)
-    }
-
-    func placeHeader(in titlebar: NSView?, contentTop: NSLayoutYAxisAnchor? = nil) {
-        let host = titlebar ?? view
-        guard header.superview !== host else { return }
-        NSLayoutConstraint.deactivate(headerConstraints)
-        header.removeFromSuperview()
-        host.addSubview(header)
-        let safeArea = view.safeAreaLayoutGuide
-        if let titlebar {
-            headerConstraints = [
-                header.leadingAnchor.constraint(equalTo: titlebar.leadingAnchor),
-                header.trailingAnchor.constraint(equalTo: titlebar.trailingAnchor),
-                header.topAnchor.constraint(equalTo: titlebar.topAnchor),
-                header.bottomAnchor.constraint(equalTo: titlebar.bottomAnchor),
-                dockedButtonWidth,
-                canvas.topAnchor.constraint(equalTo: contentTop ?? safeArea.topAnchor),
-            ]
-        } else {
-            headerConstraints = [
-                header.leadingAnchor.constraint(equalTo: safeArea.leadingAnchor),
-                header.trailingAnchor.constraint(equalTo: safeArea.trailingAnchor),
-                header.topAnchor.constraint(equalTo: safeArea.topAnchor),
-                header.heightAnchor.constraint(equalToConstant: 28),
-                canvas.topAnchor.constraint(equalTo: header.bottomAnchor),
-            ]
-        }
-        NSLayoutConstraint.activate(headerConstraints)
-    }
-
-    private func headerButton(symbol: String, label: String, action: Selector) -> NSButton {
-        let button = NSButton(title: "", target: self, action: action)
-        button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
-            .withSymbolConfiguration(.init(pointSize: 13, weight: .medium))
-        button.imagePosition = .imageOnly
-        button.bezelStyle = .accessoryBarAction
-        button.showsBorderOnlyWhileMouseInside = true
-        button.contentTintColor = .secondaryLabelColor
-        button.toolTip = label
-        button.setAccessibilityLabel(label)
-        NSLayoutConstraint.activate([button.widthAnchor.constraint(equalToConstant: 24), button.heightAnchor.constraint(equalToConstant: 24)])
-        return button
     }
 
     private func makeFrame(id: UUID = UUID(), directory: URL? = nil) -> PanelFrame {
@@ -458,101 +374,196 @@ final class TerminalPanel: NSObject {
         frame.panel = nil
     }
 
-    private func select(_ space: TerminalSpace?, capturingCurrent: Bool = true) {
-        if selectedSpace !== space {
-            cancelFrameDrag()
-            if capturingCurrent, !closed, canvas.overview == nil { captureSelectedSpace() }
-        }
+    private func select(_ space: TerminalSpace?) {
+        canvas.finishPendingMount()
+        if selectedSpace !== space { cancelFrameDrag() }
         selectedSpace = space
         content.display(space?.root)
-        updateSpaceControl()
+        refreshOverview()
         updatePresentedDevices()
     }
 
-    private func updateSpaceControl() {
-        updateHeader()
-        refreshOverview()
-    }
-
-    private func updateHeader() {
-        let showing = canvas.overview != nil
-        let index = spaces.firstIndex { $0 === selectedSpace } ?? 0
-        overviewButton.isEnabled = !spaces.isEmpty
-        overviewButton.title = spaces.count < 2 || showing ? "Spaces" : "Spaces \(index + 1)/\(spaces.count)"
-        let action = showing ? "Return to Current Space" : "Show All Spaces"
-        overviewButton.toolTip = action
-        overviewButton.setAccessibilityLabel(action)
-        overviewButton.setAccessibilityValue("Space \(index + 1) of \(spaces.count)")
-        splitButtons.isHidden = showing
-    }
-
-    private func captureSelectedSpace() {
-        guard let space = selectedSpace, let image = PanelThumbnail.capture(space.root, maxSize: PanelThumbnail.spaceSize)
-        else { return }
-        space.thumbnail = image
-    }
-
-    private func invalidateThumbnail(containing frame: PanelFrame) {
+    fileprivate func invalidateThumbnail(containing frame: PanelFrame) {
         spaces.first { $0.frames.contains(frame) }?.thumbnail = nil
+    }
+
+    private func previewRevision(of space: TerminalSpace) -> SpacePreviewRevision {
+        let contents = space.frames.map { frame -> SpacePreviewRevision.Content in
+            if let pane = frame.terminalPane {
+                return .terminal(frame.id, pane.title, pane.terminal.diagnostics.bytesFed,
+                                 pane.terminal.font.pointSize, pane.terminal.scrollPosition)
+            }
+            switch frame.kind {
+            case .preview: return .device(frame.id, playdateSession().previewRevision)
+            case .log: return .device(frame.id, playdateSession().logRevision)
+            default: return .empty(frame.id)
+            }
+        }
+        return SpacePreviewRevision(size: canvas.bounds.size, appearance: view.effectiveAppearance.name, contents: contents)
+    }
+
+    private func preview(of space: TerminalSpace, snapshot: NSImage? = nil) -> PanelSpacePreview? {
+        guard let layout = space.root.previewLayout(for: { frame in
+            if let pane = frame.terminalPane {
+                return .frame(kind: frame.kind, title: pane.title, lines: pane.previewLines)
+            }
+            switch frame.kind {
+            case .preview:
+                let session = playdateSession()
+                return .frame(kind: .preview, title: session.game?.lastPathComponent ?? frame.kind.title,
+                              image: session.latestFrame)
+            case .log:
+                return .frame(kind: .log, title: frame.kind.title, lines: playdateSession().overviewLogLines)
+            default:
+                return .frame(kind: frame.kind, title: frame.kind.title)
+            }
+        }) else { return nil }
+        return PanelSpacePreview(id: space.id, layout: layout, snapshot: snapshot)
     }
 
     private var spacePreviews: [PanelSpacePreview] {
         spaces.compactMap { space in
-            guard let layout = space.root.previewLayout(for: { frame in
-                if let pane = frame.terminalPane {
-                    return .frame(kind: frame.kind, title: pane.title, lines: pane.previewLines)
-                }
-                switch frame.kind {
-                case .preview:
-                    let session = playdateSession()
-                    return .frame(kind: .preview, title: session.game?.lastPathComponent ?? frame.kind.title,
-                                  image: session.latestFrame)
-                case .log:
-                    return .frame(kind: .log, title: frame.kind.title, lines: playdateSession().overviewLogLines)
-                default:
-                    return .frame(kind: frame.kind, title: frame.kind.title)
-                }
-            }) else { return nil }
-            return PanelSpacePreview(id: space.id, layout: layout, snapshot: space.thumbnail)
+            if let preview = space.thumbnail { return preview }
+            // Reuse the first illustration until the native capture is ready. In
+            // particular, opening the overview needn't read every shell's viewport.
+            space.thumbnail = preview(of: space)
+            space.thumbnailRevision = nil
+            return space.thumbnail
         }
     }
 
     private func refreshOverview() {
-        guard let gallery = canvas.overview else { return }
+        guard let gallery = canvas.overview else {
+            if visible { canvas.prepareOverviewWhenIdle() }
+            return
+        }
         gallery.update(spaces: spacePreviews, selected: selectedSpace?.id)
     }
 
-    @objc private func toggleOverview() {
-        if canvas.overview == nil { canvas.open() }
-        else { canvas.close(to: selectedSpace?.id) { focusPanel() } }
+    private func followVisiblePreviews(in gallery: PanelSpaceOverviewController) {
+        previewTask?.cancel()
+        previewTask = Task { @MainActor [weak self, weak gallery] in
+            var presentedIDs = [UUID]()
+            var next = 0
+            var lastCapture = [UUID: ContinuousClock.Instant]()
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(350))
+                guard !Task.isCancelled else { return }
+                guard let self else { return }
+                guard let gallery, canvas.overview === gallery, !closed else {
+                    if !closed { updatePresentedDevices() }
+                    return
+                }
+                guard !canvas.isTransitioning, gallery.readyToRefresh else { continue }
+                let ids = gallery.visibleSpaceIDs
+                if ids != presentedIDs {
+                    presentedIDs = ids
+                    updatePresentedDevices()
+                    guard await nextPreviewFrame(in: gallery), ids == gallery.visibleSpaceIDs else { continue }
+                }
+                if nextEmptySpace?.root.frame.size != canvas.bounds.size {
+                    prepareNewSpaceTile()
+                    continue
+                }
+                for distance in ids.indices {
+                    let index = (next + distance) % ids.count
+                    guard let space = spaces.first(where: { $0.id == ids[index] }) else { continue }
+                    let revision = previewRevision(of: space)
+                    guard space.thumbnail == nil || space.thumbnailRevision != revision else { continue }
+                    if space.thumbnail != nil, space.thumbnailRevision?.size == revision.size,
+                       let last = lastCapture[space.id], ContinuousClock.now - last < .seconds(1) { continue }
+                    next = (index + 1) % ids.count
+                    lastCapture[space.id] = .now
+                    await refreshPreview(of: space, revision: revision, in: gallery)
+                    break
+                }
+            }
+        }
+    }
+
+    private func nextPreviewFrame(in gallery: PanelSpaceOverviewController) async -> Bool {
+        do { try await Task.sleep(for: .milliseconds(17)) } catch { return false }
+        return !Task.isCancelled && !closed && visible && canvas.overview === gallery &&
+            !canvas.isTransitioning && gallery.readyToRefresh
+    }
+
+    private func refreshPreview(of space: TerminalSpace, revision: SpacePreviewRevision,
+                                in gallery: PanelSpaceOverviewController) async {
+        guard let target = gallery.thumbnailRect(for: space.id, in: gallery.view) else { return }
+        func prepareDeviceViews() {
+            for frame in space.frames {
+                if let device = frame.deviceView { playdateSession().prepareForDisplay(device) }
+            }
+        }
+        let image: NSImage?
+        if space === selectedSpace {
+            image = canvas.withLiveLayoutForCapture {
+                prepareDeviceViews()
+                return PanelThumbnail.capture(space.root, maxSize: target.size)
+            }
+        } else {
+            guard space.root.superview == nil else { return }
+            gallery.stage(space.root)
+            defer { gallery.unstage(space.root) }
+            prepareDeviceViews()
+            guard await nextPreviewFrame(in: gallery), space !== selectedSpace,
+                  canvas.bounds.size == revision.size, gallery.isStaging(space.root),
+                  gallery.visibleSpaceIDs.contains(space.id), spaces.contains(where: { $0 === space }) else { return }
+            image = PanelThumbnail.capture(space.root, maxSize: target.size)
+        }
+        guard let image, let preview = preview(of: space, snapshot: image) else { return }
+        space.thumbnail = preview
+        space.thumbnailRevision = revision
+        gallery.updatePreview(preview)
     }
 
     private func openSpace(_ id: UUID) {
         guard let space = spaces.first(where: { $0.id == id }) else { return }
-        select(space, capturingCurrent: false)
+        select(space)
         focusPanel()
     }
 
-    private func makeOverview() -> PanelSpaceOverviewController? {
+    @objc func showAllSpaces() { canvas.open() }
+
+    private func makeOverview(reusing reusable: PanelSpaceOverviewController?, presenting: Bool) -> PanelSpaceOverviewController? {
         guard !closed, visible, selectedSpace != nil else { return nil }
-        cancelFrameDrag()
-        onFrameFocus?()
-        captureSelectedSpace()
-        return PanelSpaceOverviewController(spaces: spacePreviews, selected: selectedSpace?.id) { [weak self] id in
-            guard let self else { return }
-            canvas.close(to: id) { openSpace(id) }
+        if !presenting { prepareNewSpaceTile() }
+        if presenting {
+            cancelFrameDrag()
+            onFrameFocus?()
+        }
+        if let reusable {
+            reusable.update(spaces: spacePreviews, selected: selectedSpace?.id)
+            if presenting { followVisiblePreviews(in: reusable) }
+            return reusable
+        }
+        let gallery = PanelSpaceOverviewController(spaces: spacePreviews, selected: selectedSpace?.id) { [weak self] id in
+            guard let self, let space = spaces.first(where: { $0.id == id }) else { return }
+            canvas.close(to: id, select: {
+                if selectedSpace !== space { cancelFrameDrag() }
+                selectedSpace = space
+            }, focus: {
+                if self.visible { self.focusPanel() }
+            }) {
+                self.select(space)
+            }
         } onCreate: { [weak self] in
             guard let self else { return }
             canvas.close(to: nil) {
-                addSpace(capturingCurrent: false)
-                focusPanel()
+                self.addSpace()
+                self.focusPanel()
             }
         } onDelete: { [weak self] id in
             self?.confirmDeleteSpace(id)
         } onDismiss: { [weak self] in
             guard let self else { return }
-            canvas.close(to: selectedSpace?.id) { focusPanel() }
+            canvas.close(to: selectedSpace?.id) {
+                self.updatePresentedDevices()
+                self.focusPanel()
+            }
         }
+        if presenting { followVisiblePreviews(in: gallery) }
+        return gallery
     }
 
 #if EDIT_AGENT_CHECKS
@@ -581,14 +592,21 @@ final class TerminalPanel: NSObject {
         }
     }
 
-    private func addSpace(capturingCurrent: Bool = true) {
-        let space = TerminalSpace(makeFrame())
+    private func addSpace() {
+        let space = nextEmptySpace ?? TerminalSpace(makeFrame())
+        nextEmptySpace = nil
         spaces.append(space)
-        select(space, capturingCurrent: capturingCurrent)
+        select(space)
     }
 
-    @objc private func splitRight(_ sender: NSButton) { split(.right) }
-    @objc private func splitDown(_ sender: NSButton) { split(.down) }
+    // The plus tile always opens the same native chooser. Construct and lay out its
+    // controls while idle so their first measurement doesn't stall the click.
+    private func prepareNewSpaceTile() {
+        if nextEmptySpace == nil { nextEmptySpace = TerminalSpace(makeFrame()) }
+        guard let root = nextEmptySpace?.root, root.frame.size != canvas.bounds.size else { return }
+        root.frame = canvas.bounds
+        root.layoutSubtreeIfNeeded()
+    }
 
     private func confirmDeleteSpace(_ id: UUID) {
         guard let index = spaces.firstIndex(where: { $0.id == id }), let window = view.window, window.attachedSheet == nil else { return }
@@ -626,7 +644,7 @@ final class TerminalPanel: NSObject {
         spaces.remove(at: index)
         if spaces.isEmpty { addSpace() }
         else if space === selectedSpace { select(spaces[min(index, spaces.count - 1)]) }
-        else { updateSpaceControl() }
+        else { refreshOverview() }
     }
 
     private func populate(_ menu: NSMenu, for frame: PanelFrame) {
@@ -650,6 +668,8 @@ final class TerminalPanel: NSObject {
         type.image = NSImage(systemSymbolName: frame.kind.symbolName, accessibilityDescription: nil)
         type.submenu = types
         menu.addItem(type)
+        menu.addItem(.separator())
+        menu.addItem(item("Show All Spaces", #selector(showAllSpaces), symbol: "square.grid.2x2"))
         let move = NSMenuItem(title: "Move to Space", action: nil, keyEquivalent: "")
         move.image = NSImage(systemSymbolName: "rectangle.on.rectangle", accessibilityDescription: nil)
         let destinations = NSMenu()
@@ -854,9 +874,21 @@ private final class PanelFrame: PanelFrameView {
     }
 }
 
+private struct SpacePreviewRevision: Equatable {
+    enum Content: Equatable {
+        case terminal(UUID, String, Int, CGFloat, Double)
+        case device(UUID, UInt64)
+        case empty(UUID)
+    }
+    let size: NSSize
+    let appearance: NSAppearance.Name
+    let contents: [Content]
+}
+
 @MainActor
 private final class TerminalSpace {
-    var thumbnail: NSImage?
+    var thumbnail: PanelSpacePreview?
+    var thumbnailRevision: SpacePreviewRevision?
     let id: UUID
     let root = TerminalSlot()
     var last: PanelFrame
@@ -989,10 +1021,23 @@ private final class TerminalSplitView: NSSplitView, NSSplitViewDelegate {
 
     override func drawDivider(in rect: NSRect) {
         NSColor.separatorColor.setFill()
-        NSBezierPath.fill(rect)
+        guard let accent = focusedSegment(in: rect) else { rect.fill(); return }
+        // The keyboard focus tint is translucent. Paint each part of the divider once,
+        // just as the frame perimeter is painted directly over the panel background.
+        let separator = NSBezierPath(rect: rect)
+        separator.appendRect(accent)
+        separator.windingRule = .evenOdd
+        separator.fill()
+        NSColor.keyboardFocusIndicatorColor.setFill()
+        NSBezierPath.fill(accent)
+#if EDIT_AGENT_CHECKS
+        TerminalPanel.didPaintFocusedDividerForCheck?(self, accent)
+#endif
+    }
 
+    private func focusedSegment(in rect: NSRect) -> NSRect? {
         guard let frame = (window as? EditorDocumentWindow)?.focusedPanelFrame,
-              frame.isDescendant(of: self) else { return }
+              frame.isDescendant(of: self) else { return nil }
         let frameBounds = convert(frame.bounds, from: frame)
         // Include the corner where this divider meets a divider in a child split.
         let outlineBounds = frameBounds.insetBy(dx: -dividerThickness, dy: -dividerThickness)
@@ -1005,13 +1050,8 @@ private final class TerminalSplitView: NSSplitView, NSSplitViewDelegate {
             adjacent = abs(frameBounds.maxY - rect.minY) < 0.5 || abs(frameBounds.minY - rect.maxY) < 0.5
             strip = NSRect(x: outlineBounds.minX, y: rect.minY, width: outlineBounds.width, height: rect.height)
         }
-        guard adjacent else { return }
-        NSColor.controlAccentColor.setFill()
-        let accent = rect.intersection(strip)
-        NSBezierPath.fill(accent)
-#if EDIT_AGENT_CHECKS
-        TerminalPanel.didPaintFocusedDividerForCheck?(self, accent)
-#endif
+        let intersection = rect.intersection(strip)
+        return adjacent && !intersection.isEmpty ? intersection : nil
     }
 
     private var availableLength: CGFloat {
@@ -1082,6 +1122,7 @@ private final class TerminalSplitView: NSSplitView, NSSplitViewDelegate {
             split.fixedSide = nil
         }
         dragRange = nil
+        if moved, let frame = first.frames.first { frame.panel?.invalidateThumbnail(containing: frame) }
     }
 
     // Follow the moving edge down the tree. A parallel divider keeps its far side at

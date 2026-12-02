@@ -8,8 +8,11 @@ final class PlaydatePanelSession {
     private let directory: URL
     private let views = NSHashTable<PlaydateDevicePanelView>.weakObjects()
     private let presented = NSHashTable<PlaydateDevicePanelView>.weakObjects()
+    private let deviceClients = NSHashTable<PlaydateDevicePanelView>.weakObjects()
     private let log = NSTextStorage()
     private(set) var latestFrame: CGImage?
+    private(set) var previewRevision: UInt64 = 0
+    private(set) var logRevision: UInt64 = 0
     var overviewLogLines: [String] { PanelSpacePreview.recentLines(in: log.string) }
     private var status = ""
     private var started = false
@@ -20,6 +23,7 @@ final class PlaydatePanelSession {
     }) { [weak self] message in
         guard let self, !closed else { return }
         status = message
+        previewRevision &+= 1
         for case let preview as PlaydatePreviewView in views.allObjects { updateStatus(in: preview) }
     }
 
@@ -33,6 +37,7 @@ final class PlaydatePanelSession {
                                       provider: source, decode: nil, shouldInterpolate: false,
                                       intent: .defaultIntent) else { return }
             latestFrame = image
+            previewRevision &+= 1
             for case let preview as PlaydatePreviewView in presented.allObjects { preview.showFrame(image) }
         }
         device.onLog = { [weak self] in self?.appendLog($0) }
@@ -40,7 +45,10 @@ final class PlaydatePanelSession {
             guard let self, started, !closed else { return }
             if !connected {
                 let clear = !deployment.isDeploying
-                if clear { latestFrame = nil }
+                if clear {
+                    latestFrame = nil
+                    previewRevision &+= 1
+                }
                 for case let preview as PlaydatePreviewView in views.allObjects {
                     preview.releaseButtons()
                     if clear { preview.showFrame(nil) }
@@ -87,6 +95,7 @@ final class PlaydatePanelSession {
             log.deleteCharacters(in: NSRange(location: 0, length: trim))
         }
         log.endEditing()
+        logRevision &+= 1
         for (console, follow) in zip(consoles, following) { console.didAppend(follow: follow) }
     }
 
@@ -97,27 +106,37 @@ final class PlaydatePanelSession {
     func select(_ url: URL?) {
         guard !closed, game != url else { return }
         game = url
+        previewRevision &+= 1
         for case let preview as PlaydatePreviewView in views.allObjects { preview.setGame(url) }
         updateConnection()
         deployment.select(url)
     }
 
-    func setPresented(_ view: PlaydateDevicePanelView, _ visible: Bool) {
-        guard !closed, presented.contains(view) != visible else { return }
-        if visible {
-            presented.add(view)
-            (view as? PlaydatePreviewView)?.showFrame(latestFrame)
-            (view as? PlaydateLogView)?.didShow()
-        } else {
-            presented.remove(view)
-            (view as? PlaydatePreviewView)?.releaseButtons()
-            (view as? PlaydateLogView)?.didHide()
+    func prepareForDisplay(_ view: PlaydateDevicePanelView) {
+        (view as? PlaydatePreviewView)?.showFrame(latestFrame)
+        (view as? PlaydateLogView)?.didShow()
+    }
+
+    func setPresented(_ view: PlaydateDevicePanelView, _ visible: Bool, inOverview: Bool = false) {
+        guard !closed else { return }
+        let live = visible && !inOverview
+        if presented.contains(view) != live {
+            if live {
+                presented.add(view)
+                prepareForDisplay(view)
+            } else {
+                presented.remove(view)
+                (view as? PlaydatePreviewView)?.releaseButtons()
+                (view as? PlaydateLogView)?.didHide()
+            }
         }
+        guard deviceClients.contains(view) != visible else { return }
+        if visible { deviceClients.add(view) } else { deviceClients.remove(view) }
         updateConnection()
     }
 
     private func updateConnection() {
-        let visibleViews = presented.allObjects
+        let visibleViews = deviceClients.allObjects
         device.setPolling(visibleViews.contains { $0.kind == .preview })
         pendingStop?.cancel()
         pendingStop = nil

@@ -1,0 +1,186 @@
+import AppKit
+
+@MainActor
+enum PanelSpaceZoomCheck {
+    private struct Failure: LocalizedError {
+        let errorDescription: String?
+        init(_ message: String) { errorDescription = "Panel space zoom: " + message }
+    }
+
+    private final class Input: NSView {
+        var received = ""
+        override var acceptsFirstResponder: Bool { true }
+        override func keyDown(with event: NSEvent) { received += event.characters ?? "" }
+    }
+
+    static func run() async throws {
+        for size in [NSSize(width: 960, height: 190), NSSize(width: 310, height: 650)] {
+            try await run(size: size)
+        }
+    }
+
+    private static func run(size: NSSize) async throws {
+        let window = NSWindow(contentRect: NSRect(origin: NSPoint(x: -16000, y: -16000), size: size),
+                              styleMask: .borderless, backing: .buffered, defer: false)
+        window.alphaValue = 0
+        window.ignoresMouseEvents = true
+        window.isReleasedWhenClosed = false
+        let canvas = PanelSpaceCanvas(frame: NSRect(origin: .zero, size: size))
+        let live = NSView(frame: canvas.bounds)
+        let destination = Input()
+        live.addSubview(destination)
+        canvas.install(live)
+        let outside = Input()
+        canvas.addSubview(outside)
+        window.contentView = canvas
+        window.orderBack(nil)
+        defer { window.orderOut(nil); window.close() }
+        var spaces = (0..<24).map { _ in
+            PanelSpacePreview(id: UUID(), layout: .frame(kind: .empty, title: "Empty Frame"))
+        }
+        var selected = spaces[0].id
+        canvas.selectedID = { selected }
+        var builds = 0
+        var mounted = selected
+        canvas.makeOverview = { [weak canvas, weak window] cached, _ in
+            if let cached {
+                cached.update(spaces: spaces, selected: selected)
+                return cached
+            }
+            builds += 1
+            return PanelSpaceOverviewController(spaces: spaces, selected: selected) { id in
+                canvas?.close(to: id, select: { selected = id },
+                              focus: { window?.makeFirstResponder(destination) }) { mounted = id }
+            } onCreate: {
+                canvas?.close(to: nil) {
+                    let created = PanelSpacePreview(id: UUID(), layout: .frame(kind: .empty, title: "Empty Frame"))
+                    spaces.append(created)
+                    selected = created.id
+                }
+            } onDelete: { _ in } onDismiss: { canvas?.close(to: selected) {} }
+        }
+        func find(_ id: String, in root: NSView) -> NSView? {
+            if root.identifier?.rawValue == id { return root }
+            for child in root.subviews { if let found = find(id, in: child) { return found } }
+            return nil
+        }
+        func waitForMotion() async throws {
+            let deadline = ContinuousClock.now + .seconds(2)
+            while canvas.isTransitioning, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
+            if canvas.isTransitioning { throw Failure("Finish the compositor animation.") }
+        }
+        func same(_ a: CGRect, _ b: CGRect, tolerance: CGFloat = 0.1) -> Bool {
+            abs(a.minX - b.minX) <= tolerance && abs(a.minY - b.minY) <= tolerance &&
+            abs(a.width - b.width) <= tolerance && abs(a.height - b.height) <= tolerance
+        }
+
+        // Use Core Animation's coordinate conversion with the transforms submitted to the
+        // render server. AppKit's view frames stay at layout coordinates throughout the zoom.
+        func endpoints() throws -> (CGRect, CGRect) {
+            guard let texture = canvas.zoomContentLayerForCheck, !texture.isHidden,
+                  let plane = canvas.zoomPlaneForCheck, texture.superlayer === plane,
+                  let animation = plane.animation(forKey: "spaceZoom") as? CABasicAnimation,
+                  let start = animation.fromValue as? CATransform3D, let end = animation.toValue as? CATransform3D else {
+                throw Failure("Submit one composited transform for the gallery and its tile.")
+            }
+            let stage = CALayer(), camera = CALayer(), image = CALayer()
+            stage.bounds = canvas.bounds
+            camera.bounds = plane.bounds
+            camera.anchorPoint = plane.anchorPoint
+            camera.position = plane.position
+            image.bounds = texture.bounds
+            image.anchorPoint = texture.anchorPoint
+            image.position = texture.position
+            image.transform = texture.transform
+            stage.addSublayer(camera)
+            camera.addSublayer(image)
+            camera.transform = start
+            let from = stage.convert(image.bounds, from: image)
+            camera.transform = end
+            return (from, stage.convert(image.bounds, from: image))
+        }
+
+        canvas.prepareOverviewWhenIdle()
+        for step in 0..<8 {
+            canvas.setFrameSize(NSSize(width: size.width - CGFloat(step % 2), height: size.height))
+            try await Task.sleep(for: .milliseconds(26))
+        }
+        canvas.setFrameSize(size)
+        guard builds == 0 else { throw Failure("Keep gallery preparation out of a continuous resize.") }
+        let warmDeadline = ContinuousClock.now + .seconds(2)
+        while builds == 0, ContinuousClock.now < warmDeadline { try await Task.sleep(for: .milliseconds(10)) }
+        let firstID = "Edit.Panel.SpaceCard.\(selected.uuidString)"
+        guard let retained = find(firstID, in: canvas), retained.isHiddenOrHasHiddenAncestor,
+              canvas.overview == nil, !live.isHidden else { throw Failure("Prepare the first gallery without exposing it.") }
+        canvas.open()
+        try await waitForMotion()
+        if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            canvas.close(to: selected) {}
+            guard !canvas.isTransitioning, canvas.overview == nil else { throw Failure("Switch directly with Reduce Motion.") }
+            return
+        }
+        for step in 0..<3 {
+            let isNew = step == 2
+            if canvas.overview == nil { canvas.open(); try await waitForMotion() }
+            guard let gallery = canvas.overview else { throw Failure("Open the overview to select a tile.") }
+            let destinationID = spaces[spaces.count - 2 - step].id
+            let id = isNew ? "Edit.Panel.NewSpace" : "Edit.Panel.SpaceCard.\(destinationID.uuidString)"
+            guard let button = find(id, in: gallery.view) as? NSButton, let scroll = button.enclosingScrollView else { throw Failure("Find the visible native tile.") }
+            button.scrollToVisible(button.bounds)
+            gallery.view.layoutSubtreeIfNeeded()
+            gallery.view.displayIfNeeded()
+            guard scroll.documentVisibleRect.minY > 0 else { throw Failure("Scroll the selected tile into view.") }
+            let clicked = button.convert(button.bounds, to: canvas)
+            let visible = clicked.intersection(canvas.bounds)
+            guard !visible.isEmpty else { throw Failure("Reach the scrolled tile.") }
+            let point = canvas.convert(CGPoint(x: visible.midX, y: visible.midY), to: nil)
+            guard canvas.hitTest(canvas.superview?.convert(point, from: nil) ?? point) === button else {
+                throw Failure("Hit the selected tile at its visible center.")
+            }
+            guard let action = button.action, button.sendAction(action, to: button.target) else {
+                throw Failure("Activate the tile under the pointer.")
+            }
+            let (from, to) = try endpoints()
+            guard same(from, clicked), same(to, canvas.bounds) else {
+                throw Failure("Expand the clicked tile from \(clicked) to the panel, observed \(from) → \(to).")
+            }
+            if step == 0 {
+                guard selected == destinationID, mounted != selected, window.firstResponder === canvas,
+                      let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+                          timestamp: 0, windowNumber: window.windowNumber, context: nil, characters: "x",
+                          charactersIgnoringModifiers: "x", isARepeat: false, keyCode: 7) else {
+                    throw Failure("Commit the clicked card before mounting its live content.")
+                }
+                window.sendEvent(event)
+                guard mounted == selected, window.firstResponder === destination, destination.received == "x" else {
+                    throw Failure("Deliver the very first keystroke to the selected space.")
+                }
+            } else if step == 1 {
+                window.makeFirstResponder(outside)
+            }
+            try await waitForMotion()
+            if step == 1, mounted != selected || window.firstResponder !== outside {
+                throw Failure("Mount the selected space without taking keyboard focus back from the editor.")
+            }
+        }
+
+        canvas.open()
+        let deadline = ContinuousClock.now + .seconds(1)
+        var interior: CGRect?
+        while ContinuousClock.now < deadline, let rect = canvas.zoomFrameForCheck {
+            if rect.width < size.width * 0.90, rect.width > size.width * 0.55 { interior = rect; break }
+            try await Task.sleep(for: .milliseconds(4))
+        }
+        guard let interior else { throw Failure("Observe the gallery partway between the full panel and its card.") }
+        canvas.close(to: selected) {}
+        let (reversal, full) = try endpoints()
+        guard same(reversal, interior, tolerance: 3), same(full, canvas.bounds) else {
+            throw Failure("Reverse from the presented frame \(interior), got \(reversal).")
+        }
+        try await waitForMotion()
+        guard canvas.overview == nil, !live.isHidden, live.superview?.subviews.filter({ !$0.isHidden }) == [live],
+              builds == 1, retained === find(firstID, in: canvas) else {
+            throw Failure("Keep only the live layout visible after returning.")
+        }
+    }
+}

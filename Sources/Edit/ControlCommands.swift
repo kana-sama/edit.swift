@@ -27,7 +27,7 @@ struct ControlCommand {
 
     func isAvailable(in document: DocumentWindow, focus: NSResponder?) -> Bool {
         guard let action = item.action, !item.isHidden else { return false }
-        if action == #selector(DocumentWindow.splitTerminalFromControl(_:)) {
+        if action == #selector(DocumentWindow.splitTerminalFromControl(_:)) || action == #selector(DocumentWindow.showAllSpacesFromControl(_:)) {
             return document.window.attachedSheet == nil && document.panelHasFocus(focus)
         }
         if action == #selector(Edit.focusSelection(_:)) { return document.canFocusSelection }
@@ -247,12 +247,14 @@ struct ControlCommand {
             (.right, "terminal.split-right", "Split Frame Right"),
             (.down, "terminal.split-down", "Split Frame Down"),
         ]
+        let overview = NSMenuItem(title: "Show All Spaces", action: #selector(DocumentWindow.showAllSpacesFromControl(_:)), keyEquivalent: "")
+        overview.target = document
         return splits.map { direction, id, title in
             let item = NSMenuItem(title: title, action: #selector(DocumentWindow.splitTerminalFromControl(_:)), keyEquivalent: "")
             item.target = document
             item.representedObject = direction
             return ControlCommand(id: id, title: title, item: item)
-        }
+        } + [ControlCommand(id: "panel.show-all-spaces", title: overview.title, item: overview)]
     }
 
     static func languageServerCommands(for document: DocumentWindow) -> [ControlCommand] {

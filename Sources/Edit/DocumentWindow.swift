@@ -140,8 +140,6 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
     private var terminalDockView: TerminalDockView?
     private var terminalSidebar: NSSplitViewItem?
     private var terminalSidebarPanelConstraints: [NSLayoutConstraint] = []
-    private var terminalTitleHost: NSView?
-    private weak var terminalTitleWidthLimit: NSLayoutConstraint?
     private var terminalSidebarWidth = TerminalDockSizes().rightWidth
     private var pendingPanelFocus: [TerminalDock: Bool] = [:]
     var isTerminalVisible: Bool { orderedPanels.contains { isPanelVisible($0.dock) && $0.hasVisibleTerminal } }
@@ -598,6 +596,9 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
     }
 
     private func panel(containing responder: NSResponder?) -> TerminalPanel? {
+        if responder is PanelSpaceCanvas {
+            return orderedPanels.first { isPanelVisible($0.dock) && $0.containsFrameResponder(responder) }
+        }
         guard !panels.isEmpty, let panel = PanelFrameView.containing(responder)?.panel,
               panels[panel.dock] === panel, isPanelVisible(panel.dock) else { return nil }
         return panel
@@ -838,13 +839,6 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
         item.maximumThickness = NSSplitViewItem.unspecifiedDimension
         item.preferredThicknessFraction = min(0.75, terminalSidebarWidth / max(documentSplitView.bounds.width, 1))
 
-        let titleHost = NSView()
-        let widthLimit = titleHost.widthAnchor.constraint(lessThanOrEqualToConstant: Self.minimumTerminalSidebarWidth)
-        NSLayoutConstraint.activate([widthLimit, titleHost.heightAnchor.constraint(equalToConstant: 26)])
-        terminalTitleHost = titleHost
-        terminalTitleWidthLimit = widthLimit
-        panel.fitDockedHeader(to: Self.minimumTerminalSidebarWidth)
-
         terminalSidebar = item
         split.addSplitViewItem(item)
         host.addSubview(panel.view)
@@ -852,18 +846,17 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
         terminalSidebarPanelConstraints = [
             panel.view.leadingAnchor.constraint(equalTo: host.leadingAnchor),
             panel.view.trailingAnchor.constraint(equalTo: host.trailingAnchor),
-            panel.view.topAnchor.constraint(equalTo: host.topAnchor),
+            panel.view.topAnchor.constraint(equalTo: documentSplitView.safeAreaLayoutGuide.topAnchor),
             panel.view.bottomAnchor.constraint(equalTo: host.bottomAnchor),
         ]
         NSLayoutConstraint.activate(terminalSidebarPanelConstraints)
-        panel.placeHeader(in: titleHost, contentTop: documentSplitView.safeAreaLayoutGuide.topAnchor)
 
         window.layoutIfNeeded()
         documentSplitView.setPosition(documentSplitView.bounds.maxX - terminalSidebarWidth,
                                       ofDividerAt: split.splitViewItems.count - 2)
         // AppKit reapplies a preferred fraction when entering full screen.
         item.preferredThicknessFraction = NSSplitViewItem.unspecifiedDimension
-        resizeTitleBars()
+        titleBar.resize()
         titleBar.setTerminalDocked(true)
     }
 
@@ -871,39 +864,9 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
         terminalSidebar?.viewController.view.frame.width ?? terminalSidebarWidth
     }
 
-    private func visibleTerminalSidebarWidth(_ item: NSSplitViewItem) -> CGFloat {
-        let view = item.viewController.view
-        guard view.window === window else { return 0 }
-        return view.frame.width
-    }
-
-    func makeTerminalTitleItem() -> NSToolbarItem? {
-        guard let host = terminalTitleHost else { return nil }
-        host.isHidden = false
-        let item = NSToolbarItem(itemIdentifier: DocumentTitleBar.terminalItemIdentifier)
-        item.label = "Panel"
-        item.isBordered = false
-        item.autovalidates = false
-        item.visibilityPriority = .high
-        item.view = host
-        return item
-    }
-
-    private func resizeTitleBars() {
-        if let sidebar = terminalSidebar, let widthLimit = terminalTitleWidthLimit {
-            let width = visibleTerminalSidebarWidth(sidebar)
-            let limit = max(Self.minimumTerminalSidebarWidth, width)
-            if widthLimit.constant != limit {
-                widthLimit.constant = limit
-                panels[.right]?.fitDockedHeader(to: limit)
-            }
-        }
-        titleBar.resize()
-    }
-
     @objc private func documentSplitDidResize(_ notification: Notification) {
         guard terminalSidebar != nil else { return }
-        resizeTitleBars()
+        titleBar.resize()
     }
 
     private func detachRightPanel() {
@@ -911,15 +874,12 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
         let width = currentTerminalSidebarWidth
         if width > 0 { terminalSidebarWidth = width }
         titleBar.setTerminalDocked(false)
-        panels[.right]?.placeHeader(in: nil)
-        terminalTitleHost = nil
-        terminalTitleWidthLimit = nil
         NSLayoutConstraint.deactivate(terminalSidebarPanelConstraints)
         terminalSidebarPanelConstraints.removeAll()
         panels[.right]?.view.removeFromSuperview()
         self.terminalSidebar = nil
         documentSplit?.removeSplitViewItem(terminalSidebar)
-        resizeTitleBars()
+        titleBar.resize()
     }
 
     private func hidePanel(_ dock: TerminalDock, restoringContentFocus: Bool = true) {
@@ -953,6 +913,11 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
             insets.bottom = height
             view.additionalSafeAreaInsets = insets
         }
+    }
+
+    @objc func showAllSpacesFromControl(_ item: NSMenuItem) {
+        guard !app.isQuitting, window.attachedSheet == nil else { return }
+        panel(containing: window.firstResponder)?.showAllSpaces()
     }
 
     @objc func splitTerminalFromControl(_ item: NSMenuItem) {
@@ -1053,7 +1018,7 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
         let wasRestoring = pendingFullScreen
         pendingFullScreen = false
         restoreVisiblePanelsIfReady()
-        resizeTitleBars()
+        titleBar.resize()
         titleBar.fullScreenTransitionDidFinish()
         if wasRestoring && !app.isAgentCheck {
             window.ignoresMouseEvents = false
@@ -1093,7 +1058,7 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
 
     func windowDidExitFullScreen(_ notification: Notification) {
         normalFrame = nil
-        resizeTitleBars()
+        titleBar.resize()
         titleBar.fullScreenTransitionDidFinish()
     }
 
@@ -2499,7 +2464,7 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
     }
 
     func windowDidResize(_ notification: Notification) {
-        resizeTitleBars()
+        titleBar.resize()
     }
 
     func windowWillReturnUndoManager(_ window: NSWindow) -> UndoManager? {

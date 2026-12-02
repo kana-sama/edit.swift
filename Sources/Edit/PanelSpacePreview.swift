@@ -5,18 +5,6 @@ struct PanelSpacePreview {
     let layout: Layout
     var snapshot: NSImage? = nil
 
-    @MainActor
-    func draw(in rect: NSRect) {
-        if let snapshot, snapshot.size.width > 0, snapshot.size.height > 0 {
-            NSColor.textBackgroundColor.setFill()
-            rect.fill()
-            snapshot.draw(in: aspectFit(snapshot.size, inside: rect), from: .zero, operation: .sourceOver,
-                          fraction: 1, respectFlipped: true, hints: [.interpolation: NSImageInterpolation.high.rawValue])
-        } else {
-            layout.draw(in: rect)
-        }
-    }
-
     static func recentLines(in text: String) -> [String] {
         let sample = text.suffix(1024)
         return sample.split(whereSeparator: \.isNewline)
@@ -26,7 +14,7 @@ struct PanelSpacePreview {
             .map { String($0.prefix(60)) }
     }
 
-    indirect enum Layout {
+    indirect enum Layout: Equatable {
         case frame(kind: PanelFrameKind, title: String, lines: [String] = [], image: CGImage? = nil)
         case split(direction: TerminalSplitDirection, firstFraction: CGFloat, first: Layout, second: Layout)
 

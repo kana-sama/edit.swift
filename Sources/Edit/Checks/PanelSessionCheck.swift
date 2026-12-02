@@ -10,6 +10,8 @@ enum PanelSessionCheck {
 
     static func run(in app: Edit, captureOverview: (NSWindow) throws -> Void = { _ in }) async throws {
         try PanelSpaceOverviewCheck.run()
+        try await PanelSpaceZoomCheck.run()
+        try await PanelPreviewFreshnessCheck.run(in: app)
         try await checkInlineOverview(in: app, capture: captureOverview)
         try checkContentButtons()
         try checkSpaceManagement(in: app)
@@ -24,19 +26,29 @@ enum PanelSessionCheck {
         document.setFolder(first)
 
         document.togglePanel(.below)
-        let bottom = try header(.below, in: document)
+        let bottom = try panelView(.below, in: document.window)
         try fill(.terminal, in: document)
         try createSpace(in: bottom)
         try fill(.preview, in: document)
         let game = first.appending(path: "First.pdx")
         document.playdateSession?.select(game)
         document.togglePanel(.right)
-        let right = try header(.right, in: document)
+        let right = try panelView(.right, in: document.window)
         try fill(.log, in: document)
         try createSpace(in: right)
         try fill(.terminal, in: document)
-        try select(0, in: bottom)
-        try select(1, in: right)
+        let control = ControlPanel(app: app)
+        for (host, index) in [(bottom, 0), (right, 1)] {
+            try select(index, in: host)
+            guard let shell = document.window.firstResponder as? LocalProcessTerminalView,
+                  let panel = PanelFrameView.containing(shell)?.panel else { throw Failure("Focus the shell in this panel.") }
+            try control.checkTerminalCommands(in: document, expected: true, executing: "panel.show-all-spaces")
+            guard panel.overviewForCheck != nil, panel.peer?.overviewForCheck == nil else {
+                throw Failure("Open only the focused terminal's space overview from Command Mode.")
+            }
+            try select(index, in: host)
+            guard document.window.firstResponder === shell else { throw Failure("Return to the same shell after Command Mode.") }
+        }
         let terminal = document.window.firstResponder as? LocalProcessTerminalView
         let toggle = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .control, timestamp: 0,
                                       windowNumber: document.window.windowNumber, context: nil, characters: "`",
@@ -50,7 +62,6 @@ enum PanelSessionCheck {
         let bottomBefore = try saved(.below, in: document)
         try select(0, in: right)
         try select(1, in: bottom)
-        let control = ControlPanel(app: app)
         try control.checkTerminalCommands(in: document, expected: true, executing: "terminal.split-down")
         let bottomAfter = try saved(.below, in: document)
         let rightAfter = try saved(.right, in: document)
@@ -224,13 +235,11 @@ enum PanelSessionCheck {
         return nil
     }
 
-    private static func header(_ dock: TerminalDock, in document: DocumentWindow) throws -> NSView {
-        let window = document.window
-        let host = dock == .right ? window.toolbar?.items.first(where: {
-            $0.itemIdentifier == DocumentTitleBar.terminalItemIdentifier
-        })?.view : find("Edit.Terminal.Dock", in: window.contentView)
-        guard let header = find("Edit.Terminal.Header", in: host) else { throw Failure("Find the header in the \(dock) panel.") }
-        return header
+    static func panelView(_ dock: TerminalDock, in window: NSWindow) throws -> NSView {
+        let inspector = (window.contentViewController as? NSSplitViewController)?.splitViewItems.first { $0.behavior == .inspector }
+        let host = dock == .right ? inspector?.viewController.view : find("Edit.Terminal.Dock", in: window.contentView)
+        guard let panel = find("Edit.Terminal.Panel", in: host) else { throw Failure("Find the visible \(dock) panel.") }
+        return panel
     }
 
     static func fill(_ kind: PanelFrameKind, in document: DocumentWindow) throws {
@@ -255,10 +264,24 @@ enum PanelSessionCheck {
         try activate(button)
     }
 
+    private static func frame(in host: NSView) throws -> PanelFrameView {
+        if let focused = PanelFrameView.containing(host.window?.firstResponder), focused.isDescendant(of: host) { return focused }
+        guard let frame = find("Edit.Panel.Frame", in: host) as? PanelFrameView else { throw Failure("Find a panel frame.") }
+        return frame
+    }
+
+    static func frameAction(_ title: String, in host: NSView) throws {
+        let frame = try frame(in: host)
+        guard let button = find("Edit.Panel.FrameMenu", in: frame) as? NSButton,
+              let menu = button.menu else { throw Failure("Find the frame action menu.") }
+        menu.delegate?.menuNeedsUpdate?(menu)
+        guard let item = menu.item(withTitle: title), let action = item.action,
+              NSApp.sendAction(action, to: item.target, from: item) else { throw Failure("Perform \(title) from the frame menu.") }
+    }
+
     static func openOverview(in host: NSView) throws -> PanelSpaceOverviewController {
-        guard let button = find("Edit.Terminal.Spaces", in: host) as? NSButton,
-              let panel = button.target as? TerminalPanel else { throw Failure("Find Show All Spaces.") }
-        if panel.overviewForCheck == nil { try activate(button) }
+        guard let panel = try frame(in: host).panel else { throw Failure("Find the panel containing the frame.") }
+        if panel.overviewForCheck == nil { try frameAction("Show All Spaces", in: host) }
         guard let overview = panel.overviewForCheck else { throw Failure("Show the overview for the chosen panel.") }
         return overview
     }
@@ -280,13 +303,13 @@ enum PanelSessionCheck {
         window.setContentSize(NSSize(width: 820, height: 530))
         document.editor.string = "const std = @import(\"std\");\n\npub fn main() void {\n    std.debug.print(\"Hello, Playdate!\\n\", .{});\n}\n"
         document.togglePanel(.below)
-        let header = try header(.below, in: document)
+        let host = try panelView(.below, in: document.window)
         try fill(.terminal, in: document)
         guard let terminal = window.firstResponder as? LocalProcessTerminalView,
               let panel = PanelFrameView.containing(terminal)?.panel,
               let canvas = find("Edit.Panel.Canvas", in: panel.view) as? PanelSpaceCanvas,
               let original = panel.snapshot().selectedSpace else { throw Failure("Find the bottom panel canvas.") }
-        try press("Edit.Terminal.SplitRight", in: header)
+        try frameAction("Split Right", in: host)
         try fill(.log, in: document)
         window.layoutIfNeeded()
         // The fixture window is unordered. Let SwiftTerm publish frames exactly as it does in a visible window.
@@ -319,7 +342,7 @@ enum PanelSessionCheck {
             guard ContinuousClock.now < outputDeadline else { throw Failure("Wait for the visible shell status before capturing its space.") }
             try await Task.sleep(for: .milliseconds(16))
         }
-        try createSpace(in: header)
+        try createSpace(in: host)
         try fill(.preview, in: document)
         var screen = Data(count: 12_000)
         for y in 0..<240 {
@@ -333,20 +356,16 @@ enum PanelSessionCheck {
         let center = NSPoint(x: canvas.bounds.midX, y: canvas.bounds.midY)
         canvas.magnify(state: .began, amount: 0, at: center)
         canvas.magnify(state: .changed, amount: -0.12, at: center)
-        guard let overview = panel.overviewForCheck, overview.view.superview === canvas,
+        guard let overview = panel.overviewForCheck, overview.view.isDescendant(of: canvas),
               overview.view.window === window, overview.view.frame == canvas.bounds,
-              let originalPreview = overview.spaces.first(where: { $0.id == original })?.snapshot,
+              overview.spaces.contains(where: { $0.id == original }),
               let current = panel.snapshot().selectedSpace else { throw Failure("Present both space previews inside the active panel.") }
         if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
-            guard let zoom = find("Edit.Panel.SpaceZoom", in: canvas), let target = overview.thumbnailRect(for: current, in: canvas),
-                  zoom.frame.width > target.width, zoom.frame.width < canvas.bounds.width,
-                  abs(zoom.frame.width / zoom.frame.height - canvas.bounds.width / canvas.bounds.height) < 0.01 else {
+            guard let zoom = canvas.zoomFrameForCheck, let target = overview.thumbnailRect(for: current, in: canvas),
+                  zoom.width > target.width, zoom.width < canvas.bounds.width,
+                  abs(zoom.width / zoom.height - canvas.bounds.width / canvas.bounds.height) < 0.01 else {
                 throw Failure("Follow the pinch partway to the selected thumbnail with the panel aspect.")
             }
-        }
-        guard let bitmap = originalPreview.representations.first as? NSBitmapImageRep else { throw Failure("Capture the shell frame.") }
-        guard showsStatus(bitmap, width: bitmap.pixelsWide / 2) else {
-            throw Failure("Show the shell's visible colored status in the captured layout.")
         }
         canvas.magnify(state: .cancelled, amount: -0.12, at: center)
         guard panel.overviewForCheck == nil, panel.snapshot().selectedSpace == current else { throw Failure("Cancel a partial pinch.") }
@@ -355,6 +374,16 @@ enum PanelSessionCheck {
         canvas.magnify(state: .ended, amount: -0.38, at: center)
         guard let shown = panel.overviewForCheck, let tile = shown.thumbnailRect(for: original, in: canvas),
               !shown.view.isHiddenOrHasHiddenAncestor, !window.isVisible else { throw Failure("Commit an inward pinch in place.") }
+        let captureDeadline = ContinuousClock.now + .seconds(5)
+        while true {
+            if let bitmap = shown.spaces.first(where: { $0.id == original })?.snapshot?.representations.first as? NSBitmapImageRep,
+               showsStatus(bitmap, width: bitmap.pixelsWide / 2),
+               shown.spaces.first(where: { $0.id == current })?.snapshot != nil { break }
+            guard ContinuousClock.now < captureDeadline else {
+                throw Failure("Show the shell's visible colored status in the captured layout.")
+            }
+            try await Task.sleep(for: .milliseconds(32))
+        }
         try capture(window)
         let point = NSPoint(x: tile.midX, y: tile.midY)
         canvas.magnify(state: .began, amount: 0, at: point)
@@ -369,18 +398,18 @@ enum PanelSessionCheck {
         guard window.alphaValue == 0, window.ignoresMouseEvents, window.isVisible else {
             throw Failure("Isolate the ordered panel animation.")
         }
-        let gallery = try openOverview(in: header)
+        let gallery = try openOverview(in: host)
         if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
-           find("Edit.Panel.SpaceZoom", in: canvas) == nil { throw Failure("Animate from the live panel on click.") }
+           !canvas.isTransitioning { throw Failure("Animate from the live panel on click.") }
         // Select another space before the opening animation finishes.
         try press("Edit.Panel.SpaceCard.\(current.uuidString)", in: gallery.view)
         let deadline = ContinuousClock.now + .seconds(2)
-        while find("Edit.Panel.SpaceZoom", in: canvas) != nil && ContinuousClock.now < deadline {
+        while canvas.isTransitioning && ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(16))
         }
         guard panel.snapshot().selectedSpace == current, canvas.subviews.count == 1,
               canvas.subviews.first?.isHidden == false else { throw Failure("Finish an interrupted zoom on the chosen space.") }
-        _ = try openOverview(in: header)
+        _ = try openOverview(in: host)
         document.togglePanel(.below)
         guard window.firstResponder === document.editor else { throw Failure("Return typing to the editor when hiding the overview.") }
     }
@@ -389,7 +418,7 @@ enum PanelSessionCheck {
         let document = app.makeDocument()
         defer { document.window.close() }
         document.togglePanel(.below)
-        let host = try header(.below, in: document)
+        let host = try panelView(.below, in: document.window)
         try fill(.terminal, in: document)
         guard let shell = document.window.firstResponder as? LocalProcessTerminalView,
               let frame = PanelFrameView.containing(shell), let panel = frame.panel,

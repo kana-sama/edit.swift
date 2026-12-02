@@ -1824,6 +1824,8 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
                 let target = screenshot.map { URL(fileURLWithPath: $0).deletingPathExtension().path + "-\(suffix).png" }
                 try checkWindow(window, screenshot: target)
             }
+        case "panel-motion":
+            try await PanelMotionCheck.run(in: self)
         case "terminal":
             try await TerminalCheck.checkFolderSessions(in: self)
             try await TerminalCheck.run(in: self, captureOverview: { overview in

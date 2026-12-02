@@ -3,12 +3,10 @@ import AppKit
 @MainActor
 final class DocumentTitleBar: NSObject, NSToolbarDelegate {
     static let fileItemIdentifier = NSToolbarItem.Identifier("Edit.FileTitle")
-    static let terminalItemIdentifier = NSToolbarItem.Identifier("Edit.Terminal.Title")
     static let sidebarItemIdentifier = NSToolbarItem.Identifier("Edit.SidebarTitle")
     static let languageServerItemIdentifier = NSToolbarItem.Identifier("Edit.LanguageServer")
     static let panelButtonsItemIdentifier = NSToolbarItem.Identifier("Edit.Panel.Buttons")
     static let conflictsItemIdentifier = NSToolbarItem.Identifier("Edit.Conflicts")
-    static let terminalItemIdentifiers: [NSToolbarItem.Identifier] = [.inspectorTrackingSeparator, terminalItemIdentifier]
     private static let sidebarItemIdentifiers: [NSToolbarItem.Identifier] = [sidebarItemIdentifier, .sidebarTrackingSeparator]
     private static let leadingInset: CGFloat = 8
     private static let itemSpacing: CGFloat = 7
@@ -32,7 +30,6 @@ final class DocumentTitleBar: NSObject, NSToolbarDelegate {
     private weak var conflictControls: JJConflictPanel?
     private weak var sidebar: DocumentSidebar?
     private var sidebarHeaderVisible = false
-    private var terminalHeaderVisible = false
     private var terminalDocked = false
     private var languageServerVisible = false
     private weak var bottomPanelButton: NSButton?
@@ -80,23 +77,8 @@ final class DocumentTitleBar: NSObject, NSToolbarDelegate {
         guard terminalDocked != docked else { return }
         terminalDocked = docked
         updateItems {
-            if docked {
-                changeItem(.inspectorTrackingSeparator, in: toolbar, visible: true, at: toolbar.items.count)
-                updateTerminalHeader(visible: true)
-            } else {
-                updateTerminalHeader(visible: false)
-                changeItem(.inspectorTrackingSeparator, in: toolbar, visible: false, at: 0)
-            }
+            changeItem(.inspectorTrackingSeparator, in: toolbar, visible: docked, at: toolbar.items.count)
         }
-    }
-
-    func setTerminalHeaderVisible(_ visible: Bool) {
-        updateItems { updateTerminalHeader(visible: visible) }
-    }
-
-    private func updateTerminalHeader(visible: Bool) {
-        terminalHeaderVisible = visible
-        changeItem(Self.terminalItemIdentifier, in: toolbar, visible: visible, at: toolbar.items.count)
     }
 
     private func changeItem(_ identifier: NSToolbarItem.Identifier, in toolbar: NSToolbar, visible: Bool, at index: Int) {
@@ -131,8 +113,7 @@ final class DocumentTitleBar: NSObject, NSToolbarDelegate {
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
         let leading: [NSToolbarItem.Identifier] = sidebar == nil ? [] :
             sidebarHeaderVisible ? Self.sidebarItemIdentifiers : [.sidebarTrackingSeparator]
-        let trailing: [NSToolbarItem.Identifier] = terminalDocked
-            ? (terminalHeaderVisible ? Self.terminalItemIdentifiers : [.inspectorTrackingSeparator]) : []
+        let trailing: [NSToolbarItem.Identifier] = terminalDocked ? [.inspectorTrackingSeparator] : []
         let conflicts = conflictControls == nil ? [] : [Self.conflictsItemIdentifier]
         let server = languageServerVisible ? [Self.languageServerItemIdentifier] : []
         return leading + [Self.fileItemIdentifier] + [.flexibleSpace] + conflicts + server + [Self.panelButtonsItemIdentifier] + trailing
@@ -140,13 +121,12 @@ final class DocumentTitleBar: NSObject, NSToolbarDelegate {
 
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
         Self.sidebarItemIdentifiers + [Self.fileItemIdentifier, .flexibleSpace, Self.conflictsItemIdentifier, Self.languageServerItemIdentifier, Self.panelButtonsItemIdentifier]
-            + Self.terminalItemIdentifiers
+            + [.inspectorTrackingSeparator]
     }
 
     func toolbar(_ toolbar: NSToolbar, itemForItemIdentifier identifier: NSToolbarItem.Identifier,
                  willBeInsertedIntoToolbar flag: Bool) -> NSToolbarItem? {
         if identifier == Self.sidebarItemIdentifier { return sidebar?.makeSidebarHeader() }
-        if identifier == Self.terminalItemIdentifier { return document.makeTerminalTitleItem() }
         if identifier == Self.panelButtonsItemIdentifier { return makePanelButtonsItem() }
         if identifier == Self.conflictsItemIdentifier {
             let item = NSToolbarItem(itemIdentifier: identifier)
@@ -322,7 +302,7 @@ final class DocumentTitleBar: NSObject, NSToolbarDelegate {
         // AppKit's tracking separators require the toolbar and split view in the same window.
         // A detached toolbar can still continue the visible sidebar edges across its own material.
         let host = toolbar.items.reduce(fileTitle as NSView) { commonAncestor, item in
-            guard item.itemIdentifier == Self.sidebarItemIdentifier || item.itemIdentifier == Self.terminalItemIdentifier,
+            guard item.itemIdentifier == Self.sidebarItemIdentifier || item.itemIdentifier == Self.panelButtonsItemIdentifier,
                   let view = item.view, view.window === toolbarWindow, !item.isHidden else { return commonAncestor }
             return commonAncestor.ancestorShared(with: view) ?? commonAncestor
         }

@@ -11,10 +11,12 @@ final class PanelSpaceOverviewController: NSViewController {
     private let onDelete: (UUID) -> Void
     private let onDismiss: () -> Void
     private let add = AddButton()
+    private let captureHost = NSView()
     private let scroll = NSScrollView()
     private let grid = Grid()
     private var cards: [Card] = []
     private var columns = 1
+    private var resizedAt = ContinuousClock.now
 
     init(spaces: [PanelSpacePreview], selected: UUID?, onSelect: @escaping (UUID) -> Void,
          onCreate: @escaping () -> Void, onDelete: @escaping (UUID) -> Void, onDismiss: @escaping () -> Void) {
@@ -41,34 +43,87 @@ final class PanelSpaceOverviewController: NSViewController {
         add.overview = self
         grid.addSubview(add)
 
-        scroll.drawsBackground = false
+        scroll.drawsBackground = true
+        scroll.backgroundColor = .windowBackgroundColor
         scroll.hasVerticalScroller = true
         scroll.scrollerStyle = .overlay
         scroll.autohidesScrollers = true
         scroll.automaticallyAdjustsContentInsets = false
         scroll.documentView = grid
+        captureHost.setAccessibilityHidden(true)
+        view.addSubview(captureHost)
         view.addSubview(scroll)
         configureCards()
     }
 
     func update(spaces: [PanelSpacePreview], selected: UUID?) {
+        let previous = self.spaces, previousSelected = self.selected
         self.spaces = spaces
         self.selected = selected
-        if isViewLoaded {
-            configureCards()
-            view.needsLayout = true
+        guard isViewLoaded else { return }
+        if previous.map(\.id) == spaces.map(\.id) {
+            for (index, space) in spaces.enumerated() {
+                let old = previous[index]
+                if old.snapshot !== space.snapshot || old.layout != space.layout ||
+                    (previousSelected == space.id) != (selected == space.id) {
+                    update(cards[index], at: index, with: space)
+                }
+            }
+            return
         }
+        configureCards()
+        view.needsLayout = true
+    }
+
+    var visibleSpaceIDs: [UUID] {
+        let viewport = scroll.documentVisibleRect
+        return cards.compactMap { viewport.intersects($0.open.frame) ? $0.open.space.id : nil }
+    }
+
+    var readyToRefresh: Bool {
+        !view.inLiveResize && view.window?.inLiveResize != true && NSEvent.pressedMouseButtons & 1 == 0 &&
+            RunLoop.current.currentMode != .eventTracking && ContinuousClock.now - resizedAt > .milliseconds(550)
+    }
+
+    /// The opaque gallery stays above this layout throughout its sampled display frame.
+    func stage(_ layout: NSView) {
+        captureHost.frame = view.bounds
+        layout.isHidden = true
+        layout.frame = captureHost.bounds
+        layout.autoresizingMask = []
+        captureHost.addSubview(layout)
+        layout.layoutSubtreeIfNeeded()
+        // SwiftTerm synchronously publishes pending output when its view becomes visible.
+        layout.isHidden = false
+    }
+
+    func isStaging(_ layout: NSView) -> Bool { layout.superview === captureHost }
+
+    func unstage(_ layout: NSView) {
+        if isStaging(layout) { layout.removeFromSuperview() }
+    }
+
+    func updatePreview(_ preview: PanelSpacePreview) {
+        guard let index = spaces.firstIndex(where: { $0.id == preview.id }) else { return }
+        spaces[index] = preview
+        cards[index].open.update(preview, number: index + 1, current: selected == preview.id)
     }
 
     func setTransitionSpace(_ id: UUID?) {
+        guard id != transitionSpace else { return }
+        if let previous = transitionSpace { cards.first { $0.open.space.id == previous }?.open.transitioning = false }
         transitionSpace = id
-        for card in cards { card.open.transitioning = card.open.space.id == id }
+        if let id { cards.first { $0.open.space.id == id }?.open.transitioning = true }
     }
 
     func thumbnailRect(for id: UUID, in host: NSView) -> NSRect? {
         view.layoutSubtreeIfNeeded()
         guard let button = cards.first(where: { $0.open.space.id == id })?.open, !button.bounds.isEmpty else { return nil }
         return host.convert(button.bounds, from: button)
+    }
+
+    func thumbnailPixels(for id: UUID) -> CGImage? {
+        cards.first { $0.open.space.id == id }?.open.preparedPixels
     }
 
     func newTileRect(in host: NSView) -> NSRect? {
@@ -112,14 +167,9 @@ final class PanelSpaceOverviewController: NSViewController {
             }
             card.close.tag = index
             card.close.identifier = .init("Edit.Panel.DeleteSpace.\(space.id.uuidString)")
-            if spaces.count == 1, case .frame(.empty, _, _, _) = space.layout {
-                card.close.isEnabled = false
-            } else {
-                card.close.isEnabled = true
-            }
             card.close.toolTip = "Close Space \(index + 1)"
             card.close.setAccessibilityLabel(card.close.toolTip)
-            card.open.update(space, number: index + 1, current: space.id == selected)
+            update(card, at: index, with: space)
             card.open.transitioning = space.id == transitionSpace
             return card
         }
@@ -133,9 +183,19 @@ final class PanelSpaceOverviewController: NSViewController {
         if let previousID, !active.contains(previousID) { focusSelection() }
     }
 
+    private func update(_ card: Card, at index: Int, with space: PanelSpacePreview) {
+        if spaces.count == 1, case .frame(.empty, _, _, _) = space.layout {
+            card.close.isEnabled = false
+        } else {
+            card.close.isEnabled = true
+        }
+        card.open.update(space, number: index + 1, current: space.id == selected)
+    }
+
     override func viewDidLayout() {
         super.viewDidLayout()
         let resized = scroll.frame.size != view.bounds.size
+        if resized { resizedAt = .now }
         let focused = view.window?.firstResponder as? OverviewButton
         let retainVisibleFocus = resized && focused?.superview === grid && focused.map { scroll.documentVisibleRect.intersects($0.frame) } == true
         scroll.frame = view.bounds
@@ -257,6 +317,7 @@ final class PanelSpaceOverviewController: NSViewController {
 
         override init(frame: NSRect) {
             super.init(frame: frame)
+            title = ""
             isBordered = false
             focusRingType = .exterior
         }
@@ -299,19 +360,42 @@ final class PanelSpaceOverviewController: NSViewController {
         weak var close: CloseButton?
         private var current = false
         private var hovered = false
-        private var tracking: NSTrackingArea?
-        var transitioning = false { didSet { updateClose(); needsDisplay = true; noteFocusRingMaskChanged() } }
+        private let badge = NSImageView()
+        private(set) var preparedPixels: CGImage?
+        var transitioning = false {
+            didSet {
+                guard oldValue != transitioning else { return }
+                updateClose()
+                needsDisplay = true
+                needsLayout = true
+                noteFocusRingMaskChanged()
+            }
+        }
 
         init(_ space: PanelSpacePreview) {
             self.space = space
             super.init(frame: .zero)
             identifier = .init("Edit.Panel.SpaceCard.\(space.id.uuidString)")
+            wantsLayer = true
+            layerContentsRedrawPolicy = .onSetNeedsDisplay
+            layerContentsPlacement = .scaleProportionallyToFit
+            layer?.cornerRadius = 7
+            layer?.masksToBounds = true
+            badge.image = NSImage(systemSymbolName: "checkmark.circle.fill", accessibilityDescription: nil)?
+                .withSymbolConfiguration(.init(paletteColors: [.white, .controlAccentColor]))
+            badge.imageScaling = .scaleProportionallyUpOrDown
+            badge.setAccessibilityElement(false)
+            addSubview(badge)
+            addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+                                           owner: self))
         }
         required init?(coder: NSCoder) { nil }
 
         func update(_ space: PanelSpacePreview, number: Int, current: Bool) {
+            if space.snapshot == nil || space.snapshot !== self.space.snapshot { preparedPixels = nil }
             self.space = space
             self.current = current
+            needsLayout = true
             let name = "Space \(number)"
             let description = space.layout.frameDescriptions.joined(separator: ", ")
             setAccessibilityLabel(current ? "\(name), current space" : name)
@@ -327,14 +411,14 @@ final class PanelSpaceOverviewController: NSViewController {
             needsDisplay = true
         }
 
-        override func updateTrackingAreas() {
-            super.updateTrackingAreas()
-            if let tracking { removeTrackingArea(tracking) }
-            let area = NSTrackingArea(rect: bounds.insetBy(dx: -6, dy: -6),
-                                      options: [.mouseEnteredAndExited, .activeInKeyWindow], owner: self)
-            addTrackingArea(area)
-            tracking = area
+        override func hitTest(_ point: NSPoint) -> NSView? { super.hitTest(point) == nil ? nil : self }
+
+        override func layout() {
+            super.layout()
+            badge.frame = NSRect(x: bounds.maxX - 20, y: bounds.maxY - 20, width: 16, height: 16)
+            badge.isHidden = transitioning || !current || bounds.width <= 40 || bounds.height <= 22
         }
+
         override func mouseEntered(with event: NSEvent) { hovered = true; updateClose() }
         override func mouseExited(with event: NSEvent) { hovered = false; updateClose() }
         override func becomeFirstResponder() -> Bool {
@@ -355,26 +439,41 @@ final class PanelSpaceOverviewController: NSViewController {
 
         override func drawFocusRingMask() { if !transitioning { super.drawFocusRingMask() } }
 
-        override func draw(_ dirtyRect: NSRect) {
-            guard !transitioning else { return }
-            let path = outline
-            NSGraphicsContext.saveGraphicsState()
-            path.addClip()
-            space.draw(in: bounds)
-            if isHighlighted {
-                NSColor.selectedControlColor.withAlphaComponent(0.18).setFill()
-                bounds.fill()
+        override var wantsUpdateLayer: Bool { true }
+
+        override func viewDidChangeEffectiveAppearance() {
+            super.viewDidChangeEffectiveAppearance()
+            preparedPixels = nil
+            needsDisplay = true
+        }
+
+        override func updateLayer() {
+            guard let layer, !bounds.isEmpty else { return }
+            if transitioning {
+                layer.contents = nil
+                layer.borderWidth = 0
+                layer.backgroundColor = nil
+                return
             }
-            NSGraphicsContext.restoreGraphicsState()
-            (current ? NSColor.controlAccentColor : NSColor.separatorColor).setStroke()
-            path.lineWidth = current ? 2 : 1
-            path.stroke()
-            if current, bounds.width > 40, bounds.height > 22 {
-                let badge = NSRect(x: bounds.maxX - 20, y: bounds.maxY - 20, width: 16, height: 16)
-                NSColor.controlAccentColor.setFill()
-                NSBezierPath(ovalIn: badge).fill()
-                symbol("checkmark", color: .white, weight: .bold, in: badge.insetBy(dx: 3.5, dy: 3.5))
+            layer.opacity = isHighlighted ? 0.78 : 1
+            // Keep the pixels in Core Animation. Divider tracking only resizes the card;
+            // a changed preview replaces its backing once, at the new aspect.
+            if preparedPixels == nil {
+                if let native = space.snapshot?.representations.first as? NSBitmapImageRep, let pixels = native.cgImage {
+                    preparedPixels = pixels
+                } else {
+                    let illustration = space.snapshot ?? NSImage(size: bounds.size, flipped: true) { [layout = space.layout] rect in
+                        layout.draw(in: rect)
+                        return true
+                    }
+                    preparedPixels = illustration.cgImage(forProposedRect: nil, context: nil, hints: nil)
+                }
             }
+            layer.contents = preparedPixels
+            layer.contentsGravity = .resizeAspect
+            layer.backgroundColor = NSColor.textBackgroundColor.cgColor
+            layer.borderWidth = current ? 2 : 1
+            layer.borderColor = (current ? NSColor.controlAccentColor : NSColor.separatorColor).cgColor
         }
     }
 }

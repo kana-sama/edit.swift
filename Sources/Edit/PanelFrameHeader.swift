@@ -9,7 +9,6 @@ final class PanelFrameHeader: NSView, NSDraggingSource, NSMenuDelegate {
     private var kind: PanelFrameKind = .empty
     private var down: NSEvent?
     private weak var dragOrigin: TerminalPanel?
-    private var pointerArea: NSTrackingArea?
     private var hovering = false
 
     override init(frame: NSRect) {
@@ -39,6 +38,8 @@ final class PanelFrameHeader: NSView, NSDraggingSource, NSMenuDelegate {
         options.menu = NSMenu()
         options.menu?.delegate = self
         addSubview(options)
+        addTrackingArea(NSTrackingArea(rect: .zero, options: [.activeInKeyWindow, .mouseEnteredAndExited, .inVisibleRect],
+                                       owner: self, userInfo: nil))
     }
 
     required init?(coder: NSCoder) { nil }
@@ -68,15 +69,6 @@ final class PanelFrameHeader: NSView, NSDraggingSource, NSMenuDelegate {
     override func hitTest(_ point: NSPoint) -> NSView? {
         let hit = super.hitTest(point)
         return hit === title || hit === icon ? self : hit
-    }
-
-    override func updateTrackingAreas() {
-        super.updateTrackingAreas()
-        if let pointerArea { removeTrackingArea(pointerArea) }
-        let area = NSTrackingArea(rect: .zero, options: [.activeInKeyWindow, .mouseEnteredAndExited, .inVisibleRect],
-                                  owner: self, userInfo: nil)
-        addTrackingArea(area)
-        pointerArea = area
     }
 
     override func mouseEntered(with event: NSEvent) { hovering = true; updateIcon() }

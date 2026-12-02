@@ -350,7 +350,7 @@ final class PlaydateLogView: PlaydateDevicePanelView {
     }
 
     var followsOutput: Bool {
-        transcript.visibleRect.maxY >= transcript.bounds.maxY - 2 && transcript.selectedRange().length == 0
+        logs.documentVisibleRect.maxY >= transcript.bounds.maxY - 2 && transcript.selectedRange().length == 0
     }
 
     func didAppend(follow: Bool) {

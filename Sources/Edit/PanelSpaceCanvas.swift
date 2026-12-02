@@ -1,38 +1,79 @@
 import AppKit
 
-/// Hosts the live layout and the gallery in the same panel coordinate system.
 @MainActor
 final class PanelSpaceCanvas: NSView {
-    var makeOverview: (() -> PanelSpaceOverviewController?)?
+    var makeOverview: ((_ reusable: PanelSpaceOverviewController?, _ presenting: Bool) -> PanelSpaceOverviewController?)?
     var selectedID: (() -> UUID?)?
     var returnToSpace: ((UUID) -> Void)?
-    var modeChanged: (() -> Void)?
     private(set) var overview: PanelSpaceOverviewController?
     private weak var liveLayout: NSView?
+    private let plane = NSView()
+    private var cachedGallery: PanelSpaceOverviewController?
+    private var warmup: Task<Void, Never>?
+    private var needsPreparation = false
+    private var resizedAt = ContinuousClock.now
+    private var pendingMount: ((_ focusDestination: Bool) -> Void)?
     private var motion: Zoom?
     private var pinchOpening: Bool?
     private var pinchID: UUID?
-    private var pinchProgress: CGFloat = 0
+    private var pinchStart: CGFloat = 0
+    private var pinchAmount: CGFloat = 0
     private var pinchStarted = false
+    var isTransitioning: Bool { motion != nil || pinchOpening != nil }
 
+    /// The gallery and its high-resolution tile move together. Only their parent's
+    /// transform changes. The scroll view, thumbnails and terminal retain their sizes.
     @MainActor private final class Zoom {
         let gallery: PanelSpaceOverviewController
-        let image: NSImageView
-        let full: NSRect
+        let plane: CALayer
+        let tileImage: CALayer?
+        let id: UUID?
         let tile: NSRect
+        let full: NSRect
+        var animationStart: CGAffineTransform?
+        var generation = 0
+        var filledLiveBackground = false
 
-        init(gallery: PanelSpaceOverviewController, image: NSImageView, full: NSRect, tile: NSRect) {
+        init(gallery: PanelSpaceOverviewController, plane: CALayer, image: CALayer?, id: UUID?, tile: NSRect, full: NSRect) {
             self.gallery = gallery
-            self.image = image
-            self.full = full
+            self.plane = plane
+            tileImage = image
+            self.id = id
             self.tile = tile
+            self.full = full
         }
 
-        func frame(at progress: CGFloat) -> NSRect {
-            NSRect(x: full.minX + (tile.minX - full.minX) * progress,
-                   y: full.minY + (tile.minY - full.minY) * progress,
-                   width: full.width + (tile.width - full.width) * progress,
-                   height: full.height + (tile.height - full.height) * progress)
+        // CALayer applies its transform about its anchor, in the non-flipped panel coordinates.
+        var anchor: CGPoint {
+            CGPoint(x: plane.bounds.minX + plane.anchorPoint.x * plane.bounds.width,
+                    y: plane.bounds.minY + plane.anchorPoint.y * plane.bounds.height)
+        }
+
+        func transform(at progress: CGFloat) -> CGAffineTransform {
+            let rect = CGRect(x: full.minX + (tile.minX - full.minX) * progress,
+                              y: full.minY + (tile.minY - full.minY) * progress,
+                              width: full.width + (tile.width - full.width) * progress,
+                              height: full.height + (tile.height - full.height) * progress)
+            return Self.map(tile, to: rect, anchor: anchor)
+        }
+
+        static func map(_ source: CGRect, to rect: CGRect, anchor: CGPoint) -> CGAffineTransform {
+            let x = rect.width / source.width, y = rect.height / source.height
+            return .init(a: x, b: 0, c: 0, d: y,
+                         tx: rect.midX - anchor.x - (source.midX - anchor.x) * x,
+                         ty: rect.midY - anchor.y - (source.midY - anchor.y) * y)
+        }
+
+        var current: CGAffineTransform {
+            if let animationStart {
+                return plane.presentation()?.affineTransform() ?? animationStart
+            }
+            return plane.affineTransform()
+        }
+
+        func rect(using transform: CGAffineTransform) -> CGRect {
+            let a = anchor
+            return tile.offsetBy(dx: -a.x, dy: -a.y).applying(transform).offsetBy(dx: a.x, dy: a.y)
         }
     }
 
@@ -41,115 +82,302 @@ final class PanelSpaceCanvas: NSView {
         liveLayout = layout
         layout.frame = bounds
         layout.autoresizingMask = [.width, .height]
-        addSubview(layout)
-        let pinch = NSMagnificationGestureRecognizer(target: self, action: #selector(magnifyPanel(_:)))
-        addGestureRecognizer(pinch)
+        plane.frame = bounds
+        plane.autoresizingMask = [.width, .height]
+        plane.wantsLayer = true
+        addSubview(plane)
+        layout.wantsLayer = true
+        plane.addSubview(layout)
+        addGestureRecognizer(NSMagnificationGestureRecognizer(target: self, action: #selector(magnifyPanel(_:))))
+    }
+
+    func prepareOverviewWhenIdle() {
+        needsPreparation = true
+        guard overview == nil, !isTransitioning, warmup == nil else { return }
+        warmup = Task { @MainActor [weak self] in
+            while true {
+                do { try await Task.sleep(for: .milliseconds(160)) } catch { return }
+                guard let self else { return }
+                guard overview == nil, !isTransitioning, window?.isVisible == true else {
+                    warmup = nil
+                    return
+                }
+                if ContinuousClock.now - resizedAt >= .milliseconds(160),
+                   !inLiveResize, window?.inLiveResize != true, NSEvent.pressedMouseButtons == 0,
+                   RunLoop.main.currentMode != .eventTracking { break }
+            }
+            guard let self else { return }
+            warmup = nil
+            let oldSize = cachedGallery?.view.frame.size
+            let oldIDs = cachedGallery?.spaces.map(\.id)
+            guard !bounds.isEmpty, let gallery = makeOverview?(cachedGallery, false) else { return }
+            needsPreparation = false
+            installGallery(gallery)
+            if oldSize == bounds.size, oldIDs == gallery.spaces.map(\.id) { return }
+            let view = gallery.view
+            // Prepare the first backing layers without exposing the gallery or taking focus.
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            view.alphaValue = 0
+            view.isHidden = false
+            view.layoutSubtreeIfNeeded()
+            view.displayIfNeeded()
+            retireGallery()
+            view.alphaValue = 1
+            CATransaction.commit()
+        }
+    }
+
+    private func showLiveLayout(_ visible: Bool) {
+        guard let layout = liveLayout else { return }
+        // The opaque overview owns divider tracking. Reflow the hidden terminal
+        // once at the new size when it is sampled or brought back on screen.
+        layout.autoresizingMask = visible ? [.width, .height] : []
+        if visible, layout.frame != plane.bounds { layout.frame = plane.bounds }
+        layout.isHidden = !visible
+    }
+
+    func withLiveLayoutForCapture<T>(_ capture: () -> T) -> T {
+        guard liveLayout?.isHidden == true else { return capture() }
+        showLiveLayout(true)
+        defer { showLiveLayout(false) }
+        return capture()
     }
 
     override func setFrameSize(_ newSize: NSSize) {
-        if newSize != frame.size { finishMotion(); pinchOpening = nil }
+        let resized = newSize != frame.size
+        if resized { resizedAt = .now; finishMotion(); pinchOpening = nil }
         super.setFrameSize(newSize)
+        if resized, overview == nil, window?.isVisible == true { prepareOverviewWhenIdle() }
     }
 
     override func hitTest(_ point: NSPoint) -> NSView? {
         let hit = super.hitTest(point)
-        return hit != nil && overview == nil && motion != nil ? self : hit
+        return hit != nil && motion != nil ? self : hit
     }
 
     func open() {
-        guard overview == nil, let gallery = mount(), let id = selectedID?() else { return }
-        if let zoom = prepareZoom(in: gallery, id: id, at: 0) { settle(zoom, at: 1) }
+        finishPendingMount()
+        guard overview == nil, let id = selectedID?() else { return }
+        if let zoom = motion, zoom.id == id {
+            _ = makeOverview?(zoom.gallery, true)
+            overview = zoom.gallery
+            zoom.gallery.view.setAccessibilityHidden(false)
+            showLiveLayout(zoom.tileImage == nil)
+            zoom.gallery.focusSelection()
+            settle(zoom, at: 1)
+            return
+        }
+        let interrupted = motion.map { $0.rect(using: $0.current) }
+        guard let gallery = mount(), let tile = gallery.thumbnailRect(for: id, in: self),
+              let zoom = prepare(in: gallery, id: id, tile: tile) else { return }
+        set(zoom, transform: Zoom.map(tile, to: interrupted ?? bounds, anchor: zoom.anchor))
+        settle(zoom, at: 1)
     }
 
-    func close(to id: UUID?, perform: () -> Void) {
-        finishMotion()
+    func close(to id: UUID?, select: () -> Void = {}, focus: @escaping () -> Void = {}, perform: @escaping () -> Void) {
         pinchOpening = nil
-        guard let gallery = overview else { perform(); return }
-        let zoom = id.flatMap { prepareZoom(in: gallery, id: $0, at: 1) }
-        let newTile = id == nil ? gallery.newTileRect(in: self) : nil
+        guard let gallery = overview else { select(); perform(); focus(); return }
+        // Measure the clicked card where it is, including a partially visible scrolled row.
+        let tile = id.map { gallery.thumbnailRect(for: $0, in: self) } ?? gallery.newTileRect(in: self)
+        let transform = motion?.current ?? .identity
+        let reused = motion?.id == id ? motion : nil
+        if reused == nil { finishMotion() }
         overview = nil
-        liveLayout?.isHidden = false
-        modeChanged?()
-        perform()
-        if let zoom { settle(zoom, at: 0) }
-        else if let newTile, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
-                let layout = liveLayout, let snapshot = PanelThumbnail.capture(layout, maxSize: PanelThumbnail.spaceSize) {
-            let zoom = prepareZoom(in: gallery, tile: newTile, snapshot: snapshot, at: 1)
+        gallery.view.setAccessibilityHidden(true)
+        if let id, id != selectedID?(), let tile, let window, window.isVisible,
+           gallery.thumbnailPixels(for: id) != nil,
+           let zoom = reused ?? prepare(in: gallery, id: id, tile: tile) {
+            // The rendered tile covers the panel through the entire zoom. Attach the
+            // live space at handoff, or immediately if the user starts typing.
+            select()
+            pendingMount = { focusDestination in
+                perform()
+                if focusDestination { focus() }
+            }
+            window.makeFirstResponder(self)
+            if reused == nil { set(zoom, transform: transform) }
             settle(zoom, at: 0)
+            return
         }
-        else { gallery.view.removeFromSuperview() }
+        showLiveLayout(true)
+        select()
+        perform()
+        focus()
+        if let zoom = reused { settle(zoom, at: 0); return }
+        guard let tile, let zoom = prepare(in: gallery, id: id, tile: tile) else { retireGallery(); return }
+        set(zoom, transform: transform)
+        settle(zoom, at: 0)
+    }
+
+    override var acceptsFirstResponder: Bool { pendingMount != nil }
+
+    override func keyDown(with event: NSEvent) {
+        guard pendingMount != nil else { super.keyDown(with: event); return }
+        let window = self.window
+        finishPendingMount()
+        if let responder = window?.firstResponder, responder !== self { responder.keyDown(with: event) }
+    }
+
+    func finishPendingMount() {
+        guard let mount = pendingMount else { return }
+        pendingMount = nil
+        showLiveLayout(true)
+        mount(window?.firstResponder === self)
     }
 
     func dismissImmediately() {
-        finishMotion()
+        warmup?.cancel()
+        warmup = nil
         pinchOpening = nil
-        overview?.view.removeFromSuperview()
         overview = nil
-        liveLayout?.isHidden = false
-        modeChanged?()
+        finishMotion()
+        retireGallery()
+        showLiveLayout(true)
     }
 
     private func mount() -> PanelSpaceOverviewController? {
+        warmup?.cancel()
+        warmup = nil
         finishMotion()
-        guard let gallery = makeOverview?() else { return nil }
+        guard let gallery = makeOverview?(cachedGallery, true) else { return nil }
+        needsPreparation = false
+        installGallery(gallery)
         overview = gallery
-        gallery.view.frame = bounds
         gallery.view.autoresizingMask = [.width, .height]
-        addSubview(gallery.view)
-        liveLayout?.isHidden = true
+        gallery.view.isHidden = false
+        gallery.view.setAccessibilityHidden(false)
+        showLiveLayout(false)
         gallery.focusSelection()
-        modeChanged?()
         return gallery
     }
 
-    private func prepareZoom(in gallery: PanelSpaceOverviewController, id: UUID, at progress: CGFloat) -> Zoom? {
-        guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return nil }
-        gallery.revealSpace(id)
-        guard let tile = gallery.thumbnailRect(for: id, in: self), !tile.isEmpty,
-              let preview = gallery.spaces.first(where: { $0.id == id }) else { return nil }
-        let snapshot = preview.snapshot ?? NSImage(size: tile.size, flipped: true) { rect in
-            preview.layout.draw(in: rect)
-            return true
+    private func installGallery(_ gallery: PanelSpaceOverviewController) {
+        if cachedGallery !== gallery {
+            cachedGallery?.view.removeFromSuperview()
+            cachedGallery = gallery
+            plane.addSubview(gallery.view)
         }
-        gallery.setTransitionSpace(id)
-        return prepareZoom(in: gallery, tile: tile, snapshot: snapshot, at: progress)
+        if gallery.view.frame != plane.bounds { gallery.view.frame = plane.bounds }
     }
 
-    private func prepareZoom(in gallery: PanelSpaceOverviewController, tile: NSRect,
-                             snapshot: NSImage, at progress: CGFloat) -> Zoom {
-        let image = NSImageView()
-        image.image = snapshot
-        image.imageScaling = .scaleProportionallyUpOrDown
-        image.wantsLayer = true
-        image.setAccessibilityElement(false)
-        image.identifier = .init("Edit.Panel.SpaceZoom")
-        let zoom = Zoom(gallery: gallery, image: image, full: bounds, tile: tile)
-        image.frame = zoom.frame(at: progress)
-        addSubview(image)
+    private func retireGallery() {
+        cachedGallery?.view.isHidden = true
+        cachedGallery?.view.setAccessibilityHidden(true)
+        cachedGallery?.view.autoresizingMask = []
+    }
+
+    private func prepare(in gallery: PanelSpaceOverviewController, id: UUID?, tile: CGRect) -> Zoom? {
+        guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion, !bounds.isEmpty, !tile.isEmpty,
+              let layer = plane.layer, let layout = liveLayout, let liveLayer = layout.layer else { return nil }
+        var previewImage: CALayer?
+        var filledBackground = false
+        if id == nil || id == selectedID?() {
+            // Park the mounted layout at the card once. Scaling its common parent then brings
+            // it to full size without moving views, reflowing the shell or capturing a bitmap.
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            showLiveLayout(true)
+            let anchor = CGPoint(x: layout.bounds.width * liveLayer.anchorPoint.x, y: layout.bounds.height * liveLayer.anchorPoint.y)
+            liveLayer.zPosition = 1
+            if liveLayer.backgroundColor == nil {
+                layout.effectiveAppearance.performAsCurrentDrawingAppearance {
+                    liveLayer.backgroundColor = NSColor.windowBackgroundColor.cgColor
+                }
+                filledBackground = true
+            }
+            liveLayer.setAffineTransform(Zoom.map(bounds, to: tile, anchor: anchor))
+            CATransaction.commit()
+        } else if let id, let preview = gallery.spaces.first(where: { $0.id == id }) {
+            let pixels = gallery.thumbnailPixels(for: id) ?? {
+                let snapshot = preview.snapshot ?? NSImage(size: tile.size, flipped: true) { rect in
+                    preview.layout.draw(in: rect)
+                    return true
+                }
+                return snapshot.cgImage(forProposedRect: nil, context: nil, hints: nil)
+            }()
+            guard let pixels else { return nil }
+            let image = CALayer()
+            image.frame = tile
+            image.zPosition = 2
+            image.contentsGravity = .resizeAspect
+            image.contents = pixels
+            image.backgroundColor = NSColor.textBackgroundColor.cgColor
+            layer.addSublayer(image)
+            previewImage = image
+        } else { return nil }
+        gallery.setTransitionSpace(id)
+        let zoom = Zoom(gallery: gallery, plane: layer, image: previewImage, id: id, tile: tile, full: bounds)
+        zoom.filledLiveBackground = filledBackground
         motion = zoom
         return zoom
     }
 
+    private func set(_ zoom: Zoom, transform: CGAffineTransform) {
+        zoom.generation += 1
+        zoom.animationStart = nil
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        zoom.plane.removeAnimation(forKey: "spaceZoom")
+        zoom.plane.setAffineTransform(transform)
+        CATransaction.commit()
+    }
+
     private func settle(_ zoom: Zoom, at progress: CGFloat) {
         guard window?.isVisible == true else { finishMotion(); return }
-        NSAnimationContext.runAnimationGroup { context in
-            context.duration = 0.20
-            context.timingFunction = CAMediaTimingFunction(name: .easeOut)
-            zoom.image.animator().frame = zoom.frame(at: progress)
-        } completionHandler: { [weak self, weak zoom] in
+        let current = zoom.current
+        let target = zoom.transform(at: progress)
+        let distance = min(1, abs(current.a - target.a) / max(0.001, zoom.full.width / zoom.tile.width - 1))
+        guard distance > 0.001 else { finishMotion(); return }
+        set(zoom, transform: target)
+        let generation = zoom.generation
+        zoom.animationStart = current
+        let animation = CABasicAnimation(keyPath: "transform")
+        animation.fromValue = CATransform3DMakeAffineTransform(current)
+        animation.toValue = CATransform3DMakeAffineTransform(target)
+        animation.duration = 0.29 * sqrt(distance)
+        animation.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 0.02, 0.18, 1)
+        if let screen = window?.screen {
+            let maximum = Float(max(1, screen.maximumFramesPerSecond))
+            animation.preferredFrameRateRange = CAFrameRateRange(minimum: min(60, maximum),
+                                                                 maximum: maximum, preferred: maximum)
+        }
+        CATransaction.begin()
+        CATransaction.setCompletionBlock { [weak self, weak zoom] in
             Task { @MainActor in
-                guard let self, let zoom, self.motion === zoom else { return }
+                guard let self, let zoom, self.motion === zoom, zoom.generation == generation else { return }
                 self.finishMotion()
             }
         }
+        zoom.plane.add(animation, forKey: "spaceZoom")
+        if zoom.id == nil, current == .identity, let layer = liveLayout?.layer {
+            // The plus remains visible on the first frame and gives way to the new space.
+            let reveal = CABasicAnimation(keyPath: "opacity")
+            reveal.fromValue = 0
+            reveal.toValue = 1
+            reveal.duration = animation.duration * 0.35
+            layer.add(reveal, forKey: "newSpace")
+        }
+        CATransaction.commit()
     }
 
     private func finishMotion() {
+        finishPendingMount()
         guard let zoom = motion else { return }
         motion = nil
-        zoom.image.removeFromSuperview()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        set(zoom, transform: .identity)
+        zoom.tileImage?.removeFromSuperlayer()
+        liveLayout?.layer?.setAffineTransform(.identity)
+        liveLayout?.layer?.zPosition = 0
+        liveLayout?.layer?.removeAnimation(forKey: "newSpace")
+        if zoom.filledLiveBackground { liveLayout?.layer?.backgroundColor = nil }
+        showLiveLayout(overview == nil)
         zoom.gallery.setTransitionSpace(nil)
-        if overview !== zoom.gallery { zoom.gallery.view.removeFromSuperview() }
+        if overview !== zoom.gallery { retireGallery() }
+        CATransaction.commit()
+        if overview == nil, needsPreparation { prepareOverviewWhenIdle() }
     }
 
     @objc private func magnifyPanel(_ sender: NSMagnificationGestureRecognizer) {
@@ -158,40 +386,60 @@ final class PanelSpaceCanvas: NSView {
 
     func magnify(state: NSGestureRecognizer.State, amount: CGFloat, at point: NSPoint) {
         if state == .began {
-            finishMotion()
+            finishPendingMount()
             pinchOpening = overview == nil
-            pinchID = overview?.spaceID(at: point, in: self) ?? selectedID?()
-            pinchProgress = 0
+            pinchID = motion?.id ?? overview?.spaceID(at: point, in: self) ?? selectedID?()
+            pinchAmount = 0
             pinchStarted = false
         }
         guard let opening = pinchOpening, let id = pinchID else { return }
         switch state {
         case .began, .changed:
-            let progress = min(1, max(0, (opening ? -amount : amount) / 0.45))
-            guard progress > 0.01 || pinchProgress > 0 else { return }
+            let amount = min(1, max(0, (opening ? -amount : amount) / 0.45))
+            guard amount > 0.01 || pinchStarted else { return }
             if !pinchStarted {
-                guard let gallery = overview ?? mount() else { return }
+                if let zoom = motion, zoom.id == id {
+                    if overview == nil {
+                        _ = makeOverview?(zoom.gallery, true)
+                        zoom.gallery.view.setAccessibilityHidden(false)
+                        zoom.gallery.focusSelection()
+                    }
+                    overview = zoom.gallery
+                    showLiveLayout(zoom.tileImage == nil)
+                    pinchStart = min(1, max(0, (zoom.full.width - zoom.rect(using: zoom.current).width) / (zoom.full.width - zoom.tile.width)))
+                } else {
+                    guard let gallery = overview ?? mount() else { return }
+                    if let tile = gallery.thumbnailRect(for: id, in: self) { _ = prepare(in: gallery, id: id, tile: tile) }
+                    pinchStart = opening ? 0 : 1
+                }
                 pinchStarted = true
-                _ = prepareZoom(in: gallery, id: id, at: opening ? 0 : 1)
             }
-            pinchProgress = progress
-            if let motion { motion.image.frame = motion.frame(at: opening ? progress : 1 - progress) }
+            pinchAmount = amount
+            if let motion {
+                let progress = opening ? min(1, pinchStart + amount) : max(0, pinchStart - amount)
+                set(motion, transform: motion.transform(at: progress))
+            }
         case .ended, .cancelled, .failed:
             pinchOpening = nil
-            let commit = state == .ended && pinchProgress >= 0.45
             guard pinchStarted else { return }
-            let endsInGallery = opening ? commit : !commit
-            if endsInGallery {
+            let commit = state == .ended && pinchAmount >= 0.45
+            if opening ? commit : !commit {
                 if let motion { settle(motion, at: 1) }
             } else if let gallery = overview {
                 overview = nil
-                liveLayout?.isHidden = false
-                modeChanged?()
+                gallery.view.setAccessibilityHidden(true)
+                showLiveLayout(true)
                 returnToSpace?(id)
                 if let motion { settle(motion, at: 0) }
-                else { gallery.view.removeFromSuperview() }
+                else { retireGallery() }
             }
         default: break
         }
     }
+
+#if EDIT_AGENT_CHECKS
+    var zoomContentLayerForCheck: CALayer? { motion?.tileImage ?? liveLayout?.layer }
+    var zoomPlaneForCheck: CALayer? { motion?.plane }
+    var zoomFrameForCheck: CGRect? { motion.map { $0.rect(using: $0.current) } }
+#endif
 }

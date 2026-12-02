@@ -133,7 +133,7 @@ enum ZigTestCodeLensCheck {
         let panel = try require(PanelFrameView.containing(document.window.firstResponder)?.panel, "find the bottom panel")
         try PanelSessionCheck.createSpace(in: panel.view)
         try PanelSessionCheck.fill(.terminal, in: document)
-        try PanelSessionCheck.press("Edit.Terminal.SplitRight", in: panel.view)
+        try PanelSessionCheck.frameAction("Split Right", in: panel.view)
         try PanelSessionCheck.fill(.tests, in: document)
         let frame = try require(PanelFrameView.containing(document.window.firstResponder), "choose Tests beside the shell")
         try expect(frame.kind == .tests, "identify Tests separately from the shell")
