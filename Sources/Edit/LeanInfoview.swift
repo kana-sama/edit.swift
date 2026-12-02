@@ -513,6 +513,7 @@ private final class LeanReportRow: NSView {
         } else {
             let text = NSTextField(wrappingLabelWithString: "")
             text.isSelectable = true
+            text.allowsEditingTextAttributes = true
             text.maximumNumberOfLines = 0
             text.lineBreakMode = .byWordWrapping
             text.identifier = .init("Edit.Lean." + key)

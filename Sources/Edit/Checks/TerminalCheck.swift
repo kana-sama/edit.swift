@@ -650,6 +650,48 @@ enum TerminalCheck {
         try clickReport(title, at: NSPoint(x: titleFrame.midX, y: titleFrame.midY), description: "report title")
         try expect(disclosure.state == .on && view("Edit.Lean.Current.Empty", in: report) != nil,
                    "expand the same report by clicking its title")
+
+        let goals = ["first", "second"].map { LeanGoal(name: $0, hypotheses: [.init(names: ["hyp"], type: "Bool")], target: "True") }
+        document.leanInfoview.model.display(.result(fileName: "Proof.lean", position: .init(line: 6, character: 0),
+                                                    goals: goals, expectedType: nil, messages: []))
+        window.layoutIfNeeded()
+        let first = try require(view("Edit.Lean.Current.Tactic.Goal.0", in: report) as? NSTextField, "find the first tactic goal")
+        let second = try require(view("Edit.Lean.Current.Tactic.Goal.1", in: report) as? NSTextField, "find the second tactic goal")
+        func checkInk(_ text: NSAttributedString) throws {
+            for (token, color) in [("case", NSColor.systemBlue), ("hyp", .systemOrange), ("⊢", .systemBlue)] {
+                let offset = (text.string as NSString).range(of: token).location
+                guard offset != NSNotFound else { throw Failure("find \(token) in the displayed Lean goal") }
+                let ink = text.attribute(.foregroundColor, at: offset, effectiveRange: nil) as? NSColor
+                let font = text.attribute(.font, at: offset, effectiveRange: nil) as? NSFont
+                try expect(ink?.usingColorSpace(.sRGB) == color.usingColorSpace(.sRGB)
+                           && font == .monospacedSystemFont(ofSize: report.pointSize, weight: .regular),
+                           "retain the goal color and monospaced font for \(token)")
+            }
+        }
+        try checkInk(first.attributedStringValue)
+        for goal in [first, second] {
+            let rect = windowPosition(of: goal)
+            // Window dispatch installs the shared field editor before delivering the press.
+            try click(at: NSPoint(x: rect.minX + 9, y: rect.maxY - 8), in: window)
+            let editor = try require(goal.currentEditor() as? NSTextView, "activate the selectable Lean goal")
+            try expect(window.firstResponder === editor && !editor.isEditable, "select read-only goal text")
+            try checkInk(editor.attributedString())
+        }
+        try checkInk(first.attributedStringValue)
+        let editor = try require(second.currentEditor() as? NSTextView, "keep the second goal focused")
+        editor.selectWord(nil)
+        let clipboard = NSPasteboard.withUniqueName()
+        defer { clipboard.releaseGlobally() }
+        let textType = try require([.string, NSPasteboard.PasteboardType("NSStringPboardType")].first(where: editor.writablePasteboardTypes.contains),
+                                   "find the goal's plain-text copy type")
+        clipboard.declareTypes([textType], owner: nil)
+        try expect(editor.writeSelection(to: clipboard, type: textType) && clipboard.string(forType: textType) == "case", "copy the selected goal word")
+        let increase = try require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [.command, .shift], timestamp: 0,
+                                   windowNumber: window.windowNumber, context: nil, characters: "+", charactersIgnoringModifiers: "+",
+                                   isARepeat: false, keyCode: 24), "create the goal zoom shortcut")
+        let size = report.pointSize
+        try expect(document.handleTerminalKey(increase) && report.pointSize == size + 1, "zoom from the focused goal text")
+        try checkInk(editor.attributedString())
         document.focusContent()
         try expect(window.firstResponder === document.editor && window.focusedPanelFrame == nil,
                    "release the Lean focus outline when returning to the editor")

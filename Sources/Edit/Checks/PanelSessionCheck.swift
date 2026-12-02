@@ -272,18 +272,26 @@ enum PanelSessionCheck {
         guard let item = gear.menu?.item(withTitle: "Display target before assumptions"), let action = item.action,
               NSApp.sendAction(action, to: item.target, from: item), field("Current.Tactic.Goal.0")?.stringValue == "case intro\n⊢ x = x\nx : Nat",
               gear.menu?.item(withTitle: item.title)?.state == .on else { throw Failure("Change goal presentation from its settings gear.") }
+        guard let frame = PanelFrameView.containing(info),
+              let options = find("Edit.Panel.FrameMenu", in: frame.header) as? NSButton,
+              let menu = options.menu else { throw Failure("Find the Lean frame actions.") }
+        frame.header.menuNeedsUpdate(menu)
+        let sizeCommands = ["Increase Text Size", "Decrease Text Size", "Reset Text Size"]
+        guard menu.item(withTitle: "Pause Updating") != nil, sizeCommands.allSatisfy({ menu.item(withTitle: $0) == nil }),
+              find("Edit.Lean.ZoomOut", in: frame.header) == nil, find("Edit.Lean.ZoomIn", in: frame.header) == nil else {
+            throw Failure("Keep text-size controls out of the Infoview header and frame menu.")
+        }
         let base = info.pointSize
-        guard let key = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [.command, .shift], timestamp: 0,
-            windowNumber: document.window.windowNumber, context: nil, characters: "+", charactersIgnoringModifiers: "+",
-            isARepeat: false, keyCode: 24), document.handleTerminalKey(key), info.pointSize == base + 1,
-              other.pointSize == base else { throw Failure("Zoom only the focused Infoview frame.") }
-        guard let frame = PanelFrameView.containing(info) else { throw Failure("Find the active Lean frame.") }
-        document.window.layoutIfNeeded()
-        try press("Edit.Lean.ZoomOut", in: frame.header)
-        guard info.pointSize == base else { throw Failure("Decrease the text from the frame header.") }
-        try press("Edit.Lean.ZoomIn", in: frame.header)
-        info.resetTextSize(nil)
-        guard info.pointSize == base else { throw Failure("Reset the zoom level.") }
+        for (key, code, modifiers, offset): (String, UInt16, NSEvent.ModifierFlags, CGFloat) in [
+            ("+", 24, [.command, .shift], 1), ("-", 27, .command, 0), ("-", 27, .command, -1), ("0", 29, .command, 0),
+        ] {
+            guard let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: modifiers, timestamp: 0,
+                windowNumber: document.window.windowNumber, context: nil, characters: key, charactersIgnoringModifiers: key,
+                isARepeat: false, keyCode: code), app.routeWindowEvent(event) == nil,
+                  info.pointSize == base + offset, other.pointSize == base else {
+                throw Failure("Route Command-\(key) to the focused Infoview frame.")
+            }
+        }
 
         try activate(button("Current.Action.0"))
         try activate(button("Current.Action.1"))
