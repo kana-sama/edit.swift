@@ -319,12 +319,17 @@ final class PlaydatePreviewView: PlaydateDevicePanelView, NSOpenSavePanelDelegat
             pixels.magnificationFilter = .nearest
             pixels.minificationFilter = .nearest
             pixels.backgroundColor = NSColor.black.cgColor
-            pixels.autoresizingMask = [.layerWidthSizable, .layerHeightSizable]
-            pixels.frame = bounds
             layer?.addSublayer(pixels)
         }
 
         required init?(coder: NSCoder) { nil }
+
+        override func layout() {
+            super.layout()
+            // CALayer's autoresizing mask rounds each fractional resize and the error accumulates.
+            pixels.frame = bounds
+        }
+
         override func mouseDown(with event: NSEvent) { onClick?() }
     }
 }

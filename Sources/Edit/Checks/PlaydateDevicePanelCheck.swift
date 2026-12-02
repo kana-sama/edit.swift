@@ -81,6 +81,7 @@ enum PlaydateDevicePanelCheck {
             }
         }
         guard UserDefaults.standard.object(forKey: key) as? Bool == false else { throw Failure("Persist the selected LCD scaling") }
+        try checkContinuousResize(panel, lcd: lcd)
         log.layoutSubtreeIfNeeded()
         guard let scroll = logs.enclosingScrollView, log.bounds == log.convert(scroll.bounds, from: scroll) else {
             throw Failure("Let the log scroll throughout its own frame")
@@ -170,6 +171,26 @@ enum PlaydateDevicePanelCheck {
             widths.append(lcd.frame.width)
         }
         guard widths[0] > widths[1] else { throw Failure("Switch two existing LCDs between continuous and integer scale") }
+    }
+
+    private static func checkContinuousResize(_ panel: PlaydatePreviewView, lcd: NSView) throws {
+        panel.focusControls()
+        // A one-point change in width changes the LCD height by 0.6 points.
+        for step in 0..<40 {
+            panel.setFrameSize(NSSize(width: 320 + CGFloat(step % 2), height: 324))
+            panel.layoutSubtreeIfNeeded()
+        }
+        let screen = lcd.frame
+        guard let layer = panel.layer,
+              let sample = CGContext(data: nil, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
+                                     space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
+              let rgba = sample.data?.assumingMemoryBound(to: UInt8.self) else { throw Failure("Sample the resized case") }
+        sample.translateBy(x: -screen.midX, y: -(screen.maxY + 8))
+        layer.render(in: sample)
+        guard rgba[0] > 230, rgba[1] > 155, rgba[2] < 80,
+              lcd.layer?.sublayers?.first?.frame == lcd.bounds else {
+            throw Failure("Keep the yellow case clear and the framebuffer fitted after repeated fractional resizes")
+        }
     }
 
     private static func descendants(_ view: NSView) -> [NSView] {
