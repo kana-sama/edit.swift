@@ -5,22 +5,16 @@ import Carbon
 final class PanelSpaceOverviewController: NSViewController {
     private(set) var spaces: [PanelSpacePreview]
     private var selected: UUID?
+    private var transitionSpace: UUID?
     private let onSelect: (UUID) -> Void
     private let onCreate: () -> Void
     private let onDelete: (UUID) -> Void
     private let onDismiss: () -> Void
-
-    private let heading = NSTextField(labelWithString: "Spaces")
-    private let add = OverviewButton()
+    private let add = AddButton()
     private let scroll = NSScrollView()
     private let grid = Grid()
     private var cards: [Card] = []
-    private let inset: CGFloat = 12
-    private let gap: CGFloat = 9
-    private let headerHeight: CGFloat = 39
-    private let cardHeight: CGFloat = 98
-    private var columns: Int { spaces.count > 4 ? 3 : min(2, max(1, spaces.count)) }
-    private var rows: Int { max(1, (spaces.count + columns - 1) / columns) }
+    private var columns = 1
 
     init(spaces: [PanelSpacePreview], selected: UUID?, onSelect: @escaping (UUID) -> Void,
          onCreate: @escaping () -> Void, onDelete: @escaping (UUID) -> Void, onDismiss: @escaping () -> Void) {
@@ -31,27 +25,21 @@ final class PanelSpaceOverviewController: NSViewController {
         self.onDelete = onDelete
         self.onDismiss = onDismiss
         super.init(nibName: nil, bundle: nil)
-        sizeOverview()
     }
 
     required init?(coder: NSCoder) { nil }
 
     override func loadView() {
-        view = Grid(frame: NSRect(origin: .zero, size: preferredContentSize))
+        view = Background()
         view.identifier = .init("Edit.Panel.SpaceOverview")
-        heading.font = .systemFont(ofSize: NSFont.systemFontSize, weight: .semibold)
-        view.addSubview(heading)
-
-        add.title = "New Space"
+        view.setAccessibilityLabel("Spaces")
         add.identifier = .init("Edit.Panel.NewSpace")
-        add.image = NSImage(systemSymbolName: "plus", accessibilityDescription: nil)
-        add.imagePosition = .imageLeading
-        add.bezelStyle = .accessoryBarAction
-        add.controlSize = .small
+        add.setAccessibilityLabel("New Space")
+        add.toolTip = "New Space"
         add.target = self
         add.action = #selector(create)
         add.overview = self
-        view.addSubview(add)
+        grid.addSubview(add)
 
         scroll.drawsBackground = false
         scroll.hasVerticalScroller = true
@@ -66,17 +54,38 @@ final class PanelSpaceOverviewController: NSViewController {
     func update(spaces: [PanelSpacePreview], selected: UUID?) {
         self.spaces = spaces
         self.selected = selected
-        sizeOverview()
         if isViewLoaded {
             configureCards()
             view.needsLayout = true
         }
     }
 
-    private func sizeOverview() {
-        let width = columns == 1 ? 190 : CGFloat(columns) * 148 + CGFloat(columns - 1) * gap
-        preferredContentSize = NSSize(width: width + inset * 2,
-                                      height: headerHeight + CGFloat(min(rows, 3)) * (cardHeight + gap) + 5)
+    func setTransitionSpace(_ id: UUID?) {
+        transitionSpace = id
+        for card in cards { card.open.transitioning = card.open.space.id == id }
+    }
+
+    func thumbnailRect(for id: UUID, in host: NSView) -> NSRect? {
+        view.layoutSubtreeIfNeeded()
+        guard let button = cards.first(where: { $0.open.space.id == id })?.open, !button.bounds.isEmpty else { return nil }
+        return host.convert(button.bounds, from: button)
+    }
+
+    func newTileRect(in host: NSView) -> NSRect? {
+        view.layoutSubtreeIfNeeded()
+        guard !add.bounds.isEmpty else { return nil }
+        return host.convert(add.bounds, from: add)
+    }
+
+    func spaceID(at point: NSPoint, in host: NSView) -> UUID? {
+        let location = grid.convert(point, from: host)
+        guard scroll.documentVisibleRect.contains(location) else { return nil }
+        return cards.first { $0.open.frame.contains(location) }?.open.space.id
+    }
+
+    func revealSpace(_ id: UUID) {
+        guard let button = cards.first(where: { $0.open.space.id == id })?.open else { return }
+        reveal(button)
     }
 
     private func configureCards() {
@@ -88,23 +97,19 @@ final class PanelSpaceOverviewController: NSViewController {
             if let existing = oldCards[space.id] {
                 card = existing
             } else {
-                card = Card(open: ThumbnailButton(space), close: OverviewButton())
+                let button = ThumbnailButton(space)
+                card = Card(open: button, close: CloseButton())
+                card.open.close = card.close
+                card.close.tile = card.open
                 card.open.overview = self
                 card.open.target = self
                 card.open.action = #selector(openSpace(_:))
                 card.close.overview = self
                 card.close.target = self
                 card.close.action = #selector(deleteSpace(_:))
-                card.close.image = NSImage(systemSymbolName: "xmark.circle", accessibilityDescription: nil)?
-                    .withSymbolConfiguration(.init(pointSize: 11, weight: .regular))
-                card.close.imagePosition = .imageOnly
-                card.close.bezelStyle = .accessoryBarAction
-                card.close.showsBorderOnlyWhileMouseInside = true
-                card.close.contentTintColor = .secondaryLabelColor
                 grid.addSubview(card.open)
                 grid.addSubview(card.close)
             }
-            card.open.update(space, number: index + 1, current: space.id == selected)
             card.close.tag = index
             card.close.identifier = .init("Edit.Panel.DeleteSpace.\(space.id.uuidString)")
             if spaces.count == 1, case .frame(.empty, _, _, _) = space.layout {
@@ -112,8 +117,10 @@ final class PanelSpaceOverviewController: NSViewController {
             } else {
                 card.close.isEnabled = true
             }
-            card.close.toolTip = "Close Space \(index + 1)…"
+            card.close.toolTip = "Close Space \(index + 1)"
             card.close.setAccessibilityLabel(card.close.toolTip)
+            card.open.update(space, number: index + 1, current: space.id == selected)
+            card.open.transitioning = space.id == transitionSpace
             return card
         }
         let active = Set(spaces.map(\.id))
@@ -121,72 +128,93 @@ final class PanelSpaceOverviewController: NSViewController {
             removed.open.removeFromSuperview()
             removed.close.removeFromSuperview()
         }
-        let order: [NSView] = [add] + cards.flatMap { [$0.open as NSView, $0.close] }
+        let order: [NSView] = cards.flatMap { [$0.open as NSView, $0.close] } + [add]
         for (index, button) in order.enumerated() { button.nextKeyView = order[(index + 1) % order.count] }
         if let previousID, !active.contains(previousID) { focusSelection() }
     }
 
     override func viewDidLayout() {
         super.viewDidLayout()
-        let width = view.bounds.width
-        heading.frame = NSRect(x: inset + 1, y: 11, width: 75, height: 19)
-        let addSize = add.fittingSize
-        add.frame = NSRect(x: width - inset - addSize.width, y: (headerHeight - addSize.height) / 2,
-                           width: addSize.width, height: addSize.height)
-        scroll.frame = NSRect(x: 0, y: headerHeight, width: width, height: max(0, view.bounds.height - headerHeight))
-        grid.frame.size = NSSize(width: scroll.contentSize.width, height: CGFloat(rows) * (cardHeight + gap) + 5)
-        let innerWidth = grid.frame.width - 2 * inset
-        let cardWidth = max(1, floor((innerWidth - CGFloat(columns - 1) * gap) / CGFloat(columns)))
-        for (index, card) in cards.enumerated() {
-            let rect = NSRect(x: inset + CGFloat(index % columns) * (cardWidth + gap),
-                              y: 3 + CGFloat(index / columns) * (cardHeight + gap),
-                              width: cardWidth, height: cardHeight)
-            card.open.frame = rect
-            card.close.frame = NSRect(x: rect.maxX - 21, y: rect.maxY - 21, width: 21, height: 21)
+        let resized = scroll.frame.size != view.bounds.size
+        let focused = view.window?.firstResponder as? OverviewButton
+        let retainVisibleFocus = resized && focused?.superview === grid && focused.map { scroll.documentVisibleRect.intersects($0.frame) } == true
+        scroll.frame = view.bounds
+        let size = scroll.contentSize
+        guard size.width > 0, size.height > 0 else { return }
+        let aspect = view.bounds.width / view.bounds.height
+        let gap = min(18, max(8, min(size.width, size.height) * 0.07))
+        let inset = gap
+        let innerWidth = max(1, size.width - 2 * inset)
+        let innerHeight = max(1, size.height - 2 * inset)
+        // Keep a useful preview for each panel shape. Scroll once additional rows
+        // would make a narrow shell or a portrait device frame hard to recognize.
+        let minimumWidth = min(innerWidth, max(104, min(290, 49 * aspect)))
+        let count = cards.count + 1
+        let fittingColumns = max(1, Int((innerWidth + gap) / (minimumWidth + gap)))
+        columns = min(fittingColumns, Int(ceil(sqrt(Double(count)))))
+        let rows = (count + columns - 1) / columns
+        let width = (innerWidth - CGFloat(columns - 1) * gap) / CGFloat(columns)
+        let height = (innerHeight - CGFloat(rows - 1) * gap) / CGFloat(rows)
+        let maximumWidth = min(width, size.width * 0.5, innerHeight * aspect)
+        let tileWidth = min(maximumWidth, max(minimumWidth, height * aspect))
+        let tileHeight = tileWidth / aspect
+        let gridWidth = tileWidth * CGFloat(columns) + gap * CGFloat(columns - 1)
+        let gridHeight = tileHeight * CGFloat(rows) + gap * CGFloat(rows - 1)
+        grid.frame.size = NSSize(width: size.width, height: max(size.height, gridHeight + 2 * inset))
+        let origin = NSPoint(x: (size.width - gridWidth) / 2, y: (grid.frame.height - gridHeight) / 2)
+        for index in 0..<count {
+            let rect = NSRect(x: origin.x + CGFloat(index % columns) * (tileWidth + gap),
+                              y: origin.y + CGFloat(index / columns) * (tileHeight + gap),
+                              width: tileWidth, height: tileHeight)
+            if cards.indices.contains(index) {
+                let card = cards[index]
+                card.open.frame = rect
+                card.close.frame = NSRect(x: rect.minX - 6, y: rect.minY - 6, width: 21, height: 21)
+            } else { add.frame = rect }
         }
-    }
-
-    override func viewDidAppear() {
-        super.viewDidAppear()
-        focusSelection()
+        if retainVisibleFocus, let focused { grid.scrollToVisible(focused.frame.insetBy(dx: -6, dy: -6)) }
     }
 
     func focusSelection() {
-        if let index = spaces.firstIndex(where: { $0.id == selected }) ?? spaces.indices.first { focus(at: index) }
-        else { view.window?.makeFirstResponder(add) }
+        let index = spaces.firstIndex(where: { $0.id == selected }) ?? 0
+        focus(at: index)
+    }
+
+    private func reveal(_ button: NSView) {
+        view.layoutSubtreeIfNeeded()
+        grid.scrollToVisible(button.frame.insetBy(dx: -6, dy: -6))
     }
 
     private func focus(at index: Int) {
-        guard cards.indices.contains(index) else { return }
-        view.layoutSubtreeIfNeeded()
-        let button = cards[index].open
+        guard (0...cards.count).contains(index) else { return }
+        let button = index == cards.count ? add as NSButton : cards[index].open
         view.window?.makeFirstResponder(button)
-        grid.scrollToVisible(button.frame.insetBy(dx: -3, dy: -3))
+        reveal(button)
     }
 
     @objc private func create() { onCreate() }
     @objc private func openSpace(_ sender: ThumbnailButton) { onSelect(sender.space.id) }
     @objc private func deleteSpace(_ sender: NSButton) {
-        if spaces.indices.contains(sender.tag) { onDelete(spaces[sender.tag].id) }
+        if spaces.indices.contains(sender.tag), sender.isEnabled { onDelete(spaces[sender.tag].id) }
     }
 
     private func handleKey(_ event: NSEvent, from button: OverviewButton) -> Bool {
         guard event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty else { return false }
         let key = Int(event.keyCode)
         if key == kVK_Escape { onDismiss(); return true }
-        let index = cards.firstIndex { $0.open === button || $0.close === button }
         if key == kVK_Return || key == kVK_ANSI_KeypadEnter {
             button.performClick(nil)
             return true
         }
-        guard let index else { return false }
+        let found = cards.firstIndex { $0.open === button || $0.close === button }
+        guard let index = button === add ? cards.count : found else { return false }
         switch key {
         case kVK_LeftArrow: focus(at: max(0, index - 1))
-        case kVK_RightArrow: focus(at: min(cards.count - 1, index + 1))
+        case kVK_RightArrow: focus(at: min(cards.count, index + 1))
         case kVK_UpArrow: if index >= columns { focus(at: index - columns) }
-        case kVK_DownArrow: if index / columns + 1 < rows { focus(at: min(cards.count - 1, index + columns)) }
+        case kVK_DownArrow: if index / columns < cards.count / columns { focus(at: min(cards.count, index + columns)) }
         case kVK_Delete, kVK_ForwardDelete:
-            if cards[index].close.isEnabled { onDelete(cards[index].open.space.id) }
+            if cards.indices.contains(index), cards[index].close.isEnabled { onDelete(cards[index].open.space.id) }
         default: return false
         }
         return true
@@ -194,78 +222,159 @@ final class PanelSpaceOverviewController: NSViewController {
 
     private struct Card {
         let open: ThumbnailButton
-        let close: OverviewButton
+        let close: CloseButton
     }
 
-    private final class Grid: NSView {
-        override var isFlipped: Bool { true }
+    private class Grid: NSView { override var isFlipped: Bool { true } }
+    private final class Background: Grid {
+        override var isOpaque: Bool { true }
+        override func draw(_ dirtyRect: NSRect) {
+            NSColor.windowBackgroundColor.setFill()
+            dirtyRect.fill()
+        }
     }
 
     private class OverviewButton: NSButton {
         weak var overview: PanelSpaceOverviewController?
         override var acceptsFirstResponder: Bool { isEnabled }
+        override var isFlipped: Bool { true }
         override func keyDown(with event: NSEvent) {
             if overview?.handleKey(event, from: self) != true { super.keyDown(with: event) }
         }
+
+        func symbol(_ name: String, color: NSColor, weight: NSFont.Weight, in rect: NSRect) {
+            let configuration = NSImage.SymbolConfiguration(pointSize: rect.height, weight: weight)
+                .applying(.init(paletteColors: [color]))
+            let image = NSImage(systemSymbolName: name, accessibilityDescription: nil)?.withSymbolConfiguration(configuration)
+            image?.draw(in: rect, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
+        }
     }
 
-    private final class ThumbnailButton: OverviewButton {
+    private class TileButton: OverviewButton {
+        override func drawFocusRingMask() { outline.fill() }
+        var outline: NSBezierPath { NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 1), xRadius: 7, yRadius: 7) }
+        override var focusRingMaskBounds: NSRect { bounds }
+
+        override init(frame: NSRect) {
+            super.init(frame: frame)
+            isBordered = false
+            focusRingType = .exterior
+        }
+        required init?(coder: NSCoder) { nil }
+    }
+
+    private final class AddButton: TileButton {
+        override func draw(_ dirtyRect: NSRect) {
+            let path = outline
+            NSColor.labelColor.withAlphaComponent(isHighlighted ? 0.09 : 0.035).setFill()
+            path.fill()
+            NSColor.separatorColor.setStroke()
+            path.setLineDash([4, 3], count: 2, phase: 0)
+            path.stroke()
+            let side = min(22, bounds.height * 0.45, bounds.width * 0.45)
+            symbol("plus", color: .labelColor, weight: .regular,
+                   in: NSRect(x: bounds.midX - side / 2, y: bounds.midY - side / 2, width: side, height: side))
+        }
+    }
+
+    private final class CloseButton: OverviewButton {
+        weak var tile: ThumbnailButton?
+        override func resignFirstResponder() -> Bool {
+            let result = super.resignFirstResponder()
+            if result { DispatchQueue.main.async { [weak self] in self?.tile?.updateClose() } }
+            return result
+        }
+        override func draw(_ dirtyRect: NSRect) {
+            let circle = NSBezierPath(ovalIn: bounds.insetBy(dx: 2, dy: 2))
+            NSColor.controlBackgroundColor.setFill()
+            circle.fill()
+            NSColor.separatorColor.setStroke()
+            circle.stroke()
+            symbol("xmark", color: .labelColor, weight: .semibold, in: bounds.insetBy(dx: 6.5, dy: 6.5))
+        }
+    }
+
+    private final class ThumbnailButton: TileButton {
         var space: PanelSpacePreview
+        weak var close: CloseButton?
         private var current = false
-        private var caption = ""
-        private var previewBounds: NSRect { NSRect(x: 1, y: 1, width: max(0, bounds.width - 2), height: max(0, bounds.height - 24)) }
-        override var isFlipped: Bool { true }
+        private var hovered = false
+        private var tracking: NSTrackingArea?
+        var transitioning = false { didSet { updateClose(); needsDisplay = true; noteFocusRingMaskChanged() } }
 
         init(_ space: PanelSpacePreview) {
             self.space = space
             super.init(frame: .zero)
             identifier = .init("Edit.Panel.SpaceCard.\(space.id.uuidString)")
-            isBordered = false
-            focusRingType = .exterior
         }
         required init?(coder: NSCoder) { nil }
 
         func update(_ space: PanelSpacePreview, number: Int, current: Bool) {
             self.space = space
             self.current = current
-            caption = "Space \(number)"
+            let name = "Space \(number)"
             let description = space.layout.frameDescriptions.joined(separator: ", ")
-            setAccessibilityLabel(current ? "\(caption), current space" : caption)
+            setAccessibilityLabel(current ? "\(name), current space" : name)
             setAccessibilityHelp(description)
-            toolTip = description
+            let closeAction = NSAccessibilityCustomAction(name: "Close Space") { [weak self] in
+                guard let self, let close, close.isEnabled else { return false }
+                overview?.deleteSpace(close)
+                return true
+            }
+            setAccessibilityCustomActions(close?.isEnabled == true ? [closeAction] : [])
+            toolTip = "\(name) — \(description)"
+            updateClose()
             needsDisplay = true
         }
 
-        override var focusRingMaskBounds: NSRect { previewBounds }
-        override func drawFocusRingMask() {
-            NSBezierPath(roundedRect: previewBounds, xRadius: 7, yRadius: 7).fill()
+        override func updateTrackingAreas() {
+            super.updateTrackingAreas()
+            if let tracking { removeTrackingArea(tracking) }
+            let area = NSTrackingArea(rect: bounds.insetBy(dx: -6, dy: -6),
+                                      options: [.mouseEnteredAndExited, .activeInKeyWindow], owner: self)
+            addTrackingArea(area)
+            tracking = area
+        }
+        override func mouseEntered(with event: NSEvent) { hovered = true; updateClose() }
+        override func mouseExited(with event: NSEvent) { hovered = false; updateClose() }
+        override func becomeFirstResponder() -> Bool {
+            let result = super.becomeFirstResponder()
+            if result { close?.isHidden = transitioning || close?.isEnabled != true }
+            return result
+        }
+        override func resignFirstResponder() -> Bool {
+            let result = super.resignFirstResponder()
+            if result { DispatchQueue.main.async { [weak self] in self?.updateClose() } }
+            return result
         }
 
+        func updateClose() {
+            close?.isHidden = transitioning || close?.isEnabled != true ||
+                !(current || hovered || window?.firstResponder === self || window?.firstResponder === close)
+        }
+
+        override func drawFocusRingMask() { if !transitioning { super.drawFocusRingMask() } }
+
         override func draw(_ dirtyRect: NSRect) {
-            let preview = previewBounds
-            let shape = NSBezierPath(roundedRect: preview, xRadius: 7, yRadius: 7)
+            guard !transitioning else { return }
+            let path = outline
             NSGraphicsContext.saveGraphicsState()
-            shape.addClip()
-            space.layout.draw(in: preview)
+            path.addClip()
+            space.draw(in: bounds)
             if isHighlighted {
-                NSColor.selectedControlColor.withAlphaComponent(0.20).setFill()
-                preview.fill()
+                NSColor.selectedControlColor.withAlphaComponent(0.18).setFill()
+                bounds.fill()
             }
             NSGraphicsContext.restoreGraphicsState()
             (current ? NSColor.controlAccentColor : NSColor.separatorColor).setStroke()
-            shape.lineWidth = current ? 2 : 1
-            shape.stroke()
-
-            let y = preview.maxY + 4
-            if current, let check = NSImage(systemSymbolName: "checkmark", accessibilityDescription: nil)?
-                .withSymbolConfiguration(.init(pointSize: 12, weight: .bold).applying(.init(paletteColors: [.controlAccentColor]))) {
-                check.draw(in: NSRect(x: 1, y: y + 1, width: 12, height: 12), from: .zero, operation: .sourceOver,
-                           fraction: 1, respectFlipped: true, hints: nil)
+            path.lineWidth = current ? 2 : 1
+            path.stroke()
+            if current, bounds.width > 40, bounds.height > 22 {
+                let badge = NSRect(x: bounds.maxX - 20, y: bounds.maxY - 20, width: 16, height: 16)
+                NSColor.controlAccentColor.setFill()
+                NSBezierPath(ovalIn: badge).fill()
+                symbol("checkmark", color: .white, weight: .bold, in: badge.insetBy(dx: 3.5, dy: 3.5))
             }
-            let x: CGFloat = current ? 17 : 2
-            (caption as NSString).draw(in: NSRect(x: x, y: y, width: max(0, bounds.width - x - 21), height: 16),
-                                       withAttributes: [.font: NSFont.systemFont(ofSize: 11, weight: current ? .semibold : .regular),
-                                                        .foregroundColor: current ? NSColor.labelColor : NSColor.secondaryLabelColor])
         }
     }
 }

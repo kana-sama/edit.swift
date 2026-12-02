@@ -8,6 +8,7 @@ final class PanelFrameHeader: NSView, NSDraggingSource, NSMenuDelegate {
     private let options = NSButton()
     private var kind: PanelFrameKind = .empty
     private var down: NSEvent?
+    private weak var dragOrigin: TerminalPanel?
     private var pointerArea: NSTrackingArea?
     private var hovering = false
 
@@ -111,46 +112,40 @@ final class PanelFrameHeader: NSView, NSDraggingSource, NSMenuDelegate {
 
     override func mouseDown(with event: NSEvent) {
         down = event
-        owner?.onFocus?()
     }
 
-    override func mouseUp(with event: NSEvent) { down = nil }
+    override func mouseUp(with event: NSEvent) {
+        if down != nil { owner?.onFocus?() }
+        down = nil
+    }
 
     override func mouseDragged(with event: NSEvent) {
-        guard let down, let owner,
-              hypot(event.locationInWindow.x - down.locationInWindow.x, event.locationInWindow.y - down.locationInWindow.y) > 3 else { return }
+        guard let down, let owner, let panel = owner.panel, window != nil,
+              hypot(event.locationInWindow.x - down.locationInWindow.x, event.locationInWindow.y - down.locationInWindow.y) > 3,
+              let image = PanelThumbnail.capture(owner, maxSize: NSSize(width: 224, height: 144)) else { return }
         self.down = nil
         let item = NSPasteboardItem()
         item.setString(owner.id.uuidString, forType: PanelFrameView.pasteboardType)
         let drag = NSDraggingItem(pasteboardWriter: item)
-        let image = dragImage()
-        let pointer = convert(event.locationInWindow, from: nil)
-        let rect = NSRect(x: pointer.x - 12, y: pointer.y - image.size.height / 2, width: image.size.width, height: image.size.height)
+        // Start from the panel surface, which stays attached when the source header lifts away.
+        let surface = panel.view
+        let pointer = surface.convert(event.locationInWindow, from: nil)
+        let anchor = convert(down.locationInWindow, from: nil).x / max(1, bounds.width)
+        let rect = NSRect(x: pointer.x - image.size.width * min(1, max(0, anchor)),
+                          y: pointer.y - image.size.height + 5, width: image.size.width, height: image.size.height)
         drag.setDraggingFrame(rect, contents: image)
-        let session = beginDraggingSession(with: [drag], event: event, source: self)
+        dragOrigin = panel
+        let session = surface.beginDraggingSession(with: [drag], event: event, source: self)
         session.animatesToStartingPositionsOnCancelOrFail = false
     }
 
-    private func dragImage() -> NSImage {
-        let paragraph = NSMutableParagraphStyle()
-        paragraph.lineBreakMode = .byTruncatingTail
-        let label = NSAttributedString(string: title.stringValue, attributes: [
-            .font: NSFont.systemFont(ofSize: NSFont.smallSystemFontSize, weight: .medium),
-            .foregroundColor: NSColor.labelColor, .paragraphStyle: paragraph,
-        ])
-        let size = NSSize(width: min(200, ceil(label.size().width) + 36), height: 24)
-        let symbol = NSImage(systemSymbolName: kind.symbolName, accessibilityDescription: nil)
-        return NSImage(size: size, flipped: false) { rect in
-            let path = NSBezierPath(roundedRect: rect.insetBy(dx: 0.5, dy: 0.5), xRadius: 7, yRadius: 7)
-            NSColor.windowBackgroundColor.setFill()
-            path.fill()
-            NSColor.separatorColor.setStroke()
-            path.stroke()
-            symbol?.draw(in: NSRect(x: 7, y: 5, width: 14, height: 14))
-            let height = ceil(label.size().height)
-            label.draw(in: NSRect(x: 25, y: floor((rect.height - height) / 2), width: rect.width - 32, height: height))
-            return true
-        }
+    func draggingSession(_ session: NSDraggingSession, willBeginAt screenPoint: NSPoint) {
+        if let owner { _ = dragOrigin?.beginFrameDrag(owner) }
+    }
+
+    func draggingSession(_ session: NSDraggingSession, endedAt screenPoint: NSPoint, operation: NSDragOperation) {
+        dragOrigin?.cancelFrameDrag()
+        dragOrigin = nil
     }
 
     func draggingSession(_ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation {

@@ -13,6 +13,9 @@ struct PanelFrameEdges: OptionSet {
 
 @MainActor
 final class PanelFrameBorder: NSView {
+#if EDIT_AGENT_CHECKS
+    var didPaintForCheck: ((NSRect) -> Void)?
+#endif
     var edges: PanelFrameEdges = .all {
         didSet { if edges != oldValue { needsDisplay = true } }
     }
@@ -74,6 +77,9 @@ final class PanelFrameBorder: NSView {
         arcs.lineWidth = width
         color.setStroke()
         arcs.stroke()
+#if EDIT_AGENT_CHECKS
+        didPaintForCheck?(bounds)
+#endif
     }
 
     private func bottomCornerRadii() -> (left: CGFloat, right: CGFloat) {

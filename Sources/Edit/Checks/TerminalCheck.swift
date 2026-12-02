@@ -17,6 +17,7 @@ enum TerminalCheck {
         try checkToolbar(in: window)
         try checkTranscriptStyleBounds()
         try PanelDividerCheck.run(in: app)
+        try PanelFrameDragCheck.run(in: app)
 
         func key(_ characters: String, _ modifiers: NSEvent.ModifierFlags, code: UInt16) throws -> NSEvent {
             try require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: modifiers, timestamp: 0,
@@ -75,13 +76,22 @@ enum TerminalCheck {
         let center = NSPoint(x: destination.bounds.midX, y: destination.bounds.midY)
         let pasteboard = NSPasteboard.withUniqueName()
         defer { pasteboard.releaseGlobally() }
+        let startingFocus = window.firstResponder
+        guard let movingFrame = PanelFrameView.containing(source), bottom.beginFrameDrag(movingFrame) else {
+            throw Failure("Lift the running shell from the panel.")
+        }
+        try expect(terminal.window == nil && bottom.snapshot().spaces.first?.lastPane == moving,
+                   "remove the last live frame from the visible layout while keeping its saved space intact")
         try PanelFrameOutlineCheck.checkDropPreview(from: source, onto: destination, pasteboard: pasteboard)
         let drag = CheckDraggingInfo(source: source, location: destination.convert(center, to: nil), pasteboard: pasteboard)
         try expect(destination.draggingEntered(drag) == .move, "accept a header dragged to the center of an empty frame")
         destination.draggingExited(drag)
-        try expect(terminal.isDescendant(of: bottom.view) && controller.snapshot().spaces.first?.lastPane != moving,
+        bottom.cancelFrameDrag()
+        try expect(terminal.isDescendant(of: bottom.view) && window.firstResponder === startingFocus &&
+                   controller.snapshot().spaces.first?.lastPane != moving,
                    "keep both layouts intact after an abandoned drag")
-        try expect(destination.draggingEntered(drag) == .move && destination.performDragOperation(drag) &&
+        try expect(bottom.beginFrameDrag(movingFrame) && destination.draggingEntered(drag) == .move &&
+                   destination.performDragOperation(drag) &&
                    terminal.window === window && terminal.process.shellPid == pid &&
                    controller.snapshot().spaces.first?.lastPane == moving &&
                    view("Edit.Panel.ChooseContent", in: bottom.view) != nil,
@@ -104,6 +114,7 @@ enum TerminalCheck {
         try checkSharedDivider(outer)
         try checkSharedDivider(inner)
         try checkFocusOutline(in: document, terminals: [terminal, right, below])
+        try PanelFrameOutlineCheck.checkResize(in: document, outer: outer, inner: inner, responder: below)
 
         let increase = try key("+", [.command, .shift], code: 24)
         let reset = try key("0", .command, code: 29)

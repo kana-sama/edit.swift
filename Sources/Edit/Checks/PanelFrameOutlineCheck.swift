@@ -7,6 +7,12 @@ enum PanelFrameOutlineCheck {
         init(_ message: String) { errorDescription = "Panel frame outline: " + message }
     }
 
+    private final class DragTimer: NSObject {
+        let tick: () -> Void
+        init(_ tick: @escaping () -> Void) { self.tick = tick }
+        @objc func fire() { tick() }
+    }
+
     static func checkDropPreview(from header: NSView, onto destination: PanelFrameView, pasteboard: NSPasteboard) throws {
         guard let preview = destination.subviews.first(where: { $0.identifier?.rawValue == "Edit.Panel.DropPreview" }) else {
             throw Failure("Find the frame drop preview.")
@@ -30,6 +36,98 @@ enum PanelFrameOutlineCheck {
         guard preview.isHidden else { throw Failure("Clear the drop preview when the drag leaves the frame.") }
     }
 
+    static func checkResize(in document: DocumentWindow, outer: NSSplitView, inner: NSSplitView, responder: NSView) throws {
+        let window = document.window
+        guard let frame = PanelFrameView.containing(responder), window.makeFirstResponder(responder),
+              outer.isVertical, !inner.isVertical, let inspector = window.contentViewController as? NSSplitViewController else {
+            throw Failure("Focus the lower right frame in a nested split.")
+        }
+        let originalWindow = window.frame
+        let position = inner.arrangedSubviews[0].frame.maxY
+        let inspectorDivider = inspector.splitViewItems.count - 2
+        let inspectorPosition = inspector.splitView.arrangedSubviews[inspectorDivider].frame.maxX
+        var paintedDivider = NSRect.zero
+        var paintedOutline = NSRect.zero
+        TerminalPanel.didPaintFocusedDividerForCheck = { split, rect in
+            if split === outer { paintedDivider = rect }
+        }
+        frame.outline.didPaintForCheck = { paintedOutline = $0 }
+        window.setFrameOrigin(NSPoint(x: -16_000, y: -16_000))
+        window.orderBack(nil)
+        defer {
+            TerminalPanel.didPaintFocusedDividerForCheck = nil
+            frame.outline.didPaintForCheck = nil
+            window.orderOut(nil)
+            window.setFrame(originalWindow, display: false)
+            inspector.splitView.setPosition(inspectorPosition, ofDividerAt: inspectorDivider)
+            inner.setPosition(position, ofDividerAt: 0)
+            window.layoutIfNeeded()
+        }
+        guard window.alphaValue == 0, !NSApp.isActive else { throw Failure("Keep the resize check invisible.") }
+        frame.invalidateOutline()
+        func displayCycle() {
+            window.layoutIfNeeded()
+            window.displayIfNeeded()
+            CATransaction.flush()
+            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.06))
+        }
+        displayCycle()
+
+        func checkPaint(_ operation: String) throws {
+            let rect = outer.convert(frame.bounds, from: frame)
+            let divider = NSRect(x: outer.arrangedSubviews[0].frame.maxX, y: 0,
+                                 width: outer.dividerThickness, height: outer.bounds.height)
+            let expected = divider.intersection(rect.insetBy(dx: -outer.dividerThickness, dy: -outer.dividerThickness))
+            guard paintedDivider == expected, paintedOutline == frame.bounds else {
+                throw Failure("Repaint the focused frame during \(operation). Drew shared \(paintedDivider), outer \(paintedOutline); expected shared \(expected), outer \(frame.bounds).")
+            }
+        }
+        try checkPaint("initial layout")
+        func mouse(_ type: NSEvent.EventType, by offset: CGFloat) throws -> NSEvent {
+            let point = NSPoint(x: inner.bounds.midX, y: position + inner.dividerThickness / 2 + offset)
+            guard let event = NSEvent.mouseEvent(with: type, location: inner.convert(point, to: nil),
+                modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                context: nil, eventNumber: 1, clickCount: 1, pressure: 1) else { throw Failure("Create the divider event.") }
+            return event
+        }
+        let down = try mouse(.leftMouseDown, by: 0)
+        let first = try mouse(.leftMouseDragged, by: 32)
+        let second = try mouse(.leftMouseDragged, by: -18)
+        let up = try mouse(.leftMouseUp, by: -18)
+        var step = 0
+        var failure: Error?
+        // Give AppKit a display cycle after each drag event. Reading paint callbacks here
+        // does not ask AppKit to draw the divider, unlike capturing the view or rendering its layer.
+        let driver = DragTimer {
+            let offset: CGFloat = step == 0 ? 32 : -18
+            do {
+                guard abs(inner.arrangedSubviews[0].frame.maxY - position - offset) <= 1 else {
+                    throw Failure("Move the nested divider before sampling its shared edge.")
+                }
+                try checkPaint("native divider tracking")
+            } catch { failure = error }
+            step += 1
+            NSApp.postEvent(step == 1 && failure == nil ? second : up, atStart: false)
+        }
+        let timer = Timer(timeInterval: 0.075, target: driver, selector: #selector(DragTimer.fire), userInfo: nil, repeats: true)
+        RunLoop.main.add(timer, forMode: .eventTracking)
+        NSApp.postEvent(first, atStart: false)
+        inner.mouseDown(with: down)
+        timer.invalidate()
+        if let failure { throw failure }
+        guard step == 2 else { throw Failure("Sample both intermediate drag positions.") }
+
+        inspector.splitView.setPosition(inspectorPosition - 40, ofDividerAt: inspectorDivider)
+        displayCycle()
+        try checkPaint("panel resize")
+        var larger = window.frame
+        larger.size.width += 80
+        larger.size.height += 60
+        window.setFrame(larger, display: true)
+        displayCycle()
+        try checkPaint("window resize")
+    }
+
     static func run(in document: DocumentWindow, responder: NSView) throws {
         let window = document.window
         guard let frame = PanelFrameView.containing(responder), let surface = frame.panel?.view else {
@@ -40,7 +138,8 @@ enum PanelFrameOutlineCheck {
 
         // A shared border occupies the divider between the frames. An outer border
         // occupies the first point inside the content area of the panel.
-        guard let content = surface.subviews.first(where: { $0.identifier?.rawValue == "Edit.Terminal.Content" }) else {
+        let ancestors = sequence(first: frame as NSView, next: \.superview)
+        guard let content = ancestors.first(where: { $0.identifier?.rawValue == "Edit.Terminal.Content" }) else {
             throw Failure("Find the space containing the frame.")
         }
         let space = frame.convert(content.bounds, from: content)

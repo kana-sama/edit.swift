@@ -9,7 +9,8 @@ enum PanelSessionCheck {
     }
 
     static func run(in app: Edit, captureOverview: (NSWindow) throws -> Void = { _ in }) async throws {
-        try PanelSpaceOverviewCheck.run(capture: captureOverview)
+        try PanelSpaceOverviewCheck.run()
+        try await checkInlineOverview(in: app, capture: captureOverview)
         try checkContentButtons()
         try checkSpaceManagement(in: app)
         let root = FileManager.default.temporaryDirectory.appending(path: "panel-spaces-\(UUID())", directoryHint: .isDirectory)
@@ -121,7 +122,8 @@ enum PanelSessionCheck {
         let kinds = PanelFrameKind.allCases.filter { $0 != .empty }
         let buttons = try kinds.map { kind -> NSButton in
             guard let button = find("Edit.Panel.Choose.\(kind.rawValue)", in: frame) as? NSButton,
-                  button.title == kind.title, button.image != nil, button.accessibilityLabel() == kind.title else {
+                  button.title == kind.title, button.image != nil, button.imagePosition == .imageAbove,
+                  button.accessibilityLabel() == kind.title else {
                 throw Failure("Label each content choice with its name and symbol.")
             }
             return button
@@ -131,15 +133,21 @@ enum PanelSessionCheck {
         }
         var chosen: PanelFrameKind?
         frame.onChoose = { chosen = $0 }
-        for (width, rows) in [(800, 1), (280, 2), (160, 4)] {
-            window.setContentSize(NSSize(width: width, height: 160))
+        for (width, height, rows) in [(800, 110, 1), (800, 200, 2), (280, 160, 2), (180, 219, 2), (160, 340, 4)] {
+            window.setContentSize(NSSize(width: width, height: height))
             window.layoutIfNeeded()
             let rects = buttons.map { $0.convert($0.bounds, to: frame) }
             let area = NSRect(x: 0, y: 0, width: frame.bounds.width, height: frame.header.frame.minY)
-            guard buttons.allSatisfy({ !$0.isHidden && $0.bounds.width >= $0.intrinsicContentSize.width }),
-                  rects.allSatisfy(area.contains), Set(rects.map(\.midY)).count == rows,
+            guard buttons.allSatisfy({ !$0.isHidden && $0.bounds.width >= $0.intrinsicContentSize.width &&
+                $0.bounds.height >= $0.intrinsicContentSize.height && $0.title.replacingOccurrences(of: "\n", with: " ") == $0.accessibilityLabel() }),
+                  rects.allSatisfy({ area.contains($0) && $0.size == rects[0].size }),
+                  Set(rects.map(\.midY)).count == rows,
                   rects.indices.allSatisfy({ index in rects.dropFirst(index + 1).allSatisfy { !rects[index].intersects($0) } })
             else { throw Failure("Fit four legible, separate choices in \(rows) rows.") }
+            let grid = rects.reduce(NSRect.null) { $0.union($1) }
+            guard abs(grid.midX - area.midX) <= 1, abs(grid.midY - area.midY) <= 1 else {
+                throw Failure("Center the content tiles in the available pane.")
+            }
         }
         frame.focusChooser()
         guard window.firstResponder === buttons[0],
@@ -263,6 +271,118 @@ enum PanelSessionCheck {
         let overview = try openOverview(in: host)
         guard overview.spaces.indices.contains(index) else { throw Failure("Find space \(index + 1).") }
         try press("Edit.Panel.SpaceCard.\(overview.spaces[index].id.uuidString)", in: overview.view)
+    }
+
+    private static func checkInlineOverview(in app: Edit, capture: (NSWindow) throws -> Void) async throws {
+        let document = app.makeDocument()
+        let window = document.window
+        defer { window.close() }
+        window.setContentSize(NSSize(width: 820, height: 530))
+        document.editor.string = "const std = @import(\"std\");\n\npub fn main() void {\n    std.debug.print(\"Hello, Playdate!\\n\", .{});\n}\n"
+        document.togglePanel(.below)
+        let header = try header(.below, in: document)
+        try fill(.terminal, in: document)
+        guard let terminal = window.firstResponder as? LocalProcessTerminalView,
+              let panel = PanelFrameView.containing(terminal)?.panel,
+              let canvas = find("Edit.Panel.Canvas", in: panel.view) as? PanelSpaceCanvas,
+              let original = panel.snapshot().selectedSpace else { throw Failure("Find the bottom panel canvas.") }
+        try press("Edit.Terminal.SplitRight", in: header)
+        try fill(.log, in: document)
+        window.layoutIfNeeded()
+        // The fixture window is unordered. Let SwiftTerm publish frames exactly as it does in a visible window.
+        terminal.suspendsRenderingWhenNotVisible = false
+        let directory = FileManager.default.temporaryDirectory.path
+        terminal.startProcess(executable: "/bin/sh",
+            args: ["-c", "printf '\\033[2J\\033[H$ zig build test\\n\\033[48;2;210;32;164m  8 tests passed  \\033[0m\\n'; exec /bin/cat"],
+            environment: ["HOME=\(directory)", "TERM=xterm-256color", "PATH=/usr/bin:/bin"], currentDirectory: directory)
+        document.playdateSession?.device.onLog?("Build complete.\nReady for device.")
+        let outputDeadline = ContinuousClock.now + .seconds(5)
+        func showsStatus(_ bitmap: NSBitmapImageRep, width: Int) -> Bool {
+            for y in stride(from: 0, to: bitmap.pixelsHigh, by: 4) {
+                var samples = 0
+                for x in stride(from: 0, to: width, by: 4) {
+                    if let c = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB), c.redComponent > 0.65,
+                       c.blueComponent > 0.45, c.greenComponent < 0.32 {
+                        samples += 1
+                        if samples >= 13 { return true }
+                    }
+                }
+            }
+            return false
+        }
+        while true {
+            if terminal.terminalStateSnapshot().visibleRows.contains(where: { $0.text.hasPrefix("  8 tests passed") }),
+               let probe = terminal.bitmapImageRepForCachingDisplay(in: terminal.visibleRect) {
+                terminal.cacheDisplay(in: terminal.visibleRect, to: probe)
+                if showsStatus(probe, width: probe.pixelsWide) { break }
+            }
+            guard ContinuousClock.now < outputDeadline else { throw Failure("Wait for the visible shell status before capturing its space.") }
+            try await Task.sleep(for: .milliseconds(16))
+        }
+        try createSpace(in: header)
+        try fill(.preview, in: document)
+        var screen = Data(count: 12_000)
+        for y in 0..<240 {
+            for byte in 0..<50 {
+                screen[y * 50 + byte] = ((byte / 3) + (y / 24)).isMultiple(of: 2) ? 0 : 255
+            }
+        }
+        document.playdateSession?.device.onFrame?(screen)
+        // Pinch inward from the live panel and stop before crossing the commit threshold.
+        window.layoutIfNeeded()
+        let center = NSPoint(x: canvas.bounds.midX, y: canvas.bounds.midY)
+        canvas.magnify(state: .began, amount: 0, at: center)
+        canvas.magnify(state: .changed, amount: -0.12, at: center)
+        guard let overview = panel.overviewForCheck, overview.view.superview === canvas,
+              overview.view.window === window, overview.view.frame == canvas.bounds,
+              let originalPreview = overview.spaces.first(where: { $0.id == original })?.snapshot,
+              let current = panel.snapshot().selectedSpace else { throw Failure("Present both space previews inside the active panel.") }
+        if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            guard let zoom = find("Edit.Panel.SpaceZoom", in: canvas), let target = overview.thumbnailRect(for: current, in: canvas),
+                  zoom.frame.width > target.width, zoom.frame.width < canvas.bounds.width,
+                  abs(zoom.frame.width / zoom.frame.height - canvas.bounds.width / canvas.bounds.height) < 0.01 else {
+                throw Failure("Follow the pinch partway to the selected thumbnail with the panel aspect.")
+            }
+        }
+        guard let bitmap = originalPreview.representations.first as? NSBitmapImageRep else { throw Failure("Capture the shell frame.") }
+        guard showsStatus(bitmap, width: bitmap.pixelsWide / 2) else {
+            throw Failure("Show the shell's visible colored status in the captured layout.")
+        }
+        canvas.magnify(state: .cancelled, amount: -0.12, at: center)
+        guard panel.overviewForCheck == nil, panel.snapshot().selectedSpace == current else { throw Failure("Cancel a partial pinch.") }
+        canvas.magnify(state: .began, amount: 0, at: center)
+        canvas.magnify(state: .changed, amount: -0.38, at: center)
+        canvas.magnify(state: .ended, amount: -0.38, at: center)
+        guard let shown = panel.overviewForCheck, let tile = shown.thumbnailRect(for: original, in: canvas),
+              !shown.view.isHiddenOrHasHiddenAncestor, !window.isVisible else { throw Failure("Commit an inward pinch in place.") }
+        try capture(window)
+        let point = NSPoint(x: tile.midX, y: tile.midY)
+        canvas.magnify(state: .began, amount: 0, at: point)
+        canvas.magnify(state: .changed, amount: 0.4, at: point)
+        canvas.magnify(state: .ended, amount: 0.4, at: point)
+        guard panel.overviewForCheck == nil, panel.snapshot().selectedSpace == original,
+              terminal.window === window, !terminal.isHiddenOrHasHiddenAncestor else {
+            throw Failure("Open the space beneath an outward pinch and restore its running layout.")
+        }
+        window.setFrameOrigin(NSPoint(x: -10_000, y: -10_000))
+        window.orderBack(nil)
+        guard window.alphaValue == 0, window.ignoresMouseEvents, window.isVisible else {
+            throw Failure("Isolate the ordered panel animation.")
+        }
+        let gallery = try openOverview(in: header)
+        if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
+           find("Edit.Panel.SpaceZoom", in: canvas) == nil { throw Failure("Animate from the live panel on click.") }
+        // Select another space before the opening animation finishes.
+        try press("Edit.Panel.SpaceCard.\(current.uuidString)", in: gallery.view)
+        let deadline = ContinuousClock.now + .seconds(2)
+        while find("Edit.Panel.SpaceZoom", in: canvas) != nil && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(16))
+        }
+        guard panel.snapshot().selectedSpace == current, canvas.subviews.count == 1,
+              canvas.subviews.first?.isHidden == false else { throw Failure("Finish an interrupted zoom on the chosen space.") }
+        _ = try openOverview(in: header)
+        document.togglePanel(.below)
+        guard window.firstResponder === document.editor else { throw Failure("Return typing to the editor when hiding the overview.") }
     }
 
     private static func checkSpaceManagement(in app: Edit) throws {

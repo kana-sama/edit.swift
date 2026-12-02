@@ -23,6 +23,7 @@ class PanelFrameView: NSView {
     let outline = PanelFrameBorder()
     private let chooser = PanelFrameChooser()
     private let highlight = DropHighlight()
+    private var isVacantDropTarget = false
     private(set) var kind: PanelFrameKind = .empty
     private(set) var body: NSView?
     var onChoose: ((PanelFrameKind) -> Void)?
@@ -107,12 +108,21 @@ class PanelFrameView: NSView {
         header.setTitleHidden(usesHeader)
     }
 
+    func prepareAsVacantDropTarget() {
+        isVacantDropTarget = true
+        header.isHidden = true
+        chooser.isHidden = true
+        outline.isHidden = true
+        setAccessibilityElement(false)
+    }
+
     private func dragTarget(_ sender: NSDraggingInfo) -> (PanelFrameView, PanelDropEdge)? {
         guard let source = (sender.draggingSource as? PanelFrameHeader)?.owner, source !== self,
               let panel, let sourcePanel = source.panel, sourcePanel === panel || sourcePanel === panel.peer,
-              let window, source.window === window, bounds.width > 0, bounds.height > 0 else { return nil }
+              let window, sourcePanel.isDragging(source, in: window), bounds.width > 0, bounds.height > 0 else { return nil }
         let location = convert(sender.draggingLocation, from: nil)
         guard bounds.contains(location) else { return nil }
+        if isVacantDropTarget { return (source, .center) }
         let x = location.x / bounds.width, y = location.y / bounds.height
         if kind == .empty && (0.2...0.8).contains(x) && (0.2...0.8).contains(y) { return (source, .center) }
         let horizontal = min(x, 1 - x), vertical = min(y, 1 - y)

@@ -50,28 +50,27 @@ final class PanelFrameChooser: NSView {
     func arrange(in area: NSRect, headerArea: NSRect) -> Bool {
         let focused = window?.firstResponder as? NSView
         let hadFocus = focused?.isDescendant(of: self) == true
-        let buttonHeight: CGFloat = 26, gap: CGFloat = 5
-        let widths = buttons.map { ceil($0.intrinsicContentSize.width) + 4 }
-        let usableWidth = area.width - 12
-        for count in [4, 2, 1] {
+        let gap: CGFloat = 8
+        let singleLineWidth = buttons.map(\.singleLineWidth).max() ?? 0
+        let wrappedWidth = buttons.map(\.wrappedWidth).max() ?? 0
+        for count in [2, 4, 1] {
             let rows = buttons.count / count
-            let columnWidths = (0..<count).map { column in
-                stride(from: column, to: buttons.count, by: count).map { widths[$0] }.max() ?? 0
-            }
-            let width = columnWidths.reduce(0, +) + CGFloat(count - 1) * gap
-            let height = CGFloat(rows) * buttonHeight + CGFloat(rows - 1) * gap
-            guard width <= usableWidth, height + 6 <= area.height else { continue }
+            let columnGap = CGFloat(count - 1) * gap
+            let rowGap = CGFloat(rows - 1) * gap
+            let buttonWidth = min(max(108, singleLineWidth), floor((area.width - 16 - columnGap) / CGFloat(count)))
+            let buttonHeight = min(72, floor((area.height - 12 - rowGap) / CGFloat(rows)))
+            guard buttonWidth >= wrappedWidth, buttonHeight >= (buttonWidth < singleLineWidth ? 68 : 56) else { continue }
+            let width = CGFloat(count) * buttonWidth + columnGap
+            let height = CGFloat(rows) * buttonHeight + rowGap
             columns = count
             compact.isHidden = true
             frame = NSRect(x: floor(area.midX - width / 2), y: floor(area.midY - height / 2), width: width, height: height)
-            var x: CGFloat = 0
             for (index, button) in buttons.enumerated() {
-                let column = index % count
-                if column == 0 { x = 0 }
-                button.frame = NSRect(x: x, y: CGFloat(rows - index / count - 1) * (buttonHeight + gap),
-                                      width: columnWidths[column], height: buttonHeight)
+                button.fitTitle(to: buttonWidth)
+                button.frame = NSRect(x: CGFloat(index % count) * (buttonWidth + gap),
+                                      y: CGFloat(rows - index / count - 1) * (buttonHeight + gap),
+                                      width: buttonWidth, height: buttonHeight)
                 button.isHidden = false
-                x += columnWidths[column] + gap
             }
             if hadFocus, focused === compact { focus() }
             return false
@@ -109,25 +108,37 @@ final class PanelFrameChooser: NSView {
 
     private final class ContentButton: NSButton {
         let kind: PanelFrameKind
+        private(set) var singleLineWidth: CGFloat = 0
+        private(set) var wrappedWidth: CGFloat = 0
 
         init(_ kind: PanelFrameKind) {
             self.kind = kind
             super.init(frame: .zero)
             identifier = .init("Edit.Panel.Choose.\(kind.rawValue)")
-            controlSize = .small
-            bezelStyle = .accessoryBarAction
+            bezelStyle = .flexiblePush
             font = .systemFont(ofSize: NSFont.smallSystemFontSize, weight: .medium)
             title = kind.title
-            imagePosition = .imageLeading
+            imagePosition = .imageAbove
             imageHugsTitle = true
-            image = NSImage(systemSymbolName: kind.symbolName, accessibilityDescription: nil)?
-                .withSymbolConfiguration(.init(pointSize: 12, weight: .medium))
+            image = NSImage(systemSymbolName: kind.symbolName, accessibilityDescription: nil)
+            symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 22, weight: .regular)
+            cell?.usesSingleLineMode = false
+            cell?.wraps = true
+            title = kind.title.replacingOccurrences(of: " ", with: "\n")
+            wrappedWidth = ceil(intrinsicContentSize.width)
+            title = kind.title
+            singleLineWidth = ceil(intrinsicContentSize.width)
             toolTip = kind.title
             setAccessibilityLabel(kind.title)
         }
 
         required init?(coder: NSCoder) { nil }
         override var acceptsFirstResponder: Bool { true }
+
+        func fitTitle(to width: CGFloat) {
+            let text = width < singleLineWidth ? kind.title.replacingOccurrences(of: " ", with: "\n") : kind.title
+            if title != text { title = text }
+        }
 
         override func keyDown(with event: NSEvent) {
             guard let chooser = superview as? PanelFrameChooser,

@@ -36,12 +36,17 @@ enum PanelSpaceOverviewCheck {
         let controller = PanelSpaceOverviewController(spaces: spaces, selected: ids[0],
             onSelect: { opened.append($0) }, onCreate: { created += 1 },
             onDelete: { closed.append($0) }, onDismiss: { dismissed += 1 })
-        let window = NSWindow(contentRect: NSRect(origin: .zero, size: controller.preferredContentSize),
+        let bottomSize = NSSize(width: 920, height: 200)
+        let rightSize = NSSize(width: 340, height: 640)
+        let window = NSWindow(contentRect: NSRect(origin: .zero, size: bottomSize),
                               styleMask: .borderless, backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.alphaValue = 0
         window.ignoresMouseEvents = true
-        window.contentViewController = controller
+        guard let host = window.contentView else { throw Failure("Host the gallery inside a panel.") }
+        controller.view.frame = host.bounds
+        controller.view.autoresizingMask = [.width, .height]
+        host.addSubview(controller.view)
         defer { window.close() }
 
         func find(_ id: String, in view: NSView) -> NSButton? {
@@ -90,39 +95,83 @@ enum PanelSpaceOverviewCheck {
             }
         }
         guard changed > 12 else { throw Failure("Show the sampled LCD pixels in the split thumbnail.") }
-        let compact = controller.preferredContentSize
+        func checkShape(_ size: NSSize) throws -> NSRect {
+            window.setContentSize(size)
+            window.layoutIfNeeded()
+            controller.revealSpace(ids[0])
+            guard let tile = controller.thumbnailRect(for: ids[0], in: host), tile.height > 10,
+                  abs(tile.width / tile.height - size.width / size.height) < 0.01,
+                  controller.spaceID(at: NSPoint(x: tile.midX, y: tile.midY), in: host) == ids[0] else {
+                throw Failure("Preserve the panel proportions and pinch target when resizing the embedded gallery.")
+            }
+            return tile
+        }
+        let landscape = try checkShape(bottomSize)
+        let portrait = try checkShape(rightSize)
+        guard landscape.width > landscape.height, portrait.height > portrait.width else { throw Failure("Rotate the miniature proportions with the panel.") }
+
+        // A cached landscape snapshot in the resized inspector must retain the original proportions.
+        spaces[0].snapshot = NSImage(size: NSSize(width: 400, height: 100), flipped: true) { rect in
+            NSColor(deviceRed: 0, green: 1, blue: 0, alpha: 1).setFill()
+            rect.fill()
+            return true
+        }
+        controller.update(spaces: spaces, selected: ids[0])
+        func greenBounds() throws -> NSRect? {
+            let bitmap = try image(of: first)
+            var rect = NSRect.null
+            for y in stride(from: 0, to: bitmap.pixelsHigh, by: 3) {
+                for x in stride(from: 0, to: bitmap.pixelsWide, by: 3) {
+                    guard let color = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB),
+                          color.greenComponent > 0.75, color.greenComponent - max(color.redComponent, color.blueComponent) > 0.4 else { continue }
+                    rect = rect.union(NSRect(x: x, y: y, width: 1, height: 1))
+                }
+            }
+            return rect.isNull ? nil : rect
+        }
+        guard let pixels = try greenBounds(), abs(pixels.width / pixels.height - 4) < 0.3 else {
+            throw Failure("Fit the original snapshot without stretching it after a resize.")
+        }
+        controller.setTransitionSpace(ids[0])
+        guard try greenBounds() == nil, controller.thumbnailRect(for: ids[0], in: host) == portrait else {
+            throw Failure("Leave room for the animated picture at exactly the same destination.")
+        }
+        controller.setTransitionSpace(nil)
+        guard try greenBounds() != nil else { throw Failure("Restore the card after the transition.") }
         spaces += ids.dropFirst(4).map { PanelSpacePreview(id: $0, layout: spaces[1].layout) }
         controller.update(spaces: spaces, selected: ids[12])
-        window.setContentSize(controller.preferredContentSize)
         controller.focusSelection()
         let last = try button("SpaceCard", 12)
         guard window.firstResponder === last, last.visibleRect.contains(last.bounds),
               !first.visibleRect.intersects(first.bounds),
-              controller.preferredContentSize.height > compact.height else {
+              controller.view.frame.size == rightSize else {
             throw Failure("Reveal the current space on a deep row while the overview stays compact.")
         }
+        try press(kVK_RightArrow)
+        guard window.firstResponder === (try button("NewSpace")) else { throw Failure("Reach the plus tile using the arrows.") }
+        try press(kVK_Return)
+        try press(kVK_LeftArrow)
         try press(kVK_UpArrow)
         try press(kVK_RightArrow)
-        guard window.firstResponder === (try button("SpaceCard", 10)), opened.isEmpty else {
+        guard window.firstResponder === (try button("SpaceCard", 11)), opened.isEmpty else {
             throw Failure("Move keyboard focus without activating another space.")
         }
         try press(kVK_Return)
         try press(kVK_Delete)
         try press(kVK_Escape)
-        guard opened == [ids[10]], closed == [ids[10]], dismissed == 1 else {
+        guard opened == [ids[11]], closed == [ids[11]], dismissed == 1 else {
             throw Failure("Open and close the keyboard target, and dismiss with Escape.")
         }
         let closeOther = try button("DeleteSpace", 9)
         window.makeFirstResponder(closeOther)
         closeOther.performClick(nil)
         try button("NewSpace").performClick(nil)
-        guard created == 1, closed.last == ids[9] else { throw Failure("Create and close a space from its own controls.") }
+        guard created == 2, closed.last == ids[9] else { throw Failure("Create and close a space from its own controls.") }
 
         controller.update(spaces: [spaces[3]], selected: ids[3])
-        window.setContentSize(controller.preferredContentSize)
         guard window.firstResponder === (try button("SpaceCard", 3)) else { throw Failure("Restore focus after closing the focused card.") }
         try press(kVK_Delete)
-        guard try !button("DeleteSpace", 3).isEnabled, closed.count == 2, controller.preferredContentSize.width < compact.width
+        guard try !button("DeleteSpace", 3).isEnabled, closed.count == 2
         else { throw Failure("Keep a single empty destination available after closing the other spaces.") }
     }
 }
