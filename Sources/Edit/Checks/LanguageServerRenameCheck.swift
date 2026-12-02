@@ -98,6 +98,8 @@ enum LanguageServerRenameCheck {
 
         editor.keyDown(with: f2)
         try await waitForRename(in: document, range: name, phase: "F2 after Escape")
+        try checkRenameShortcuts(in: editor, window: document.window, name: name, source: sourceText)
+        editor.selectAll(nil)
         editor.deleteBackward(nil)
         let insertionPoint = NSRange(location: name.location, length: 0)
         guard editor.renameRange == insertionPoint, editor.selectedRange() == insertionPoint,
@@ -164,6 +166,11 @@ enum LanguageServerRenameCheck {
         editor.keyDown(with: f2)
         let quotedName = NSRange(location: renamed.location + 2, length: renamed.length - 3)
         try await waitForRename(in: document, range: quotedName, phase: "F2 on the quoted identifier")
+        let undoKey = try keyEvent(6, characters: "z", modifiers: .command, in: document.window)
+        guard document.window.performKeyEquivalent(with: undoKey), editor.string == expected,
+              editor.editorUndoManager.undoActionName == "Rename Symbol" else {
+            throw Failure("an empty rename history must preserve the document's previous rename")
+        }
         guard editor.string == expected, (editor.string as NSString).substring(with: quotedName) == "compute \\\"value\\\"" else {
             throw Failure("focus the exact source spelling inside an escaped Zig identifier")
         }
@@ -190,6 +197,9 @@ enum LanguageServerRenameCheck {
         try await wait("commit a longer name and leave the caret at its end") {
             editor.string == localResult && editor.selectedRange() == localCaret && !editor.isRenamingSymbol
         }
+        guard editor.tryToPerform(Selector(("undo:")), with: nil), editor.string == expected else {
+            throw Failure("Undo after Return should revert the committed rename in the document")
+        }
         await document.flushAutosave()
         await secondary.flushAutosave()
     }
@@ -204,6 +214,47 @@ enum LanguageServerRenameCheck {
             let state = document.languageFeatures.session.state.title
             throw Failure("focus \(range) after \(phase) (rename range \(String(describing: editor.renameRange)), selection \(editor.selectedRange()), editing \(editor.isRenamingSymbol), focus \(document.window.firstResponder === editor), ZLS \(state))")
         }
+    }
+
+    private static func checkRenameShortcuts(in editor: EditorTextView, window: NSWindow, name: NSRange, source: String) throws {
+        func press(_ code: UInt16, _ characters: String, _ modifiers: NSEvent.ModifierFlags) throws {
+            let event = try keyEvent(code, characters: characters, modifiers: modifiers, in: window)
+            if !window.performKeyEquivalent(with: event) { editor.keyDown(with: event) }
+        }
+        func expectDraft(_ text: String, _ command: String) throws {
+            guard editor.symbolRenameText == text, editor.sourceString == source,
+                  editor.string == (source as NSString).replacingCharacters(in: name, with: text) else {
+                throw Failure("\(command) should leave '\(text)' inside the original source (got \(String(describing: editor.symbolRenameText)))")
+            }
+        }
+
+        let original = (source as NSString).substring(with: name)
+        editor.insertText("replacement", replacementRange: editor.selectedRange())
+        try expectDraft("replacement", "typing over the selected name")
+        try press(6, "z", .command)
+        try expectDraft(original, "Command-Z after typing")
+        try press(6, "Z", [.command, .shift])
+        try expectDraft("replacement", "Shift-Command-Z after typing")
+        editor.setSelectedRange(NSRange(location: name.location + 2, length: 0))
+        try press(51, "\u{7f}", .command)
+        try expectDraft("", "Command-Backspace inside the name")
+        try press(51, "\u{7f}", .command)
+        try expectDraft("", "Command-Backspace in the empty name")
+        try press(6, "z", .command)
+        try expectDraft("replacement", "Command-Z after clearing the name")
+        try press(6, "Z", [.command, .shift])
+        try expectDraft("", "Shift-Command-Z after clearing the name")
+
+        editor.insertText("two words", replacementRange: editor.selectedRange())
+        try press(51, "\u{7f}", .option)
+        try expectDraft("two ", "Option-Backspace")
+        try press(123, "\u{F702}", [.command, .function, .numericPad])
+        guard editor.selectedRange() == NSRange(location: name.location, length: 0) else {
+            throw Failure("Command-Left should stop at the beginning of the name")
+        }
+        try press(117, "\u{F728}", [.command, .function])
+        try expectDraft("", "Command-Forward Delete from the beginning of the name")
+        editor.insertText(original, replacementRange: editor.selectedRange())
     }
 
     private static func checkRenameCaret(capture: (NSView, String) throws -> Void) throws {
@@ -334,7 +385,7 @@ enum LanguageServerRenameCheck {
                                  in window: NSWindow) throws -> NSEvent {
         guard let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: modifiers,
                                            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
-                                           context: nil, characters: characters, charactersIgnoringModifiers: characters,
+                                           context: nil, characters: characters, charactersIgnoringModifiers: characters.lowercased(),
                                            isARepeat: false, keyCode: code) else { throw Failure("create a key event for key code \(code)") }
         return event
     }

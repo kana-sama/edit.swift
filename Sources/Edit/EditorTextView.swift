@@ -592,6 +592,10 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
     }
 
     override func deleteToBeginningOfLine(_ sender: Any?) {
+        if let range = renameRange, !hasMarkedText() {
+            replace(range, with: "")
+            return
+        }
         if replaceProjectedSelection(with: "") { return }
         if editMultipleLines(.deleteLineBoundary(backward: true)) { return }
         guard !hasMarkedText(), let text = textStorage?.mutableString else {
@@ -607,6 +611,13 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
     }
 
     override func deleteToEndOfLine(_ sender: Any?) {
+        if let range = renameRange, !hasMarkedText() {
+            let start = selectedRange().location
+            if NSLocationInRange(start, range) {
+                replace(NSRange(location: start, length: range.upperBound - start), with: "")
+            }
+            return
+        }
         if replaceProjectedSelection(with: "") { return }
         if editMultipleLines(.deleteLineBoundary(backward: false)) { return }
         guard !hasMarkedText(), let text = textStorage?.mutableString else {
@@ -1077,7 +1088,21 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
     }
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
-        if renameDraft == nil, window?.firstResponder === self, handleMultiCaretKey(event) { return true }
+        guard window?.firstResponder === self else { return super.performKeyEquivalent(with: event) }
+        if let draft = renameDraft {
+            let modifiers = event.modifierFlags.intersection([.command, .option, .shift, .control])
+            if !hasMarkedText(), modifiers == .command || modifiers == [.command, .shift],
+               event.characters?.lowercased() == "z" || event.charactersIgnoringModifiers?.lowercased() == "z" {
+                // An empty draft history must still consume the shortcut before the Edit menu.
+                guard !draft.isSubmitted else { return true }
+                breakUndoCoalescing()
+                let history = draft.undoManager
+                if modifiers == .command {
+                    if history.canUndo { history.undo() }
+                } else if history.canRedo { history.redo() }
+                return true
+            }
+        } else if handleMultiCaretKey(event) { return true }
         return super.performKeyEquivalent(with: event)
     }
 
@@ -1086,13 +1111,15 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
         if event.keyCode == 120, modifiers.isEmpty {
             if isRenamingSymbol || (!event.isARepeat && onRenameSymbol?() == true) { return }
         }
-        if renameDraft != nil { super.keyDown(with: event); return }
-        if !hasMarkedText(), languageAssistance?.handleKey(event) == true { return }
-        if handleMultiCaretKey(event) { return }
+        if renameDraft == nil {
+            if !hasMarkedText(), languageAssistance?.handleKey(event) == true { return }
+            if handleMultiCaretKey(event) { return }
+        }
         if modifiers == .command && event.charactersIgnoringModifiers == "\u{F728}" && !hasMarkedText() {
             deleteToEndOfLine(nil)
             return
         }
+        if renameDraft != nil { super.keyDown(with: event); return }
         // Let AppKit dispatch text input, including keyboard layouts and IME, before applying a delimiter edit.
         var delimiter: String?
         if !hasMarkedText(), let characters = event.characters, TypingDelimiters.contains(characters) { delimiter = characters }

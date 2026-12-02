@@ -1878,6 +1878,11 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
                 let file = URL(fileURLWithPath: screenshot).deletingPathExtension().path + suffix
                 try self.captureCheckView(view, screenshot: file)
             })
+        case "lsp-rename":
+            try await LanguageServerRenameCheck.run(in: self, document: document) { view, suffix in
+                let target = screenshot.map { URL(filePath: $0).deletingPathExtension().path + "-\(suffix).png" }
+                try self.captureCheckView(view, screenshot: target)
+            }
         case "lsp-zig-analyzer":
             try await LanguageServerCheck.checkZigAnalyzer(in: self, replacing: document) { view in
                 try self.captureCheckView(view, screenshot: screenshot)
