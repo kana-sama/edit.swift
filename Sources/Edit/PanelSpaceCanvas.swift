@@ -74,6 +74,8 @@ struct PanelSpaceSwipe {
 
 @MainActor
 final class PanelSpaceCanvas: NSView {
+    private static let swipeGap: CGFloat = 8
+
     struct SwipeDestination {
         let id: UUID
         let layout: NSView
@@ -88,6 +90,7 @@ final class PanelSpaceCanvas: NSView {
     private weak var liveLayout: NSView?
     private let plane = NSView()
     private let swipeHost = NSView()
+    private let swipeSeparator = CAShapeLayer()
     private var cachedGallery: PanelSpaceOverviewController?
     private var warmup: Task<Void, Never>?
     private var needsPreparation = false
@@ -100,6 +103,7 @@ final class PanelSpaceCanvas: NSView {
     private var pinchAmount: CGFloat = 0
     private var pinchStarted = false
     private var swipe: Slide?
+    private var swipeSpan: CGFloat { bounds.width + Self.swipeGap }
     var isTransitioning: Bool { motion != nil || pinchOpening != nil || swipe != nil }
     var stagedSwipeID: UUID? {
         guard let destination = swipe?.destination, destination.layout.superview === swipeHost else { return nil }
@@ -593,7 +597,8 @@ final class PanelSpaceCanvas: NSView {
                 layout.frame = swipeHost.bounds
                 plane.addSubview(swipeHost)
                 swipeHost.addSubview(layout)
-                swipeHost.layer?.sublayerTransform = CATransform3DMakeTranslation(CGFloat(direction.rawValue) * bounds.width, 0, 0)
+                swipeHost.layer?.sublayerTransform = CATransform3DMakeTranslation(CGFloat(direction.rawValue) * swipeSpan, 0, 0)
+                showSwipeSeparator(toward: direction)
             }
             if previous != stagedSwipeID { onSwipePresentationChange?() }
             if stagedSwipeID != nil {
@@ -606,7 +611,7 @@ final class PanelSpaceCanvas: NSView {
             let distance = abs(distance)
             let amount: CGFloat
             if swipe.destination != nil {
-                amount = min(width, distance)
+                amount = min(swipeSpan, distance)
             } else {
                 let limit = min(96, width * 0.22)
                 let resisted = distance * 0.55
@@ -623,7 +628,7 @@ final class PanelSpaceCanvas: NSView {
         let threshold = min(110, max(44, bounds.width * 0.18))
         let lands = commit && swipe.destination != nil && abs(swipe.distance) >= threshold
         swipe.landing = lands
-        let target = lands ? -CGFloat(swipe.direction?.rawValue ?? 0) * bounds.width : 0
+        let target = lands ? -CGFloat(swipe.direction?.rawValue ?? 0) * swipeSpan : 0
         guard let layer = plane.layer, !swipe.reduceMotion, window?.isVisible == true,
               abs(target - swipe.offset) > 0.5 else { finishSwipe(); return }
         let animation = CABasicAnimation(keyPath: "transform.translation.x")
@@ -665,6 +670,28 @@ final class PanelSpaceCanvas: NSView {
     private func unstageSwipeDestination(_ swipe: Slide) {
         if let layout = swipe.destination?.layout, layout.superview === swipeHost { layout.removeFromSuperview() }
         swipeHost.removeFromSuperview()
+        swipeSeparator.removeFromSuperlayer()
+    }
+
+    private func showSwipeSeparator(toward direction: PanelSpaceDirection) {
+        let gap = Self.swipeGap
+        let panelBounds = plane.bounds
+        let x = direction == .next ? panelBounds.maxX : panelBounds.minX - gap
+        swipeSeparator.frame = CGRect(x: x, y: panelBounds.minY, width: gap, height: panelBounds.height)
+        let edges = CGMutablePath()
+        for x in [0.5, gap - 0.5] {
+            edges.move(to: CGPoint(x: x, y: 0))
+            edges.addLine(to: CGPoint(x: x, y: panelBounds.height))
+        }
+        swipeSeparator.path = edges
+        swipeSeparator.lineWidth = 1
+        swipeSeparator.fillColor = nil
+        swipeSeparator.contentsScale = window?.backingScaleFactor ?? 1
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            let opacity: CGFloat = NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast ? 0.48 : 0.28
+            swipeSeparator.strokeColor = NSColor.labelColor.withAlphaComponent(opacity).cgColor
+        }
+        plane.layer?.addSublayer(swipeSeparator)
     }
 
     @objc private func magnifyPanel(_ sender: NSMagnificationGestureRecognizer) {
@@ -724,6 +751,10 @@ final class PanelSpaceCanvas: NSView {
     var showSwipeFocusRingForCheck = false
     var swipeFocusLayerForCheck: CALayer? { swipe?.focusRing?.layer }
     var swipeLayerForCheck: CALayer? { plane.layer }
+    var swipeSeparatorForCheck: CAShapeLayer? { swipeSeparator.superlayer == nil ? nil : swipeSeparator }
+    var swipeDestinationOffsetForCheck: CGFloat? {
+        stagedSwipeID == nil ? nil : swipeHost.layer?.sublayerTransform.m41
+    }
     var zoomContentLayerForCheck: CALayer? { motion?.tileImage ?? liveLayout?.layer }
     var zoomPlaneForCheck: CALayer? { motion?.plane }
     var zoomFrameForCheck: CGRect? { motion.map { $0.rect(using: $0.current) } }

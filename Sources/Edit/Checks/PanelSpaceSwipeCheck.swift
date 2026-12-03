@@ -70,7 +70,9 @@ enum PanelSpaceSwipeCheck {
                 guard ContinuousClock.now < deadline else { throw Failure("Finish the space slide.") }
                 try await Task.sleep(for: .milliseconds(10))
             }
-            guard layer.affineTransform().isIdentity else { throw Failure("Return the panel plane to rest.") }
+            guard layer.affineTransform().isIdentity, canvas.swipeSeparatorForCheck == nil, rightCanvas.swipeSeparatorForCheck == nil else {
+                throw Failure("Return the panel plane to rest and remove the separator.")
+            }
         }
 
         func edge(_ index: Int, delta: Int32) async throws {
@@ -79,6 +81,7 @@ enum PanelSpaceSwipeCheck {
             try wheel(delta / 2, phase: .changed)
             let second = layer.affineTransform().tx
             guard panel.snapshot().selectedSpace == ids[index],
+                  canvas.swipeSeparatorForCheck == nil,
                   reduceMotion || (second * CGFloat(delta) > 0 && abs(second) > first && abs(second) < CGFloat(abs(delta)) / 2)
             else { throw Failure("Rubber-band at the edge with increasing resistance.") }
             try wheel(phase: .ended)
@@ -120,6 +123,16 @@ enum PanelSpaceSwipeCheck {
                               tests.kind == .tests && firstFrame.window === window) else {
             throw Failure("Slide the native Tests layout in with its header while the first space stays selected.")
         }
+        if !reduceMotion {
+            guard let separator = canvas.swipeSeparatorForCheck, let canvasLayer = canvas.layer,
+                  let incoming = canvas.swipeDestinationOffsetForCheck, separator.superlayer === layer,
+                  separator.frame.width > 0, separator.frame.height == canvas.bounds.height,
+                  separator.frame.minX == canvas.bounds.maxX, separator.frame.maxX == incoming,
+                  canvasLayer.bounds.contains(canvasLayer.convert(separator.position, from: layer)),
+                  separator.fillColor == nil, separator.strokeColor.map({ $0.alpha > 0 && $0.alpha < 1 }) == true else {
+                throw Failure("Paint a translucent separator in the moving gap between the current and next spaces.")
+            }
+        }
         try wheel(phase: .cancelled)
         try await settle()
         guard tests.window == nil, window.focusedPanelFrame === firstFrame else {
@@ -129,8 +142,11 @@ enum PanelSpaceSwipeCheck {
         try wheel(-150, phase: .began, at: headerPoint)
         try wheel(phase: .ended)
         if !reduceMotion, panel.snapshot().selectedSpace != ids[0] { throw Failure("Keep selection until the handoff.") }
-        if !reduceMotion, (layer.animation(forKey: "spaceSwipe") as? CABasicAnimation)?.toValue as? CGFloat != -canvas.bounds.width {
-            throw Failure("Settle with the staged layout exactly filling the panel.")
+        if !reduceMotion {
+            guard let incoming = canvas.swipeDestinationOffsetForCheck,
+                  (layer.animation(forKey: "spaceSwipe") as? CABasicAnimation)?.toValue as? CGFloat == -incoming else {
+                throw Failure("Settle with the staged layout exactly filling the panel.")
+            }
         }
         try wheel(-400, momentum: .begin)
         try wheel(momentum: .end)
@@ -193,6 +209,12 @@ enum PanelSpaceSwipeCheck {
 
         document.focusContent()
         try wheel(150, phase: .began)
+        if !reduceMotion {
+            guard let separator = canvas.swipeSeparatorForCheck, let incoming = canvas.swipeDestinationOffsetForCheck,
+                  separator.frame.minX == incoming + canvas.bounds.width, separator.frame.maxX == canvas.bounds.minX else {
+                throw Failure("Put the separator between the current and previous space when swiping right.")
+            }
+        }
         try wheel(phase: .ended)
         try await settle()
         let position = LSPPosition(line: 22, character: 16)
@@ -206,13 +228,14 @@ enum PanelSpaceSwipeCheck {
                   title.stringValue == "SwipeProof.lean:23:16", !title.visibleRect.isEmpty,
                   let body = PanelSessionCheck.find("Edit.Lean.Current.Empty", in: report) as? NSTextField,
                   let slide = rightCanvas.swipeLayerForCheck?.affineTransform().tx,
+                  let incoming = rightCanvas.swipeDestinationOffsetForCheck,
                   let layer = rightCanvas.layer, peer.snapshot().selectedSpace == peerIDs[0] else {
                 throw Failure("Make the incoming Lean report drawable on the first frame of the held swipe.")
             }
             window.displayIfNeeded()
             for field in [title, body] {
                 let rect = rightCanvas.convert(field.bounds, from: field)
-                    .offsetBy(dx: rightCanvas.bounds.width + slide, dy: 0).intersection(rightCanvas.bounds)
+                    .offsetBy(dx: incoming + slide, dy: 0).intersection(rightCanvas.bounds)
                 guard paintsText(in: rect, from: layer) else {
                     throw Failure("Composite \(field.stringValue) in the incoming layout while the swipe is held.")
                 }
