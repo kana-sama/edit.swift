@@ -95,6 +95,7 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
     private lazy var languageInteraction = EditorLanguageInteraction(editor: self)
     var languageAssistance: EditorLanguageAssistance?
     private var isTypingForLanguageAssistance = false
+    private var didTypeForLanguageAssistance = false
     private var languageTrackingArea: NSTrackingArea?
     var languageProbe: ((Int, NSRange) async -> NSRange?)?
     var languageHover: ((Int, NSRange) async -> EditorLanguageHover?)?
@@ -1172,20 +1173,23 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
     @objc func formatDocument(_ sender: Any?) { languageAssistance?.format() }
 
     func languageBufferChanged() {
+        if isTypingForLanguageAssistance { didTypeForLanguageAssistance = true }
         languageAssistance?.bufferChanged(whileTyping: isTypingForLanguageAssistance)
     }
 
     private func trackLanguageTyping(_ character: String?, enabled: Bool, editing: () -> Void) {
         guard enabled, let languageAssistance,
-              languageAssistance.canComplete || languageAssistance.canShowSignature else {
+              !hasMarkedText(), !hasSecondarySelections,
+              languageAssistance.offersCompletion || languageAssistance.offersSignatureHelp else {
             editing()
             return
         }
         let previous = selectedRange()
+        didTypeForLanguageAssistance = false
         isTypingForLanguageAssistance = true
         editing()
         isTypingForLanguageAssistance = false
-        if selectedRange() != previous { languageAssistance.typed(character) }
+        if didTypeForLanguageAssistance || selectedRange() != previous { languageAssistance.typed(character) }
     }
 
     override func validateUserInterfaceItem(_ item: any NSValidatedUserInterfaceItem) -> Bool {
@@ -1586,7 +1590,7 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
     func textViewDidChangeSelection(_ notification: Notification) {
         invalidateSelectionContinuation()
         if let input = leanUnicodeInput, input.carets != caretSelections { leanUnicodeInput = nil }
-        if !isTypingForLanguageAssistance { languageAssistance?.selectionChanged() }
+        if !isTypingForLanguageAssistance { languageAssistance?.selectionChanged(fromKeyboard: nativeKeyInput != nil) }
         if renameDraft != nil {
             multiCaret.restartBlink = true
             requestLineRefresh()
@@ -1880,6 +1884,7 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
 
 #if EDIT_AGENT_CHECKS
     var beforeApplyLanguageFormattingForCheck: (() async -> Void)?
+    var beforeApplySignatureHelpForCheck: (() async -> Void)?
     var completionLabelsForCheck: [String] { languageAssistance?.completionLabelsForCheck ?? [] }
     var signatureLabelForCheck: String? { languageAssistance?.signatureLabelForCheck }
     var signatureParameterForCheck: NSRange? { languageAssistance?.signatureParameterForCheck }

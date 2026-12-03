@@ -375,11 +375,11 @@ final class LanguageServerSession {
         return result
     }
 
-    func signatureHelp(at offset: Int, trigger: String? = nil, retriggering: Bool = false) async throws -> LSPSignatureHelp? {
+    func signatureHelp(at offset: Int, context: LSPSignatureContext = .init(trigger: .invoked)) async throws -> LSPSignatureHelp? {
         guard supportsSignatureHelp, let connection else { throw LSPFailure.unavailable }
         let snapshot = document
         let generation = generation
-        let result = try await connection.signatureHelp(at: offset, trigger: trigger, retriggering: retriggering, in: snapshot)
+        let result = try await connection.signatureHelp(at: offset, context: context, in: snapshot)
         try validate(revision: snapshot.revision, generation: generation)
         return result
     }

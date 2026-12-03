@@ -1002,6 +1002,13 @@ final class SyntaxHighlighting {
         return Array(local) + semantic
     }
 
+    func isInCommentOrString(at offset: Int) -> Bool {
+        guard offset >= 0 else { return false }
+        let range = NSRange(location: offset, length: 1)
+        return spans(overlapping: range, from: treeSpans).contains { $0.color == .comment || $0.color == .string }
+            || spans(overlapping: range, from: semanticSpans).contains { $0.color == .comment || $0.color == .string }
+    }
+
     private func spans(overlapping range: NSRange, from spans: [SyntaxSpan]) -> ArraySlice<SyntaxSpan> {
         guard range.length > 0 else { return [] }
         var low = 0

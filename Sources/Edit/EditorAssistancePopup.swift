@@ -33,9 +33,13 @@ final class EditorAssistancePopup {
         let screenFrame = screen.visibleFrame
         let size = NSSize(width: min(content.frame.width, screenFrame.width - 2 * EditorHoverPlacement.screenInset),
                           height: content.frame.height)
-        guard let placement = EditorHoverPlacement(anchor: anchor, contentSize: size, screen: screenFrame,
-                                                  prefersAbove: prefersAbove),
-              other?.intersects(placement.frame) != true else {
+        var possiblePlacement = EditorHoverPlacement(anchor: anchor, contentSize: size, screen: screenFrame,
+                                                     prefersAbove: prefersAbove)
+        if let other, let preferred = possiblePlacement, other.intersects(preferred.frame) {
+            possiblePlacement = EditorHoverPlacement(anchor: anchor, contentSize: size, screen: screenFrame,
+                                                     prefersAbove: other.midY < anchor.midY, allowFlipping: false)
+        }
+        guard let placement = possiblePlacement, other?.intersects(placement.frame) != true else {
             close()
             return
         }

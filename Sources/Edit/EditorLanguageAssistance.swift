@@ -71,7 +71,12 @@ final class EditorLanguageAssistance {
     private var completionTask: Task<Void, Never>?
     private var signatureTask: Task<Void, Never>?
     private var completionExpiry: Task<Void, Never>?
-    private var signatureExpiry: Task<Void, Never>?
+    private var completionStart: Int?
+    private var completionIsAutomatic = false
+    private var returnReadyAt: ContinuousClock.Instant?
+    private var signatureResponse: LSPSignatureHelp?
+    private var pendingSignatureTrigger: LSPSignatureContext.Trigger?
+    private var signatureRequestStarted = false
     private var documentationTask: Task<Void, Never>?
     private var formatTask: Task<Void, Never>?
     private var trackedCaret: Int?
@@ -79,6 +84,7 @@ final class EditorLanguageAssistance {
     private lazy var choices = EditorCompletionChoices { [weak self] row in self?.accept(row) }
     private lazy var signaturePopup = EditorAssistancePopup(prefersAbove: true)
     private static let staleInterval: Duration = .milliseconds(300)
+    private static let returnDelay: Duration = .milliseconds(200)
     private static let identifiers = CharacterSet.alphanumerics.union(.nonBaseCharacters)
         .union(CharacterSet(charactersIn: "_$"))
 
@@ -101,32 +107,49 @@ final class EditorLanguageAssistance {
         return selection.length == 0 && selection.location != NSNotFound ? selection.location : nil
     }
 
-    func complete() { requestCompletion(trigger: nil, delay: false) }
-    func showSignature() { requestSignature(trigger: nil) }
+    func complete() { requestCompletion(trigger: nil, automatic: false) }
+    func showSignature() { requestSignature(.invoked) }
 
     func typed(_ character: String?) {
         guard let state = context(), let editor, let caret else {
             dismiss()
             return
         }
-        let memberTrigger = character.flatMap { state.session.completionTriggers.contains($0) ? $0 : nil }
-        let signatureTrigger = character.flatMap {
-            state.session.signatureTriggers.contains($0) || (signature != nil && state.session.signatureRetriggers.contains($0)) ? $0 : nil
-        }
-        let continuesWord = character.map(Self.isIdentifier) ?? true
-        let prefixLength = Self.prefix(in: editor.string as NSString, endingAt: caret).length
-        if memberTrigger != nil || (continuesWord && (completion != nil || completionTask != nil || prefixLength >= 2)) {
-            requestCompletion(trigger: memberTrigger, delay: memberTrigger == nil)
+        let text = editor.string as NSString
+        let prefix = Self.prefix(in: text, endingAt: caret)
+        let typedIdentifier = character.map(Self.isIdentifier) == true
+        let active = prefix.length > 0 && completionStart == prefix.location
+        let quick = typedIdentifier && Self.isQuickSuggestionPosition(prefix, in: text) &&
+            editor.syntaxHighlighting?.isInCommentOrString(at: caret - 1) != true
+        if active, character == nil || typedIdentifier {
+            requestCompletion(trigger: nil, automatic: completionIsAutomatic)
+        } else if quick {
+            requestCompletion(trigger: nil, automatic: true, quick: true)
+        } else if let character, state.session.completionTriggers.contains(character) {
+            requestCompletion(trigger: character, automatic: true)
         } else {
             closeCompletion()
         }
-        if signatureTrigger != nil || signature != nil || signatureTask != nil {
-            requestSignature(trigger: signatureTrigger)
+        if let character, state.session.signatureTriggers.contains(character) ||
+            (hasActiveSignature && state.session.signatureRetriggers.contains(character)) {
+            requestSignature(.character(character))
+        } else if hasActiveSignature {
+            requestSignature(.contentChange)
         }
     }
 
-    func selectionChanged() {
-        if caret != trackedCaret { dismiss() }
+    private var hasActiveSignature: Bool { signature != nil || signatureTask != nil }
+
+    func selectionChanged(fromKeyboard: Bool) {
+        guard caret != trackedCaret else { return }
+        guard let editor, let caret else { dismiss(); return }
+        let prefix = Self.prefix(in: editor.string as NSString, endingAt: caret)
+        if fromKeyboard, prefix.length > 0, prefix.location == completionStart {
+            requestCompletion(trigger: nil, automatic: completionIsAutomatic)
+        } else {
+            closeCompletion()
+        }
+        if hasActiveSignature { requestSignature(.contentChange) }
     }
 
     func contextChanged() {
@@ -136,8 +159,11 @@ final class EditorLanguageAssistance {
     }
 
     func bufferChanged(whileTyping: Bool) {
-        if !whileTyping { contextChanged() }
         lastBufferEdit = .now
+        guard !whileTyping else { return }
+        closeCompletion()
+        formatTask?.cancel()
+        if hasActiveSignature { requestSignature(.contentChange) }
     }
 
     @discardableResult
@@ -154,12 +180,19 @@ final class EditorLanguageAssistance {
               var completion, isCurrent(completion.context, caret: completion.caret) else { return false }
         switch event.keyCode {
         case 125, 126:
+            returnReadyAt = nil
             let direction = event.keyCode == 125 ? 1 : -1
             completion.selected = min(max(0, completion.selected + direction), completion.items.count - 1)
             self.completion = completion
             choices.select(completion.selected)
             updateCompletionDocumentation()
-        case 36, 48, 76:
+        case 36, 76:
+            if let returnReadyAt, ContinuousClock.now < returnReadyAt {
+                closeCompletion()
+                return false
+            }
+            accept(completion.selected)
+        case 48:
             accept(completion.selected)
         default:
             return false
@@ -172,12 +205,17 @@ final class EditorLanguageAssistance {
               let owner = editor.window, let anchor = Self.anchor(for: caret, in: editor) else {
             if isPresenting {
                 choices.close()
+                returnReadyAt = nil
                 signaturePopup.close()
             }
             return
         }
         if completion != nil {
+            let wasVisible = choices.frame != nil
             choices.show(anchor, in: owner, appearance: editor.effectiveAppearance)
+            if !wasVisible, choices.frame != nil, completionIsAutomatic {
+                returnReadyAt = .now + Self.returnDelay
+            }
         }
         if signature != nil, let signatureView {
             signaturePopup.show(signatureView, anchoredAt: anchor, in: owner, appearance: editor.effectiveAppearance,
@@ -185,7 +223,7 @@ final class EditorLanguageAssistance {
         }
     }
 
-    private func requestCompletion(trigger: String?, delay: Bool) {
+    private func requestCompletion(trigger: String?, automatic: Bool, quick: Bool = false) {
         guard let state = context(), state.session.supportsCompletion, let editor, let caret else { return }
         trackedCaret = caret
         let source = editor.string
@@ -222,11 +260,16 @@ final class EditorLanguageAssistance {
         } else if previous == nil {
             clearCompletion()
         }
+        completionIsAutomatic = automatic
+        if !automatic { returnReadyAt = nil }
+        completionStart = quick ? nil : range.location
         completionTask = Task { [weak self, weak editor] in
             guard let self else { return }
             defer { if !Task.isCancelled { completionTask = nil } }
-            if delay {
-                do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
+            if quick {
+                do { try await Task.sleep(for: .milliseconds(10)) } catch { return }
+                guard isCurrent(state, caret: caret) else { return }
+                completionStart = range.location
             }
             let result = try? await state.session.completion(at: caret, trigger: trigger, retriggering: incomplete)
             guard !Task.isCancelled, isCurrent(state, caret: caret) else { return }
@@ -246,6 +289,7 @@ final class EditorLanguageAssistance {
             }
             items = Self.orderedItems(items, prefix: prefix)
             guard !items.isEmpty else {
+                completionStart = nil
                 clearCompletion()
                 return
             }
@@ -261,40 +305,62 @@ final class EditorLanguageAssistance {
         }
     }
 
-    private func requestSignature(trigger: String?) {
-        guard let state = context(), state.session.supportsSignatureHelp, let caret else { return }
+    private func requestSignature(_ trigger: LSPSignatureContext.Trigger) {
+        guard let state = context(), state.session.supportsSignatureHelp, let caret else { closeSignature(); return }
         trackedCaret = caret
-        let active = signature != nil
-        let analyzingEdit = state.session.server == .solidity &&
-            (lastBufferEdit.map { $0.duration(to: .now) < .seconds(1) } == true || trigger != nil)
-        signatureTask?.cancel()
-        if signature != nil, signatureExpiry == nil {
-            signatureExpiry = Task { [weak self] in
-                do { try await Task.sleep(for: Self.staleInterval) } catch { return }
-                self?.clearSignature()
-            }
+        let active = signatureResponse != nil || signatureRequestStarted
+        let debounced: Bool
+        switch trigger {
+        case .contentChange:
+            if pendingSignatureTrigger == nil { pendingSignatureTrigger = trigger }
+            debounced = true
+        case .character:
+            pendingSignatureTrigger = trigger
+            debounced = true
+        case .invoked:
+            pendingSignatureTrigger = trigger
+            debounced = false
         }
+        let analyzingEdit = state.session.server == .solidity &&
+            (lastBufferEdit.map { $0.duration(to: .now) < .seconds(1) } == true || debounced)
+        signatureTask?.cancel()
         signatureTask = Task { [weak self] in
             guard let self else { return }
-            defer { if !Task.isCancelled { signatureTask = nil } }
+            defer {
+                if !Task.isCancelled {
+                    signatureTask = nil
+                    signatureRequestStarted = false
+                }
+            }
+            if debounced {
+                do { try await Task.sleep(for: .milliseconds(120)) } catch { return }
+            }
+            guard isCurrent(state, caret: caret), let trigger = pendingSignatureTrigger else { return }
+            pendingSignatureTrigger = nil
+            signatureRequestStarted = true
+            let request = LSPSignatureContext(trigger: trigger, isRetrigger: active, activeSignatureHelp: signatureResponse)
             var result: LSPSignatureHelp?
             do {
-                result = try await state.session.signatureHelp(at: caret, trigger: trigger, retriggering: active)
+                result = try await state.session.signatureHelp(at: caret, context: request)
                 if analyzingEdit {
                     // Solar returns null while its debounced source analysis is pending.
                     for delay in [Duration.milliseconds(220), .milliseconds(280), .milliseconds(500)] where result == nil {
                         try await Task.sleep(for: delay)
                         guard isCurrent(state, caret: caret) else { return }
-                        result = try await state.session.signatureHelp(at: caret, retriggering: active)
+                        result = try await state.session.signatureHelp(
+                            at: caret, context: .init(trigger: .contentChange, isRetrigger: true, activeSignatureHelp: signatureResponse))
                     }
                 }
             } catch is CancellationError {
                 return
             } catch {
-                result = nil
+                return
             }
-            guard !Task.isCancelled else { return }
-            guard isCurrent(state, caret: caret), let result, !result.signatures.isEmpty else {
+#if EDIT_AGENT_CHECKS
+            if let beforeApply = editor?.beforeApplySignatureHelpForCheck { await beforeApply() }
+#endif
+            guard !Task.isCancelled, isCurrent(state, caret: caret) else { return }
+            guard let result, !result.signatures.isEmpty else {
                 clearSignature()
                 return
             }
@@ -303,8 +369,7 @@ final class EditorLanguageAssistance {
             let active = entry.activeParameter ?? result.activeParameter ?? 0
             let value = entry.parameters.flatMap { $0.indices.contains(active) ? $0[active] : nil }
             let parameter = Self.parameterRange(entry, active: active)
-            signatureExpiry?.cancel()
-            signatureExpiry = nil
+            signatureResponse = result
             let signature = Signature(label: entry.label, parameter: parameter,
                                       documentation: value?.documentation ?? entry.documentation)
             self.signature = signature
@@ -312,6 +377,7 @@ final class EditorLanguageAssistance {
             editor?.invalidateLanguageInteraction()
             viewportChanged()
         }
+        viewportChanged()
     }
 
     private var signatureView: NSView?
@@ -470,6 +536,7 @@ final class EditorLanguageAssistance {
         completionExpiry?.cancel()
         completionExpiry = nil
         completion = nil
+        returnReadyAt = nil
         documentationTask?.cancel()
         documentationTask = nil
         choices.showDocumentation(nil)
@@ -480,12 +547,12 @@ final class EditorLanguageAssistance {
     private func closeCompletion() {
         completionTask?.cancel()
         completionTask = nil
+        completionStart = nil
         clearCompletion()
     }
 
     private func clearSignature() {
-        signatureExpiry?.cancel()
-        signatureExpiry = nil
+        signatureResponse = nil
         signature = nil
         signatureView = nil
         signaturePopup.close()
@@ -494,6 +561,8 @@ final class EditorLanguageAssistance {
     private func closeSignature() {
         signatureTask?.cancel()
         signatureTask = nil
+        pendingSignatureTrigger = nil
+        signatureRequestStarted = false
         clearSignature()
     }
 
@@ -512,6 +581,18 @@ final class EditorLanguageAssistance {
                                               range: NSRange(location: line.location, length: caret - line.location))
         let start = separator.location == NSNotFound ? line.location : separator.upperBound
         return NSRange(location: start, length: caret - start)
+    }
+
+    private static func isQuickSuggestionPosition(_ prefix: NSRange, in text: NSString) -> Bool {
+        guard prefix.length > 0 else { return false }
+        let caret = prefix.upperBound
+        let line = LineEditing.line(at: caret, in: text)
+        let separator = text.rangeOfCharacter(from: identifiers.inverted,
+                                              range: NSRange(caret..<line.contentEnd))
+        let end = separator.location == NSNotFound ? line.contentEnd : separator.location
+        guard end == caret || text.substring(with: prefix).count == 1 else { return false }
+        let word = text.substring(with: NSRange(prefix.location..<end))
+        return Double(word).map { $0.isNaN } ?? true
     }
 
     private static func isBarePrefix(at start: Int, in text: NSString) -> Bool {

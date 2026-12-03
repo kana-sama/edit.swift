@@ -122,6 +122,7 @@ enum LanguageServerEditingCheck {
                     "undo the \(label) formatter's edits and restore the selection in one action")
         if fixture.language == .zig {
             try await checkAutomaticCompletion(in: document, session: session)
+            try await checkSignatureRefresh(in: document, session: session)
             try await checkCompletionScrolling(in: document, session: session)
             try await checkFormatOnSave(in: document, file: file, fixture: fixture)
         }
@@ -288,6 +289,7 @@ enum LanguageServerEditingCheck {
             try await wait("refresh completion after Backspace to \(prefix)", session: session) {
                 showsCandidate() && editor.completionListForCheck?.alphaValue == 1
             }
+            try await Task.sleep(for: .milliseconds(210))
             try key(36, "\r", in: document)
             let inserted = NSRange(originalRange.location..<editor.selectedRange().location)
             let expected = receiver.isEmpty ? candidate : receiver + trigger.1 + candidate
@@ -300,6 +302,65 @@ enum LanguageServerEditingCheck {
                         typing: [(14, "E"), (45, "n"), (32, "u")], candidate: "@Enum")
         try await check(replacing: "playdate.graphics", with: "playdate", trigger: (47, "."),
                         typing: [(5, "g"), (15, "r"), (0, "a"), (35, "p"), (4, "h")], candidate: "graphics")
+
+        let original = editor.string
+        let token = try range("playdate.graphics", in: original)
+        editor.insertText("by rw", replacementRange: token)
+        select(token.location + 3, in: editor)
+        try key(51, "\u{7F}", in: document)
+        try require((editor.string as NSString).substring(with: NSRange(location: token.location, length: 4)) == "byrw"
+                    && editor.selectedRange().location == token.location + 2
+                    && editor.languageAssistance?.isTrackingInput == false,
+                    "deleting only the space in by |rw leaves the completion session idle")
+        let broken = NSRange(location: token.location, length: 4)
+        editor.insertText("playdate", replacementRange: broken)
+        select(token.location + "playdate".utf16.count, in: editor)
+        try key(47, ".", in: document)
+        try await wait("show a new automatic completion before Return", session: session) {
+            editor.completionLabelsForCheck.contains("graphics") && editor.completionFrameForCheck != nil
+        }
+        try key(36, "\r", in: document)
+        let fragment = NSRange(location: token.location, length: editor.selectedRange().location - token.location)
+        try require((editor.string as NSString).substring(with: fragment).hasPrefix("playdate.\n")
+                    && editor.completionLabelsForCheck.isEmpty, "Return during the grace period inserts a newline")
+        editor.insertText("playdate.graphics", replacementRange: fragment)
+        try require(editor.string == original, "restore the source after the completion checks")
+    }
+
+    private static func checkSignatureRefresh(in document: DocumentWindow, session: LanguageServerSession) async throws {
+        let editor = document.editor
+        let original = editor.string
+        let call = try range("addAmounts(1,", in: original)
+        select(call.upperBound, in: editor)
+        editor.showSignatureHelp(nil)
+        try await wait("show signature help before editing an argument", session: session) { editor.signatureFrameForCheck != nil }
+        let label = editor.signatureLabelForCheck
+        let parameter = editor.signatureParameterForCheck
+        var heldReply: CheckedContinuation<Void, Never>?
+        editor.beforeApplySignatureHelpForCheck = {
+            await withCheckedContinuation { heldReply = $0 }
+        }
+        defer {
+            heldReply?.resume()
+            editor.beforeApplySignatureHelpForCheck = nil
+        }
+
+        try key(49, " ", in: document)
+        try await wait("hold the signature refresh while editing the second argument", session: session) { heldReply != nil }
+        try await Task.sleep(for: .milliseconds(350))
+        try require(editor.signatureLabelForCheck == label && editor.signatureParameterForCheck == parameter
+                    && editor.signatureFrameForCheck != nil, "keep showing the signature during a slow refresh")
+        editor.beforeApplySignatureHelpForCheck = nil
+        heldReply?.resume()
+        heldReply = nil
+        try key(51, "\u{7F}", in: document)
+        try key(123, "\u{F702}", in: document)
+        try await wait("show the first parameter after moving left across the comma", session: session) {
+            editor.signatureFrameForCheck != nil && editor.signatureParameterForCheck != parameter
+        }
+        try require(editor.string == original, "restore the source after editing the call")
+        try key(53, "\u{1B}", in: document)
+        try require(editor.signatureFrameForCheck == nil, "dismiss the refreshed signature with Escape")
     }
 
     private static func checkCompletionScrolling(in document: DocumentWindow, session: LanguageServerSession) async throws {

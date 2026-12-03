@@ -467,14 +467,17 @@ struct EditorHoverPlacement {
     let frame: NSRect
     let shape: AnchoredPopoverShape
 
-    init?(anchor: NSRect, contentSize: NSSize, screen: NSRect, pointerX: CGFloat? = nil, prefersAbove: Bool = true) {
+    init?(anchor: NSRect, contentSize: NSSize, screen: NSRect, pointerX: CGFloat? = nil, prefersAbove: Bool = true,
+          allowFlipping: Bool = true) {
         let available = screen.insetBy(dx: Self.screenInset, dy: Self.screenInset)
         let width = contentSize.width
         let pointerHeight = AnchoredPopoverShape.pointerHeight
         let wantedHeight = min(contentSize.height, 320) + pointerHeight
         let spaceAbove = available.maxY - anchor.maxY - Self.gap
         let spaceBelow = anchor.minY - available.minY - Self.gap
-        let above = if prefersAbove {
+        let above = if !allowFlipping {
+            prefersAbove
+        } else if prefersAbove {
             spaceAbove >= wantedHeight || spaceAbove >= spaceBelow
         } else {
             spaceBelow < wantedHeight && spaceAbove > spaceBelow

@@ -155,7 +155,7 @@ final class LanguageServerConnection: @unchecked Sendable {
         case documentHighlight(Int), documentSymbols, workspaceSymbols(String)
         case semanticTokensFull, semanticTokensDelta(String), semanticTokensRange(NSRange?)
         case prepareRename(Int), rename(Int, String)
-        case completion(Int, String?, Bool), resolveCompletion(Data), signatureHelp(Int, String?, Bool)
+        case completion(Int, String?, Bool), resolveCompletion(Data), signatureHelp(Int, LSPSignatureContext)
         case formatting(Int, Bool)
 
         var method: String {
@@ -541,9 +541,9 @@ final class LanguageServerConnection: @unchecked Sendable {
         return try decodeReply(LSPCompletionItem.self, from: response) ?? item
     }
 
-    func signatureHelp(at offset: Int, trigger: String?, retriggering: Bool,
+    func signatureHelp(at offset: Int, context: LSPSignatureContext,
                        in snapshot: LSPDocument) async throws -> LSPSignatureHelp? {
-        let response = try await request(.signatureHelp(offset, trigger, retriggering), document: snapshot)
+        let response = try await request(.signatureHelp(offset, context), document: snapshot)
         return try decodeReply(LSPSignatureHelp.self, from: response)
     }
 
@@ -722,7 +722,7 @@ final class LanguageServerConnection: @unchecked Sendable {
             return params
         case .definition(let value), .references(let value, _), .hover(let value), .documentHighlight(let value),
              .prepareRename(let value), .rename(let value, _), .completion(let value, _, _),
-             .signatureHelp(let value, _, _), .leanGoal(_, let value, _): offset = value
+             .signatureHelp(let value, _), .leanGoal(_, let value, _): offset = value
         }
         guard let position = index?.position(at: offset) else { throw LSPFailure.invalidPosition }
         params["position"] = position.parameters
@@ -737,11 +737,8 @@ final class LanguageServerConnection: @unchecked Sendable {
             if let trigger { context["triggerCharacter"] = trigger }
             params["context"] = context
         }
-        if case .signatureHelp(_, let trigger, let retriggering) = request {
-            var context: [String: Any] = ["triggerKind": trigger == nil ? (retriggering ? 3 : 1) : 2,
-                                          "isRetrigger": retriggering]
-            if let trigger { context["triggerCharacter"] = trigger }
-            params["context"] = context
+        if case .signatureHelp(_, let context) = request {
+            params["context"] = try JSONSerialization.jsonObject(with: JSONEncoder().encode(context))
         }
         return params
     }

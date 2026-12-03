@@ -62,6 +62,7 @@ enum LeanLSPCheck {
         let owner = LanguageServer.lean.projectRoot(in: dependency, activeFile: imported, previousRoot: nil, searchesParents: true)
         try require(owner?.path == root.path, "keep imported sources in the parent Lake environment")
 
+        try await checkAssistance(in: app, root: root, sources: sources)
         document.setFolder(root)
         try require(try await app.openFile(file, in: document) === document, "open the Lean file")
         let session = document.languageFeatures.session
@@ -112,6 +113,55 @@ enum LeanLSPCheck {
         try await checkPostfixLink(in: app, document: document, file: sources.appending(path: "Definition.lean"),
                                    capture: captureDefinition)
         try require(!document.window.isVisible && document.window.alphaValue == 0 && !NSApp.isActive, "keep the check hidden")
+    }
+
+    private static func checkAssistance(in app: Edit, root: URL, sources: URL) async throws {
+        let source = "#check True\n"
+        let file = sources.appending(path: "Assistance.lean")
+        try source.write(to: file, atomically: true, encoding: .utf8)
+        let document = app.makeDocument()
+        defer { document.window.close() }
+        document.setFolder(root)
+        try require(try await app.openFile(file, in: document) === document, "open the Lean assistance fixture")
+        let session = document.languageFeatures.session
+        try await wait(for: "Lean completion and signature capabilities", session: session) {
+            session.supportsCompletion && session.supportsSignatureHelp
+        }
+        let editor = document.editor
+        let length = source.utf16.count
+        document.window.makeFirstResponder(editor)
+        let application = "\n#check Nat.add\n#check Nat\n"
+        editor.insertText(application, replacementRange: NSRange(location: length, length: 0))
+        let head = (editor.string as NSString).range(of: "#check Nat.add")
+        try require(head.location != NSNotFound, "prepare a Lean function application")
+        editor.setSelectedRange(NSRange(location: head.upperBound, length: 0))
+        editor.insertText(" ", replacementRange: NSRange(location: NSNotFound, length: 0))
+        try await wait(for: "automatic Lean signature on the first space", session: session) {
+            editor.signatureLabelForCheck?.contains("Nat") == true
+        }
+        let initialSignature = editor.signatureLabelForCheck
+        editor.insertText("1", replacementRange: NSRange(location: NSNotFound, length: 0))
+        editor.insertText(" ", replacementRange: NSRange(location: NSNotFound, length: 0))
+        try await wait(for: "Lean signature for the remaining argument", session: session) {
+            editor.signatureLabelForCheck?.contains("Nat") == true && editor.signatureLabelForCheck != initialSignature
+        }
+        editor.insertText("2", replacementRange: NSRange(location: NSNotFound, length: 0))
+        try await wait(for: "dismiss the Lean signature after the last argument", session: session) {
+            editor.signatureLabelForCheck == nil
+        }
+        let added = NSRange(location: length, length: editor.string.utf16.count - length)
+        editor.insertText("", replacementRange: added)
+
+        let proof = "\nexample : True := by rw\n"
+        editor.insertText(proof, replacementRange: NSRange(location: length, length: 0))
+        let tactics = (editor.string as NSString).range(of: "by rw")
+        try require(tactics.location != NSNotFound, "prepare the Lean tactic fixture")
+        editor.setSelectedRange(NSRange(location: tactics.location + 3, length: 0))
+        editor.deleteBackward(nil)
+        try require((editor.string as NSString).substring(with: NSRange(location: tactics.location, length: 4)) == "byrw"
+                    && editor.selectedRange().location == tactics.location + 2
+                    && editor.languageAssistance?.isTrackingInput == false,
+                    "Lean Backspace from by |rw does not request completion for by")
     }
 
     private static func checkPostfixLink(in app: Edit, document: DocumentWindow, file: URL,
