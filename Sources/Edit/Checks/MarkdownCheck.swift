@@ -23,10 +23,22 @@ enum MarkdownCheck {
         | :--- | ---: |
         | `swift` | one |
 
+        | Method | Description |
+        | --- | --- |
+        | `\(String(repeating: "x", count: 51))` | `\(String(repeating: "x", count: 51))` |
+
+        | Long identifier |
+        | --- |
+        | `\(String(repeating: "x", count: 192))` |
+
         <details>
         <summary>More</summary>
 
         A footnote[^one] and another reference[^one].
+
+        | Nested method | Description |
+        | --- | --- |
+        | `\(String(repeating: "x", count: 51))` | `\(String(repeating: "x", count: 51))` |
 
         </details>
 
@@ -57,6 +69,7 @@ enum MarkdownCheck {
         let document = app.makeDocument()
         defer { document.window.close() }
         guard try await app.openFile(file, in: document) === document else { throw Failure("Could not open Markdown fixture.") }
+        document.window.setContentSize(NSSize(width: 1160, height: 680))
         let text = document.editor
         let tableCaret = (text.string as NSString).range(of: "`swift`").location + 1
         text.setSelectedRange(NSRange(location: tableCaret, length: 0))
@@ -82,6 +95,7 @@ enum MarkdownCheck {
         try await wait("formatted document, Mermaid, and math") {
             try await preview.evaluateForCheck("!!document.querySelector('.alert.warning') && !!document.querySelector('.diagram svg') && !!document.querySelector('.katex')") as? Bool == true
         }
+        try await checkTableWidths(preview, in: document.window)
         try checkGlassEdge(preview, in: document.window)
         guard try await preview.evaluateForCheck("scrollY === 0 && document.querySelector('h1').getBoundingClientRect().top > 0") as? Bool == true else {
             throw Failure("The first Markdown heading starts under the scroll edge.")
@@ -264,6 +278,59 @@ enum MarkdownCheck {
             try await Task.sleep(for: .milliseconds(40))
         } while ContinuousClock.now < deadline
         throw Failure("Timed out waiting for \(description).")
+    }
+
+    private static func checkTableWidths(_ preview: MarkdownPreviewView, in window: NSWindow) async throws {
+        guard try await preview.evaluateForCheck("""
+            (() => {
+                const viewport = document.documentElement.clientWidth;
+                const prose = document.querySelector('h1').getBoundingClientRect();
+                const [short, wide] = document.querySelectorAll('article > .table-scroll > table');
+                const bounds = wide.getBoundingClientRect();
+                return Math.abs(short.getBoundingClientRect().left - prose.left) < 1 &&
+                    bounds.left < prose.left && bounds.right > prose.right &&
+                    Math.abs((bounds.left + bounds.right) / 2 - viewport / 2) < 1 &&
+                    wide.parentElement.scrollWidth === wide.parentElement.clientWidth;
+            })()
+            """) as? Bool == true else {
+            throw Failure("The wide Markdown table must extend past the prose and be centered in the preview.")
+        }
+        _ = try await preview.evaluateForCheck("document.querySelector('details').open = true")
+        try await wait("a wide Markdown table centered within an open disclosure") {
+            try await preview.evaluateForCheck("""
+                (() => {
+                    const table = document.querySelector('details table').getBoundingClientRect();
+                    const prose = document.querySelector('h1').getBoundingClientRect();
+                    return table.left < prose.left && table.right > prose.right &&
+                        Math.abs(table.left + table.right - document.documentElement.clientWidth) < 1;
+                })()
+                """) as? Bool == true
+        }
+        let frame = window.frame
+        defer { window.setFrame(frame, display: false) }
+        window.setContentSize(NSSize(width: 580, height: 680))
+        try await wait("a resized Markdown preview with locally scrollable tables") {
+            try await preview.evaluateForCheck("""
+                (() => {
+                    const viewport = document.documentElement.clientWidth;
+                    const [, wide, oversized] = document.querySelectorAll('article > .table-scroll');
+                    const nested = document.querySelector('details .table-scroll');
+                    if (viewport > 640 || document.documentElement.scrollWidth !== viewport) return false;
+                    return [wide, oversized, nested].every(wrapper => {
+                        const table = wrapper.firstElementChild;
+                        const bounds = wrapper.getBoundingClientRect();
+                        if (wrapper.scrollWidth <= wrapper.clientWidth ||
+                            Math.abs(bounds.left + bounds.right - viewport) > 1) return false;
+                        const start = table.getBoundingClientRect().left;
+                        wrapper.scrollLeft = wrapper.scrollWidth;
+                        const end = table.getBoundingClientRect().right;
+                        wrapper.scrollLeft = 0;
+                        return Math.abs(start - bounds.left) < 1 && Math.abs(end - bounds.right) < 1;
+                    });
+                })()
+                """) as? Bool == true
+        }
+        _ = try await preview.evaluateForCheck("document.querySelector('details').open = false")
     }
 
     private static func checkGlassEdge(_ preview: MarkdownPreviewView, in window: NSWindow) throws {

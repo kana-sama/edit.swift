@@ -10,7 +10,8 @@
             --surface: Canvas; --text: CanvasText; --rule: color-mix(in srgb, CanvasText 21%, Canvas);
             --muted: color-mix(in srgb, CanvasText 68%, Canvas); --code: color-mix(in srgb, CanvasText 7%, Canvas); }
         html, body { margin: 0; color: var(--text); background: var(--surface); }
-        article { max-width: 75ch; margin: auto; padding: 28px clamp(16px, 5vw, 52px) 60px; overflow-wrap: anywhere; }
+        article { --page-gutter: clamp(16px, 5vw, 52px);
+            max-width: 75ch; margin: auto; padding: 28px var(--page-gutter) 60px; overflow-wrap: anywhere; }
         article > :first-child { margin-top: 0; }
         h1, h2, h3, h4, h5, h6 { line-height: 1.25; margin: 1.35em 0 .5em; }
         h1 { font-size: 2em; } h2 { font-size: 1.55em; } h3 { font-size: 1.25em; }
@@ -30,6 +31,11 @@
         pre { background: var(--code); overflow: auto; border-radius: 7px; padding: .85em 1em; }
         pre code { background: none; padding: 0; }
         .table-scroll { overflow: auto; margin-bottom: 1em; }
+        :is(article, .table-flow) > .table-scroll { width: max-content; min-width: 100%;
+            max-width: calc(100vw - 2 * var(--page-gutter)); }
+        article > .table-scroll { position: relative; left: 50%; translate: -50%; }
+        .table-flow > .table-scroll { position: relative; }
+        :is(article, .table-flow) > .table-scroll > table { width: max-content; }
         table { border-collapse: collapse; margin-bottom: 0; overflow-wrap: normal; }
         th, td { border: 1px solid var(--rule); padding: .38em .7em; }
         th { background: var(--code); }
@@ -49,6 +55,7 @@
 <script>
     (() => {
         const article = document.querySelector('article');
+        const tableResize = new ResizeObserver(centerNestedTables);
         let revision = 0;
         let restoring = false;
         let reporting = true;
@@ -74,6 +81,16 @@
             for (const image of article.querySelectorAll('[data-image]')) post('image', {index: Number(image.dataset.image)});
         }
 
+        function centerNestedTables() {
+            const center = document.documentElement.clientWidth / 2;
+            for (const flow of article.querySelectorAll('.table-flow')) {
+                const scroll = flow.firstElementChild;
+                const bounds = flow.getBoundingClientRect();
+                const width = scroll.getBoundingClientRect().width;
+                scroll.style.left = width > bounds.width ? `${center - bounds.left - width / 2}px` : '';
+            }
+        }
+
         function scrollToSource(offset, adjustment) {
             if (offset === 0 && adjustment === 0) { window.scrollTo(0, 0); return; }
             const candidates = blocks().filter(element => element.getClientRects().length);
@@ -89,6 +106,7 @@
             for (let node = target.parentElement; node && node !== article; node = node.parentElement) {
                 if (node.tagName === 'DETAILS') node.open = true;
             }
+            centerNestedTables();
             target.scrollIntoView({block: 'start'});
             reportState();
             return reading();
@@ -100,6 +118,7 @@
                 restoring = true;
                 reporting = !staged;
                 revision = token;
+                tableResize.disconnect();
                 article.innerHTML = html;
                 for (const link of article.querySelectorAll('a[data-target]')) {
                     if (link.hasAttribute('data-footnote-ref')) link.title = `Footnote ${link.textContent}`;
@@ -107,10 +126,20 @@
                     else link.title = link.dataset.target;
                 }
                 for (const table of article.querySelectorAll('table')) {
+                    const container = table.parentElement;
                     const wrapper = document.createElement('div');
                     wrapper.className = 'table-scroll';
                     table.replaceWith(wrapper);
                     wrapper.append(table);
+                    if (container !== article && !container.closest('table')) {
+                        const flow = document.createElement('div');
+                        flow.className = 'table-flow';
+                        wrapper.replaceWith(flow);
+                        flow.append(wrapper);
+                        tableResize.observe(document.documentElement);
+                        tableResize.observe(flow);
+                        tableResize.observe(wrapper);
+                    }
                 }
                 for (const input of article.querySelectorAll('[data-task]')) input.disabled = !writable;
                 for (const code of article.querySelectorAll('[data-code]')) {
@@ -126,6 +155,7 @@
                     const diagrams = window.EditDiagrams.render(article);
                     if (staged) await diagrams;
                 }
+                centerNestedTables();
                 scrollToSource(state.sourceOffset, state.offsetIntoBlock);
                 const destination = fragment ? jump(fragment) : null;
                 restoring = false;
