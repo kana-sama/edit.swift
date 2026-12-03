@@ -19,6 +19,12 @@ class PlaydateDevicePanelView: NSView {
 @MainActor
 final class PlaydatePreviewView: PlaydateDevicePanelView, NSOpenSavePanelDelegate {
     static let caseColor = NSColor(srgbRed: 1, green: 0.77, blue: 0.18, alpha: 1)
+    static let bezelColor = NSColor(srgbRed: 38 / 255, green: 36 / 255, blue: 32 / 255, alpha: 1)
+    private static let bezelWidth: CGFloat = 5
+    private static let bezelRadius: CGFloat = 5
+    private static let lcdLight: [UInt8] = [214, 212, 204]
+    static let framebufferColorSpace = CGColorSpace(indexedBaseSpace: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                                    last: 1, colorTable: [49, 47, 42] + lcdLight)!
     static let scalingPreference = "playdate.preview.integerScaling"
     private static let scalingChanged = Notification.Name("Edit.Playdate.IntegerScalingChanged")
     static var integerScaling: Bool {
@@ -43,6 +49,7 @@ final class PlaydatePreviewView: PlaydateDevicePanelView, NSOpenSavePanelDelegat
         return (selectedGame.path as NSString).abbreviatingWithTildeInPath
     }
 
+    private let bezel = NSView()
     private let lcd = LCDView()
     private let indicator = NSImageView()
     private let statusBadge = NSView()
@@ -62,6 +69,10 @@ final class PlaydatePreviewView: PlaydateDevicePanelView, NSOpenSavePanelDelegat
         identifier = .init("Edit.Playdate.Preview")
         wantsLayer = true
         layer?.backgroundColor = Self.caseColor.cgColor
+        bezel.wantsLayer = true
+        bezel.layer?.backgroundColor = Self.bezelColor.cgColor
+        bezel.layer?.cornerRadius = Self.bezelRadius
+        addSubview(bezel)
         focusRingType = .exterior
         lcd.identifier = .init("Edit.Playdate.LCD")
         lcd.onClick = { [weak self] in self?.focusControls() }
@@ -112,7 +123,8 @@ final class PlaydatePreviewView: PlaydateDevicePanelView, NSOpenSavePanelDelegat
     override func layout() {
         super.layout()
         let backing = window?.backingScaleFactor ?? 2
-        let fit = max(0, min((bounds.width - 8) / 400, (bounds.height - 8) / 240)) * backing
+        let inset = 4 + Self.bezelWidth
+        let fit = max(0, min((bounds.width - 2 * inset) / 400, (bounds.height - 2 * inset) / 240)) * backing
         let scale = (usesIntegerScaling && fit >= 1 ? floor(fit) : fit) / backing
         let size = NSSize(width: 400 * scale, height: 240 * scale)
         let screen = CGRect(x: ((bounds.midX - size.width / 2) * backing).rounded() / backing,
@@ -120,6 +132,7 @@ final class PlaydatePreviewView: PlaydateDevicePanelView, NSOpenSavePanelDelegat
                             width: size.width, height: size.height)
         if lcd.frame != screen {
             lcd.frame = screen
+            bezel.frame = screen.isEmpty ? .zero : screen.insetBy(dx: -Self.bezelWidth, dy: -Self.bezelWidth)
             noteFocusRingMaskChanged()
         }
         let side = min(32, screen.width, screen.height)
@@ -270,8 +283,10 @@ final class PlaydatePreviewView: PlaydateDevicePanelView, NSOpenSavePanelDelegat
         for key in pressed { onButton?(key, false) }
     }
 
-    override var focusRingMaskBounds: NSRect { convert(lcd.bounds, from: lcd) }
-    override func drawFocusRingMask() { focusRingMaskBounds.fill() }
+    override var focusRingMaskBounds: NSRect { bezel.frame }
+    override func drawFocusRingMask() {
+        NSBezierPath(roundedRect: focusRingMaskBounds, xRadius: Self.bezelRadius, yRadius: Self.bezelRadius).fill()
+    }
 
     override func resignFirstResponder() -> Bool {
         guard super.resignFirstResponder() else { return false }
@@ -318,7 +333,8 @@ final class PlaydatePreviewView: PlaydateDevicePanelView, NSOpenSavePanelDelegat
             pixels.actions = ["bounds": NSNull(), "position": NSNull(), "contents": NSNull()]
             pixels.magnificationFilter = .nearest
             pixels.minificationFilter = .nearest
-            pixels.backgroundColor = NSColor.black.cgColor
+            pixels.backgroundColor = NSColor(srgbRed: CGFloat(lcdLight[0]) / 255, green: CGFloat(lcdLight[1]) / 255,
+                                             blue: CGFloat(lcdLight[2]) / 255, alpha: 1).cgColor
             layer?.addSublayer(pixels)
         }
 

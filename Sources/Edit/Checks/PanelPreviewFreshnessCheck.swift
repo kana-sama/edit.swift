@@ -28,7 +28,7 @@ enum PanelPreviewFreshnessCheck {
         guard let device = document.playdateSession?.device, let deviceID = panel.snapshot().selectedSpace else {
             throw Failure(description: "Create a device preview in the second space.")
         }
-        device.onFrame?(Data(repeating: 0, count: 12_000))
+        device.onFrame?(Data(repeating: 0xff, count: 12_000))
         let gallery = try PanelSessionCheck.openOverview(in: host)
         window.layoutIfNeeded()
         let focus = window.firstResponder
@@ -38,16 +38,16 @@ enum PanelPreviewFreshnessCheck {
             return countSamples(in: terminal) { $0.redComponent > 0.6 && $0.blueComponent > 0.4 && $0.greenComponent < 0.3 } > 10
         }
         guard let original = image(deviceID) else { throw Failure(description: "Find the original device image.") }
-        let whiteSamples = countSamples(in: original) { $0.redComponent > 0.94 && $0.greenComponent > 0.94 && $0.blueComponent > 0.94 }
+        let originalDarkSamples = countDarkLCDSamples(in: original)
         shell.feed(text: "\u{1b}[2J\u{1b}[H\u{1b}[48;2;22;210;90m    Updated result    \u{1b}[0m")
-        device.onFrame?(Data(repeating: 0xff, count: 12_000))
+        device.onFrame?(Data(repeating: 0, count: 12_000))
         let shellBefore = image(shellID)
-        var greens = 0, whites = 0
-        try await wait("Refresh a background shell (green samples \(greens), updated \(image(shellID) !== shellBefore), bytes \(shell.diagnostics.bytesFed), frames \(shell.diagnostics.frames)) and device screen (white samples \(whiteSamples) → \(whites)) with the gallery open.") {
+        var greens = 0, darkSamples = 0
+        try await wait("Refresh a background shell (green samples \(greens), updated \(image(shellID) !== shellBefore), bytes \(shell.diagnostics.bytesFed), frames \(shell.diagnostics.frames)) and device screen (dark LCD samples \(originalDarkSamples) → \(darkSamples)) with the gallery open.") {
             guard let terminal = image(shellID), let screen = image(deviceID), screen !== original else { return false }
             greens = countSamples(in: terminal) { $0.greenComponent > 0.65 && $0.redComponent < 0.33 && $0.blueComponent < 0.5 }
-            whites = countSamples(in: screen) { $0.redComponent > 0.94 && $0.greenComponent > 0.94 && $0.blueComponent > 0.94 }
-            return greens > 10 && whites > whiteSamples + 50
+            darkSamples = countDarkLCDSamples(in: screen)
+            return greens > 10 && darkSamples > originalDarkSamples + 50
         }
         let previous = image(shellID)
         let columns = shell.terminalDimensions.cols
@@ -80,12 +80,20 @@ enum PanelPreviewFreshnessCheck {
         }
     }
 
+    private static func countDarkLCDSamples(in image: NSImage) -> Int {
+        countSamples(in: image) { color in
+            abs(color.redComponent - 49 / 255) < 0.025 &&
+                abs(color.greenComponent - 47 / 255) < 0.025 &&
+                abs(color.blueComponent - 42 / 255) < 0.025
+        }
+    }
+
     private static func countSamples(in image: NSImage, matching: (NSColor) -> Bool) -> Int {
         guard let bitmap = image.representations.first as? NSBitmapImageRep else { return 0 }
         var count = 0
         for y in stride(from: 0, to: bitmap.pixelsHigh, by: 5) {
             for x in stride(from: 0, to: bitmap.pixelsWide, by: 5) {
-                if let color = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB), matching(color) { count += 1 }
+                if let color = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB), matching(color) { count += 1 }
             }
         }
         return count

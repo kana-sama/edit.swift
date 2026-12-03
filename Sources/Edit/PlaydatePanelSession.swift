@@ -33,7 +33,7 @@ final class PlaydatePanelSession {
         device.onFrame = { [weak self] bits in
             guard let self, !closed, bits.count == 12_000, let source = CGDataProvider(data: bits as CFData),
                   let image = CGImage(width: 400, height: 240, bitsPerComponent: 1, bitsPerPixel: 1,
-                                      bytesPerRow: 50, space: CGColorSpaceCreateDeviceGray(), bitmapInfo: [],
+                                      bytesPerRow: 50, space: PlaydatePreviewView.framebufferColorSpace, bitmapInfo: [],
                                       provider: source, decode: nil, shouldInterpolate: false,
                                       intent: .defaultIntent) else { return }
             latestFrame = image

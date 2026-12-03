@@ -73,7 +73,7 @@ enum PlaydateDevicePanelCheck {
                     throw Failure("Show the whole short device status when there is room")
                 }
                 let backing = window.backingScaleFactor
-                let fit = min((size.width - 8) / 400, (size.height - 8) / 240) * backing
+                let fit = min((size.width - 18) / 400, (size.height - 18) / 240) * backing
                 let scale = integer && fit >= 1 ? floor(fit) : fit
                 guard panel.bounds.contains(lcd.frame), abs(lcd.frame.width * backing - 400 * scale) < 0.01,
                       abs(lcd.frame.height * backing - 240 * scale) < 0.01,
@@ -81,12 +81,12 @@ enum PlaydateDevicePanelCheck {
             }
         }
         guard UserDefaults.standard.object(forKey: key) as? Bool == false else { throw Failure("Persist the selected LCD scaling") }
-        try checkContinuousResize(panel, lcd: lcd)
         log.layoutSubtreeIfNeeded()
         guard let scroll = logs.enclosingScrollView, log.bounds == log.convert(scroll.bounds, from: scroll) else {
             throw Failure("Let the log scroll throughout its own frame")
         }
-        let pattern = Data(repeating: 0x55, count: 12_000)
+        let row = [UInt8](repeating: 0, count: 25) + [UInt8](repeating: 255, count: 25)
+        let pattern = Data((0..<240).flatMap { _ in row })
         device.onFrame?(pattern)
         device.onFrame?(Data([0]))
         guard let pixels = lcd.layer?.sublayers?.first, let contents = pixels.contents,
@@ -95,6 +95,7 @@ enum PlaydateDevicePanelCheck {
         guard image.width == 400, image.height == 240, image.dataProvider?.data as Data? == pattern else {
             throw Failure("Show the original one-bit LCD pixels")
         }
+        try checkContinuousResize(panel, lcd: lcd)
         var titleUpdates = 0
         panel.onGameTitleChange = { titleUpdates += 1 }
         session.select(game)
@@ -181,15 +182,36 @@ enum PlaydateDevicePanelCheck {
             panel.layoutSubtreeIfNeeded()
         }
         let screen = lcd.frame
-        guard let layer = panel.layer,
+        guard let bitmap = panel.bitmapImageRepForCachingDisplay(in: panel.bounds) else {
+            throw Failure("Capture the resized preview")
+        }
+        panel.cacheDisplay(in: panel.bounds, to: bitmap)
+        guard let rendered = bitmap.cgImage,
               let sample = CGContext(data: nil, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
-                                     space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
+                                     space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                     bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
               let rgba = sample.data?.assumingMemoryBound(to: UInt8.self) else { throw Failure("Sample the resized case") }
-        sample.translateBy(x: -screen.midX, y: -(screen.maxY + 8))
-        layer.render(in: sample)
-        guard rgba[0] > 230, rgba[1] > 155, rgba[2] < 80,
+        sample.interpolationQuality = .none
+        func color(atX x: CGFloat, y: CGFloat) -> [Int] {
+            sample.saveGState()
+            sample.translateBy(x: 0.5 - x, y: 0.5 - y)
+            sample.draw(rendered, in: panel.bounds)
+            sample.restoreGState()
+            return (0..<3).map { Int(rgba[$0]) }
+        }
+        let yellow = color(atX: screen.midX, y: screen.maxY + 8)
+        let corner = color(atX: screen.minX - 4.5, y: screen.maxY + 4.5)
+        let bezel = color(atX: screen.midX, y: screen.maxY + 2)
+        let dark = color(atX: screen.midX - screen.width / 4, y: screen.midY)
+        let light = color(atX: screen.midX + screen.width / 4, y: screen.midY)
+        func matches(_ actual: [Int], _ expected: [Int]) -> Bool {
+            // AppKit can round a channel while converting the captured bitmap to sRGB.
+            zip(actual, expected).allSatisfy { abs($0.0 - $0.1) <= 1 }
+        }
+        guard yellow[0] > 230, yellow[1] > 155, yellow[2] < 80, corner == yellow,
+              matches(bezel, [38, 36, 32]), matches(dark, [49, 47, 42]), matches(light, [214, 212, 204]),
               lcd.layer?.sublayers?.first?.frame == lcd.bounds else {
-            throw Failure("Keep the yellow case clear and the framebuffer fitted after repeated fractional resizes")
+            throw Failure("Keep the rounded bezel and LCD palette after fractional resizes: \(yellow), \(corner), \(bezel), \(dark), \(light)")
         }
     }
 

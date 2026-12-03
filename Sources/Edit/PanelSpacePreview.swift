@@ -101,7 +101,13 @@ struct PanelSpacePreview {
             let body = NSRect(x: inside.minX, y: inside.minY + 14, width: inside.width, height: inside.height - 14)
             if let image {
                 let preview = NSImage(cgImage: image, size: NSSize(width: image.width, height: image.height))
-                let box = aspectFit(preview.size, inside: body)
+                let bezelWidth: CGFloat = kind == .preview ? 2 : 0
+                let box = aspectFit(preview.size, inside: body.insetBy(dx: bezelWidth, dy: bezelWidth))
+                if kind == .preview {
+                    PlaydatePreviewView.bezelColor.setFill()
+                    let bezel = box.insetBy(dx: -bezelWidth, dy: -bezelWidth)
+                    NSBezierPath(roundedRect: bezel, xRadius: bezelWidth, yRadius: bezelWidth).fill()
+                }
                 NSGraphicsContext.current?.imageInterpolation = .none
                 preview.draw(in: box, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
             } else {
