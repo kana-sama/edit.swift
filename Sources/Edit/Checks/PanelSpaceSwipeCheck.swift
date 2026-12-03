@@ -141,6 +141,52 @@ enum PanelSpaceSwipeCheck {
         try await settle()
         try await edge(2, delta: -170)
 
+        if !reduceMotion {
+            rightCanvas.showSwipeFocusRingForCheck = true
+            peer.focusPanel()
+            guard let choice = window.firstResponder as? NSButton,
+                  let nextChoice = PanelSessionCheck.find("Edit.Panel.Choose.preview", in: right) as? NSButton,
+                  let rightPlane = rightCanvas.swipeLayerForCheck, let canvasLayer = rightCanvas.layer else {
+                throw Failure("Find the focused chooser in the right panel.")
+            }
+            let nativeStyle = choice.focusRingType
+            let nextStyle = nextChoice.focusRingType
+            try wheel(-82, phase: .began, at: rightPoint)
+            guard let ring = rightCanvas.swipeFocusLayerForCheck, ring.superlayer === rightPlane,
+                  window.firstResponder === choice, choice.focusRingType == .none else {
+                throw Failure("Composite the native ring with the moving chooser and preserve its keyboard focus.")
+            }
+            let ringPosition = canvasLayer.convert(ring.frame, from: rightPlane)
+            let buttonPosition = rightCanvas.convert(choice.bounds, from: choice)
+            guard ringPosition.midX < buttonPosition.midX - 20,
+                  abs(ringPosition.midX - buttonPosition.midX - rightPlane.affineTransform().tx) < 1 else {
+                throw Failure("Translate the focus ring the same distance as its button.")
+            }
+            guard let bitmap = CGContext(data: nil, width: Int(ceil(ring.bounds.width)), height: Int(ceil(ring.bounds.height)),
+                                         bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                                         bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
+                  let pixels = bitmap.data?.assumingMemoryBound(to: UInt8.self) else {
+                throw Failure("Read the rendered native ring.")
+            }
+            ring.render(in: bitmap)
+            let center = (bitmap.height / 2) * bitmap.bytesPerRow + (bitmap.width / 2) * 4
+            guard pixels[center + 3] == 0,
+                  (0..<(bitmap.height * bitmap.bytesPerRow)).contains(where: { pixels[$0] != 0 }) else {
+                throw Failure("Paint the focus outline and keep its center transparent.")
+            }
+            guard window.makeFirstResponder(nextChoice), choice.focusRingType == nativeStyle,
+                  rightCanvas.swipeFocusLayerForCheck !== ring, nextChoice.focusRingType == .none else {
+                throw Failure("Follow keyboard focus to a different button during the swipe.")
+            }
+            try wheel(phase: .cancelled, at: rightPoint)
+            try await settle()
+            guard rightCanvas.swipeFocusLayerForCheck == nil, nextChoice.focusRingType == nextStyle,
+                  window.firstResponder === nextChoice, ring.superlayer == nil else {
+                throw Failure("Restore the resting focus ring after the return animation.")
+            }
+            rightCanvas.showSwipeFocusRingForCheck = false
+        }
+
         document.focusContent()
         try wheel(150, phase: .began)
         try wheel(phase: .ended)

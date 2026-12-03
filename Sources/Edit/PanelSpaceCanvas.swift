@@ -105,7 +105,64 @@ final class PanelSpaceCanvas: NSView {
         var distance: CGFloat = 0
         var offset: CGFloat = 0
         var landing: Bool?
+        var focusRing: SlideFocusRing?
         let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+    }
+
+    /// AppKit draws the focus ring in window coordinates. Composite its native
+    /// mask with the sliding controls while the real responder keeps keyboard input.
+    @MainActor
+    private final class SlideFocusRing {
+        weak var control: NSView?
+        let layer = CALayer()
+        private let originalType: NSFocusRingType
+
+        init?(control: NSView, in plane: NSView) {
+            let type = control.focusRingType
+            guard type != .none, let planeLayer = plane.layer, let window = control.window else { return nil }
+            let cell = (control as? NSControl)?.cell
+            let showedFocus = cell?.showsFirstResponder ?? false
+            cell?.showsFirstResponder = true
+            defer { cell?.showsFirstResponder = showedFocus }
+            var mask = control.focusRingMaskBounds
+            if mask.isEmpty, let cell { mask = cell.focusRingMaskBounds(forFrame: control.bounds, in: control) }
+            guard !mask.isEmpty else { return nil }
+            let scale = window.backingScaleFactor
+            let rect = control.backingAlignedRect(mask.insetBy(dx: -6, dy: -6), options: .alignAllEdgesOutward)
+            guard let bitmap = CGContext(data: nil, width: Int(round(rect.width * scale)),
+                                         height: Int(round(rect.height * scale)), bitsPerComponent: 8, bytesPerRow: 0,
+                                         space: CGColorSpaceCreateDeviceRGB(),
+                                         bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+            if control.isFlipped { bitmap.translateBy(x: 0, y: rect.height * scale) }
+            bitmap.scaleBy(x: scale, y: control.isFlipped ? -scale : scale)
+            bitmap.translateBy(x: -rect.minX, y: -rect.minY)
+            NSGraphicsContext.saveGraphicsState()
+            NSGraphicsContext.current = NSGraphicsContext(cgContext: bitmap, flipped: control.isFlipped)
+            control.effectiveAppearance.performAsCurrentDrawingAppearance {
+                NSColor.black.setFill()
+                NSFocusRingPlacement.only.set()
+                control.drawFocusRingMask()
+            }
+            NSGraphicsContext.restoreGraphicsState()
+            guard let image = bitmap.makeImage() else { return nil }
+
+            self.control = control
+            originalType = type
+            layer.contents = image
+            layer.contentsScale = scale
+            layer.frame = plane.convert(rect, from: control)
+            layer.zPosition = 1
+            planeLayer.addSublayer(layer)
+            control.focusRingType = .none
+            control.setKeyboardFocusRingNeedsDisplay(rect)
+        }
+
+        func restore() {
+            layer.removeFromSuperlayer()
+            guard let control else { return }
+            control.focusRingType = originalType
+            control.setKeyboardFocusRingNeedsDisplay(control.bounds)
+        }
     }
 
     /// The gallery and its high-resolution tile move together. Only their parent's
@@ -488,7 +545,24 @@ final class PanelSpaceCanvas: NSView {
               !isHiddenOrHasHiddenAncestor, !bounds.isEmpty else { return false }
         finishSwipe()
         swipe = Slide()
+        refreshSwipeFocusRing()
         return true
+    }
+
+    func refreshSwipeFocusRing() {
+        guard let swipe, !swipe.reduceMotion else { return }
+        var isKey = window?.isKeyWindow == true
+#if EDIT_AGENT_CHECKS
+        isKey = isKey || showSwipeFocusRingForCheck
+#endif
+        let focus = window?.firstResponder as? NSView
+        let control = isKey && liveLayout.map({ focus?.isDescendant(of: $0) == true }) == true ? focus : nil
+        if swipe.focusRing?.control === control { return }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        swipe.focusRing?.restore()
+        swipe.focusRing = control.flatMap { SlideFocusRing(control: $0, in: plane) }
+        CATransaction.commit()
     }
 
     func updateSwipe(distance: CGFloat) {
@@ -559,6 +633,7 @@ final class PanelSpaceCanvas: NSView {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         plane.layer?.removeAnimation(forKey: "spaceSwipe")
+        swipe.focusRing?.restore()
         if allowSelection, swipe.landing == true {
             swipe.destination?.layout.setAccessibilityHidden(false)
             swipe.destination?.select()
@@ -629,6 +704,8 @@ final class PanelSpaceCanvas: NSView {
     }
 
 #if EDIT_AGENT_CHECKS
+    var showSwipeFocusRingForCheck = false
+    var swipeFocusLayerForCheck: CALayer? { swipe?.focusRing?.layer }
     var swipeLayerForCheck: CALayer? { plane.layer }
     var zoomContentLayerForCheck: CALayer? { motion?.tileImage ?? liveLayout?.layer }
     var zoomPlaneForCheck: CALayer? { motion?.plane }
