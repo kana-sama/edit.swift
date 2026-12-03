@@ -133,6 +133,7 @@ enum FilesCheck {
         try await checkSupersededOpen(in: app, directory: directory)
         try await checkRecentFiles(in: app, directory: directory)
         try await checkEncodings(in: app, directory: directory)
+        try await checkSaveCleanup(in: app, directory: directory)
         try checkSaveMetadata(in: directory)
         try await checkCoordinatedSave(in: directory)
         try await checkExternalRefresh(in: app, directory: directory)
@@ -800,6 +801,72 @@ enum FilesCheck {
         } catch FileBufferError.unrepresentableText(.windowsCP1251) {
             try expect(try Data(contentsOf: file) == expected, "encoding errors leave existing bytes intact")
         }
+    }
+
+    private static func checkSaveCleanup(in app: Edit, directory: URL) async throws {
+        let file = directory.appendingPathComponent("Whitespace.txt")
+        let copy = directory.appendingPathComponent("Whitespace copy.txt")
+        try Data("original\n".utf8).write(to: file)
+        let document = app.makeDocument()
+        defer { document.window.close() }
+        _ = try await app.openFile(file, in: document)
+        let editor = document.editor
+        let raw = "  😀  \t\r\n\t \nlast\r\n \t\n\n"
+        let cleaned = "  😀\r\n\nlast\r\n"
+        editor.insertText(raw, replacementRange: NSRange(0..<editor.string.utf16.count))
+        await document.flushAutosave()
+        try expect(try Data(contentsOf: file) == Data(raw.utf8), "autosave preserves whitespace byte for byte")
+
+        let extra = "! \t"
+        editor.insertText(extra, replacementRange: NSRange(0..<0))
+        let unformatted = extra + raw
+        app.saveDocumentWithoutFormat(nil)
+        try await waitFor("Save Without Format writes the original whitespace") {
+            !document.window.isDocumentEdited && (try? Data(contentsOf: file)) == Data(unformatted.utf8)
+        }
+        try expect(editor.string == unformatted && document.isSaveCleanupEnabled,
+                   "Save Without Format leaves the buffer and cleanup setting alone")
+
+        editor.undoManager?.removeAllActions()
+        editor.setSelectedRange(NSRange(unformatted.utf16.count..<unformatted.utf16.count))
+        let saved = await document.save()
+        let formatted = extra + cleaned
+        try expect(try saved && editor.string == formatted && Data(contentsOf: file) == Data(formatted.utf8),
+                   "explicit Save trims all line ends and keeps one original final newline after autosave or bypass")
+        try expect(editor.selectedRange().location == formatted.utf16.count, "cleanup maps the caret out of the removed suffix")
+        editor.undoManager?.undo()
+        try expect(editor.string == unformatted && editor.selectedRange().location == unformatted.utf16.count,
+                   "one Undo restores whitespace and the caret")
+
+        await document.newBuffer()
+        editor.insertText("a  \rb  \t", replacementRange: NSRange(0..<0))
+        let savedCopy = await document.save(asNew: true, to: copy)
+        try expect(try savedCopy && Data(contentsOf: copy) == Data("a\rb".utf8),
+                   "Save As trims a file with CR line endings and no final newline")
+
+        await document.newBuffer()
+        document.setSaveCleanupEnabled(false)
+        let disabledText = "keep \t\n\n"
+        editor.insertText(disabledText, replacementRange: NSRange(0..<0))
+        let encoded = try JSONEncoder().encode(document.sessionDocument())
+        let restored = try JSONDecoder().decode(SessionDocument.self, from: encoded)
+        document.restoreDraft(restored, text: disabledText)
+        let disabledFile = directory.appendingPathComponent("Cleanup disabled.txt")
+        let savedDisabled = await document.save(to: disabledFile)
+        try expect(try savedDisabled && Data(contentsOf: disabledFile) == Data(disabledText.utf8) && !document.isSaveCleanupEnabled,
+                   "an untitled cleanup opt-out survives restoring and follows the file on its first save")
+
+        let suite = "dev.edit-swift.save-cleanup-check.\(UUID())"
+        let defaults = try resolve(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        FileSaveCleanup(defaults: defaults).setEnabled(false, for: disabledFile)
+        let preferences = FileSaveCleanup(defaults: defaults)
+        try expect(!preferences.isEnabled(for: disabledFile) && preferences.isEnabled(for: file),
+                   "the opt-out is persisted for only the chosen path")
+        preferences.move(from: disabledFile, to: copy)
+        let moved = FileSaveCleanup(defaults: defaults)
+        try expect(moved.isEnabled(for: disabledFile) && !moved.isEnabled(for: copy),
+                   "the opt-out moves with a Worktree rename")
     }
 
     private static func checkUntitledSavePanels(for document: DocumentWindow) throws {

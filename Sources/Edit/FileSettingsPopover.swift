@@ -11,6 +11,7 @@ final class FileSettingsPopover: NSObject {
     private let widthLabel = NSTextField(labelWithString: "Tab width")
     private let language = NSButton(title: "", target: nil, action: nil)
     private let wrap = NSSwitch()
+    private let saveCleanup = NSSwitch()
 
     init(document: DocumentWindow) {
         self.document = document
@@ -41,12 +42,18 @@ final class FileSettingsPopover: NSObject {
         wrap.setAccessibilityLabel("Word wrap")
         wrap.target = self
         wrap.action = #selector(toggleWordWrap(_:))
+        saveCleanup.identifier = .init("Edit.FileSettings.CleanUpOnSave")
+        saveCleanup.setAccessibilityLabel("Clean up on save")
+        saveCleanup.toolTip = "Remove trailing whitespace and extra line endings at the end of the file"
+        saveCleanup.target = self
+        saveCleanup.action = #selector(toggleSaveCleanup(_:))
 
         let fields = NSGridView(views: [
             [NSTextField(labelWithString: "Indent using"), style],
             [widthLabel, width],
             [NSTextField(labelWithString: "Language mode"), language],
             [NSTextField(labelWithString: "Word wrap"), wrap],
+            [NSTextField(labelWithString: "Clean up on save"), saveCleanup],
         ])
         fields.columnSpacing = 14
         fields.rowSpacing = 8
@@ -54,6 +61,7 @@ final class FileSettingsPopover: NSObject {
         fields.column(at: 0).xPlacement = .leading
         fields.column(at: 1).xPlacement = .fill
         fields.cell(for: wrap)?.xPlacement = .trailing
+        fields.cell(for: saveCleanup)?.xPlacement = .trailing
         let content = NSStackView(views: [fields])
         content.edgeInsets = NSEdgeInsets(top: 12, left: 14, bottom: 12, right: 14)
         let controller = NSViewController()
@@ -73,6 +81,7 @@ final class FileSettingsPopover: NSObject {
         language.title = document.resolvedSyntaxLanguage.displayName
         language.setAccessibilityLabel("Language mode, \(language.title)")
         wrap.state = document.editor.wrapsWords ? .on : .off
+        saveCleanup.state = document.isSaveCleanupEnabled ? .on : .off
         if popover.isShown, let view = popover.contentViewController?.view { popover.contentSize = view.fittingSize }
     }
 
@@ -93,6 +102,10 @@ final class FileSettingsPopover: NSObject {
 
     @objc private func toggleWordWrap(_ sender: NSSwitch) {
         document.toggleWordWrap()
+    }
+
+    @objc private func toggleSaveCleanup(_ sender: NSSwitch) {
+        document.setSaveCleanupEnabled(sender.state == .on)
     }
 
 #if EDIT_AGENT_CHECKS

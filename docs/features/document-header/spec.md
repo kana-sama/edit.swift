@@ -8,7 +8,7 @@ Show the active end of the primary selection as `line:column`. Both numbers star
 
 Keep the filename readable as the window or its sidebars resize. Show the entire path when space permits. Truncate it from the beginning to preserve the directories closest to the file, and hide it when too little fits. Keep the coordinate suffix whole while space allows. The path and coordinates yield before the filename and existing header controls. Keep outgoing metadata with its content during a document switch, and show the incoming metadata with the new presentation and its restored selection.
 
-Click the filename in the editable source view to open the settings for the current file or untitled buffer. Choose [indent style and tab width](../smart-typing/spec.md#file-indentation) in separate segmented controls. The [Language mode](../syntax-highlighting/spec.md) button shows the current language and opens the searchable language picker. The [Word wrap](../word-wrap/spec.md) row has its label on the left and a switch on the right. Changes apply immediately. Secondary click opens the sibling-file menu when the document has a file path.
+Click the filename in the editable source view to open the settings for the current file or untitled buffer. Choose [indent style and tab width](../smart-typing/spec.md#file-indentation) in separate segmented controls. The [Language mode](../syntax-highlighting/spec.md) button shows the current language and opens the searchable language picker. The [Word wrap](../word-wrap/spec.md) and [Clean up on save](../save-cleanup/spec.md) rows have their labels on the left and switches on the right. Changes apply immediately. Secondary click opens the sibling-file menu when the document has a file path.
 
 ## Acceptance
 

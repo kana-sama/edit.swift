@@ -4,11 +4,11 @@ Turn on **Edit → Format on Save** to format the active document when using Sav
 
 Use the current document's [Format Document](../lsp-editing/spec.md) provider and its project settings. Save requests formatting even when [autosave](../autosave/spec.md) has already written the current text. Background saves and the write before Run Test preserve the user's text.
 
-Choose **File → Save Without Format** or search for **Save Without Format** in Command Mode to save the current text as written. This skips the formatter for that save and keeps the workspace setting for future saves. For an untitled document, the command opens the usual save panel.
+Choose **File → Save Without Format** or search for **Save Without Format** in Command Mode to save the current text as written. This skips the formatter and [whitespace cleanup](../save-cleanup/spec.md) for that save and keeps their settings for future saves. For an untitled document, the command opens the usual save panel.
 
-After a Save As destination is confirmed, or when saving in place, apply the formatter's edits to the buffer as one Undo action, map the current selections, and save the resulting text through the ordinary writer. An untitled buffer becomes eligible for language-server formatting once it has a path and an active provider. When the formatter is unavailable or the editor is in Focus, save the current text.
+After a Save As destination is confirmed, or when saving in place, apply the formatter's edits to the buffer as one Undo action and map the current selections. Then apply any enabled whitespace cleanup and save through the ordinary writer. An untitled buffer becomes eligible for language-server formatting once it has a path and an active provider. When the formatter is unavailable or the editor is in Focus, continue the ordinary save flow without the formatter's edits.
 
-Keep the editor responsive while formatting. If the text changes, the server restarts, the formatter fails, or its one-second deadline expires, discard the result and save the current text. A late reply must leave the saved and displayed text alone. Save retains the normal encoding and disk-change checks.
+Keep the editor responsive while formatting. If the text changes, the server restarts, the formatter fails, or its one-second deadline expires, discard the result and continue the ordinary save flow. A late reply must leave the saved and displayed text alone. Save retains the normal encoding and disk-change checks.
 
 ## Acceptance
 

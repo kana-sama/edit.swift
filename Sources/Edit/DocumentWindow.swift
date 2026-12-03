@@ -192,6 +192,7 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
     private var restoringNavigationSelection = false
     private(set) var detectedIndentation = Indentation.standard
     private var untitledIndentation = IndentationOverride()
+    private var untitledSaveCleanupEnabled = true
 
     private unowned let app: Edit
     private(set) var fileURL: URL? {
@@ -516,6 +517,22 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
     private func applyWordWrap(_ enabled: Bool) {
         editor.setWordWrap(enabled, preservingViewport: !scrollView.isHidden)
         titleBar.updateFileSettingsPopover()
+    }
+
+    var isSaveCleanupEnabled: Bool {
+        fileURL.map { app.fileSaveCleanup.isEnabled(for: $0) } ?? untitledSaveCleanupEnabled
+    }
+
+    func setSaveCleanupEnabled(_ enabled: Bool) {
+        if let fileURL {
+            app.fileSaveCleanup.setEnabled(enabled, for: fileURL)
+            for document in app.documents where document.fileURL == fileURL {
+                document.titleBar.updateFileSettingsPopover()
+            }
+        } else {
+            untitledSaveCleanupEnabled = enabled
+            titleBar.updateFileSettingsPopover()
+        }
     }
 
     var canRequestOpen: Bool { window.attachedSheet == nil && activity.acceptsOpenRequest }
@@ -1608,6 +1625,7 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
         editor.setWordWrap(app.fileWordWrap.isEnabled(for: fileURL))
         installText(text, openingConflicts: openingConflicts, restoredConflicts: restoredConflicts)
         if fileURL == nil {
+            untitledSaveCleanupEnabled = record.saveCleanupEnabled ?? true
             draftRecoveryRevision = record.draftRecovery
             scheduleDraftCheckpoint()
         }
@@ -1624,6 +1642,7 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
             revision: revision,
             placement: placement,
             syntaxLanguage: manualSyntaxLanguage?.rawValue,
+            saveCleanupEnabled: fileURL == nil && !untitledSaveCleanupEnabled ? false : nil,
             folderPath: folderURL?.path,
             linkedWorktreePath: worktreeFileURL != displayedFileURL ? worktreeFileURL?.path : nil,
             findSettings: savedFind == .empty ? nil : savedFind,
@@ -1722,7 +1741,8 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
             selectedURL == nil && !asNew && fileURL != nil && revision != .missing && !window.isDocumentEdited
         }
         let shouldFormat = formatIfEnabled && isFormatOnSaveEnabled && editor.languageAssistance?.canFormat == true
-        if alreadySaved && !shouldFormat { return true }
+        let shouldCleanUp = formatIfEnabled && isSaveCleanupEnabled
+        if alreadySaved && !shouldFormat && !shouldCleanUp { return true }
 
         var destination = selectedURL ?? fileURL
         var saveFormat = format.using(encoding ?? format.encoding)
@@ -1733,7 +1753,7 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
             panel.accessoryView = accessory
             let result = await response(to: panel)
             if let name = accessory.scratchName {
-                return await saveScratchFromPanel(name: name, encoding: accessory.selection)
+                return await saveScratchFromPanel(name: name, encoding: accessory.selection, formatIfEnabled: formatIfEnabled)
             }
             guard result == .OK else { return false }
             destination = panel.url
@@ -1758,7 +1778,11 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
             await editor.languageAssistance?.formatForSave()
             guard !Task.isCancelled, fileURL == source, openRequestGeneration == opening else { return false }
             if editor.hasMarkedText() { editor.unmarkText() }
-            if alreadySaved { return true }
+        }
+        if shouldCleanUp { cleanUpWhitespaceBeforeSaving() }
+        if alreadySaved {
+            autosave.didSave(through: autosave.generation)
+            return true
         }
         let text = textForSaving
         let writtenGeneration = autosave.generation
@@ -1792,6 +1816,17 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
         }
     }
 
+    private func cleanUpWhitespaceBeforeSaving() {
+        guard isSaveCleanupEnabled, !editor.hasMarkedText(), editor.focusRanges == nil, editor.renameRange == nil,
+              editor.conflictEdits.isEmpty, editor.jjInlineDiff?.projectedEditRange == nil else { return }
+        let edits = SaveWhitespace.deletions(in: editor.string as NSString)
+        guard !edits.isEmpty else { return }
+        let selections = MultiCaretEditing.mapped(editor.caretSelections, after: edits)
+        // The close sheet can save while user edits are suspended.
+        _ = editor.applyMultiEdits(edits, selections: selections, validate: false,
+                                   actionName: "Clean Up Whitespace", revealSelection: false)
+    }
+
     func saveAsScratch() async {
         guard canReplaceBuffer, hasEditableTextDocument, !app.isQuitting, activity.beginSave() else { return }
         defer {
@@ -1814,9 +1849,9 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
         await sheet.run()
     }
 
-    private func saveScratchFromPanel(name: String, encoding: FileTextEncoding) async -> Bool {
+    private func saveScratchFromPanel(name: String, encoding: FileTextEncoding, formatIfEnabled: Bool = true) async -> Bool {
         do {
-            _ = try await saveScratch(name: name, folder: folderURL, encoding: encoding)
+            _ = try await saveScratch(name: name, folder: folderURL, encoding: encoding, formatIfEnabled: formatIfEnabled)
             return true
         } catch {
             await showError("Could Not Save Scratch", detail: error.localizedDescription)
@@ -1824,7 +1859,8 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
         }
     }
 
-    func saveScratch(name: String, folder: URL?, encoding: FileTextEncoding? = nil) async throws -> ScratchFile {
+    func saveScratch(name: String, folder: URL?, encoding: FileTextEncoding? = nil, formatIfEnabled: Bool = true) async throws -> ScratchFile {
+        if formatIfEnabled { cleanUpWhitespaceBeforeSaving() }
         let text = textForSaving
         let writtenGeneration = autosave.generation
         let saveFormat = format.using(encoding ?? format.encoding)
@@ -1867,7 +1903,9 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
             if wasUntitled && editor.wrapsWords { app.fileWordWrap.set(true, for: file.url) }
             editor.setWordWrap(app.fileWordWrap.isEnabled(for: file.url), preservingViewport: true)
             if wasUntitled && untitledIndentation != .init() { app.fileIndentation[file.url] = untitledIndentation }
+            if wasUntitled && !untitledSaveCleanupEnabled { app.fileSaveCleanup.setEnabled(false, for: file.url) }
             untitledIndentation = .init()
+            untitledSaveCleanupEnabled = true
             updateIndentation(resample: true)
         }
         if resolvedSyntaxLanguage != previousLanguage {
@@ -2097,6 +2135,7 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
         if wasPreview { activity.restoreEditabilityAfterMutation() }
         let edited = window.isDocumentEdited
         let previousLanguage = resolvedSyntaxLanguage
+        untitledSaveCleanupEnabled = isSaveCleanupEnabled
         self.fileURL = nil
         fileIdentity = nil
         savedText = "" as NSString
@@ -2693,6 +2732,7 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
     ) {
         titleBar.closeFileSettingsPopover()
         untitledIndentation = .init()
+        untitledSaveCleanupEnabled = true
         if editor.renameRange != nil { _ = editor.onCancelSymbolRename?() }
         navigationSelectionAnchor = nil
         titleBar.invalidateCaretLine(from: 0)

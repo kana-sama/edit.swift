@@ -278,6 +278,7 @@ enum HeaderCheck {
               let style = find("Edit.FileSettings.IndentStyle", in: content) as? ModeSelector,
               let width = find("Edit.FileSettings.TabWidth", in: content) as? ModeSelector,
               let wrap = find("Edit.FileSettings.WordWrap", in: content) as? NSSwitch,
+              let cleanup = find("Edit.FileSettings.CleanUpOnSave", in: content) as? NSSwitch,
               let wrapMenuItem = NSApp.mainMenu?.item(withTitle: "View")?.submenu?.item(withTitle: "Toggle Word Wrap"),
               let wrapMenuAction = wrapMenuItem.action else {
             throw Failure("clicking the filename opens file settings")
@@ -287,17 +288,22 @@ enum HeaderCheck {
         }
         try expect(!window.isVisible && language.title == SyntaxLanguage.plainText.displayName &&
                    choices(style) == ["Auto", "Tabs", "Spaces"] && choices(width) == ["Auto", "2", "4"] &&
-                   style.selectedSegment == 0 && width.selectedSegment == 0 && wrap.state == .off,
-                   "show both automatic settings, the current language, and wrap mode on first open")
+                   style.selectedSegment == 0 && width.selectedSegment == 0 && wrap.state == .off && cleanup.state == .on,
+                   "show automatic indentation, the current language, and the default switches on first open")
         content.layoutSubtreeIfNeeded()
-        let controls: [NSView] = [language, style, width, wrap]
+        let controls: [NSView] = [language, style, width, wrap, cleanup]
         let rows = controls.reduce(NSRect.null) { $0.union($1.convert($1.bounds, to: content)) }
         try expect(!rows.isEmpty && rows.minY > content.bounds.minY && rows.maxY < content.bounds.maxY,
                    "leave space above and below the controls on first open (\(rows) in \(content.bounds))")
         let wrapFrame = wrap.convert(wrap.alignmentRect(forFrame: wrap.bounds), to: content)
+        let cleanupFrame = cleanup.convert(cleanup.alignmentRect(forFrame: cleanup.bounds), to: content)
         let widthFrame = width.convert(width.bounds, to: content)
-        try expect(wrapFrame.midX > widthFrame.midX && abs(wrapFrame.maxX - widthFrame.maxX) < 1,
-                   "the word wrap switch sits at the trailing edge of the settings column")
+        try expect(wrapFrame.midX > widthFrame.midX && abs(wrapFrame.maxX - widthFrame.maxX) < 1 &&
+                   abs(cleanupFrame.maxX - widthFrame.maxX) < 1,
+                   "both switches sit at the trailing edge of the settings column")
+        cleanup.state = .off
+        _ = cleanup.sendAction(cleanup.action, to: cleanup.target)
+        try expect(!document.isSaveCleanupEnabled && !window.isDocumentEdited, "disable cleanup for this file without editing it")
         width.buttonForCheck(at: 2).performClick(nil)
         try expect(style.selectedSegment == 0 && document.indentationOverride == .init(width: 4) &&
                    editor.indentationSettings == .init(style: .spaces, width: 4),
@@ -322,7 +328,7 @@ enum HeaderCheck {
         try titleClick(filename, in: window, type: .leftMouseDown)
         try expect(document.resolvedSyntaxLanguage == .plainText && language.title == SyntaxLanguage.plainText.displayName &&
                    document.detectedIndentation == Indentation(style: .tabs, width: 4) &&
-                   !editor.wrapsWords && wrap.state == .off, "a different file keeps its own settings")
+                   !editor.wrapsWords && wrap.state == .off && cleanup.state == .on, "a different file keeps its own settings")
         try expect(editor.indentationSettings == .init(style: .tabs, width: 3) && width.selectedSegment == -1,
                    "opening settings preserves a three-column file without selecting another width")
         width.buttonForCheck(at: 1).performClick(nil)
@@ -332,7 +338,7 @@ enum HeaderCheck {
         try titleClick(filename, in: window, type: .leftMouseDown)
         try expect(language.title == SyntaxLanguage.rust.displayName && document.resolvedSyntaxLanguage == .rust &&
                    style.selectedSegment == 1 && width.selectedSegment == 2 && wrap.state == .on &&
-                   editor.indentationSettings == Indentation(style: .tabs, width: 4) && editor.wrapsWords,
+                   editor.indentationSettings == Indentation(style: .tabs, width: 4) && editor.wrapsWords && cleanup.state == .off,
                    "reopening the file restores its settings in the editor and popover")
         width.buttonForCheck(at: 0).performClick(nil)
         try expect(document.indentationOverride == .init(style: .tabs) && style.selectedSegment == 1 &&
