@@ -8,7 +8,7 @@ Recognize `.lean` files, including `lakefile.lean`, and offer **Lean 4** in Chan
 
 After typing a backslash in Lean mode, type a symbol abbreviation. Complete a unique spelling immediately. Tab completes the shortest matching spelling, and typing a character that ends the abbreviation commits the symbol and continues typing. Place the caret between matched delimiters for abbreviations such as `\<>`. Undo restores the typed spelling. Use the extension’s ordered Unicode table, including its cursor placeholders. [Lean Unicode input](https://github.com/leanprover/vscode-lean4/tree/master/lean4-unicode-input)
 
-Hover a Unicode glyph to show its exact input abbreviations from the same table. Display the **Backslash** label followed by the sequences, such as `\o`, `\comp` and `\circ` for `∘`. Show the hint alongside any documentation or diagnostic. The hint is also available with the language server stopped.
+Hover a Unicode glyph to show its exact input abbreviations from the same table. Display **Backslash** as a property row with its label on the left and the sequences on the right, such as `\o`, `\comp` and `\circ` for `∘`. Place the row below the type and above the documentation when both are available. Show it below any diagnostic and keep it available with the language server stopped.
 
 ## Language server
 

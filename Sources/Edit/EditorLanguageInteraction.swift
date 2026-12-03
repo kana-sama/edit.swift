@@ -350,7 +350,7 @@ final class EditorLanguageInteraction: NSObject {
             let parse = Task.detached(priority: .userInitiated) { () -> EditorHoverPresentation? in
                 if let input {
                     let documentation = response.map { EditorHoverContent(text: $0.text, isMarkdown: $0.isMarkdown) }
-                    return .markdown(EditorHoverContent(leanInputs: input.inputs, documentation: documentation))
+                    return .structured(EditorHoverContent.leanHoverSections(inputs: input.inputs, documentation: documentation))
                 }
                 return response?.presentation
             }

@@ -22,6 +22,7 @@ enum EditorHoverPresentation: Sendable {
             case inferredResult = "Inferred result"
             case defaultValue = "Default"
             case example = "Example"
+            case backslash = "Backslash"
 
             var isCode: Bool {
                 switch self {
@@ -151,17 +152,13 @@ private final class DiagnosticHoverRows: NSView {
         let rows = messages.map { message in
             HoverTextView(width: spaceForText, text: NSAttributedString(string: message, attributes: attributes), inset: .zero)
         }
-        let hint = leanInput.map {
-            HoverTextView(width: maximumWidth - 2 * inset, text: $0.attributedText(maximumWidth: maximumWidth - 2 * inset,
-                                                                                 decoratesBlocks: true), inset: .zero)
+        let hint = leanInput.flatMap {
+            HoverSectionsView([.init(kind: .backslash, content: $0)], maximumWidth: maximumWidth)
         }
-        var naturalWidth = rows.compactMap { $0.measure(at: spaceForText)?.width }.max() ?? 0
-        if let hint, let size = hint.measure(at: maximumWidth - 2 * inset) {
-            naturalWidth = max(naturalWidth, size.width - (textLeading - inset))
-        }
+        let naturalWidth = rows.compactMap { $0.measure(at: spaceForText)?.width }.max() ?? 0
         let textWidth = min(spaceForText, max(120, naturalWidth))
-        let width = textLeading + textWidth + inset
-        textViews = rows + (hint.map { [$0] } ?? [])
+        let width = max(textLeading + textWidth + inset, hint?.frame.width ?? 0)
+        textViews = rows + (hint?.textViews ?? [])
         super.init(frame: .zero)
 
         let icon = NSImage(systemSymbolName: isInformation ? "info.circle" : "xmark.circle", accessibilityDescription: nil)?
@@ -189,15 +186,14 @@ private final class DiagnosticHoverRows: NSView {
             addSubview(text)
             top = max(symbol.frame.maxY, text.frame.maxY) + rowPadding
         }
-        if let hint, let size = hint.measure(at: width - 2 * inset) {
+        if let hint {
             let separator = NSBox(frame: NSRect(x: inset, y: top, width: width - 2 * inset, height: 1))
             separator.boxType = .separator
             separator.setAccessibilityElement(false)
             addSubview(separator)
-            top += 1 + rowPadding
-            hint.frame = NSRect(x: inset, y: top, width: width - 2 * inset, height: size.height)
+            hint.frame.origin = NSPoint(x: 0, y: top + 1)
             addSubview(hint)
-            top = hint.frame.maxY + rowPadding
+            top = hint.frame.maxY
         }
         setFrameSize(NSSize(width: width, height: top))
     }

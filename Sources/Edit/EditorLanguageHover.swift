@@ -105,14 +105,27 @@ struct EditorHoverContent: Sendable {
 
     private let blocks: [Block]
 
-    init(leanInputs: [String], documentation: EditorHoverContent? = nil) {
-        var runs = [Run(text: "Backslash", strong: true)]
+    init(leanInputs: [String]) {
+        var runs: [Run] = []
         for input in leanInputs {
-            runs.append(Run(text: "  "))
+            if !runs.isEmpty { runs.append(Run(text: "  ")) }
             runs.append(Run(text: input, code: true))
         }
-        let details = documentation?.blocks ?? []
-        blocks = [Block(runs: runs)] + (details.isEmpty ? [] : [Block(isRule: true)] + details)
+        blocks = [Block(runs: runs)]
+    }
+
+    static func leanHoverSections(inputs: [String], documentation: EditorHoverContent?) -> [EditorHoverPresentation.Section] {
+        var details = (documentation?.blocks ?? [])[...]
+        var sections: [EditorHoverPresentation.Section] = []
+        if let signature = details.first, signature.isCode {
+            sections.append(.init(kind: .declaration, content: Self(blocks: [signature])))
+            details.removeFirst()
+        }
+        sections.append(.init(kind: .backslash, content: Self(leanInputs: inputs)))
+        if !details.isEmpty {
+            sections.append(.init(kind: .documentation, content: Self(blocks: Array(details))))
+        }
+        return sections
     }
 
     init(code snippets: [String], language: SyntaxLanguage) {

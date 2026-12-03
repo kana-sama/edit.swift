@@ -160,7 +160,7 @@ enum LeanInfoviewCheck {
         let text = source as NSString
         let composition = text.range(of: "∘")
         let alpha = text.range(of: "α", options: .backwards)
-        let expected = #"Backslash  \o  \comp  \circ"#
+        let expected = #"\o  \comp  \circ"#
         func move(to range: NSRange) throws {
             document.window.layoutIfNeeded()
             if let layout = editor.textLayoutManager { layout.ensureLayout(for: layout.documentRange) }
@@ -174,21 +174,41 @@ enum LeanInfoviewCheck {
             return view.subviews.map { hoverText(in: $0) }.joined(separator: "\n")
         }
         func textOnScreen() -> String { hoverText(in: editor.languageHoverWindowForCheck?.contentView) }
+        func backslashRow(in hover: NSView?) -> (label: NSTextField, body: HoverTextView)? {
+            guard let label = PanelSessionCheck.find("EditorLanguageHover.Backslash.label", in: hover) as? NSTextField,
+                  label.stringValue == "Backslash", !label.isHidden,
+                  let body = PanelSessionCheck.find("EditorLanguageHover.Backslash.body", in: hover) as? HoverTextView else { return nil }
+            return (label, body)
+        }
         try move(to: composition)
         try await wait("show every exact composition input alongside Lean documentation") {
-            textOnScreen().contains(expected) && textOnScreen().contains("Function composition")
+            backslashRow(in: editor.languageHoverWindowForCheck?.contentView)?.body.string == expected
+                && textOnScreen().contains("Function composition")
         }
-        if let hover = editor.languageHoverWindowForCheck?.contentView { try capture(hover) }
+        guard let hover = editor.languageHoverWindowForCheck?.contentView, let row = backslashRow(in: hover),
+              let signature = PanelSessionCheck.find("EditorLanguageHover.Declaration.body", in: hover) as? HoverTextView,
+              let documentation = PanelSessionCheck.find("EditorLanguageHover.Description.body", in: hover) as? HoverTextView
+        else { throw Failure("find the Lean type, Backslash property and documentation") }
+        func windowRect(_ view: NSView) -> NSRect { view.convert(view.bounds, to: nil) }
+        guard windowRect(row.label).maxX < windowRect(row.body).minX,
+              windowRect(signature).minY > windowRect(row.body).maxY,
+              windowRect(row.body).minY > windowRect(documentation).maxY else {
+            throw Failure("lay out the Backslash label beside its value below the type and above the documentation")
+        }
+        try capture(hover)
 
         editor.setDiagnostics([LSPError(range: composition, lineEnd: text.length, message: "Notation fixture error")])
         try move(to: composition)
         try await wait("keep the error and its Unicode input in the same hover") {
-            textOnScreen().contains("Notation fixture error") && textOnScreen().contains(expected)
+            textOnScreen().contains("Notation fixture error")
+                && backslashRow(in: editor.languageHoverWindowForCheck?.contentView)?.body.string == expected
         }
         document.languageFeatures.perform(.stop)
         try await wait("stop Lean before the local-only hover") { !editor.languageInteractionEnabled }
         try move(to: composition)
-        try await wait("show the composition input with Lean stopped") { textOnScreen().contains(expected) }
+        try await wait("show the Backslash row with Lean stopped") {
+            backslashRow(in: editor.languageHoverWindowForCheck?.contentView)?.body.string == expected
+        }
         guard !textOnScreen().contains("Notation fixture error"), !textOnScreen().contains("Function composition") else {
             throw Failure("discard stale server information from the Unicode hover")
         }
