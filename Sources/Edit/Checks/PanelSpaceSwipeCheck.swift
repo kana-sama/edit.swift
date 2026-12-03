@@ -129,8 +129,9 @@ enum PanelSpaceSwipeCheck {
                   separator.frame.width > 0, separator.frame.height == canvas.bounds.height,
                   separator.frame.minX == canvas.bounds.maxX, separator.frame.maxX == incoming,
                   canvasLayer.bounds.contains(canvasLayer.convert(separator.position, from: layer)),
-                  separator.backgroundColor == NSColor.black.cgColor else {
-                throw Failure("Paint the moving gap between the current and next spaces black.")
+                  separator.backgroundColor == nil, separator.fillColor == nil,
+                  separator.strokeColor.map({ $0.alpha > 0 && $0.alpha < 1 }) == true else {
+                throw Failure("Keep the moving gap transparent between its subtle edges.")
             }
         }
         try wheel(phase: .cancelled)
@@ -257,6 +258,21 @@ enum PanelSpaceSwipeCheck {
               let canvasLayer = rightCanvas.layer, landed.stringValue == expectedTitle, report.window === window,
               paintsText(in: rightCanvas.convert(landed.bounds, from: landed), from: canvasLayer) else {
             throw Failure("Keep the same report and title on the first frame after landing.")
+        }
+        if !reduceMotion {
+            rightCanvas.showSwipeFocusRingForCheck = true
+            report.focus()
+            guard let frame = window.focusedPanelFrame, frame.body === report else {
+                throw Failure("Focus the Lean report and its frame before swiping.")
+            }
+            try wheel(80, phase: .began, at: rightPoint)
+            guard rightCanvas.stagedSwipeID == peerIDs[0], rightCanvas.swipeFocusLayerForCheck == nil,
+                  window.firstResponder === report, window.focusedPanelFrame === frame else {
+                throw Failure("Keep only the Lean frame outline while its focused report is sliding.")
+            }
+            try wheel(phase: .cancelled, at: rightPoint)
+            try await settle()
+            rightCanvas.showSwipeFocusRingForCheck = false
         }
 
         try PanelSessionCheck.select(0, in: right)

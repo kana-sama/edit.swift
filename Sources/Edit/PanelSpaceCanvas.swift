@@ -90,7 +90,7 @@ final class PanelSpaceCanvas: NSView {
     private weak var liveLayout: NSView?
     private let plane = NSView()
     private let swipeHost = NSView()
-    private let swipeSeparator = CALayer()
+    private let swipeSeparator = CAShapeLayer()
     private var cachedGallery: PanelSpaceOverviewController?
     private var warmup: Task<Void, Never>?
     private var needsPreparation = false
@@ -678,7 +678,19 @@ final class PanelSpaceCanvas: NSView {
         let panelBounds = plane.bounds
         let x = direction == .next ? panelBounds.maxX : panelBounds.minX - gap
         swipeSeparator.frame = CGRect(x: x, y: panelBounds.minY, width: gap, height: panelBounds.height)
-        swipeSeparator.backgroundColor = NSColor.black.cgColor
+        let edges = CGMutablePath()
+        for x in [0.5, gap - 0.5] {
+            edges.move(to: CGPoint(x: x, y: 0))
+            edges.addLine(to: CGPoint(x: x, y: panelBounds.height))
+        }
+        swipeSeparator.path = edges
+        swipeSeparator.lineWidth = 1
+        swipeSeparator.fillColor = nil
+        swipeSeparator.contentsScale = window?.backingScaleFactor ?? 1
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            let opacity: CGFloat = NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast ? 0.32 : 0.16
+            swipeSeparator.strokeColor = NSColor.labelColor.withAlphaComponent(opacity).cgColor
+        }
         plane.layer?.addSublayer(swipeSeparator)
     }
 
@@ -739,7 +751,7 @@ final class PanelSpaceCanvas: NSView {
     var showSwipeFocusRingForCheck = false
     var swipeFocusLayerForCheck: CALayer? { swipe?.focusRing?.layer }
     var swipeLayerForCheck: CALayer? { plane.layer }
-    var swipeSeparatorForCheck: CALayer? { swipeSeparator.superlayer == nil ? nil : swipeSeparator }
+    var swipeSeparatorForCheck: CAShapeLayer? { swipeSeparator.superlayer == nil ? nil : swipeSeparator }
     var swipeDestinationOffsetForCheck: CGFloat? {
         stagedSwipeID == nil ? nil : swipeHost.layer?.sublayerTransform.m41
     }
