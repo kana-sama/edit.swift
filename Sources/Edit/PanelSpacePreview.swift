@@ -36,7 +36,7 @@ struct PanelSpacePreview {
                 let verticalDivider = direction == .right
                 let edge: CGRectEdge = verticalDivider ? .minXEdge : .minYEdge
                 let length = verticalDivider ? rect.width : rect.height
-                let divider = min(1, length)
+                let divider = min(PanelFrameEdges.borderWidth, length)
                 let fraction = fraction.isFinite ? min(1, max(0, fraction)) : 0.5
                 let (leading, remaining) = rect.divided(atDistance: (length - divider) * fraction, from: edge)
                 let (line, trailing) = remaining.divided(atDistance: divider, from: edge)

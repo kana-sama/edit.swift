@@ -477,8 +477,8 @@ final class PanelSpaceOverviewController: NSViewController {
                 layer.borderWidth = 3
                 layer.borderColor = NSColor.keyboardFocusIndicatorColor.withAlphaComponent(1).cgColor
             } else {
-                layer.borderWidth = current ? 2 : 1
-                layer.borderColor = (current ? NSColor.controlAccentColor : NSColor.separatorColor).cgColor
+                layer.borderWidth = PanelFrameEdges.borderWidth
+                layer.borderColor = PanelFrameBorder.restingDividerColor.cgColor
             }
         }
     }

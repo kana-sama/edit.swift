@@ -551,9 +551,17 @@ enum PanelSessionCheck {
                   abs(zoom.width / zoom.height - canvas.bounds.width / canvas.bounds.height) < 0.01 else {
                 throw Failure("Follow the pinch partway to the selected thumbnail with the panel aspect.")
             }
+            let expectedEdge = zoom.divided(atDistance: PanelFrameEdges.borderWidth, from: .maxYEdge).slice
+            guard let edge = canvas.zoomTopEdgeForCheck, let color = edge.backgroundColor, color.alpha > 0,
+                  abs(edge.frame.maxY - expectedEdge.maxY) < 0.01,
+                  abs(edge.frame.width - expectedEdge.width) < 0.01,
+                  edge.frame.height == PanelFrameEdges.borderWidth else {
+                throw Failure("Keep the one-point top divider visible along the shrinking space.")
+            }
         }
         canvas.magnify(state: .cancelled, amount: -0.12, at: center)
-        guard panel.overviewForCheck == nil, panel.snapshot().selectedSpace == current else { throw Failure("Cancel a partial pinch.") }
+        guard panel.overviewForCheck == nil, panel.snapshot().selectedSpace == current, canvas.zoomTopEdgeForCheck == nil
+        else { throw Failure("Cancel a partial pinch and return to the live frame divider.") }
         canvas.magnify(state: .began, amount: 0, at: center)
         canvas.magnify(state: .changed, amount: -0.38, at: center)
         canvas.magnify(state: .ended, amount: -0.38, at: center)

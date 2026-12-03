@@ -50,6 +50,10 @@ enum PanelSpaceSwipeCheck {
         let rightPoint = right.convert(NSPoint(x: right.bounds.midX, y: right.bounds.midY), to: nil)
         let editorPoint = NSPoint(x: point.x, y: point.y + canvas.bounds.height)
         let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        var dividerColor: CGColor?
+        canvas.effectiveAppearance.performAsCurrentDrawingAppearance {
+            dividerColor = PanelFrameBorder.restingDividerColor.cgColor
+        }
 
         @discardableResult
         func wheel(_ delta: Int32 = 0, vertical: Int32 = 0, phase: CGScrollPhase? = nil,
@@ -90,7 +94,8 @@ enum PanelSpaceSwipeCheck {
                 let meetsLayout = delta > 0 ? edge.frame.maxX == canvas.bounds.minX : edge.frame.minX == canvas.bounds.maxX
                 let position = edge.position.x + second
                 guard meetsLayout, position > canvas.bounds.minX, position < canvas.bounds.maxX,
-                      canvas.stagedSwipeID == nil, (edge.strokeColor?.alpha ?? 0) > 0 else {
+                      canvas.stagedSwipeID == nil, edge.frame.width == PanelFrameEdges.borderWidth,
+                      edge.backgroundColor == dividerColor else {
                     throw Failure("Follow the current space with a visible edge during overscroll. Edge \(edge.frame), panel \(canvas.bounds), rendered position \(position), offset \(second).")
                 }
             }
@@ -136,12 +141,11 @@ enum PanelSpaceSwipeCheck {
         if !reduceMotion {
             guard let separator = canvas.swipeSeparatorForCheck, let canvasLayer = canvas.layer,
                   let incoming = canvas.swipeDestinationOffsetForCheck, separator.superlayer === layer,
-                  separator.frame.width > 0, separator.frame.height == canvas.bounds.height,
+                  separator.frame.width == PanelFrameEdges.borderWidth, separator.frame.height == canvas.bounds.height,
                   separator.frame.minX == canvas.bounds.maxX, separator.frame.maxX == incoming,
                   canvasLayer.bounds.contains(canvasLayer.convert(separator.position, from: layer)),
-                  separator.backgroundColor == nil, separator.fillColor == nil,
-                  separator.strokeColor.map({ $0.alpha > 0 && $0.alpha < 1 }) == true else {
-                throw Failure("Keep the moving gap transparent between its subtle edges.")
+                  separator.backgroundColor == dividerColor else {
+                throw Failure("Use the same divider between moving spaces as between frames.")
             }
         }
         try wheel(phase: .cancelled)

@@ -188,6 +188,14 @@ enum PanelSpaceZoomCheck {
             guard same(from, clicked), same(to, canvas.bounds) else {
                 throw Failure("Expand the clicked tile from \(clicked) to the panel, observed \(from) → \(to).")
             }
+            guard let edge = canvas.zoomTopEdgeForCheck, edge.frame.height == PanelFrameEdges.borderWidth,
+                  let group = edge.animation(forKey: "spaceZoom") as? CAAnimationGroup,
+                  let position = group.animations?.first as? CABasicAnimation,
+                  let start = position.fromValue as? CGPoint, let end = position.toValue as? CGPoint,
+                  abs(start.y - (from.maxY - edge.frame.height / 2)) < 0.1,
+                  abs(end.y - (to.maxY - edge.frame.height / 2)) < 0.1 else {
+                throw Failure("Keep the one-point divider on the moving top edge throughout the zoom.")
+            }
             try checkBackdrop(in: to, showsMarker: step != 1)
             if step == 0 {
                 guard selected == destinationID, mounted != selected, window.firstResponder === canvas,
