@@ -8,6 +8,7 @@ enum ControlSearchCheck {
     }
 
     static func run(in app: Edit, capture: ((NSView, String) throws -> Void)? = nil) async throws {
+        try ControlPinsCheck.run()
         let temporary = URL(filePath: "/tmp", directoryHint: .isDirectory)
             .appending(path: "Edit-review-\(UUID().uuidString.prefix(8))", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: temporary, withIntermediateDirectories: false)
@@ -51,6 +52,7 @@ enum ControlSearchCheck {
         try await panel.checkFileOrder(in: other, within: root, query: "readme.md", expected: [foreign, global])
         try await panel.checkFileOrder(in: folderless, within: root, query: "", expected: [global])
         try await panel.checkFileOrder(in: folderless, within: root, query: "readme.md", expected: [global])
+        try await ControlPanel(app: app).checkProjectPins(for: global, in: document, other: other, standalone: folderless)
         try await panel.checkFileOrder(in: document, within: root, query: "readme.md",
                                        expected: [readme, nested, deep, global, fuzzy], openFirst: true) { view in
             try capture?(view, "")

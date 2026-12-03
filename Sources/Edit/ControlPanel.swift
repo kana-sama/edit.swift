@@ -166,16 +166,17 @@ final class ControlPanel: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSTab
         updateQuery(query)
         clearButton.isHidden = query.isEmpty
         let searchesFolder = mode == .files && document.folderURL != nil
-        let deferred = searchesFolder || mode.isSymbolMode
+        let migratesPins = mode.acceptsPins && pins.needsProjectMigration
+        let deferred = searchesFolder || mode.isSymbolMode || (mode == .files && migratesPins)
         let source = deferred ? [] : sourceEntries()
-        let pinnedFiles = mode == .files && !searchesFolder ? pinnedFileEntries(reusing: source) : []
+        let pinnedFiles = mode == .files && !deferred ? pinnedFileEntries(reusing: source) : []
         let rows = ControlMatching.rank(includingPins(pinnedFiles, in: source), query: query,
                                         alternateCharacters: alternateCharacters(for: query),
                                         preferShorterTitles: mode == .commands)
         apply(orderedRows(rows, pinnedFiles: pinnedFiles, query: query), selected: retry?.id ?? initialID,
               error: retry?.message, emptyMessage: mode.isSymbolMode ? nil : "No matching results")
-        if mode == .files || mode.isSymbolMode {
-            if searchesFolder, retry?.message == nil { feedback.isHidden = true }
+        if mode == .files || mode.isSymbolMode || migratesPins {
+            if deferred, retry?.message == nil { feedback.isHidden = true }
             search(preserving: retry?.id ?? initialID, error: retry?.message)
         }
         if !app.isAgentCheck {
@@ -525,7 +526,7 @@ final class ControlPanel: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSTab
         let scratchesByID = Dictionary(uniqueKeysWithValues: scratches.compactMap { entry in
             entry.scratch.map { ($0.id, entry) }
         })
-        return pins.entries.compactMap { pin in
+        return pins.entries(in: document?.folderURL).compactMap { pin in
             switch pin {
             case let .file(url, canonical, identity):
                 recent.first(where: pin.matches) ?? fileEntry(url, canonical: canonical, identity: identity)
@@ -542,13 +543,13 @@ final class ControlPanel: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSTab
     }
 
     private func orderedRows(_ results: [ControlMatch], pinnedFiles: [ControlEntry], query: String) -> [ControlMatch] {
-        guard mode.acceptsPins, query.allSatisfy(\.isWhitespace), !pins.entries.isEmpty else { return results }
+        guard mode.acceptsPins, query.allSatisfy(\.isWhitespace) else { return results }
         let prefix: [ControlMatch]
         if mode == .files {
             prefix = ControlMatching.rank(pinnedFiles, query: "")
         } else {
             let byCommand = Dictionary(results.map { ($0.entry.id, $0) }, uniquingKeysWith: { first, _ in first })
-            prefix = pins.entries.compactMap { pin in
+            prefix = pins.entries(in: nil).compactMap { pin in
                 guard case .command(let id) = pin else { return nil }
                 return byCommand[id]
             }
@@ -691,6 +692,18 @@ final class ControlPanel: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSTab
         pinsChangedInPlace = false
         let query = input.stringValue
         clearButton.isHidden = query.isEmpty
+        if mode.acceptsPins, pins.needsProjectMigration {
+            pending = true
+            request = Task { [weak self] in
+                guard let self else { return }
+                await app.recentFiles.load()
+                guard current == generation else { return }
+                let roots = app.recentFiles.worktrees.map(\.canonicalURL)
+                pins.migrateProjects(using: roots + app.documents.compactMap(\.folderURL))
+                search(preserving: id, error: error)
+            }
+            return
+        }
         if mode.isSymbolMode {
             _ = scanFolder(nil)
             searchNavigation(query, generation: current, selected: id, message: error)
@@ -1054,7 +1067,7 @@ final class ControlPanel: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSTab
 
     private func pin(at row: Int) -> ControlPin? {
         guard mode.acceptsPins, entries.indices.contains(row) else { return nil }
-        return pins.pin(matching: entries[row].entry)
+        return pins.pin(matching: entries[row].entry, in: document?.folderURL)
     }
 
     private func togglePin(at row: Int) {
@@ -1070,7 +1083,7 @@ final class ControlPanel: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSTab
             guard mode == .commands else { return }
             pin = .command(entry.id)
         }
-        pins.toggle(pin, for: entry)
+        pins.toggle(pin, for: entry, in: document?.folderURL)
         cachedPinnedRows = nil
         pinsChangedInPlace = true
         table.reloadData(forRowIndexes: IndexSet(integer: row), columnIndexes: IndexSet(integer: 0))
@@ -1095,7 +1108,7 @@ final class ControlPanel: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSTab
         var reordered = rows.map { entries[$0] }
         let moving = reordered.remove(at: from)
         reordered.insert(moving, at: to)
-        let pinOrder = reordered.compactMap { pins.pin(matching: $0.entry) }
+        let pinOrder = reordered.compactMap { pins.pin(matching: $0.entry, in: document?.folderURL) }
         guard pinOrder.count == reordered.count else { return }
 
         // Keyboard moves step through the visible pinned slots.
@@ -1105,7 +1118,7 @@ final class ControlPanel: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSTab
     }
 
     private func finishPinMove(to destination: Int, changedRows: IndexSet, pinOrder: [ControlPin]) {
-        pins.reorder(pinOrder)
+        pins.reorder(pinOrder, in: document?.folderURL)
         cachedPinnedRows = nil
         pinsChangedInPlace = true
         table.reloadData(forRowIndexes: changedRows, columnIndexes: IndexSet(integer: 0))
@@ -1810,7 +1823,6 @@ final class ControlPanel: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSTab
 
     func checkPins(in document: DocumentWindow) async throws {
         guard app.isAgentCheck else { return }
-        try ControlPinsCheck.run()
         let originalText = document.editor.string
         let originalFile = document.fileURL
         defer { dismiss(restoreFocus: false) }
@@ -1943,8 +1955,7 @@ final class ControlPanel: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSTab
         _ = intercept(moveUp)
         clearQuery()
         await request?.value
-        guard entries.first?.entry.id == recentOrder[1],
-              entries.contains(where: { $0.entry.title == module.lastPathComponent }) else {
+        guard entries.first?.entry.title == module.lastPathComponent, pin(at: 0) != nil else {
             throw CheckFailure.invalidPins("retain an explicitly pinned excluded file in an empty query")
         }
         input.stringValue = "PinnedModule"
@@ -1953,6 +1964,57 @@ final class ControlPanel: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSTab
         guard entries.count == 1, entries.first?.entry.title == module.lastPathComponent else {
             throw CheckFailure.invalidPins("find the pinned file with an ordinary query")
         }
+    }
+
+    func checkProjectPins(for file: URL, in project: DocumentWindow, other: DocumentWindow,
+                          standalone: DocumentWindow) async throws {
+        defer { dismiss(restoreFocus: false) }
+        let path = WorktreeFileOperations.path(file)
+
+        func find(in document: DocumentWindow, query: String = "") async -> Int? {
+            show(in: document)
+            if !query.isEmpty {
+                input.stringValue = query
+                search()
+            }
+            while pending { await request?.value }
+            return entries.firstIndex {
+                ($0.entry.recent?.canonicalURL ?? $0.entry.fileURL).map(WorktreeFileOperations.path) == path
+            }
+        }
+
+        guard let row = await find(in: project), let recent = entries[row].entry.recent else {
+            throw CheckFailure.invalidPins("find a shared recent file in the first project")
+        }
+        togglePin(at: row)
+        for query in ["", file.lastPathComponent] {
+            guard let row = await find(in: project, query: query), pin(at: row) != nil,
+                  let otherRow = await find(in: other, query: query), pin(at: otherRow) == nil,
+                  let standaloneRow = await find(in: standalone, query: query), pin(at: standaloneRow) == nil else {
+                throw CheckFailure.invalidPins("show a shared file as pinned only in the project that pinned it")
+            }
+        }
+
+        guard let standaloneRow = await find(in: standalone) else {
+            throw CheckFailure.invalidPins("find the shared file in a folderless window")
+        }
+        togglePin(at: standaloneRow)
+        guard let otherRow = await find(in: other), pin(at: otherRow) == nil else {
+            throw CheckFailure.invalidPins("keep folderless pins in folderless windows")
+        }
+        togglePin(at: otherRow)
+        guard let projectRow = await find(in: project), pin(at: projectRow) != nil else {
+            throw CheckFailure.invalidPins("pin the same file independently in both projects")
+        }
+        togglePin(at: projectRow)
+
+        app.recentFiles.dismiss(recent)
+        guard await find(in: project) == nil, await find(in: project, query: file.lastPathComponent) == nil,
+              await find(in: other) == 0, pin(at: 0) != nil,
+              await find(in: standalone) == 0, pin(at: 0) != nil else {
+            throw CheckFailure.invalidPins("keep independent pins without injecting another project's pin into the results")
+        }
+        await app.recentFiles.record(file)
     }
 
     private func checkKeyboardRouting() throws {
