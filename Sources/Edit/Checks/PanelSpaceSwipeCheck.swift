@@ -129,8 +129,8 @@ enum PanelSpaceSwipeCheck {
                   separator.frame.width > 0, separator.frame.height == canvas.bounds.height,
                   separator.frame.minX == canvas.bounds.maxX, separator.frame.maxX == incoming,
                   canvasLayer.bounds.contains(canvasLayer.convert(separator.position, from: layer)),
-                  separator.fillColor == nil, separator.strokeColor.map({ $0.alpha > 0 && $0.alpha < 1 }) == true else {
-                throw Failure("Paint a translucent separator in the moving gap between the current and next spaces.")
+                  separator.backgroundColor == NSColor.black.cgColor else {
+                throw Failure("Paint the moving gap between the current and next spaces black.")
             }
         }
         try wheel(phase: .cancelled)
