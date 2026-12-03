@@ -892,8 +892,10 @@ enum TerminalCheck {
         NSGraphicsContext.restoreGraphicsState()
         let tint = try require(bitmap.colorAt(x: 0, y: 0)?.alphaComponent, "read the divider opacity")
         let standard = try require(bitmap.colorAt(x: bitmap.pixelsWide - 1, y: 0)?.alphaComponent, "read the native separator opacity")
-        try expect(tint > 0 && abs(tint - standard) < 0.01,
-                   "match the native separator opacity")
+        let highContrast = NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
+        let expectedTint = highContrast ? standard : standard * 0.5
+        try expect(tint > 0 && abs(tint - expectedTint) < 0.01,
+                   "use the subdued separator opacity unless increased contrast is enabled")
         let effective = split.delegate?.splitView?(split, effectiveRect: drawn, forDrawnRect: drawn, ofDividerAt: 0) ?? drawn
         try expect(effective.contains(NSPoint(x: drawn.midX, y: drawn.midY)), "resize panes at their shared edge")
         try checkDividerCursor(split, index: 0, grip: 3.5)

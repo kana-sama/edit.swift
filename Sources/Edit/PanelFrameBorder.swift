@@ -13,6 +13,13 @@ struct PanelFrameEdges: OptionSet {
 
 @MainActor
 final class PanelFrameBorder: NSView {
+    static var restingDividerColor: NSColor {
+        let separator = NSColor.separatorColor
+        guard !NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast,
+              let color = separator.usingColorSpace(.sRGB) else { return separator }
+        return color.withAlphaComponent(color.alphaComponent * 0.5)
+    }
+
 #if EDIT_AGENT_CHECKS
     var didPaintForCheck: ((NSRect) -> Void)?
 #endif
@@ -42,7 +49,7 @@ final class PanelFrameBorder: NSView {
         let top = NSRect(x: bounds.minX, y: bounds.maxY - width, width: bounds.width, height: width)
         guard let frame = superview, (window as? EditorDocumentWindow)?.focusedPanelFrame === frame else {
             if edges.contains(.top) {
-                NSColor.separatorColor.setFill()
+                Self.restingDividerColor.setFill()
                 top.fill()
             }
             return

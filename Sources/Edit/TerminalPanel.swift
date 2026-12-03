@@ -1173,7 +1173,7 @@ private final class TerminalSplitView: NSSplitView, NSSplitViewDelegate {
     }
 
     override func drawDivider(in rect: NSRect) {
-        NSColor.separatorColor.setFill()
+        PanelFrameBorder.restingDividerColor.setFill()
         guard let accent = focusedSegment(in: rect) else { rect.fill(); return }
         // The keyboard focus tint is translucent. Paint each part of the divider once,
         // just as the frame perimeter is painted directly over the panel background.

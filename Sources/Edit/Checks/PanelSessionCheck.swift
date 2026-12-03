@@ -551,16 +551,15 @@ enum PanelSessionCheck {
                   abs(zoom.width / zoom.height - canvas.bounds.width / canvas.bounds.height) < 0.01 else {
                 throw Failure("Follow the pinch partway to the selected thumbnail with the panel aspect.")
             }
-            let expectedEdge = zoom.divided(atDistance: PanelFrameEdges.borderWidth, from: .maxYEdge).slice
-            guard let edge = canvas.zoomTopEdgeForCheck, let color = edge.backgroundColor, color.alpha > 0,
-                  abs(edge.frame.maxY - expectedEdge.maxY) < 0.01,
-                  abs(edge.frame.width - expectedEdge.width) < 0.01,
-                  edge.frame.height == PanelFrameEdges.borderWidth else {
-                throw Failure("Keep the one-point top divider visible along the shrinking space.")
+            guard let outline = canvas.zoomOutlineForCheck, let color = outline.borderColor, color.alpha > 0,
+                  abs(outline.frame.minX - zoom.minX) < 0.01, abs(outline.frame.maxX - zoom.maxX) < 0.01,
+                  abs(outline.frame.minY - zoom.minY) < 0.01, abs(outline.frame.maxY - zoom.maxY) < 0.01,
+                  outline.borderWidth == PanelFrameEdges.borderWidth else {
+                throw Failure("Keep the one-point outline around the shrinking space.")
             }
         }
         canvas.magnify(state: .cancelled, amount: -0.12, at: center)
-        guard panel.overviewForCheck == nil, panel.snapshot().selectedSpace == current, canvas.zoomTopEdgeForCheck == nil
+        guard panel.overviewForCheck == nil, panel.snapshot().selectedSpace == current, canvas.zoomOutlineForCheck == nil
         else { throw Failure("Cancel a partial pinch and return to the live frame divider.") }
         canvas.magnify(state: .began, amount: 0, at: center)
         canvas.magnify(state: .changed, amount: -0.38, at: center)
@@ -618,7 +617,7 @@ enum PanelSessionCheck {
             canvas.magnify(state: .began, amount: 0, at: center)
             canvas.magnify(state: .changed, amount: -0.18, at: center)
             window.displayIfNeeded()
-            try checkPaintedZoomDivider(in: canvas)
+            try checkPaintedZoomOutline(in: canvas)
             canvas.magnify(state: .cancelled, amount: -0.18, at: center)
             let returnDeadline = ContinuousClock.now + .seconds(2)
             while canvas.isTransitioning && ContinuousClock.now < returnDeadline {
@@ -644,41 +643,51 @@ enum PanelSessionCheck {
         guard window.firstResponder === document.editor else { throw Failure("Return typing to the editor when hiding the overview.") }
     }
 
-    static func checkPaintedZoomDivider(in canvas: PanelSpaceCanvas) throws {
-        guard let edge = canvas.zoomTopEdgeForCheck, let zoom = canvas.zoomFrameForCheck,
+    static func checkPaintedZoomOutline(in canvas: PanelSpaceCanvas) throws {
+        guard let outline = canvas.zoomOutlineForCheck, let zoom = canvas.zoomFrameForCheck,
               let host = sequence(first: canvas as NSView, next: \.superview).first(where: { $0.layer != nil }),
               let compositor = host.layer else { throw Failure("Locate the actual panel compositor during a held pinch.") }
-        let band = host.convert(NSRect(x: zoom.midX - 4, y: zoom.maxY - 1, width: 8, height: 1), from: canvas)
-        func pixels() throws -> [UInt8] {
-            guard let bitmap = CGContext(data: nil, width: 16, height: 2, bitsPerComponent: 8, bytesPerRow: 0,
+        let width = PanelFrameEdges.borderWidth
+        let bands: [(String, CGRect)] = [
+            ("top", NSRect(x: zoom.midX - 4, y: zoom.maxY - width, width: 8, height: width)),
+            ("bottom", NSRect(x: zoom.midX - 4, y: zoom.minY, width: 8, height: width)),
+            ("left", NSRect(x: zoom.minX, y: zoom.midY - 4, width: width, height: 8)),
+            ("right", NSRect(x: zoom.maxX - width, y: zoom.midY - 4, width: width, height: 8)),
+        ]
+        func pixels(in rect: CGRect) throws -> [UInt8] {
+            let band = host.convert(rect, from: canvas)
+            guard let bitmap = CGContext(data: nil, width: Int(band.width * 2), height: Int(band.height * 2),
+                                         bitsPerComponent: 8, bytesPerRow: 0,
                                          space: CGColorSpaceCreateDeviceRGB(),
                                          bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
                   let data = bitmap.data?.assumingMemoryBound(to: UInt8.self) else {
-                throw Failure("Sample the composed pixels along the zooming top edge.")
+                throw Failure("Sample the composed pixels along the zooming space.")
             }
             bitmap.scaleBy(x: 2, y: 2)
             bitmap.translateBy(x: -band.minX, y: -band.minY)
             compositor.render(in: bitmap)
-            return Array(UnsafeBufferPointer(start: data, count: 2 * bitmap.bytesPerRow))
+            return Array(UnsafeBufferPointer(start: data, count: bitmap.height * bitmap.bytesPerRow))
         }
-        let visible = try pixels()
+        let visible = try bands.map { try pixels(in: $0.1) }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        edge.isHidden = true
+        outline.isHidden = true
         defer {
-            edge.isHidden = false
+            outline.isHidden = false
             CATransaction.commit()
         }
-        let exposed = try pixels()
         var expectedAlpha: CGFloat = 0
         canvas.effectiveAppearance.performAsCurrentDrawingAppearance {
-            expectedAlpha = NSColor.separatorColor.cgColor.alpha
+            expectedAlpha = PanelFrameBorder.restingDividerColor.cgColor.alpha
         }
-        let strongestPixel = zip(visible, exposed).map { abs(Int($0) - Int($1)) }.max() ?? 0
         // A line crossing the backing pixel grid can share its coverage across rows.
         let minimum = Int((expectedAlpha * 255 * 0.67).rounded())
-        guard strongestPixel >= minimum, minimum > 0 else {
-            throw Failure("Render a visible native divider at the top of the held zoom. Pixel difference \(strongestPixel), expected at least \(minimum).")
+        for ((side, band), withOutline) in zip(bands, visible) {
+            let exposed = try pixels(in: band)
+            let strongestPixel = zip(withOutline, exposed).map { abs(Int($0) - Int($1)) }.max() ?? 0
+            guard strongestPixel >= minimum, minimum > 0 else {
+                throw Failure("Paint the \(side) side of the held zoom. Pixel difference \(strongestPixel), expected at least \(minimum).")
+            }
         }
     }
 

@@ -90,7 +90,7 @@ final class PanelSpaceCanvas: NSView {
     private let swipeHost = NSView()
     private let swipeSeparator = CALayer()
     private let zoomEdgeHost = NSView()
-    private let zoomTopEdge = CALayer()
+    private let zoomOutline = CALayer()
     private var cachedGallery: PanelSpaceOverviewController?
     private var warmup: Task<Void, Never>?
     private var needsPreparation = false
@@ -253,7 +253,8 @@ final class PanelSpaceCanvas: NSView {
         swipeHost.setAccessibilityHidden(true)
         zoomEdgeHost.wantsLayer = true
         zoomEdgeHost.setAccessibilityHidden(true)
-        zoomEdgeHost.layer?.addSublayer(zoomTopEdge)
+        zoomOutline.borderWidth = PanelFrameEdges.borderWidth
+        zoomEdgeHost.layer?.addSublayer(zoomOutline)
         addGestureRecognizer(NSMagnificationGestureRecognizer(target: self, action: #selector(magnifyPanel(_:))))
     }
 
@@ -481,8 +482,7 @@ final class PanelSpaceCanvas: NSView {
         gallery.setTransitionSpace(id)
         let texture = previewImage ?? liveLayer
         let zoom = Zoom(gallery: gallery, plane: layer, image: previewImage, texture: texture, id: id, tile: tile, full: bounds)
-        // Replace the baked top edge with an unscaled line as the space shrinks.
-        // Clip only that edge so the live view and its snapshot use the same path.
+        // Replace the baked top edge with the unscaled perimeter of the moving space.
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         let mask = CALayer()
@@ -490,18 +490,14 @@ final class PanelSpaceCanvas: NSView {
         mask.frame = texture.bounds.divided(atDistance: PanelFrameEdges.borderWidth, from: .maxYEdge).remainder
         texture.mask = mask
         zoomEdgeHost.frame = bounds
-        zoomTopEdge.frame = topEdge(of: tile)
+        zoomOutline.frame = tile
         effectiveAppearance.performAsCurrentDrawingAppearance {
-            zoomTopEdge.backgroundColor = NSColor.separatorColor.cgColor
+            zoomOutline.borderColor = PanelFrameBorder.restingDividerColor.cgColor
         }
         addSubview(zoomEdgeHost, positioned: .above, relativeTo: plane)
         CATransaction.commit()
         motion = zoom
         return zoom
-    }
-
-    private func topEdge(of rect: CGRect) -> CGRect {
-        rect.divided(atDistance: PanelFrameEdges.borderWidth, from: .maxYEdge).slice
     }
 
     private func set(_ zoom: Zoom, transform: CGAffineTransform) {
@@ -510,9 +506,9 @@ final class PanelSpaceCanvas: NSView {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         zoom.plane.removeAnimation(forKey: "spaceZoom")
-        zoomTopEdge.removeAnimation(forKey: "spaceZoom")
+        zoomOutline.removeAnimation(forKey: "spaceZoom")
         zoom.plane.setAffineTransform(transform)
-        zoomTopEdge.frame = topEdge(of: zoom.rect(using: transform))
+        zoomOutline.frame = zoom.rect(using: transform)
         CATransaction.commit()
     }
 
@@ -543,22 +539,22 @@ final class PanelSpaceCanvas: NSView {
             }
         }
         zoom.plane.add(animation, forKey: "spaceZoom")
-        let from = topEdge(of: zoom.rect(using: current))
+        let from = zoom.rect(using: current)
         let position = CABasicAnimation(keyPath: "position")
         position.fromValue = CGPoint(x: from.midX, y: from.midY)
-        position.toValue = zoomTopEdge.position
-        let width = CABasicAnimation(keyPath: "bounds.size.width")
-        width.fromValue = from.width
-        width.toValue = zoomTopEdge.bounds.width
-        for property in [position, width] {
+        position.toValue = zoomOutline.position
+        let size = CABasicAnimation(keyPath: "bounds")
+        size.fromValue = CGRect(origin: .zero, size: from.size)
+        size.toValue = zoomOutline.bounds
+        for property in [position, size] {
             property.duration = animation.duration
             property.timingFunction = CAMediaTimingFunction(name: .linear)
         }
         let edgeMotion = CAAnimationGroup()
-        edgeMotion.animations = [position, width]
+        edgeMotion.animations = [position, size]
         edgeMotion.duration = animation.duration
         edgeMotion.timingFunction = animation.timingFunction
-        zoomTopEdge.add(edgeMotion, forKey: "spaceZoom")
+        zoomOutline.add(edgeMotion, forKey: "spaceZoom")
         if zoom.id == nil, current == .identity {
             // Transparent regions of the new space reveal the glass as the plus fades away.
             CATransaction.setDisableActions(true)
@@ -724,7 +720,7 @@ final class PanelSpaceCanvas: NSView {
         let x = direction == .next ? panelBounds.maxX : panelBounds.minX - gap
         swipeSeparator.frame = CGRect(x: x, y: panelBounds.minY, width: gap, height: panelBounds.height)
         effectiveAppearance.performAsCurrentDrawingAppearance {
-            swipeSeparator.backgroundColor = NSColor.separatorColor.cgColor
+            swipeSeparator.backgroundColor = PanelFrameBorder.restingDividerColor.cgColor
         }
         plane.layer?.addSublayer(swipeSeparator)
     }
@@ -792,6 +788,6 @@ final class PanelSpaceCanvas: NSView {
     var zoomContentLayerForCheck: CALayer? { motion?.tileImage ?? liveLayout?.layer }
     var zoomPlaneForCheck: CALayer? { motion?.plane }
     var zoomFrameForCheck: CGRect? { motion.map { $0.rect(using: $0.current) } }
-    var zoomTopEdgeForCheck: CALayer? { zoomEdgeHost.superview == nil ? nil : zoomTopEdge }
+    var zoomOutlineForCheck: CALayer? { zoomEdgeHost.superview == nil ? nil : zoomOutline }
 #endif
 }
