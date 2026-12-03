@@ -104,6 +104,10 @@ enum ControlSearchCheck {
         }
         let focusFile = try file("Editor/Window focus.txt")
         try await panel.checkPendingPickFocus(in: document, file: focusFile, other: other)
+        let olderPin = try file("Editor/Pin project/Older pin.txt")
+        let unopenedPin = try file("Editor/Unopened pin.txt")
+        try await panel.checkPinnedFileRecency(in: document, older: olderPin, newer: deep,
+                                              ordinary: readme, unopened: unopenedPin)
         try FileManager.default.removeItem(at: temporary)
         await app.recentFiles.prune()
     }

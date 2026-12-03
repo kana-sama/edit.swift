@@ -6,6 +6,7 @@ struct ControlEntry: Sendable {
     var detail: String? = nil
     var shortcut: String? = nil
     var recent: RecentFile? = nil
+    var pinnedOpenedAt: Date? = nil
     var worktreeURL: URL? = nil
     var folderFileURL: URL? = nil
     var folderFileIdentity: FileIdentity? = nil
@@ -16,7 +17,7 @@ struct ControlEntry: Sendable {
     var directoryDepth: Int? = nil
 
     var fileURL: URL? { recent?.url ?? folderFileURL }
-    var openedAt: Date? { recent?.opened ?? scratch?.openedAt }
+    var openedAt: Date? { pinnedOpenedAt ?? recent?.opened ?? scratch?.openedAt }
 }
 
 extension ControlEntry {
@@ -47,10 +48,14 @@ enum ControlMatching {
     static func rankFiles(_ entries: [ControlEntry], query: String,
                           alternateCharacters: [Character: Character] = [:]) -> [ControlMatch] {
         if query.allSatisfy(\.isWhitespace) {
-            let recent = entries.filter { $0.openedAt != nil }.sorted { fileOrder($0, $1) == .orderedAscending }
+            let recent = filesByRecency(entries.filter { $0.openedAt != nil })
             return rank(recent, query: query)
         }
         return rank(entries, query: query, alternateCharacters: alternateCharacters, preferRecentFiles: true)
+    }
+
+    static func filesByRecency(_ entries: [ControlEntry]) -> [ControlEntry] {
+        entries.sorted { fileOrder($0, $1) == .orderedAscending }
     }
 
     private static func fileOrder(_ lhs: ControlEntry, _ rhs: ControlEntry) -> ComparisonResult {

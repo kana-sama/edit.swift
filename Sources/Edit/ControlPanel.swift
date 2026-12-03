@@ -546,7 +546,15 @@ final class ControlPanel: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSTab
         guard mode.acceptsPins, query.allSatisfy(\.isWhitespace) else { return results }
         let prefix: [ControlMatch]
         if mode == .files {
-            prefix = ControlMatching.rank(pinnedFiles, query: "")
+            let folder = document?.folderURL
+            let datedPins = pinnedFiles.map { entry in
+                guard entry.fileURL != nil, let pin = pins.pin(matching: entry, in: folder) else { return entry }
+                var entry = entry
+                // A pinned file can belong to another worktree's history.
+                entry.pinnedOpenedAt = app.recentFiles.entries.lazy.filter { pin.matches($0) }.map(\.opened).max()
+                return entry
+            }
+            prefix = ControlMatching.rank(ControlMatching.filesByRecency(datedPins), query: "")
         } else {
             let byCommand = Dictionary(results.map { ($0.entry.id, $0) }, uniquingKeysWith: { first, _ in first })
             prefix = pins.entries(in: nil).compactMap { pin in
@@ -1009,8 +1017,8 @@ final class ControlPanel: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSTab
                 if !event.isARepeat { togglePin(at: table.selectedRow) }
                 return nil
             case (125, [.option, .shift]), (126, [.option, .shift]):
-                guard pin(at: table.selectedRow) != nil else { break }
-                moveSelectedPin(by: event.keyCode == 125 ? 1 : -1)
+                guard mode == .commands, pin(at: table.selectedRow) != nil else { break }
+                moveSelectedCommandPin(by: event.keyCode == 125 ? 1 : -1)
                 return nil
             case (36, []), (76, []):
                 activate(row: table.selectedRow)
@@ -1100,7 +1108,7 @@ final class ControlPanel: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSTab
         return rows
     }
 
-    private func moveSelectedPin(by offset: Int) {
+    private func moveSelectedCommandPin(by offset: Int) {
         guard !pending else { return }
         let rows = pinnedRows
         guard let from = rows.firstIndex(of: table.selectedRow), rows.indices.contains(from + offset) else { return }
@@ -1108,7 +1116,7 @@ final class ControlPanel: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSTab
         var reordered = rows.map { entries[$0] }
         let moving = reordered.remove(at: from)
         reordered.insert(moving, at: to)
-        let pinOrder = reordered.compactMap { pins.pin(matching: $0.entry, in: document?.folderURL) }
+        let pinOrder = reordered.compactMap { pins.pin(matching: $0.entry, in: nil) }
         guard pinOrder.count == reordered.count else { return }
 
         // Keyboard moves step through the visible pinned slots.
@@ -1118,7 +1126,7 @@ final class ControlPanel: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSTab
     }
 
     private func finishPinMove(to destination: Int, changedRows: IndexSet, pinOrder: [ControlPin]) {
-        pins.reorder(pinOrder, in: document?.folderURL)
+        pins.reorderCommands(pinOrder)
         cachedPinnedRows = nil
         pinsChangedInPlace = true
         table.reloadData(forRowIndexes: changedRows, columnIndexes: IndexSet(integer: 0))
@@ -1127,7 +1135,7 @@ final class ControlPanel: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSTab
     }
 
     func tableView(_ tableView: NSTableView, pasteboardWriterForRow row: Int) -> (any NSPasteboardWriting)? {
-        guard !pending, pin(at: row) != nil else { return nil }
+        guard mode == .commands, !pending, pin(at: row) != nil else { return nil }
         let item = NSPasteboardItem()
         item.setString(entries[row].entry.id, forType: Self.pinDragType)
         return item
@@ -1163,7 +1171,7 @@ final class ControlPanel: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSTab
 
     private func pinDrop(_ info: any NSDraggingInfo, row: Int,
                          operation: NSTableView.DropOperation) -> (source: Int, boundary: Int)? {
-        guard !pending, (info.draggingSource as? NSTableView) === table,
+        guard mode == .commands, !pending, (info.draggingSource as? NSTableView) === table,
               (0...entries.count).contains(row),
               let id = info.draggingPasteboard.string(forType: Self.pinDragType) else { return nil }
         let rows = pinnedRows
@@ -1816,6 +1824,13 @@ final class ControlPanel: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSTab
         guard entries.first?.entry.scratch?.id == scratch.id && pin(at: 0) == .scratch(scratch.id) else {
             throw CheckFailure.invalidScratches("move the scratch to the top after pinning")
         }
+        togglePin(at: 2)
+        search()
+        while pending { await request?.value }
+        guard firstThree() == [scratchID, olderPath, newerPath], pin(at: 1) != nil else {
+            throw CheckFailure.invalidScratches("sort pinned scratches and regular files together by recency")
+        }
+        togglePin(at: 1)
         togglePin(at: 0)
         search()
         while pending { await request?.value }
@@ -1854,7 +1869,6 @@ final class ControlPanel: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSTab
 
         let toggle = key("\r", 36, .shift)
         let moveUp = key("\u{F700}", 126, [.option, .shift])
-        let moveDown = key("\u{F701}", 125, [.option, .shift])
         show(in: document, mode: .commands)
         await request?.value
         guard entries.count > 5 else { throw CheckFailure.invalidPins("load command rows") }
@@ -1937,21 +1951,27 @@ final class ControlPanel: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSTab
               document.fileURL == originalFile else { throw CheckFailure.invalidPins("pin a file in place without opening it") }
         _ = intercept(key("\u{F700}", 126, []))
         _ = intercept(toggle)
-        _ = intercept(moveDown)
+        table.selectRowIndexes(IndexSet(integer: 1), byExtendingSelection: false)
+        _ = intercept(moveUp)
+        guard entries.map({ $0.entry.id }) == recentOrder,
+              tableView(table, pasteboardWriterForRow: 1) == nil else {
+            throw CheckFailure.invalidPins("disable manual file ordering with keys and dragging")
+        }
         show(in: document, mode: .files)
         await request?.value
-        guard entries.prefix(2).map({ $0.entry.id }) == [recentOrder[1], recentOrder[0]] else {
-            throw CheckFailure.invalidPins("put files first in their manual order")
+        guard entries.prefix(2).map({ $0.entry.id }) == Array(recentOrder.prefix(2)) else {
+            throw CheckFailure.invalidPins("put pinned files first in recent order")
         }
         let firstEntry = entries[0].entry
         if let recent = firstEntry.recent {
             app.recentFiles.dismiss(recent)
             show(in: document, mode: .files)
             await request?.value
-            guard entries.first?.entry.fileURL == firstEntry.fileURL, entries.first?.entry.recent == nil else {
+            guard entries.indices.contains(1), entries[1].entry.fileURL == firstEntry.fileURL,
+                  entries[1].entry.recent == nil else {
                 throw CheckFailure.invalidPins("keep files pinned independently of recent history")
             }
-            if let url = firstEntry.fileURL { await app.recentFiles.record(url) }
+            if let url = firstEntry.fileURL { await app.recentFiles.record(url, in: document.folderURL) }
         }
 
         let root = FileManager.default.temporaryDirectory.appending(path: "Pinned folder check \(UUID())")
@@ -1970,7 +1990,6 @@ final class ControlPanel: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSTab
         guard entries.count == 1, entries.first?.entry.title == module.lastPathComponent,
               entries.first?.entry.recent == nil else { throw CheckFailure.invalidPins("load an explicit folder result") }
         _ = intercept(toggle)
-        _ = intercept(moveUp)
         clearQuery()
         await request?.value
         guard entries.first?.entry.title == module.lastPathComponent, pin(at: 0) != nil else {
@@ -1981,6 +2000,62 @@ final class ControlPanel: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSTab
         await request?.value
         guard entries.count == 1, entries.first?.entry.title == module.lastPathComponent else {
             throw CheckFailure.invalidPins("find the pinned file with an ordinary query")
+        }
+    }
+
+    func checkPinnedFileRecency(in document: DocumentWindow, older: URL, newer: URL,
+                                ordinary: URL, unopened: URL) async throws {
+        let nested = app.makeDocument()
+        defer {
+            dismiss(restoreFocus: false)
+            nested.window.close()
+        }
+
+        func path(for row: ControlMatch) -> String? {
+            (row.entry.recent?.canonicalURL ?? row.entry.fileURL).map(WorktreeFileOperations.path)
+        }
+
+        for file in [older, newer, ordinary] { _ = try await app.openFile(file, in: document) }
+        show(in: document)
+        while pending { await request?.value }
+        for file in [older, newer] {
+            guard let row = entries.firstIndex(where: { path(for: $0) == WorktreeFileOperations.path(file) }) else {
+                throw CheckFailure.invalidPins("find the recently opened files")
+            }
+            togglePin(at: row)
+        }
+        input.stringValue = unopened.lastPathComponent
+        search()
+        while pending { await request?.value }
+        guard entries.first.flatMap(path) == WorktreeFileOperations.path(unopened) else {
+            throw CheckFailure.invalidPins("find a file that has never been opened")
+        }
+        togglePin(at: 0)
+        input.stringValue = "  "
+        search()
+        while pending { await request?.value }
+        guard entries.prefix(4).compactMap(path) == [newer, older, unopened, ordinary].map(WorktreeFileOperations.path) else {
+            throw CheckFailure.invalidPins("sort opened pins by recency, then show unopened pins before the newest ordinary file")
+        }
+
+        // The older file now belongs to the history of the nested worktree.
+        _ = try await app.openFile(older.deletingLastPathComponent(), in: nested)
+        let folder = document.folderURL
+        let olderPath = WorktreeFileOperations.path(older)
+        guard !app.recentFiles.entries(in: folder).contains(where: { WorktreeFileOperations.path($0.canonicalURL) == olderPath }) else {
+            throw CheckFailure.invalidPins("move the nested file into its own worktree history")
+        }
+        show(in: document)
+        while pending { await request?.value }
+        guard let row = entries.firstIndex(where: { path(for: $0) == olderPath }), let open = activate(row: row) else {
+            throw CheckFailure.invalidPins("open the older pin from Go to File")
+        }
+        await open.value
+        show(in: document)
+        while pending { await request?.value }
+        guard document.folderURL == folder, document.fileURL.map(WorktreeFileOperations.path) == olderPath,
+              entries.prefix(4).compactMap(path) == [older, newer, unopened, ordinary].map(WorktreeFileOperations.path) else {
+            throw CheckFailure.invalidPins("promote a reopened pin even when its history belongs to another worktree")
         }
     }
 

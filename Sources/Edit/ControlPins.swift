@@ -16,19 +16,26 @@ enum ControlPin: Codable, Hashable, Sendable {
             return entry.fileURL == nil && entry.scratch == nil && entry.id == id
         case let .scratch(id):
             return entry.scratch?.id == id
-        case let .file(url, canonicalURL, identity):
-            guard let candidate = entry.fileURL else { return false }
-            let candidateCanonicalURL = entry.recent?.canonicalURL ?? candidate
-            let candidateIdentity = entry.recent?.identity ?? entry.folderFileIdentity
-            if let identity, identity == candidateIdentity { return true }
-
-            let path = candidate.path
-            let canonicalPath = candidateCanonicalURL.path
-            let pinnedPath = url.path
-            let pinnedCanonicalPath = canonicalURL.path
-            return path == pinnedPath || path == pinnedCanonicalPath
-                || canonicalPath == pinnedPath || canonicalPath == pinnedCanonicalPath
+        case .file:
+            guard let url = entry.fileURL else { return false }
+            return matchesFile(url, canonicalURL: entry.recent?.canonicalURL ?? url,
+                               identity: entry.recent?.identity ?? entry.folderFileIdentity)
         }
+    }
+
+    func matches(_ recent: RecentFile) -> Bool {
+        matchesFile(recent.url, canonicalURL: recent.canonicalURL, identity: recent.identity)
+    }
+
+    private func matchesFile(_ candidate: URL, canonicalURL: URL, identity: FileIdentity?) -> Bool {
+        guard case let .file(pinned, pinnedCanonical, pinnedIdentity) = self else { return false }
+        if let identity, identity == pinnedIdentity { return true }
+        let path = candidate.path
+        let canonicalPath = canonicalURL.path
+        let pinnedPath = pinned.path
+        let pinnedCanonicalPath = pinnedCanonical.path
+        return path == pinnedPath || path == pinnedCanonicalPath
+            || canonicalPath == pinnedPath || canonicalPath == pinnedCanonicalPath
     }
 }
 
@@ -102,19 +109,17 @@ final class ControlPins {
     }
 
     @discardableResult
-    func reorder(_ pins: [ControlPin], in folder: URL?) -> Bool {
-        guard let first = pins.first, pins.count > 1 else { return false }
+    func reorderCommands(_ pins: [ControlPin]) -> Bool {
         let reordered = Set(pins)
-        guard reordered.count == pins.count, pins.allSatisfy({ $0.isFile == first.isFile }) else {
+        guard pins.count > 1, reordered.count == pins.count, pins.allSatisfy({ !$0.isFile }) else {
             return false
         }
 
         // Reordering a filtered list keeps the slots of pins outside that list.
-        let projectPath = folder.map(WorktreeFileOperations.path)
-        let slots = entries.indices.filter { entries[$0].isVisible(in: projectPath) && reordered.contains(entries[$0].pin) }
+        let slots = entries.indices.filter { reordered.contains(entries[$0].pin) }
         guard slots.count == pins.count,
               zip(slots, pins).contains(where: { entries[$0].pin != $1 }) else { return false }
-        for (slot, pin) in zip(slots, pins) { entries[slot] = Entry(pin, projectPath: projectPath) }
+        for (slot, pin) in zip(slots, pins) { entries[slot] = Entry(pin, projectPath: nil) }
         persist()
         return true
     }
