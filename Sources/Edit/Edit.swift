@@ -2013,6 +2013,7 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
     private func checkEditorViewport() async throws {
         try EditorSelectionUnderlayCheck.run(in: makeDocument())
         try await EditorCheck.checkViewportResize(in: makeDocument())
+        try await EditorCheck.checkInspectorOverflow(in: makeDocument())
         try await EditorCheck.checkCurrentLinePaint()
         try await EditorCheck.checkScrolledZoom(in: makeDocument())
         try await EditorCheck.checkScrollReversal(in: self)

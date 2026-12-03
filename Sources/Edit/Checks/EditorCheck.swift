@@ -343,6 +343,117 @@ enum EditorCheck {
         }
     }
 
+    static func checkInspectorOverflow(in document: DocumentWindow) async throws {
+        let (window, scroll, editor) = (document.window, document.scrollView, document.editor)
+        defer { window.close() }
+        window.appearance = NSAppearance(named: .darkAqua)
+        window.setFrame(NSRect(x: -10_000, y: -10_000, width: 1180, height: 610), display: false)
+        try expect(window.alphaValue == 0 && window.ignoresMouseEvents && !NSApp.isActive, "isolate the inspector drag")
+        window.orderBack(nil)
+        scroll.scrollerStyle = .overlay
+
+        func showLine(columns: Int) {
+            editor.string = "First line\n" + String(repeating: "W", count: columns)
+                + "\n" + String(repeating: "last\n", count: 60)
+            window.layoutIfNeeded()
+            editor.textLayoutManager?.textViewportLayoutController.layoutViewport()
+            scroll.scrollToVisibleContentOrigin(.zero)
+            window.displayIfNeeded()
+        }
+
+        func scrollHorizontally(_ delta: Int32, phase: CGScrollPhase? = nil) throws {
+            guard let input = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2,
+                                      wheel1: 0, wheel2: delta, wheel3: 0) else { throw Failure("create horizontal wheel input") }
+            if let phase { input.setIntegerValueField(.scrollWheelEventScrollPhase, value: Int64(phase.rawValue)) }
+            guard let event = NSEvent(cgEvent: input) else { throw Failure("create a native horizontal wheel event") }
+            scroll.scrollWheel(with: event)
+        }
+
+        showLine(columns: 115)
+        document.performFind(.toggleSidebar)
+        document.togglePanel(.right)
+        document.focusContent()
+        showLine(columns: 72)
+        try expect(scroll.contentInsets.left > 200 && scroll.contentInsets.right > 200 &&
+                   scroll.horizontalScroller?.isEnabled == false, "start with a line that fits between the two panels")
+        // Exercise TextKit's width update after a gesture that started when the line fit.
+        try scrollHorizontally(-20, phase: .began)
+        try scrollHorizontally(-40, phase: .changed)
+        try scrollHorizontally(0, phase: .ended)
+        showLine(columns: 115)
+        try await Task.sleep(for: .milliseconds(120))
+        let scrollerEnabled = scroll.horizontalScroller?.isEnabled == true
+        try scrollHorizontally(-1000)
+        try await Task.sleep(for: .milliseconds(80))
+        guard let manager = editor.textLayoutManager else { throw Failure("find the TextKit 2 layout manager") }
+        let textEnd = manager.usageBoundsForTextContainer.maxX + editor.textContainerOrigin.x
+        let exposedEnd = editor.convert(scroll.safeAreaRect, from: scroll).maxX
+        let wheelReachedEnd = scroll.visibleContentOrigin.x > 30 && exposedEnd + 0.5 >= textEnd
+        scroll.scrollToVisibleContentOrigin(.zero)
+        try await Task.sleep(for: .milliseconds(80))
+
+        let split = document.documentSplitView
+        guard let inspector = split.arrangedSubviews.last else { throw Failure("find the right inspector") }
+        let divider = NSPoint(x: inspector.frame.minX - split.dividerThickness / 2, y: split.bounds.midY)
+        func mouse(_ type: NSEvent.EventType, offset: CGFloat) throws -> NSEvent {
+            guard let event = NSEvent.mouseEvent(with: type,
+                        location: split.convert(NSPoint(x: divider.x + offset, y: divider.y), to: nil),
+                        modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                        windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1)
+            else { throw Failure("create a native inspector divider event") }
+            return event
+        }
+
+        // Sample the submitted layer without asking AppKit to redraw during tracking.
+        func hasText(in strip: NSRect) -> Bool {
+            guard let layer = scroll.layer?.presentation() ?? scroll.layer,
+                  let bitmap = CGContext(data: nil, width: Int(strip.width), height: Int(strip.height),
+                                         bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                                         bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
+                  let bytes = bitmap.data?.assumingMemoryBound(to: UInt8.self) else { return false }
+            bitmap.translateBy(x: -strip.minX, y: -strip.minY)
+            layer.render(in: bitmap)
+            return (0..<bitmap.height).contains { row in
+                (0..<bitmap.width).contains { column in bytes[row * bitmap.bytesPerRow + column * 4] > 180 }
+            }
+        }
+
+        let edge = scroll.safeAreaRect.maxX
+        let strip = NSRect(x: edge + 25, y: 0, width: 28, height: 115)
+        try expect(hasText(in: strip.offsetBy(dx: -80, dy: 0)), "sample the long line inside the original viewport")
+        let paintedUnderInspector = hasText(in: strip)
+        let start = try mouse(.leftMouseDown, offset: 0)
+        let move = try mouse(.leftMouseDragged, offset: 105)
+        let end = try mouse(.leftMouseUp, offset: 105)
+        let origin = scroll.visibleContentOrigin
+        var sampledDrag = false
+        var exposedText = false
+        let driver = DragSample {
+            sampledDrag = scroll.safeAreaRect.maxX > strip.maxX
+            exposedText = hasText(in: strip)
+            NSApp.postEvent(end, atStart: false)
+        }
+        let sample = Timer(timeInterval: 0.1, target: driver, selector: #selector(DragSample.fire), userInfo: nil, repeats: false)
+        RunLoop.main.add(sample, forMode: .eventTracking)
+        NSApp.postEvent(move, atStart: false)
+        split.mouseDown(with: start)
+        sample.invalidate()
+
+        try expect(sampledDrag, "sample the wider editor before releasing the divider")
+        try expect(exposedText, "paint the newly exposed part of the long line during the drag")
+        let finalOrigin = scroll.visibleContentOrigin
+        try expect(abs(finalOrigin.x - origin.x) < 1 && abs(finalOrigin.y - origin.y) < 1,
+                   "keep the viewport in place through the inspector drag")
+        try expect(scrollerEnabled && wheelReachedEnd, "scroll to the end of a line extending under the inspector")
+        try expect(paintedUnderInspector, "keep the text painted under the inspector before it moves")
+    }
+
+    private final class DragSample: NSObject {
+        let sample: () -> Void
+        init(_ sample: @escaping () -> Void) { self.sample = sample }
+        @objc func fire() { sample() }
+    }
+
     private static func checkFirstColumnWithInspector(in document: DocumentWindow) throws {
         let (window, editor, scroll) = (document.window, document.editor, document.scrollView)
         window.setFrame(NSRect(x: -10_000, y: -10_000, width: 910, height: 610), display: false)

@@ -1726,6 +1726,13 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
     override func textViewportLayoutControllerDidLayout(_ controller: NSTextViewportLayoutController) {
         defer { layingOutViewport = false }
         super.textViewportLayoutControllerDidLayout(controller)
+        if !wrapsWords, let manager = controller.textLayoutManager {
+            // TextKit can lay out a wider line while AppKit still keeps the document at the exposed width.
+            let textEnd = manager.usageBoundsForTextContainer.maxX + textContainerOrigin.x
+            if textEnd > frame.width {
+                setFrameSize(NSSize(width: ceil(textEnd + textContainerOrigin.x), height: frame.height))
+            }
+        }
         if hasTextForeground { refreshTextForeground(redraw: true) }
         if hasDiagnosticDecorations { invalidateOverscrollBackground() }
         bracketNavigation.layoutHighlights()
