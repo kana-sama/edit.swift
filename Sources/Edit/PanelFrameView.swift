@@ -106,6 +106,8 @@ class PanelFrameView: NSView {
         chooser.focus()
     }
 
+    func refreshChooserFocusRing() { chooser.refreshFocusRing() }
+
     override func layout() {
         super.layout()
         let height = min(22, bounds.height)

@@ -565,10 +565,7 @@ final class PanelSpaceCanvas: NSView {
 
     func refreshSwipeFocusRing() {
         guard let swipe, !swipe.reduceMotion else { return }
-        var isKey = window?.isKeyWindow == true
-#if EDIT_AGENT_CHECKS
-        isKey = isKey || showSwipeFocusRingForCheck
-#endif
+        let isKey = (window as? EditorDocumentWindow)?.showsPanelControlFocus ?? (window?.isKeyWindow == true)
         let focus = window?.firstResponder as? NSView
         let control = isKey && liveLayout.map({ focus?.isDescendant(of: $0) == true }) == true ? focus : nil
         if swipe.focusRing?.control === control { return }
@@ -598,8 +595,8 @@ final class PanelSpaceCanvas: NSView {
                 plane.addSubview(swipeHost)
                 swipeHost.addSubview(layout)
                 swipeHost.layer?.sublayerTransform = CATransform3DMakeTranslation(CGFloat(direction.rawValue) * swipeSpan, 0, 0)
-                showSwipeSeparator(toward: direction)
             }
+            if !swipe.reduceMotion { showSwipeSeparator(toward: direction, hasNeighbor: stagedSwipeID != nil) }
             if previous != stagedSwipeID { onSwipePresentationChange?() }
             if stagedSwipeID != nil {
                 swipeHost.layoutSubtreeIfNeeded()
@@ -673,13 +670,13 @@ final class PanelSpaceCanvas: NSView {
         swipeSeparator.removeFromSuperlayer()
     }
 
-    private func showSwipeSeparator(toward direction: PanelSpaceDirection) {
-        let gap = Self.swipeGap
+    private func showSwipeSeparator(toward direction: PanelSpaceDirection, hasNeighbor: Bool) {
+        let gap = hasNeighbor ? Self.swipeGap : PanelFrameEdges.borderWidth
         let panelBounds = plane.bounds
         let x = direction == .next ? panelBounds.maxX : panelBounds.minX - gap
         swipeSeparator.frame = CGRect(x: x, y: panelBounds.minY, width: gap, height: panelBounds.height)
         let edges = CGMutablePath()
-        for x in [0.5, gap - 0.5] {
+        for x in hasNeighbor ? [0.5, gap - 0.5] : [0.5] {
             edges.move(to: CGPoint(x: x, y: 0))
             edges.addLine(to: CGPoint(x: x, y: panelBounds.height))
         }
@@ -748,7 +745,6 @@ final class PanelSpaceCanvas: NSView {
     }
 
 #if EDIT_AGENT_CHECKS
-    var showSwipeFocusRingForCheck = false
     var swipeFocusLayerForCheck: CALayer? { swipe?.focusRing?.layer }
     var swipeLayerForCheck: CALayer? { plane.layer }
     var swipeSeparatorForCheck: CAShapeLayer? { swipeSeparator.superlayer == nil ? nil : swipeSeparator }

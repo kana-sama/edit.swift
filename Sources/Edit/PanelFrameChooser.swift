@@ -17,12 +17,22 @@ extension PanelFrameKind {
 final class PanelFrameChooser: NSView {
     private let buttons = PanelFrameKind.allCases.filter { $0 != .empty }.map { ContentButton($0) }
     private let compact = NSPopUpButton(frame: .zero, pullsDown: true)
+    private let focusRing = CAShapeLayer()
     private var columns = 0
     var onChoose: ((PanelFrameKind) -> Void)?
 
     override init(frame: NSRect) {
         super.init(frame: frame)
         identifier = .init("Edit.Panel.ChooseContent")
+        // Keep the ring in the chooser hierarchy so compositor transforms move
+        // it with the control from the first frame of a gesture.
+        wantsLayer = true
+        clipsToBounds = false
+        focusRing.fillColor = nil
+        focusRing.lineWidth = 3
+        focusRing.zPosition = 1
+        focusRing.isHidden = true
+        layer?.addSublayer(focusRing)
         compact.identifier = .init("Edit.Panel.ChooseMenu")
         compact.controlSize = .small
         compact.bezelStyle = .accessoryBarAction
@@ -31,10 +41,12 @@ final class PanelFrameChooser: NSView {
         compact.item(at: 0)?.image = NSImage(systemSymbolName: "plus", accessibilityDescription: nil)
         compact.toolTip = "Choose Frame Content"
         compact.setAccessibilityLabel("Choose Frame Content")
+        compact.focusRingType = .none
         addSubview(compact)
         for button in buttons {
             button.target = self
             button.action = #selector(chooseButton(_:))
+            button.focusRingType = .none
             addSubview(button)
             let item = NSMenuItem(title: button.kind.title, action: #selector(chooseMenuItem(_:)), keyEquivalent: "")
             item.image = button.image
@@ -49,6 +61,7 @@ final class PanelFrameChooser: NSView {
     /// When the pane is shorter than a button, the header holds the pull-down.
     @discardableResult
     func arrange(in area: NSRect, headerArea: NSRect) -> Bool {
+        defer { refreshFocusRing() }
         let focused = window?.firstResponder as? NSView
         let hadFocus = focused?.isDescendant(of: self) == true
         let gap: CGFloat = 8
@@ -97,6 +110,42 @@ final class PanelFrameChooser: NSView {
     }
 
     func focus() { window?.makeFirstResponder(columns == 0 ? compact : buttons[0]) }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        refreshFocusRing()
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        refreshFocusRing()
+    }
+
+    func refreshFocusRing() {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+        guard let window = window as? EditorDocumentWindow, window.showsPanelControlFocus,
+              let control = window.firstResponder as? NSControl, control.superview === self,
+              !control.isHiddenOrHasHiddenAncestor, !control.bounds.isEmpty else {
+            focusRing.isHidden = true
+            return
+        }
+        let radius: CGFloat = control === compact ? 7 : 9
+        let halfStroke = focusRing.lineWidth / 2
+        focusRing.frame = control.frame.insetBy(dx: -2 - halfStroke, dy: -2 - halfStroke)
+        let outline = focusRing.bounds.insetBy(dx: halfStroke, dy: halfStroke)
+        focusRing.path = CGPath(roundedRect: outline, cornerWidth: radius, cornerHeight: radius, transform: nil)
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            focusRing.strokeColor = NSColor.keyboardFocusIndicatorColor.cgColor
+        }
+        focusRing.contentsScale = window.backingScaleFactor
+        focusRing.isHidden = false
+    }
+
+#if EDIT_AGENT_CHECKS
+    var focusRingForCheck: CALayer? { focusRing.isHidden ? nil : focusRing }
+#endif
 
     @objc private func chooseButton(_ button: ContentButton) { onChoose?(button.kind) }
 

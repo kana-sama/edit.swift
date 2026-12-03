@@ -45,9 +45,15 @@ final class PanelFrameBorder: NSView {
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        guard let focused = (window as? EditorDocumentWindow)?.focusedPanelFrame,
-              focused === superview else { return }
         let width = PanelFrameEdges.borderWidth
+        let top = NSRect(x: bounds.minX, y: bounds.maxY - width, width: bounds.width, height: width)
+        guard let frame = superview, (window as? EditorDocumentWindow)?.focusedPanelFrame === frame else {
+            if edges.contains(.top) {
+                Self.restingDividerColor.setFill()
+                top.fill()
+            }
+            return
+        }
         let corners = bottomCornerRadii()
         let outline = NSBezierPath()
         if edges.contains(.left) {
@@ -62,9 +68,7 @@ final class PanelFrameBorder: NSView {
             outline.appendRect(NSRect(x: bounds.minX + corners.left, y: bounds.minY,
                                       width: bounds.width - corners.left - corners.right, height: width))
         }
-        if edges.contains(.top) {
-            outline.appendRect(NSRect(x: bounds.minX, y: bounds.maxY - width, width: bounds.width, height: width))
-        }
+        if edges.contains(.top) { outline.appendRect(top) }
         let color = NSColor.keyboardFocusIndicatorColor
         color.setFill()
         outline.fill()

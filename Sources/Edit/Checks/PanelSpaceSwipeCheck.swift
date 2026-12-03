@@ -81,9 +81,19 @@ enum PanelSpaceSwipeCheck {
             try wheel(delta / 2, phase: .changed)
             let second = layer.affineTransform().tx
             guard panel.snapshot().selectedSpace == ids[index],
-                  canvas.swipeSeparatorForCheck == nil,
                   reduceMotion || (second * CGFloat(delta) > 0 && abs(second) > first && abs(second) < CGFloat(abs(delta)) / 2)
             else { throw Failure("Rubber-band at the edge with increasing resistance.") }
+            if !reduceMotion {
+                guard let edge = canvas.swipeSeparatorForCheck, edge.superlayer === layer else {
+                    throw Failure("Stage a separator during overscroll.")
+                }
+                let meetsLayout = delta > 0 ? edge.frame.maxX == canvas.bounds.minX : edge.frame.minX == canvas.bounds.maxX
+                let position = edge.position.x + second
+                guard meetsLayout, position > canvas.bounds.minX, position < canvas.bounds.maxX,
+                      canvas.stagedSwipeID == nil, (edge.strokeColor?.alpha ?? 0) > 0 else {
+                    throw Failure("Follow the current space with a visible edge during overscroll. Edge \(edge.frame), panel \(canvas.bounds), rendered position \(position), offset \(second).")
+                }
+            }
             try wheel(phase: .ended)
             if !reduceMotion, layer.animation(forKey: "spaceSwipe") == nil { throw Failure("Animate the edge back to rest.") }
             try await settle()
@@ -163,21 +173,22 @@ enum PanelSpaceSwipeCheck {
         try await edge(2, delta: -170)
 
         if !reduceMotion {
-            rightCanvas.showSwipeFocusRingForCheck = true
+            window.showPanelControlFocusForCheck = true
             peer.focusPanel()
             guard let choice = window.firstResponder as? NSButton,
                   let nextChoice = PanelSessionCheck.find("Edit.Panel.Choose.preview", in: right) as? NSButton,
-                  let rightPlane = rightCanvas.swipeLayerForCheck, let canvasLayer = rightCanvas.layer else {
+                  let chooser = choice.superview as? PanelFrameChooser, let chooserLayer = chooser.layer,
+                  let ring = chooser.focusRingForCheck, ring.superlayer === chooserLayer,
+                  let rightPlane = rightCanvas.swipeLayerForCheck, let canvasLayer = rightCanvas.layer,
+                  choice.focusRingType == .none, nextChoice.focusRingType == .none else {
                 throw Failure("Find the focused chooser in the right panel.")
             }
-            let nativeStyle = choice.focusRingType
-            let nextStyle = nextChoice.focusRingType
             try wheel(-82, phase: .began, at: rightPoint)
-            guard let ring = rightCanvas.swipeFocusLayerForCheck, ring.superlayer === rightPlane,
-                  window.firstResponder === choice, choice.focusRingType == .none else {
-                throw Failure("Composite the native ring with the moving chooser and preserve its keyboard focus.")
+            guard chooser.focusRingForCheck === ring, rightCanvas.swipeFocusLayerForCheck == nil,
+                  window.firstResponder === choice else {
+                throw Failure("Keep the chooser's own ring and keyboard focus through the swipe.")
             }
-            let ringPosition = canvasLayer.convert(ring.frame, from: rightPlane)
+            let ringPosition = canvasLayer.convert(ring.frame, from: chooserLayer)
             let buttonPosition = rightCanvas.convert(choice.bounds, from: choice)
             guard ringPosition.midX < buttonPosition.midX - 20,
                   abs(ringPosition.midX - buttonPosition.midX - rightPlane.affineTransform().tx) < 1 else {
@@ -195,17 +206,18 @@ enum PanelSpaceSwipeCheck {
                   (0..<(bitmap.height * bitmap.bytesPerRow)).contains(where: { pixels[$0] != 0 }) else {
                 throw Failure("Paint the focus outline and keep its center transparent.")
             }
-            guard window.makeFirstResponder(nextChoice), choice.focusRingType == nativeStyle,
-                  rightCanvas.swipeFocusLayerForCheck !== ring, nextChoice.focusRingType == .none else {
+            guard window.makeFirstResponder(nextChoice), chooser.focusRingForCheck === ring,
+                  abs(ring.frame.midX - nextChoice.frame.midX) < 1,
+                  abs(ring.frame.midY - nextChoice.frame.midY) < 1 else {
                 throw Failure("Follow keyboard focus to a different button during the swipe.")
             }
             try wheel(phase: .cancelled, at: rightPoint)
             try await settle()
-            guard rightCanvas.swipeFocusLayerForCheck == nil, nextChoice.focusRingType == nextStyle,
-                  window.firstResponder === nextChoice, ring.superlayer == nil else {
+            guard chooser.focusRingForCheck === ring, rightCanvas.swipeFocusLayerForCheck == nil,
+                  nextChoice.focusRingType == .none, window.firstResponder === nextChoice else {
                 throw Failure("Restore the resting focus ring after the return animation.")
             }
-            rightCanvas.showSwipeFocusRingForCheck = false
+            window.showPanelControlFocusForCheck = false
         }
 
         document.focusContent()
@@ -260,7 +272,7 @@ enum PanelSpaceSwipeCheck {
             throw Failure("Keep the same report and title on the first frame after landing.")
         }
         if !reduceMotion {
-            rightCanvas.showSwipeFocusRingForCheck = true
+            window.showPanelControlFocusForCheck = true
             report.focus()
             guard let frame = window.focusedPanelFrame, frame.body === report else {
                 throw Failure("Focus the Lean report and its frame before swiping.")
@@ -272,7 +284,7 @@ enum PanelSpaceSwipeCheck {
             }
             try wheel(phase: .cancelled, at: rightPoint)
             try await settle()
-            rightCanvas.showSwipeFocusRingForCheck = false
+            window.showPanelControlFocusForCheck = false
         }
 
         try PanelSessionCheck.select(0, in: right)

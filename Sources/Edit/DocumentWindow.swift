@@ -48,21 +48,33 @@ final class EditorDocumentWindow: NSWindow {
     override func becomeKey() {
         updateTitlebarTrackingArea()
         super.becomeKey()
+        focusedPanelFrame?.refreshChooserFocusRing()
         focusedPanelFrame?.panel?.refreshSwipeFocusRing()
     }
 
     override func resignKey() {
         panelSwipe.reset()
         super.resignKey()
+        focusedPanelFrame?.refreshChooserFocusRing()
         focusedPanelFrame?.panel?.refreshSwipeFocusRing()
     }
 
     private(set) weak var focusedPanelFrame: PanelFrameView?
+    var showsPanelControlFocus: Bool {
+#if EDIT_AGENT_CHECKS
+        if showPanelControlFocusForCheck { return true }
+#endif
+        return isKeyWindow
+    }
+#if EDIT_AGENT_CHECKS
+    var showPanelControlFocusForCheck = false
+#endif
 
     @discardableResult
     override func makeFirstResponder(_ responder: NSResponder?) -> Bool {
         let previous = firstResponder
-        let previousPanel = focusedPanelFrame?.panel
+        let previousFrame = focusedPanelFrame
+        let previousPanel = previousFrame?.panel
         guard super.makeFirstResponder(responder) else { return false }
         let frame = PanelFrameView.containing(firstResponder)
         if frame !== focusedPanelFrame {
@@ -73,6 +85,8 @@ final class EditorDocumentWindow: NSWindow {
         }
         frame?.onContentFocus?()
         if firstResponder !== previous {
+            previousFrame?.refreshChooserFocusRing()
+            if previousFrame !== frame { frame?.refreshChooserFocusRing() }
             if previousPanel !== frame?.panel { previousPanel?.refreshSwipeFocusRing() }
             frame?.panel?.refreshSwipeFocusRing()
         }

@@ -127,8 +127,9 @@ enum PanelSessionCheck {
 
     private static func checkContentButtons() throws {
         let frame = PanelFrameView(id: UUID())
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 800, height: 150),
-                              styleMask: .borderless, backing: .buffered, defer: false)
+        let window = EditorDocumentWindow(contentRect: NSRect(x: 0, y: 0, width: 800, height: 150),
+                                          styleMask: .borderless, backing: .buffered, defer: false)
+        window.showPanelControlFocusForCheck = true
         window.isReleasedWhenClosed = false
         window.alphaValue = 0
         window.ignoresMouseEvents = true
@@ -143,7 +144,8 @@ enum PanelSessionCheck {
             }
             return button
         }
-        guard let compact = find("Edit.Panel.ChooseMenu", in: frame) as? NSPopUpButton else {
+        guard let compact = find("Edit.Panel.ChooseMenu", in: frame) as? NSPopUpButton,
+              let chooser = compact.superview as? PanelFrameChooser else {
             throw Failure("Provide a content menu when the buttons cannot fit.")
         }
         var chosen: PanelFrameKind?
@@ -181,6 +183,7 @@ enum PanelSessionCheck {
             let controls = frame.header.subviews.compactMap { $0 as? NSButton }.filter { !$0.isHiddenOrHasHiddenAncestor }
             let center = compact.convert(NSPoint(x: compact.bounds.midX, y: compact.bounds.midY), to: frame.superview)
             guard window.firstResponder === compact, !compact.isHiddenOrHasHiddenAncestor,
+                  let ring = chooser.focusRingForCheck, ring.frame.contains(compact.frame), compact.focusRingType == .none,
                   controls.allSatisfy({ !rect.intersects($0.convert($0.bounds, to: frame)) }),
                   frame.hitTest(center) === compact, frame.bounds.contains(rect), rect.width >= 24, rect.height >= 18,
                   (height == 32 || rect.maxY <= frame.header.frame.minY) else {

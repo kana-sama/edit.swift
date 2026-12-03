@@ -181,8 +181,14 @@ enum PanelFrameOutlineCheck {
         frame.outline.isHidden = true
         let background = try samples.map { try pixel($0.1) }
         frame.outline.isHidden = false
-        guard zip(resting, background).allSatisfy({ distance($0, $1) < 0.03 }) else {
-            throw Failure("Leave the outer edges of an unfocused \(frame.kind.title) frame unpainted.")
+        let touchesTop = abs(space.maxY - bounds.maxY) < 0.5
+        for index in samples.indices {
+            let (edge, point) = samples[index]
+            let drawsTop = touchesTop && point.y == top && bounds.contains(point)
+            let difference = distance(resting[index], background[index])
+            guard drawsTop ? difference >= 0.03 : difference < 0.03 else {
+                throw Failure("Paint the resting \(frame.kind.title) border only across the top of the space, sampling \(edge).")
+            }
         }
         let headerRect = frame.header.frame
         let bodyRect = frame.body?.frame
