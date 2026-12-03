@@ -12,13 +12,16 @@ final class UntitledCloseSheet: NSDocument {
 
     private let parent: NSWindow
     private let folder: URL?
+    private let suggestedName: String
     private let saveDraft: (URL, FileTextEncoding) async -> Bool
     private var accessory: SavePanelAccessory?
     private var closeReply: CheckedContinuation<Decision, Never>?
 
-    init(window: NSWindow, folder: URL?, saveDraft: @escaping (URL, FileTextEncoding) async -> Bool) {
+    init(window: NSWindow, folder: URL?, suggestedName: String,
+         saveDraft: @escaping (URL, FileTextEncoding) async -> Bool) {
         parent = window
         self.folder = folder
+        self.suggestedName = suggestedName
         self.saveDraft = saveDraft
         super.init()
         fileType = UTType.plainText.identifier
@@ -55,7 +58,8 @@ final class UntitledCloseSheet: NSDocument {
     }
 
     override func prepareSavePanel(_ panel: NSSavePanel) -> Bool {
-        panel.nameFieldStringValue = "Untitled.txt"
+        panel.allowedContentTypes = []
+        panel.nameFieldStringValue = suggestedName
         if let folder { panel.directoryURL = folder }
         panel.allowsOtherFileTypes = true
         panel.showsTagField = false

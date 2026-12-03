@@ -18,12 +18,17 @@ enum FilesCheck {
         let initial = try resolve(app.documents.first)
         initial.editor.string = ""
         initial.editor.didChangeText()
+        try checkUntitledSavePanels(for: initial)
 
         await app.openFiles([file, file], in: initial)
         try expect(app.documents.count == 1, "reuse empty window and focus matching file")
         let document = try resolve(app.documents.first)
         try expect(document.fileURL == FileBuffer.canonicalURL(file), "opened file URL")
         try expect(document.window.title == "Notes.txt" && document.editor.string == initialText, "file title and CRLF content")
+        try expect(document.makeSavePanel().nameFieldStringValue == "Notes.txt", "Save As starts with the existing name")
+        document.setSyntaxLanguage(.markdown)
+        try expect(document.makeSavePanel().nameFieldStringValue == "Notes.md", "Save As suggests the manually selected syntax")
+        document.setSyntaxLanguage(nil)
 
         let inserted = "Swift café 👋\r\n"
         document.editor.insertText(inserted, replacementRange: NSRange(location: 0, length: 0))
@@ -794,6 +799,23 @@ enum FilesCheck {
             throw Failure("expected an incompatible encoding error")
         } catch FileBufferError.unrepresentableText(.windowsCP1251) {
             try expect(try Data(contentsOf: file) == expected, "encoding errors leave existing bytes intact")
+        }
+    }
+
+    private static func checkUntitledSavePanels(for document: DocumentWindow) throws {
+        defer { document.setSyntaxLanguage(nil) }
+        let names: [(SyntaxLanguage?, String)] = [(nil, "Untitled.txt"), (.swift, "Untitled.swift"), (.markdown, "Untitled.md")]
+        for (language, name) in names {
+            document.setSyntaxLanguage(language)
+            try expect(document.makeSavePanel().nameFieldStringValue == name, "untitled Save suggests \(name)")
+            let panel = NSSavePanel()
+            try expect(document.makeUntitledCloseSheet().prepareSavePanel(panel), "prepare untitled close save panel")
+            try expect(panel.nameFieldStringValue == name && panel.allowedContentTypes.isEmpty,
+                       "untitled close suggests \(name) and allows other extensions")
+        }
+        for language in SyntaxLanguage.allCases {
+            let url = URL(fileURLWithPath: "/Untitled.\(language.preferredFileExtension)")
+            try expect(SyntaxLanguage.detected(at: url) == language, "suggested filename reopens as \(language.displayName)")
         }
     }
 

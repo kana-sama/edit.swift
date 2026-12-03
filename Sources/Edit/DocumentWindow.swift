@@ -1806,7 +1806,7 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
             file.folderPath.map { URL(filePath: $0, directoryHint: .isDirectory) }
         }
         let sheet = ScratchSaveSheet(
-            window: window, name: fileURL == nil ? "Untitled.txt" : displayName,
+            window: window, name: suggestedSaveName,
             folders: folders, selectedFolder: folderURL
         ) { [self] name, folder in
             _ = try await saveScratch(name: name, folder: folder)
@@ -2288,10 +2288,7 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
         } else if app.isAgentCheck {
             choice = .cancel
         } else if fileURL == nil {
-            let sheet = UntitledCloseSheet(window: window, folder: folderURL) { [self] destination, encoding in
-                await save(to: destination, encoding: encoding)
-            }
-            switch await sheet.confirmClose() {
+            switch await makeUntitledCloseSheet().confirmClose() {
             case .close:
                 choice = .discard
             case .cancel:
@@ -2652,11 +2649,24 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
         _ = await response(to: alert)
     }
 
-    private func makeSavePanel() -> NSSavePanel {
+    private var suggestedSaveName: String {
+        let fileExtension = resolvedSyntaxLanguage.preferredFileExtension
+        guard fileURL != nil else { return "Untitled.\(fileExtension)" }
+        guard let manualSyntaxLanguage, manualSyntaxLanguage != detectedSyntaxLanguage else { return displayName }
+        return "\((displayName as NSString).deletingPathExtension).\(fileExtension)"
+    }
+
+    func makeUntitledCloseSheet() -> UntitledCloseSheet {
+        UntitledCloseSheet(window: window, folder: folderURL, suggestedName: suggestedSaveName) { [self] destination, encoding in
+            await save(to: destination, encoding: encoding)
+        }
+    }
+
+    func makeSavePanel() -> NSSavePanel {
         let panel = NSSavePanel()
         panel.canCreateDirectories = true
         if fileURL == nil { panel.showsTagField = false }
-        panel.nameFieldStringValue = fileURL == nil ? "Untitled.txt" : displayName
+        panel.nameFieldStringValue = suggestedSaveName
         panel.directoryURL = scratchFile == nil ? fileURL?.deletingLastPathComponent() ?? folderURL : folderURL
         return panel
     }

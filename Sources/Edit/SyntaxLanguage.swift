@@ -78,6 +78,10 @@ enum SyntaxLanguage: String, CaseIterable, Sendable {
         }
     }
 
+    var preferredFileExtension: String {
+        Self.fileExtensions[self]?.first ?? "txt"
+    }
+
     var lineCommentPrefix: String? {
         switch self {
         case .c, .cpp, .go, .javascript, .javascriptJSX, .objectiveC, .objectiveCPP, .odin, .rust, .solidity, .swift,
@@ -110,40 +114,41 @@ enum SyntaxLanguage: String, CaseIterable, Sendable {
         "cargo.lock": .toml
     ]
 
-    private static let suffixes: [(String, Self)] = {
-        let groups: [(Self, [String])] = [
-            (.c, ["c", "i"]),
-            (.cpp, ["c++", "cc", "cpp", "cppm", "cxx", "h", "h++", "hh", "hpp", "hxx", "inl", "ipp", "ixx", "tpp"]),
-            (.clojure, ["clj", "cljc", "cljs", "edn"]),
-            (.css, ["css"]),
-            (.erlang, ["app.src", "erl", "erlang", "escript", "hrl", "xrl", "yrl"]),
-            (.go, ["go"]),
-            (.html, ["htm", "html", "xhtml"]),
-            (.javascript, ["cjs", "js", "mjs"]),
-            (.javascriptJSX, ["jsx"]),
-            (.json, ["code-workspace", "geojson", "json", "jsonc", "jsonld", "webmanifest"]),
-            (.lean, ["lean"]),
-            (.lua, ["lua"]),
-            (.makefile, ["mk", "mak", "make"]),
-            (.markdown, ["markdown", "md", "mdown", "mkd"]),
-            (.objectiveC, ["m"]),
-            (.objectiveCPP, ["mm"]),
-            (.odin, ["odin"]),
-            (.python, ["py", "pyi", "pyw"]),
-            (.ruby, ["gemspec", "podspec", "rake", "rb", "rbi", "ru"]),
-            (.rust, ["rs"]),
-            (.shell, ["bash", "bats", "sh", "zsh"]),
-            (.solidity, ["sol"]),
-            (.swift, ["swift", "swiftinterface"]),
-            (.toml, ["toml"]),
-            (.typescript, ["cts", "d.ts", "mts", "ts"]),
-            (.tsx, ["tsx"]),
-            (.yaml, ["yaml", "yml"]),
-            (.zig, ["zig", "zon"])
-        ]
-        return groups.flatMap { language, values in values.map { ("." + $0, language) } }
-            .sorted { $0.0.count > $1.0.count }
-    }()
+    // The first extension for each language is the one suggested on save.
+    private static let fileExtensions: [Self: [String]] = [
+        .c: ["c", "i"],
+        .cpp: ["cpp", "c++", "cc", "cppm", "cxx", "h", "h++", "hh", "hpp", "hxx", "inl", "ipp", "ixx", "tpp"],
+        .clojure: ["clj", "cljc", "cljs", "edn"],
+        .css: ["css"],
+        .erlang: ["erl", "app.src", "erlang", "escript", "hrl", "xrl", "yrl"],
+        .go: ["go"],
+        .html: ["html", "htm", "xhtml"],
+        .javascript: ["js", "cjs", "mjs"],
+        .javascriptJSX: ["jsx"],
+        .json: ["json", "code-workspace", "geojson", "jsonc", "jsonld", "webmanifest"],
+        .lean: ["lean"],
+        .lua: ["lua"],
+        .makefile: ["mk", "mak", "make"],
+        .markdown: ["md", "markdown", "mdown", "mkd"],
+        .objectiveC: ["m"],
+        .objectiveCPP: ["mm"],
+        .odin: ["odin"],
+        .python: ["py", "pyi", "pyw"],
+        .ruby: ["rb", "gemspec", "podspec", "rake", "rbi", "ru"],
+        .rust: ["rs"],
+        .shell: ["sh", "bash", "bats", "zsh"],
+        .solidity: ["sol"],
+        .swift: ["swift", "swiftinterface"],
+        .toml: ["toml"],
+        .typescript: ["ts", "cts", "d.ts", "mts"],
+        .tsx: ["tsx"],
+        .yaml: ["yaml", "yml"],
+        .zig: ["zig", "zon"]
+    ]
+
+    private static let suffixes = fileExtensions.flatMap { language, values in
+        values.map { ("." + $0, language) }
+    }.sorted { $0.0.count > $1.0.count }
 }
 
 @MainActor
