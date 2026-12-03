@@ -1,9 +1,87 @@
 import AppKit
 
+enum PanelSpaceDirection: Int {
+    case previous = -1
+    case next = 1
+}
+
+/// Keep the scroll sequence with the panel where the gesture began. Child views
+/// can consume scroll events before they reach the canvas's responder chain.
+@MainActor
+struct PanelSpaceSwipe {
+    private weak var canvas: PanelSpaceCanvas?
+    private var movement = CGPoint.zero
+    private var tracking = false
+
+    mutating func reset() {
+        canvas?.cancelSwipe()
+        self = Self()
+    }
+
+    mutating func route(_ event: NSEvent, in window: NSWindow, at location: NSPoint) -> Bool {
+        guard window.attachedSheet == nil else { reset(); return false }
+        if !event.momentumPhase.isEmpty {
+            let handled = tracking
+            if event.momentumPhase == .ended { self = Self() }
+            return handled
+        }
+        if event.phase == .began || event.phase == .mayBegin { reset() }
+        guard event.hasPreciseScrollingDeltas else { return false }
+        if event.phase == .began { canvas = Self.canvas(in: window, at: location) }
+
+        switch event.phase {
+        case .began, .changed:
+            guard let canvas else { return tracking }
+            let x = event.scrollingDeltaX
+            let y = abs(event.scrollingDeltaY)
+            if !tracking {
+                if x == 0, y == 0 { return false }
+                guard abs(x) > 1.5 * y, canvas.beginSwipe() else {
+                    self.canvas = nil
+                    return false
+                }
+                tracking = true
+            }
+            // Finger direction stays the same with either system scroll direction.
+            movement.x += event.isDirectionInvertedFromDevice ? x : -x
+            movement.y += y
+            canvas.updateSwipe(distance: movement.x)
+        case .ended, .cancelled:
+            let commit = event.phase == .ended && abs(movement.x) > 1.5 * movement.y
+            canvas?.endSwipe(commit: commit)
+            canvas = nil
+        default:
+            return false
+        }
+        return tracking
+    }
+
+    private static func canvas(in window: NSWindow, at location: NSPoint) -> PanelSpaceCanvas? {
+        guard let content = window.contentView else { return nil }
+        let point = content.superview?.convert(location, from: nil) ?? location
+        var hit = content.hitTest(point)
+        while let view = hit {
+            if let scroll = view as? NSScrollView, scroll.hasHorizontalScroller,
+               let document = scroll.documentView, document.frame.width > scroll.contentView.bounds.width {
+                return nil
+            }
+            if let canvas = view as? PanelSpaceCanvas { return canvas }
+            hit = view.superview
+        }
+        return nil
+    }
+}
+
 @MainActor
 final class PanelSpaceCanvas: NSView {
+    struct SwipeDestination {
+        let layout: NSView
+        let select: () -> Void
+    }
+
     var makeOverview: ((_ reusable: PanelSpaceOverviewController?, _ presenting: Bool) -> PanelSpaceOverviewController?)?
     var selectedID: (() -> UUID?)?
+    var makeSwipeDestination: ((PanelSpaceDirection) -> SwipeDestination?)?
     private(set) var overview: PanelSpaceOverviewController?
     private weak var liveLayout: NSView?
     private let plane = NSView()
@@ -18,7 +96,17 @@ final class PanelSpaceCanvas: NSView {
     private var pinchStart: CGFloat = 0
     private var pinchAmount: CGFloat = 0
     private var pinchStarted = false
-    var isTransitioning: Bool { motion != nil || pinchOpening != nil }
+    private var swipe: Slide?
+    var isTransitioning: Bool { motion != nil || pinchOpening != nil || swipe != nil }
+
+    private final class Slide {
+        var direction: PanelSpaceDirection?
+        var destination: SwipeDestination?
+        var distance: CGFloat = 0
+        var offset: CGFloat = 0
+        var landing: Bool?
+        let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+    }
 
     /// The gallery and its high-resolution tile move together. Only their parent's
     /// transform changes. The scroll view, thumbnails and terminal retain their sizes.
@@ -83,6 +171,7 @@ final class PanelSpaceCanvas: NSView {
         plane.frame = bounds
         plane.autoresizingMask = [.width, .height]
         plane.wantsLayer = true
+        plane.clipsToBounds = false
         addSubview(plane)
         layout.wantsLayer = true
         plane.addSubview(layout)
@@ -148,17 +237,18 @@ final class PanelSpaceCanvas: NSView {
 
     override func setFrameSize(_ newSize: NSSize) {
         let resized = newSize != frame.size
-        if resized { resizedAt = .now; finishMotion(); pinchOpening = nil }
+        if resized { resizedAt = .now; finishSwipe(); finishMotion(); pinchOpening = nil }
         super.setFrameSize(newSize)
         if resized, overview == nil, window?.isVisible == true { prepareOverviewWhenIdle() }
     }
 
     override func hitTest(_ point: NSPoint) -> NSView? {
         let hit = super.hitTest(point)
-        return hit != nil && motion != nil ? self : hit
+        return hit != nil && (motion != nil || swipe != nil) ? self : hit
     }
 
     func open() {
+        cancelSwipe()
         finishPendingMount(restoringFocus: false)
         guard overview == nil, let id = selectedID?() else { return }
         if let zoom = motion, zoom.id == id {
@@ -235,6 +325,7 @@ final class PanelSpaceCanvas: NSView {
     }
 
     func dismissImmediately() {
+        cancelSwipe()
         warmup?.cancel()
         warmup = nil
         pinchOpening = nil
@@ -392,12 +483,105 @@ final class PanelSpaceCanvas: NSView {
         if overview == nil, needsPreparation { prepareOverviewWhenIdle() }
     }
 
+    func beginSwipe() -> Bool {
+        guard overview == nil, motion == nil, pinchOpening == nil, selectedID?() != nil,
+              !isHiddenOrHasHiddenAncestor, !bounds.isEmpty else { return false }
+        finishSwipe()
+        swipe = Slide()
+        return true
+    }
+
+    func updateSwipe(distance: CGFloat) {
+        guard let swipe, swipe.landing == nil else { return }
+        swipe.distance = distance
+        let direction: PanelSpaceDirection = distance < 0 ? .next : .previous
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        if swipe.direction != direction {
+            unstageSwipeDestination(swipe)
+            swipe.direction = direction
+            swipe.destination = makeSwipeDestination?(direction)
+            if !swipe.reduceMotion, let layout = swipe.destination?.layout {
+                layout.frame = bounds.offsetBy(dx: CGFloat(direction.rawValue) * bounds.width, dy: 0)
+                layout.setAccessibilityHidden(true)
+                plane.addSubview(layout)
+                layout.layoutSubtreeIfNeeded()
+            }
+        }
+        if !swipe.reduceMotion {
+            let width = bounds.width
+            let distance = abs(distance)
+            let amount: CGFloat
+            if swipe.destination != nil {
+                amount = min(width, distance)
+            } else {
+                let limit = min(96, width * 0.22)
+                let resisted = distance * 0.55
+                amount = limit * resisted / (limit + resisted)
+            }
+            swipe.offset = -CGFloat(direction.rawValue) * amount
+            plane.layer?.setAffineTransform(.init(translationX: swipe.offset, y: 0))
+        }
+        CATransaction.commit()
+    }
+
+    func endSwipe(commit: Bool) {
+        guard let swipe, swipe.landing == nil else { return }
+        let threshold = min(110, max(44, bounds.width * 0.18))
+        let lands = commit && swipe.destination != nil && abs(swipe.distance) >= threshold
+        swipe.landing = lands
+        let target = lands ? -CGFloat(swipe.direction?.rawValue ?? 0) * bounds.width : 0
+        guard let layer = plane.layer, !swipe.reduceMotion, window?.isVisible == true,
+              abs(target - swipe.offset) > 0.5 else { finishSwipe(); return }
+        let animation = CABasicAnimation(keyPath: "transform.translation.x")
+        animation.fromValue = swipe.offset
+        animation.toValue = target
+        animation.duration = lands ? 0.22 : 0.28
+        animation.timingFunction = CAMediaTimingFunction(controlPoints: 0.16, 0.84, 0.34, 1)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        CATransaction.setCompletionBlock { [weak self, weak swipe] in
+            Task { @MainActor in
+                guard let self, let swipe, self.swipe === swipe else { return }
+                self.finishSwipe()
+            }
+        }
+        layer.setAffineTransform(.init(translationX: target, y: 0))
+        layer.add(animation, forKey: "spaceSwipe")
+        CATransaction.commit()
+    }
+
+    func cancelSwipe() { finishSwipe(allowSelection: false) }
+
+    private func finishSwipe(allowSelection: Bool = true) {
+        guard let swipe else { return }
+        self.swipe = nil
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        plane.layer?.removeAnimation(forKey: "spaceSwipe")
+        if allowSelection, swipe.landing == true {
+            swipe.destination?.layout.setAccessibilityHidden(false)
+            swipe.destination?.select()
+        }
+        unstageSwipeDestination(swipe)
+        plane.layer?.setAffineTransform(.identity)
+        CATransaction.commit()
+        if needsPreparation { prepareOverviewWhenIdle() }
+    }
+
+    private func unstageSwipeDestination(_ swipe: Slide) {
+        guard let layout = swipe.destination?.layout, layout.superview === plane else { return }
+        layout.removeFromSuperview()
+        layout.setAccessibilityHidden(false)
+    }
+
     @objc private func magnifyPanel(_ sender: NSMagnificationGestureRecognizer) {
         magnify(state: sender.state, amount: sender.magnification, at: sender.location(in: self))
     }
 
     func magnify(state: NSGestureRecognizer.State, amount: CGFloat, at point: NSPoint) {
         if state == .began {
+            cancelSwipe()
             pinchOpening = overview == nil
             pinchID = motion?.id ?? overview?.spaceID(at: point, in: self) ?? selectedID?()
             pinchAmount = 0
@@ -445,6 +629,7 @@ final class PanelSpaceCanvas: NSView {
     }
 
 #if EDIT_AGENT_CHECKS
+    var swipeLayerForCheck: CALayer? { plane.layer }
     var zoomContentLayerForCheck: CALayer? { motion?.tileImage ?? liveLayout?.layer }
     var zoomPlaneForCheck: CALayer? { motion?.plane }
     var zoomFrameForCheck: CGRect? { motion.map { $0.rect(using: $0.current) } }

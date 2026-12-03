@@ -9,6 +9,7 @@ enum PanelSessionCheck {
     }
 
     static func run(in app: Edit, captureOverview: (NSWindow) throws -> Void = { _ in }) async throws {
+        try await PanelSpaceSwipeCheck.run(in: app)
         try PanelSpaceOverviewCheck.run()
         try await PanelSpaceZoomCheck.run()
         try await PanelPreviewFreshnessCheck.run(in: app)

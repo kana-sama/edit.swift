@@ -37,6 +37,7 @@ final class EditorDocumentWindow: NSWindow {
     private weak var titlebarTrackingView: NSView?
     private var titlebarTrackingArea: NSTrackingArea?
     private var titlebarLayoutObservation: NSKeyValueObservation?
+    private var panelSwipe = PanelSpaceSwipe()
 
     func trackTitlebarPointer() {
         titlebarLayoutObservation = observe(\.contentLayoutRect, options: [.initial]) { window, _ in
@@ -47,6 +48,11 @@ final class EditorDocumentWindow: NSWindow {
     override func becomeKey() {
         updateTitlebarTrackingArea()
         super.becomeKey()
+    }
+
+    override func resignKey() {
+        panelSwipe.reset()
+        super.resignKey()
     }
 
     private(set) weak var focusedPanelFrame: PanelFrameView?
@@ -86,8 +92,13 @@ final class EditorDocumentWindow: NSWindow {
     }
 
     override func sendEvent(_ event: NSEvent) {
-        if event.type == .scrollWheel, TerminalScrollView.routeWheel(event, in: self, at: event.locationInWindow) { return }
+        if event.type == .scrollWheel, routeScrollWheel(event, at: event.locationInWindow) { return }
         super.sendEvent(event)
+    }
+
+    func routeScrollWheel(_ event: NSEvent, at location: NSPoint) -> Bool {
+        panelSwipe.route(event, in: self, at: location) ||
+            TerminalScrollView.routeWheel(event, in: self, at: location)
     }
 
     // Focused controls get Escape before it reaches these window-level fallbacks.

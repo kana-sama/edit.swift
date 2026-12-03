@@ -338,6 +338,7 @@ final class TerminalPanel: NSObject {
         canvas.install(content)
         canvas.selectedID = { [weak self] in self?.selectedSpace?.id }
         canvas.makeOverview = { [weak self] reusable, presenting in self?.makeOverview(reusing: reusable, presenting: presenting) }
+        canvas.makeSwipeDestination = { [weak self] direction in self?.swipeDestination(direction) }
         NSLayoutConstraint.activate([
             canvas.topAnchor.constraint(equalTo: view.topAnchor),
             canvas.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor),
@@ -432,11 +433,31 @@ final class TerminalPanel: NSObject {
     }
 
     private func select(_ space: TerminalSpace?) {
+        canvas.cancelSwipe()
         canvas.finishPendingMount()
         rememberSelection(space)
         content.display(space?.root)
         refreshOverview()
         updatePresentedFrames()
+    }
+
+    private func swipeDestination(_ direction: PanelSpaceDirection) -> PanelSpaceCanvas.SwipeDestination? {
+        guard visible, frameDrag == nil, let source = selectedSpace,
+              let index = spaces.firstIndex(where: { $0 === source }) else { return nil }
+        let next = index + direction.rawValue
+        guard spaces.indices.contains(next) else { return nil }
+        let space = spaces[next]
+        guard space.root.superview == nil else { return nil }
+        for frame in space.frames {
+            if let device = frame.deviceView { playdateSession().prepareForDisplay(device) }
+            frame.leanView?.refresh()
+        }
+        return .init(layout: space.root) { [weak self, weak source, weak space] in
+            guard let self, let space, selectedSpace === source, spaces.contains(where: { $0 === space }) else { return }
+            let hadFocus = containsFrameResponder(view.window?.firstResponder)
+            select(space)
+            if hadFocus { focus(space.last) }
+        }
     }
 
     private func rememberSelection(_ space: TerminalSpace?) {
