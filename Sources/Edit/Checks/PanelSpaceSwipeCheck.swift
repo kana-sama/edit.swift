@@ -30,12 +30,11 @@ enum PanelSpaceSwipeCheck {
               let rightCanvas = PanelSessionCheck.find("Edit.Panel.Canvas", in: right) as? PanelSpaceCanvas else {
             throw Failure("Find the independent right panel.")
         }
-        try PanelSessionCheck.createSpace(in: right)
         try PanelSessionCheck.fill(.leanInfoview, in: document)
         guard let report = window.focusedPanelFrame?.body as? LeanInfoviewView else {
             throw Failure("Create a Lean report in the neighboring space.")
         }
-        try PanelSessionCheck.select(0, in: right)
+        try PanelSessionCheck.createSpace(in: right)
         try PanelSessionCheck.select(0, in: bottom)
         window.setFrameOrigin(NSPoint(x: -10_000, y: -10_000))
         window.orderBack(nil)
@@ -166,7 +165,7 @@ enum PanelSpaceSwipeCheck {
         try wheel(-400, momentum: .begin)
         try wheel(momentum: .end)
         try await settle()
-        guard panel.snapshot().selectedSpace == ids[1], peer.snapshot().selectedSpace == peerIDs[0],
+        guard panel.snapshot().selectedSpace == ids[1], peer.snapshot().selectedSpace == peerIDs[1],
               window.focusedPanelFrame === tests, tests.window === window, firstFrame.window == nil else {
             throw Failure("Land on the same Tests layout and focus it, exactly one space away.")
         }
@@ -182,33 +181,32 @@ enum PanelSpaceSwipeCheck {
             guard let choice = window.firstResponder as? NSButton,
                   let nextChoice = PanelSessionCheck.find("Edit.Panel.Choose.preview", in: right) as? NSButton,
                   let chooser = choice.superview as? PanelFrameChooser, let chooserLayer = chooser.layer,
-                  let ring = chooser.focusRingForCheck, ring.superlayer === chooserLayer,
+                  let ring = chooser.focusRingForCheck as? CAShapeLayer, ring.superlayer === chooserLayer,
+                  let ringColor = ring.strokeColor,
                   let rightPlane = rightCanvas.swipeLayerForCheck, let canvasLayer = rightCanvas.layer,
                   choice.focusRingType == .none, nextChoice.focusRingType == .none else {
                 throw Failure("Find the focused chooser in the right panel.")
             }
-            try wheel(-82, phase: .began, at: rightPoint)
+            let restingPosition = canvasLayer.convert(ring.frame, from: chooserLayer)
+            window.displayIfNeeded()
+            guard paintsFocusOutline(at: restingPosition, in: canvasLayer, color: ringColor) else {
+                throw Failure("Paint the chooser’s ring before the swipe.")
+            }
+            try wheel(82, phase: .began, at: rightPoint)
             guard chooser.focusRingForCheck === ring, rightCanvas.swipeFocusLayerForCheck == nil,
                   window.firstResponder === choice else {
                 throw Failure("Keep the chooser's own ring and keyboard focus through the swipe.")
             }
             let ringPosition = canvasLayer.convert(ring.frame, from: chooserLayer)
             let buttonPosition = rightCanvas.convert(choice.bounds, from: choice)
-            guard ringPosition.midX < buttonPosition.midX - 20,
+            guard ringPosition.midX > buttonPosition.midX + 20,
                   abs(ringPosition.midX - buttonPosition.midX - rightPlane.affineTransform().tx) < 1 else {
                 throw Failure("Translate the focus ring the same distance as its button.")
             }
-            guard let bitmap = CGContext(data: nil, width: Int(ceil(ring.bounds.width)), height: Int(ceil(ring.bounds.height)),
-                                         bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
-                                         bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
-                  let pixels = bitmap.data?.assumingMemoryBound(to: UInt8.self) else {
-                throw Failure("Read the rendered native ring.")
-            }
-            ring.render(in: bitmap)
-            let center = (bitmap.height / 2) * bitmap.bytesPerRow + (bitmap.width / 2) * 4
-            guard pixels[center + 3] == 0,
-                  (0..<(bitmap.height * bitmap.bytesPerRow)).contains(where: { pixels[$0] != 0 }) else {
-                throw Failure("Paint the focus outline and keep its center transparent.")
+            window.displayIfNeeded()
+            guard paintsFocusOutline(at: ringPosition, in: canvasLayer, color: ringColor),
+                  !paintsFocusOutline(at: restingPosition, in: canvasLayer, color: ringColor) else {
+                throw Failure("Paint the ring on the moving button and clear its original position during the swipe.")
             }
             guard window.makeFirstResponder(nextChoice), chooser.focusRingForCheck === ring,
                   abs(ring.frame.midX - nextChoice.frame.midX) < 1,
@@ -221,7 +219,19 @@ enum PanelSpaceSwipeCheck {
                   nextChoice.focusRingType == .none, window.firstResponder === nextChoice else {
                 throw Failure("Restore the resting focus ring after the return animation.")
             }
+            guard window.makeFirstResponder(choice) else { throw Failure("Refocus the outgoing chooser button.") }
+            try wheel(150, phase: .began, at: rightPoint)
+            try wheel(phase: .ended, at: rightPoint)
+            try await settle()
+            window.displayIfNeeded()
+            guard peer.snapshot().selectedSpace == peerIDs[0], window.firstResponder === report,
+                  chooser.window == nil, chooser.focusRingForCheck == nil,
+                  !paintsFocusOutline(at: restingPosition, in: canvasLayer, color: ringColor) else {
+                throw Failure("Focus the previous space and remove the chooser’s ring on the first settled frame.")
+            }
             window.showPanelControlFocusForCheck = false
+            try PanelSessionCheck.select(1, in: right)
+            try await settle()
         }
 
         document.focusContent()
@@ -239,14 +249,15 @@ enum PanelSpaceSwipeCheck {
         // Supply report updates directly without starting a language server in this fixture.
         model.onVisibilityChange = nil
         model.display(.result(fileName: "SwipeProof.lean", position: position, goals: nil, expectedType: nil, messages: []))
-        try wheel(-150, phase: .began, at: rightPoint)
+        // A rightward swipe reveals the right edge of the report first. Reveal its left-aligned title too.
+        try wheel(Int32(rightCanvas.bounds.width) - 8, phase: .began, at: rightPoint)
         if !reduceMotion {
             guard let title = PanelSessionCheck.find("Edit.Lean.Current.Title", in: report) as? NSTextField,
                   title.stringValue == "SwipeProof.lean:23:16", !title.visibleRect.isEmpty,
                   let body = PanelSessionCheck.find("Edit.Lean.Current.Empty", in: report) as? NSTextField,
                   let slide = rightCanvas.swipeLayerForCheck?.affineTransform().tx,
                   let incoming = rightCanvas.swipeDestinationOffsetForCheck,
-                  let layer = rightCanvas.layer, peer.snapshot().selectedSpace == peerIDs[0] else {
+                  let layer = rightCanvas.layer, peer.snapshot().selectedSpace == peerIDs[1] else {
                 throw Failure("Make the incoming Lean report drawable on the first frame of the held swipe.")
             }
             window.displayIfNeeded()
@@ -264,7 +275,7 @@ enum PanelSpaceSwipeCheck {
         }
         try wheel(phase: .ended)
         try await settle()
-        guard panel.snapshot().selectedSpace == ids[1], peer.snapshot().selectedSpace == peerIDs[1],
+        guard panel.snapshot().selectedSpace == ids[1], peer.snapshot().selectedSpace == peerIDs[0],
               window.firstResponder === document.editor else {
             throw Failure("Swipe right to the preceding space and switch the right panel independently of editor focus.")
         }
@@ -281,8 +292,8 @@ enum PanelSpaceSwipeCheck {
             guard let frame = window.focusedPanelFrame, frame.body === report else {
                 throw Failure("Focus the Lean report and its frame before swiping.")
             }
-            try wheel(80, phase: .began, at: rightPoint)
-            guard rightCanvas.stagedSwipeID == peerIDs[0], rightCanvas.swipeFocusLayerForCheck == nil,
+            try wheel(-80, phase: .began, at: rightPoint)
+            guard rightCanvas.stagedSwipeID == peerIDs[1], rightCanvas.swipeFocusLayerForCheck == nil,
                   window.firstResponder === report, window.focusedPanelFrame === frame else {
                 throw Failure("Keep only the Lean frame outline while its focused report is sliding.")
             }
@@ -301,13 +312,36 @@ enum PanelSpaceSwipeCheck {
             try await settle()
         }
 
-        try PanelSessionCheck.select(0, in: right)
+        try PanelSessionCheck.select(1, in: right)
         try await settle()
         model.display(.result(fileName: "OverviewProof.lean", position: position, goals: nil, expectedType: nil, messages: []))
         let overview = try PanelSessionCheck.openOverview(in: right)
-        guard case let .frame(.leanInfoview, _, lines, _) = overview.spaces.first(where: { $0.id == peerIDs[1] })?.layout,
+        guard case let .frame(.leanInfoview, _, lines, _) = overview.spaces.first(where: { $0.id == peerIDs[0] })?.layout,
               lines.contains("OverviewProof.lean:23:16"), lines.contains("No information at this position.") else {
             throw Failure("Show the latest available report in the first overview frame, before the native capture.")
+        }
+    }
+
+    private static func paintsFocusOutline(at frame: CGRect, in layer: CALayer, color: CGColor) -> Bool {
+        // Sample the straight top edge of the ring in the composited panel.
+        let sample = CGRect(x: floor(frame.midX) - 6, y: floor(frame.maxY) - 5, width: 12, height: 6)
+        guard let space = CGColorSpace(name: CGColorSpace.sRGB),
+              let components = color.converted(to: space, intent: .defaultIntent, options: nil)?.components,
+              let bitmap = CGContext(data: nil, width: Int(sample.width), height: Int(sample.height),
+                                     bitsPerComponent: 8, bytesPerRow: 0, space: space,
+                                     bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
+              let pixels = bitmap.data?.assumingMemoryBound(to: UInt8.self) else { return false }
+        bitmap.translateBy(x: -sample.minX, y: -sample.minY)
+        layer.render(in: bitmap)
+        return (0..<bitmap.height).contains { row in
+            (0..<bitmap.width).allSatisfy { column in
+                let pixel = row * bitmap.bytesPerRow + 4 * column
+                let alpha = CGFloat(pixels[pixel + 3]) / 255
+                guard alpha > 0, abs(alpha - components[3]) < 0.08 else { return false }
+                return (0..<3).allSatisfy {
+                    abs(CGFloat(pixels[pixel + $0]) / (255 * alpha) - components[$0]) < 0.08
+                }
+            }
         }
     }
 
