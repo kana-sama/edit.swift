@@ -31,6 +31,10 @@ enum PanelSpaceSwipeCheck {
             throw Failure("Find the independent right panel.")
         }
         try PanelSessionCheck.createSpace(in: right)
+        try PanelSessionCheck.fill(.leanInfoview, in: document)
+        guard let report = window.focusedPanelFrame?.body as? LeanInfoviewView else {
+            throw Failure("Create a Lean report in the neighboring space.")
+        }
         try PanelSessionCheck.select(0, in: right)
         try PanelSessionCheck.select(0, in: bottom)
         window.setFrameOrigin(NSPoint(x: -10_000, y: -10_000))
@@ -191,12 +195,67 @@ enum PanelSpaceSwipeCheck {
         try wheel(150, phase: .began)
         try wheel(phase: .ended)
         try await settle()
+        let position = LSPPosition(line: 22, character: 16)
+        let model = document.leanInfoview.model
+        // Supply report updates directly without starting a language server in this fixture.
+        model.onVisibilityChange = nil
+        model.display(.result(fileName: "SwipeProof.lean", position: position, goals: nil, expectedType: nil, messages: []))
         try wheel(-150, phase: .began, at: rightPoint)
+        if !reduceMotion {
+            guard let title = PanelSessionCheck.find("Edit.Lean.Current.Title", in: report) as? NSTextField,
+                  title.stringValue == "SwipeProof.lean:23:16", !title.visibleRect.isEmpty,
+                  let body = PanelSessionCheck.find("Edit.Lean.Current.Empty", in: report) as? NSTextField,
+                  let slide = rightCanvas.swipeLayerForCheck?.affineTransform().tx,
+                  let layer = rightCanvas.layer, peer.snapshot().selectedSpace == peerIDs[0] else {
+                throw Failure("Make the incoming Lean report drawable on the first frame of the held swipe.")
+            }
+            window.displayIfNeeded()
+            for field in [title, body] {
+                let rect = rightCanvas.convert(field.bounds, from: field)
+                    .offsetBy(dx: rightCanvas.bounds.width + slide, dy: 0).intersection(rightCanvas.bounds)
+                guard paintsText(in: rect, from: layer) else {
+                    throw Failure("Composite \(field.stringValue) in the incoming layout while the swipe is held.")
+                }
+            }
+            model.display(.result(fileName: "HeldProof.lean", position: position, goals: nil, expectedType: nil, messages: []))
+            guard title.stringValue == "HeldProof.lean:23:16" else {
+                throw Failure("Refresh the incoming report while it is visible alongside the current space.")
+            }
+        }
         try wheel(phase: .ended)
         try await settle()
         guard panel.snapshot().selectedSpace == ids[1], peer.snapshot().selectedSpace == peerIDs[1],
               window.firstResponder === document.editor else {
             throw Failure("Swipe right to the preceding space and switch the right panel independently of editor focus.")
+        }
+        let expectedTitle = reduceMotion ? "SwipeProof.lean:23:16" : "HeldProof.lean:23:16"
+        window.displayIfNeeded()
+        guard let landed = PanelSessionCheck.find("Edit.Lean.Current.Title", in: report) as? NSTextField,
+              let canvasLayer = rightCanvas.layer, landed.stringValue == expectedTitle, report.window === window,
+              paintsText(in: rightCanvas.convert(landed.bounds, from: landed), from: canvasLayer) else {
+            throw Failure("Keep the same report and title on the first frame after landing.")
+        }
+
+        try PanelSessionCheck.select(0, in: right)
+        try await settle()
+        model.display(.result(fileName: "OverviewProof.lean", position: position, goals: nil, expectedType: nil, messages: []))
+        let overview = try PanelSessionCheck.openOverview(in: right)
+        guard case let .frame(.leanInfoview, _, lines, _) = overview.spaces.first(where: { $0.id == peerIDs[1] })?.layout,
+              lines.contains("OverviewProof.lean:23:16"), lines.contains("No information at this position.") else {
+            throw Failure("Show the latest available report in the first overview frame, before the native capture.")
+        }
+    }
+
+    private static func paintsText(in rect: CGRect, from layer: CALayer) -> Bool {
+        guard !rect.isEmpty,
+              let bitmap = CGContext(data: nil, width: Int(ceil(rect.width)), height: Int(ceil(rect.height)),
+                                     bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                                     bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
+              let pixels = bitmap.data?.assumingMemoryBound(to: UInt8.self) else { return false }
+        bitmap.translateBy(x: -rect.minX, y: -rect.minY)
+        layer.render(in: bitmap)
+        return (0..<bitmap.height).contains { row in
+            (0..<bitmap.width).contains { column in pixels[row * bitmap.bytesPerRow + 4 * column + 3] > 100 }
         }
     }
 }

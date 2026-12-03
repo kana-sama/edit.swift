@@ -75,6 +75,7 @@ struct PanelSpaceSwipe {
 @MainActor
 final class PanelSpaceCanvas: NSView {
     struct SwipeDestination {
+        let id: UUID
         let layout: NSView
         let select: () -> Void
     }
@@ -82,9 +83,11 @@ final class PanelSpaceCanvas: NSView {
     var makeOverview: ((_ reusable: PanelSpaceOverviewController?, _ presenting: Bool) -> PanelSpaceOverviewController?)?
     var selectedID: (() -> UUID?)?
     var makeSwipeDestination: ((PanelSpaceDirection) -> SwipeDestination?)?
+    var onSwipePresentationChange: (() -> Void)?
     private(set) var overview: PanelSpaceOverviewController?
     private weak var liveLayout: NSView?
     private let plane = NSView()
+    private let swipeHost = NSView()
     private var cachedGallery: PanelSpaceOverviewController?
     private var warmup: Task<Void, Never>?
     private var needsPreparation = false
@@ -98,6 +101,10 @@ final class PanelSpaceCanvas: NSView {
     private var pinchStarted = false
     private var swipe: Slide?
     var isTransitioning: Bool { motion != nil || pinchOpening != nil || swipe != nil }
+    var stagedSwipeID: UUID? {
+        guard let destination = swipe?.destination, destination.layout.superview === swipeHost else { return nil }
+        return destination.id
+    }
 
     private final class Slide {
         var direction: PanelSpaceDirection?
@@ -232,6 +239,9 @@ final class PanelSpaceCanvas: NSView {
         addSubview(plane)
         layout.wantsLayer = true
         plane.addSubview(layout)
+        swipeHost.wantsLayer = true
+        swipeHost.clipsToBounds = false
+        swipeHost.setAccessibilityHidden(true)
         addGestureRecognizer(NSMagnificationGestureRecognizer(target: self, action: #selector(magnifyPanel(_:))))
     }
 
@@ -572,14 +582,23 @@ final class PanelSpaceCanvas: NSView {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         if swipe.direction != direction {
+            let previous = stagedSwipeID
             unstageSwipeDestination(swipe)
             swipe.direction = direction
             swipe.destination = makeSwipeDestination?(direction)
             if !swipe.reduceMotion, let layout = swipe.destination?.layout {
-                layout.frame = bounds.offsetBy(dx: CGFloat(direction.rawValue) * bounds.width, dy: 0)
-                layout.setAccessibilityHidden(true)
-                plane.addSubview(layout)
-                layout.layoutSubtreeIfNeeded()
+                // AppKit clips native text against view geometry. Keep both layouts
+                // inside the canvas and offset the neighboring space in the compositor.
+                swipeHost.frame = plane.bounds
+                layout.frame = swipeHost.bounds
+                plane.addSubview(swipeHost)
+                swipeHost.addSubview(layout)
+                swipeHost.layer?.sublayerTransform = CATransform3DMakeTranslation(CGFloat(direction.rawValue) * bounds.width, 0, 0)
+            }
+            if previous != stagedSwipeID { onSwipePresentationChange?() }
+            if stagedSwipeID != nil {
+                swipeHost.layoutSubtreeIfNeeded()
+                swipeHost.displayIfNeeded()
             }
         }
         if !swipe.reduceMotion {
@@ -629,25 +648,23 @@ final class PanelSpaceCanvas: NSView {
 
     private func finishSwipe(allowSelection: Bool = true) {
         guard let swipe else { return }
+        let hadStagedLayout = stagedSwipeID != nil
         self.swipe = nil
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         plane.layer?.removeAnimation(forKey: "spaceSwipe")
         swipe.focusRing?.restore()
-        if allowSelection, swipe.landing == true {
-            swipe.destination?.layout.setAccessibilityHidden(false)
-            swipe.destination?.select()
-        }
+        if allowSelection, swipe.landing == true { swipe.destination?.select() }
         unstageSwipeDestination(swipe)
         plane.layer?.setAffineTransform(.identity)
+        if hadStagedLayout { onSwipePresentationChange?() }
         CATransaction.commit()
         if needsPreparation { prepareOverviewWhenIdle() }
     }
 
     private func unstageSwipeDestination(_ swipe: Slide) {
-        guard let layout = swipe.destination?.layout, layout.superview === plane else { return }
-        layout.removeFromSuperview()
-        layout.setAccessibilityHidden(false)
+        if let layout = swipe.destination?.layout, layout.superview === swipeHost { layout.removeFromSuperview() }
+        swipeHost.removeFromSuperview()
     }
 
     @objc private func magnifyPanel(_ sender: NSMagnificationGestureRecognizer) {

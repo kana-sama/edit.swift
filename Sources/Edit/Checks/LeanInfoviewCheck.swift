@@ -99,11 +99,17 @@ enum LeanInfoviewCheck {
             return key
         }
         let shortcut = try returnKey([.command, .shift])
+        let lastReport = model.state
+        let lastHeading = currentHeading(in: document)
+        let lastMessage = primaryText("Message")
         guard app.routeWindowEvent(shortcut) == nil, !model.isPresented, editor.string == source else {
             throw Failure("consume Shift-Command-Return before the line commands and hide Infoview")
         }
-        guard app.routeWindowEvent(shortcut) == nil else { throw Failure("reopen Infoview with its shortcut") }
-        try await wait("show the existing frame again") { if case .result = model.state { model.isPresented } else { false } }
+        guard app.routeWindowEvent(shortcut) == nil, model.isPresented, model.state == lastReport,
+              lastHeading != nil, currentHeading(in: document) == lastHeading, primaryText("Message") == lastMessage else {
+            throw Failure("show the last complete report on the first frame after reopening Infoview")
+        }
+        try await wait("confirm the current report after reopening") { model.locationsCurrent }
 
         let (heldFile, install) = AsyncStream<Void>.makeStream()
         var opening = false

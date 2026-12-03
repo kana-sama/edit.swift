@@ -306,9 +306,10 @@ final class TerminalPanel: NSObject {
 
     private func updatePresentedFrames() {
         let inGallery = canvas.overview.map { Set($0.visibleSpaceIDs) }
+        let slidingIn = canvas.stagedSwipeID
         var infoViews: [LeanInfoviewView] = []
         for space in spaces {
-            let presented = visible && (inGallery?.contains(space.id) ?? (space === selectedSpace))
+            let presented = visible && (inGallery?.contains(space.id) ?? (space === selectedSpace || space.id == slidingIn))
             for frame in space.frames {
                 if let device = frame.deviceView { playdateSession().setPresented(device, presented, inOverview: inGallery != nil) }
                 if presented, let info = frame.leanView { infoViews.append(info) }
@@ -340,6 +341,7 @@ final class TerminalPanel: NSObject {
         canvas.selectedID = { [weak self] in self?.selectedSpace?.id }
         canvas.makeOverview = { [weak self] reusable, presenting in self?.makeOverview(reusing: reusable, presenting: presenting) }
         canvas.makeSwipeDestination = { [weak self] direction in self?.swipeDestination(direction) }
+        canvas.onSwipePresentationChange = { [weak self] in self?.updatePresentedFrames() }
         NSLayoutConstraint.activate([
             canvas.topAnchor.constraint(equalTo: view.topAnchor),
             canvas.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor),
@@ -449,11 +451,7 @@ final class TerminalPanel: NSObject {
         guard spaces.indices.contains(next) else { return nil }
         let space = spaces[next]
         guard space.root.superview == nil else { return nil }
-        for frame in space.frames {
-            if let device = frame.deviceView { playdateSession().prepareForDisplay(device) }
-            frame.leanView?.refresh()
-        }
-        return .init(layout: space.root) { [weak self, weak source, weak space] in
+        return .init(id: space.id, layout: space.root) { [weak self, weak source, weak space] in
             guard let self, let space, selectedSpace === source, spaces.contains(where: { $0 === space }) else { return }
             let hadFocus = containsFrameResponder(view.window?.firstResponder)
             select(space)
@@ -513,11 +511,14 @@ final class TerminalPanel: NSObject {
 
     private var spacePreviews: [PanelSpacePreview] {
         spaces.compactMap { space in
-            if let preview = space.thumbnail { return preview }
-            // Reuse the first illustration until the native capture is ready. In
-            // particular, opening the overview needn't read every shell's viewport.
+            if let preview = space.thumbnail, preview.snapshot != nil { return preview }
+            // Show available content immediately, even before a native capture.
+            // Only read the viewport again when this space has changed.
+            for frame in space.frames { frame.leanView?.refresh() }
+            let revision = previewRevision(of: space)
+            if let preview = space.thumbnail, space.thumbnailRevision == revision { return preview }
             space.thumbnail = preview(of: space)
-            space.thumbnailRevision = nil
+            space.thumbnailRevision = revision
             return space.thumbnail
         }
     }
@@ -559,7 +560,7 @@ final class TerminalPanel: NSObject {
                     let index = (next + distance) % ids.count
                     guard let space = spaces.first(where: { $0.id == ids[index] }) else { continue }
                     let revision = previewRevision(of: space)
-                    guard space.thumbnail == nil || space.thumbnailRevision != revision else { continue }
+                    guard space.thumbnail?.snapshot == nil || space.thumbnailRevision != revision else { continue }
                     if space.thumbnail != nil, space.thumbnailRevision?.size == revision.size,
                        let last = lastCapture[space.id], ContinuousClock.now - last < .seconds(1) { continue }
                     next = (index + 1) % ids.count

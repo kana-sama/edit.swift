@@ -93,13 +93,13 @@ final class DocumentLeanInfoview {
             if let result { display(result, for: next) }
             return
         }
-        let hadResult = result != nil
         request?.cancel()
         result = nil
         query = next
         model.setLocationsCurrent(false)
         // Repeated caret moves keep the first deadline for expiring a stale proof.
-        if hadResult && pendingIndicator == nil {
+        // A hidden panel cancels its request but keeps its last report for the same file.
+        if case .result = model.state, pendingIndicator == nil {
             pendingIndicator = Task { [weak self] in
                 do { try await Task.sleep(for: .milliseconds(350)) } catch { return }
                 guard let self else { return }
