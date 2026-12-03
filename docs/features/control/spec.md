@@ -6,7 +6,7 @@ Up and Down wrap through results. Unmodified Return and row clicks open the sele
 
 Swift Edit uses [autosave](../autosave/spec.md) when Control takes focus and when it opens a file. An edited untitled draft gets the save or discard prompt before replacement. Cancel returns to the current buffer.
 
-Type `$` at the start of the search field to see **Recent Worktrees**, newest first. Filter by project name or parent path. Return focuses a matching open project window, or opens the worktree in a pristine or new window. Option-Return always opens another window. Backspace in the empty worktree search returns to file search.
+Type `$` at the start of the search field to see **Recent Worktrees**, newest first. Filter by project name or parent path. Return and row clicks switch the current window to the selected worktree and restore its remembered file. Option-Return always opens another window. Backspace in the empty worktree search returns to file search.
 
 Control supports [search in both keyboard layouts](../control-keyboard-layouts/spec.md).
 
@@ -28,7 +28,7 @@ Type a literal path from the active folder followed by a slash to search within 
 
 Open documents, close one, and open Control. Filter by name and path, navigate in both directions, and open an entry with Return. Check that the file opens in the current window, even if another window has the same path, and that recently deleted paths can be removed. With two results, select the second row and verify that both fit without scrolling. Scroll a long list, then narrow it to two results and check that the list returns to the top. Escape returns to the previous focus. With Control open, verify that ⌘Return does not insert a line, ⌘W closes the palette, and ⌘A and ⌘Z operate on the query.
 
-With two open projects, type `$` and filter by the other project’s name. Return brings its existing window forward and leaves the initial project open. Repeat with Option-Return to open a second window for that project. With an ordinary file result selected, Option-Return opens a separate standalone file window.
+With two open projects, type `$` and filter by the other project’s name. Return opens that project and its remembered file in the current window. Repeat from the original project with Option-Return to open a new window. With an ordinary file result selected, Option-Return opens a separate standalone file window.
 
 In a folder containing `a/b`, `a/e/g`, `c`, and `d`, put `a` and `c` in `.gitignore`. Only `c` and `d` are eligible in a recursive search. `a/` shows `b`, and `a/e/` shows `g`. Repeat with a dot directory and with a recent file in an excluded directory.
 

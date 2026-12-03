@@ -608,11 +608,21 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
         }
     }
 
-    func openInWorktreeWindow(_ url: URL, from source: DocumentWindow? = nil,
-                              newWindow: Bool = false, shouldFocus: () -> Bool = { true }) async throws -> DocumentWindow? {
+    func openInWorktreeWindow(_ url: URL, from source: DocumentWindow, choice: OpenWindowChoice,
+                              shouldFocus: () -> Bool) async throws -> DocumentWindow? {
+        let request = choice == .reuse ? beginOpening(in: source, while: { true }) : nil
+        if choice == .reuse, request == nil { return nil }
         let target = await OpenFileTarget.resolve(url)
+        if let request, !isCurrent(request, at: target.canonical) { return nil }
         guard target.isDirectory else { throw FileBufferError.invalidPath(url) }
-        return try await openRoutedTarget(target, choice: newWindow ? .new : .automatic, from: source, shouldFocus: shouldFocus)
+        if let request {
+            if source.folderURL?.path == target.canonical.path {
+                await recentFiles.recordWorktree(url)
+                return source
+            }
+            return try await openFile(url, allowMissing: false, request: request, focusEditor: true, resolvedTarget: target)
+        }
+        return try await openRoutedTarget(target, choice: choice, from: source, shouldFocus: shouldFocus)
     }
 
     func openInAnotherWindow(_ url: URL, folder: URL? = nil, filePosition: LSPPosition? = nil,

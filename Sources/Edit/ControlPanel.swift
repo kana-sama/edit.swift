@@ -1574,6 +1574,7 @@ final class ControlPanel: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSTab
             throw CheckFailure.invalidFolderResults("two project windows for recent worktrees")
         }
         let sourceFile = source.fileURL
+        let otherFile = other.fileURL
         let priorCount = app.documents.count
         func searchFromKeyboard(_ query: String) async throws {
             show(in: source)
@@ -1582,6 +1583,14 @@ final class ControlPanel: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSTab
             field.insertText(query, replacementRange: field.selectedRange())
             while pending { await request?.value }
         }
+        func pressReturn(on row: Int, modifiers: NSEvent.ModifierFlags = [], keyCode: UInt16 = 36) throws {
+            let character = keyCode == 36 ? "\r" : "\u{3}"
+            guard let key = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: modifiers, timestamp: 0,
+                windowNumber: panel.windowNumber, context: nil, characters: character, charactersIgnoringModifiers: character,
+                isARepeat: false, keyCode: keyCode) else { throw CheckFailure.invalidPanel }
+            table.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
+            guard intercept(key) == nil, document == nil else { throw CheckFailure.invalidFolderResults("handle Return") }
+        }
         defer { dismiss(restoreFocus: false) }
         try await searchFromKeyboard("$")
         guard mode == .worktrees, input.stringValue.isEmpty,
@@ -1589,26 +1598,28 @@ final class ControlPanel: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSTab
               let view = panel.contentView else { throw CheckFailure.invalidFolderResults("recent worktree order") }
         try capture(view)
         try await searchFromKeyboard("$" + otherRoot.lastPathComponent)
-        guard let url = entries.first?.entry.worktreeURL, FileBuffer.canonicalURL(url).path == otherRoot.path,
-              let activation = activate(row: 0) else {
+        guard entries.first?.entry.worktreeURL.map(FileBuffer.canonicalURL)?.path == otherRoot.path else {
             throw CheckFailure.invalidFolderResults("find \(otherRoot.lastPathComponent) by name, got \(entries.map(\.entry.title))")
         }
-        await activation.value
-        guard app.documents.count == priorCount, source.folderURL == project, source.fileURL == sourceFile else {
-            throw CheckFailure.invalidFolderResults("reuse the existing worktree window and preserve the source")
+        try pressReturn(on: 0)
+        let deadline = ContinuousClock.now + .seconds(4)
+        while source.folderURL != otherRoot && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
+        guard app.documents.count == priorCount, source.folderURL == otherRoot, source.fileURL == otherFile,
+              other.folderURL == otherRoot, other.fileURL == otherFile else {
+            throw CheckFailure.invalidFolderResults("Return switches the source window to the other worktree and its remembered file")
+        }
+        guard try await app.openFile(project, in: source) === source, source.fileURL == sourceFile else {
+            throw CheckFailure.invalidFolderResults("restore the original worktree before testing Option-Return")
         }
         for (query, worktree) in [("$" + otherRoot.lastPathComponent, true), (file.lastPathComponent + ":1:2", false)] {
             try await searchFromKeyboard(query)
             let target = worktree ? otherRoot : file
             let modifiers: NSEvent.ModifierFlags = worktree ? [.option, .capsLock] : [.option, .numericPad]
-            let character = worktree ? "\r" : "\u{3}"
-            guard let row = entries.firstIndex(where: { ($0.entry.worktreeURL ?? $0.entry.fileURL).map(FileBuffer.canonicalURL)?.path == target.path }),
-                  let key = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: modifiers, timestamp: 0,
-                    windowNumber: panel.windowNumber, context: nil, characters: character, charactersIgnoringModifiers: character,
-                    isARepeat: false, keyCode: worktree ? 36 : 76) else { throw CheckFailure.invalidFolderResults("find Option-Return result") }
-            table.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
+            guard let row = entries.firstIndex(where: { ($0.entry.worktreeURL ?? $0.entry.fileURL).map(FileBuffer.canonicalURL)?.path == target.path }) else {
+                throw CheckFailure.invalidFolderResults("find Option-Return result")
+            }
             let previous = Set(app.documents.map(ObjectIdentifier.init))
-            guard intercept(key) == nil, self.document == nil else { throw CheckFailure.invalidFolderResults("handle Option-Return") }
+            try pressReturn(on: row, modifiers: modifiers, keyCode: worktree ? 36 : 76)
             func opened() -> DocumentWindow? {
                 app.documents.first { !previous.contains(ObjectIdentifier($0)) &&
                     (worktree ? $0.folderURL?.path == target.path : $0.fileURL?.path == target.path && $0.folderURL == nil) }
@@ -1625,13 +1636,15 @@ final class ControlPanel: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSTab
 
     func checkPendingPickFocus(in source: DocumentWindow, file: URL, other: DocumentWindow) async throws {
         enum Followup: CaseIterable { case none, editQuery, chooseWorktree, attachSheet, closeSource }
-        guard let otherRoot = other.folderURL else { throw CheckFailure.invalidFolderResults("a second project") }
+        guard let project = source.folderURL, let otherRoot = other.folderURL else {
+            throw CheckFailure.invalidFolderResults("two projects for pending selection")
+        }
         for followup in Followup.allCases {
             let origin = followup == .closeSource ? app.makeDocument() : source
             var sheet: NSWindow?
             let (gate, release) = AsyncStream<Void>.makeStream()
             var pendingFile = false
-            var laterPickFinished = true
+            var laterPick: Task<Void, Never>?
             app.recentFiles.holdFileRecordForCheck = { url in
                 guard FileBuffer.canonicalURL(url).path == file.path else { return }
                 pendingFile = true
@@ -1645,7 +1658,7 @@ final class ControlPanel: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSTab
                 app.observeOpenPresentationForCheck = nil
                 if let sheet { origin.window.endSheet(sheet); sheet.orderOut(nil) }
                 dismiss(restoreFocus: false)
-                for (window, _) in presentations where window !== other { window.window.close() }
+                for (window, _) in presentations where window !== source && window !== other { window.window.close() }
                 if origin !== source && app.documents.contains(where: { $0 === origin }) { origin.window.close() }
             }
             func wait(_ description: String, until ready: () -> Bool) async throws {
@@ -1687,11 +1700,11 @@ final class ControlPanel: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSTab
                 search()
                 try await wait("filter worktrees while a separate window is pending") { !pending }
                 if followup == .chooseWorktree {
+                    let generation = source.openRequestGeneration
                     guard entries.first?.entry.worktreeURL.map(FileBuffer.canonicalURL)?.path == otherRoot.path,
                           let selection = activate(row: 0) else { throw CheckFailure.invalidFolderResults("choose the second worktree") }
-                    laterPickFinished = false
-                    Task { await selection.value; laterPickFinished = true }
-                    try await wait("focus the newly selected worktree") { presentations.contains { $0.0 === other && $0.1 } }
+                    laterPick = selection
+                    try await wait("start switching the source to the newly selected worktree") { source.openRequestGeneration != generation }
                 }
             }
             release.finish()
@@ -1700,7 +1713,12 @@ final class ControlPanel: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSTab
                   focused == (followup == .none), app.documents.contains(where: { $0 === opened }),
                   followup != .editQuery || (document === source && mode == .worktrees && input.stringValue == otherRoot.lastPathComponent)
             else { throw CheckFailure.invalidFolderResults("complete the delayed open without displacing the new focus") }
-            try await wait("complete the other selection") { laterPickFinished }
+            if let laterPick {
+                await laterPick.value
+                guard source.folderURL == otherRoot, try await app.openFile(project, in: source) === source else {
+                    throw CheckFailure.invalidFolderResults("switch the worktree and restore the source project")
+                }
+            }
         }
     }
 
@@ -2196,11 +2214,11 @@ final class ControlPanel: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSTab
         return Task {
             do {
                 try await app.openPickedURL(url, isWorktree: entry.worktreeURL != nil, in: document,
-                                            newWindow: newWindow, filePosition: entry.filePosition, shouldFocus: shouldFocus)
+                                            window: newWindow ? .new : .reuse, filePosition: entry.filePosition, shouldFocus: shouldFocus)
             } catch {
                 if entry.recent != nil || entry.worktreeURL != nil { await app.recentFiles.removeIfMissing(url) }
                 guard opening == dismissedOpening, self.document == nil, document.window.isKeyWindow,
-                      (!newWindow && entry.worktreeURL == nil) || shouldFocus() else { return }
+                      !newWindow || shouldFocus() else { return }
                 show(in: document, mode: selectedMode, retry: (query, entry.id, error.localizedDescription))
             }
         }

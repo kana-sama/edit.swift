@@ -606,7 +606,7 @@ final class DocumentTitleBar: NSObject, NSToolbarDelegate {
     }
 
     @objc private func openRecentWorktree(_ sender: NSMenuItem) {
-        app.openRecentItem(sender, isWorktree: true, in: document)
+        app.openRecentItem(sender, isWorktree: true, in: document, window: .reuse)
     }
 
     func handleSecondaryClick(at location: NSPoint, in window: NSWindow) -> Bool {

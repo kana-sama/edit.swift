@@ -42,16 +42,18 @@ enum HeaderCheck {
         defer { try? FileManager.default.removeItem(at: root) }
         let source = sourceDirectory.appending(path: "Main.swift")
         let sibling = sourceDirectory.appending(path: "Notes.txt")
+        let destination = another.appending(path: "Destination.txt")
+        let destinationText = "Another project\n"
         let sourceText = "func main() {\n    print(\"Hello\")\n}\n"
         try Data(sourceText.utf8).write(to: source)
         try Data("Notes\n".utf8).write(to: sibling)
+        try Data(destinationText.utf8).write(to: destination)
         try Data("Finder metadata".utf8).write(to: sourceDirectory.appending(path: ".DS_Store"))
         try Data("Different directory".utf8).write(to: folder.appending(path: "README.md"))
         try Data("Nested file".utf8).write(to: sourceDirectory.appending(path: "Helpers/Helper.swift"))
 
-        let original = app.makeDocument()
-        defer { original.window.close() }
-        var document = original
+        let document = app.makeDocument()
+        defer { document.window.close() }
         document.window.layoutIfNeeded()
         let initialHeaderHeight = document.window.frame.height - document.window.contentLayoutRect.maxY
         try expect(fileIcon(in: document)?.image != nil, "an untitled buffer has a visible language icon")
@@ -66,6 +68,7 @@ enum HeaderCheck {
                        "an untitled title has an 8-point inset with the sidebar visible: \(sidebarVisible) (\(inset) pt)")
         }
         _ = try await app.openFile(another, in: document)
+        _ = try await app.openFile(destination, in: document)
         _ = try await app.openFile(folder, in: document)
         _ = try await app.openFile(source, in: document)
 
@@ -138,16 +141,52 @@ enum HeaderCheck {
         guard let otherItem = recentWorktrees.items.first(where: {
             !$0.isAlternate && ($0.representedObject as? URL)?.lastPathComponent == "A"
         }) else { throw Failure("the other worktree is available in the header") }
-        recentWorktrees.performActionForItem(at: recentWorktrees.index(of: otherItem))
-        let otherRoot = FileBuffer.canonicalURL(another)
-        try await waitFor("the recent worktree opens while the original project stays open") {
-            app.documents.contains { $0 !== original && $0.folderURL?.path == otherRoot.path }
+        let otherIndex = recentWorktrees.index(of: otherItem)
+        guard let alternate = recentWorktrees.item(at: otherIndex + 1) else { throw Failure("find the Option alternate") }
+        try expect(alternate.isAlternate && alternate.keyEquivalentModifierMask == .option &&
+                   (alternate.representedObject as? URL) == (otherItem.representedObject as? URL),
+                   "the recent worktree has an Option alternate")
+        let otherRoot = FileBuffer.canonicalURL(another).path
+        let destinationURL = FileBuffer.canonicalURL(destination)
+        let currentRoot = FileBuffer.canonicalURL(folder).path
+        let oldTitle = document.window.title
+        recentWorktrees.performActionForItem(at: otherIndex + 1)
+        func alternateWindow() -> DocumentWindow? {
+            app.documents.first { $0 !== document && $0.folderURL?.path == otherRoot && $0.fileURL == destinationURL }
         }
-        guard let target = app.documents.first(where: { $0.folderURL?.path == otherRoot.path }),
-              original.folderURL?.path == FileBuffer.canonicalURL(folder).path, original.fileURL == FileBuffer.canonicalURL(sibling)
-        else { throw Failure("opening a recent worktree preserves the existing project and its file") }
-        document = target
-        defer { target.window.close() }
+        do {
+            try await waitFor("the Option alternate opens the remembered file in another window") { alternateWindow() != nil }
+            defer { alternateWindow()?.window.close() }
+            try expect(app.documents.count == count + 1 && document.folderURL?.path == currentRoot &&
+                       document.fileURL == FileBuffer.canonicalURL(sibling), "the Option alternate preserves the source project and file")
+        }
+
+        do {
+            let (pending, release) = AsyncStream<Void>.makeStream()
+            var staged = false
+            document.beforeInstallFileForCheck = { file in
+                guard file.url == destinationURL else { return }
+                staged = true
+                for await _ in pending { break }
+            }
+            defer { release.finish(); document.beforeInstallFileForCheck = nil }
+            recentWorktrees.performActionForItem(at: otherIndex)
+            try await waitFor("the plain item prepares the other project in this window") { staged }
+            document.window.layoutIfNeeded()
+            try expect(app.documents.count == count && document.folderURL?.path == currentRoot &&
+                       document.window.title == oldTitle && folderButton(in: document.window)?.title == "Project" &&
+                       Self.fileLabel(in: document.window)?.stringValue == "Notes.txt" && document.editor.string == "Notes\n",
+                       "keep the source project, title, and text visible while the switch is pending")
+            release.finish()
+            try await waitFor("the remembered file opens in the source window") { document.fileURL == destinationURL }
+            document.window.layoutIfNeeded()
+            try expect(app.documents.count == count && document.folderURL?.path == otherRoot &&
+                       document.window.title.hasSuffix("Destination.txt") && folderButton(in: document.window)?.title == "A" &&
+                       Self.fileLabel(in: document.window)?.stringValue == "Destination.txt" && document.editor.string == destinationText,
+                       "show the new project, title, and text together in the original window")
+        }
+        document.closeDocument()
+        try await waitFor("close the file in the new project") { document.showsEmptyFolder }
         document.window.layoutIfNeeded()
         let visibleTitleViews = Self.fileTitle(in: document.window)?.arrangedSubviews.filter { !$0.isHiddenOrHasHiddenAncestor }
         try expect(document.showsEmptyFolder && visibleTitleViews?.count == 1 &&
