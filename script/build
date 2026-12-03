@@ -56,7 +56,8 @@ build_fingerprint() (
         /usr/bin/shasum -a 256 "${sources[@]}" Package.swift Package.resolved resources/Info.plist resources/Edit.icns \
             script/build script/build-syntax script/app-bundle.sh script/publish-app.c Sources/Edit/Resources/Seti/* \
             Sources/Edit/Resources/LanguageServerLogos/* \
-            Sources/EditSyntax/Highlight.m Sources/EditSyntaxABI/* resources/syntax/sources.tar.gz resources/syntax/patches/*.patch \
+            Sources/EditSyntax/Highlight.m Sources/EditSyntaxABI/* Sources/EditTerminalLauncher/main.c \
+            resources/syntax/sources.tar.gz resources/syntax/patches/*.patch \
             resources/syntax/queries/*.scm resources/syntax/licenses/* resources/syntax/README.md \
             resources/lean/* resources/markdown/assets.tar.gz resources/markdown/preview.html
     } | /usr/bin/shasum -a 256
@@ -112,6 +113,9 @@ fi
 
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources/syntax" "$app/Contents/Frameworks"
 cp -p "$products/$product" "$app/Contents/MacOS/Edit"
+xcrun --sdk macosx clang -target "$target" -isysroot "$sdk" -O2 -Wall -Wextra -Werror \
+    Sources/EditTerminalLauncher/main.c -o "$app/Contents/MacOS/EditTerminalLauncher"
+/usr/bin/codesign --force --sign - "$app/Contents/MacOS/EditTerminalLauncher"
 syntax_library="$(<"$stage/syntax-library")"
 cp -p "$syntax_library" "$app/Contents/Frameworks/libEditSyntax.dylib"
 cp -R resources/syntax/queries resources/syntax/licenses resources/syntax/README.md "$app/Contents/Resources/syntax/"

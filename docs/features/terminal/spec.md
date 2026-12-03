@@ -22,6 +22,8 @@ Quitting ends the shell processes. Reopening Edit starts a fresh login shell in 
 
 SwiftTerm renders the terminal and runs the user's login shell in a local PTY with Edit's [shell environment](../shell-environment/spec.md). Start in the window's folder, the current file's containing directory, or the user's home directory, in that order. A split starts in the source terminal's working directory when the shell has reported it. [SwiftTerm 1.99.3 local terminal view](https://github.com/migueldeicaza/SwiftTerm/blob/282c3c3a932b55c129628876b70f37d993af1615/Sources/SwiftTerm/Mac/MacLocalTerminalView.swift)
 
+Shells and Tests processes inherit only the PTY's standard input, output and error streams. Files and pipes open in Edit during launch stay with Edit.
+
 Command-click a [relative file link](../terminal-file-links/spec.md) in terminal output to open it in the current editor window.
 
 A terminal uses the same emphasized header on focus as every other [panel frame](../panel-spaces/spec.md#arranging-a-space). Inset the shell and Tests viewport by 8 points on either side and 5 points vertically. The vertical inset yields in a short frame so the last available row stays readable. Fit the terminal grid and horizontal scrolling to that viewport. Focus changes preserve the terminal grid size.
@@ -40,5 +42,6 @@ With a terminal focused, Command-Plus or Command-Equal increases its text size, 
 
 - Open a shell with Control and the physical key above Tab. Click the buffer or sidebar and use the shortcut again. Repeat from Control. Verify focus, hiding and restoring the same terminal.
 - Run a command and move the frame within and between panels. Check its PID, directory, scrollback and input. Run `exit` in a split. Verify the chooser appears there and its sibling keeps running.
+- Start a shell while Edit holds an open pipe. Close Edit's writer and verify the reader sees end of file while the shell stays alive.
 - Start separate shells in two windows on the same folder. Switch folders or close the workspace in one window. Check that only its outgoing processes exit. Return and verify the fresh shells with their saved history. Include a shell in a hidden panel.
 - Print indexed and true-color text, change wrap and font size, scroll horizontally and quit. Reopen the folder and check the colors, history, viewport, settings and new prompt. Exercise Command-K and Option-Z in the restored terminal.

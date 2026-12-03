@@ -1284,6 +1284,16 @@ private final class TerminalSplitView: NSSplitView, NSSplitViewDelegate {
 }
 
 @MainActor
+extension LocalProcessTerminalView {
+    func startTerminalProcess(executable: String, args: [String] = [], environment: [String],
+                              execName: String? = nil, currentDirectory: String) {
+        let launcher = Bundle.main.bundleURL.appending(path: "Contents/MacOS/EditTerminalLauncher")
+        startProcess(executable: launcher.path, args: [executable, execName ?? executable] + args,
+                     environment: environment, currentDirectory: currentDirectory)
+    }
+}
+
+@MainActor
 private final class TerminalSessionView: LocalProcessTerminalView {
     var onFileLink: ((RelativeFileReference) -> Void)?
     var hasRemoteDirectory = false
@@ -1773,9 +1783,8 @@ final class TerminalPane: NSView, LocalProcessTerminalViewDelegate {
             "PWD": workingDirectory.path,
             "LANG": inheritedEnvironment["LANG"] ?? "en_US.UTF-8",
         ]) { _, value in value }
-        terminal.startProcess(executable: shell, environment: environment.map { "\($0.key)=\($0.value)" },
-                              execName: shellName.map { "-" + $0 },
-                              currentDirectory: workingDirectory.path)
+        terminal.startTerminalProcess(executable: shell, environment: environment.map { "\($0.key)=\($0.value)" },
+                                      execName: shellName.map { "-" + $0 }, currentDirectory: workingDirectory.path)
         if let input = terminal.inputAwaitingShell {
             terminal.inputAwaitingShell = nil
             if !input.isEmpty { terminal.send(source: terminal, data: input[...]) }
@@ -1793,8 +1802,9 @@ final class TerminalPane: NSView, LocalProcessTerminalViewDelegate {
         workingDirectory = invocation.directory
         let environment = invocation.environment.merging(["TERM": "xterm-256color", "PWD": workingDirectory.path]) { _, value in value }
         terminal.feed(text: "\r\n\(invocation.displayCommand)\r\n")
-        terminal.startProcess(executable: invocation.executable.path, args: invocation.arguments,
-                              environment: environment.map { "\($0.key)=\($0.value)" }, currentDirectory: workingDirectory.path)
+        terminal.startTerminalProcess(executable: invocation.executable.path, args: invocation.arguments,
+                                      environment: environment.map { "\($0.key)=\($0.value)" },
+                                      currentDirectory: workingDirectory.path)
     }
 
     func rerunTest() {

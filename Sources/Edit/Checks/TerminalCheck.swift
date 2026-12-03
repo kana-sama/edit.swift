@@ -6,6 +6,7 @@ import SwiftTerm
 enum TerminalCheck {
     static func run(in app: Edit, captureOverview: (NSWindow) throws -> Void = { _ in },
                     capture: (NSWindow) throws -> Void = { _ in }) async throws {
+        try await checkShellDescriptorInheritance(in: app)
         let document = app.makeDocument()
         let window = document.window
         defer { window.close() }
@@ -1591,6 +1592,46 @@ enum TerminalCheck {
         try await waitFor("read a real PTY command’s output in its requested directory") {
             containsText("edit-pty:terminal-pty", in: terminal) && terminal.process.running
         }
+    }
+
+    private static func checkShellDescriptorInheritance(in app: Edit) async throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "terminal-descriptors-\(UUID())")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let shell = folder.appending(path: "fixture-shell")
+        try """
+        #!/bin/sh
+        test -t 0 && test -t 1 && test -t 2 || exit 1
+        printf 'Terminal ready\\n'
+        IFS= read -r line
+        """.write(to: shell, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: shell.path)
+        TerminalPanel.shellForCheck = shell.path
+        defer { TerminalPanel.shellForCheck = nil }
+
+        // Deliberately leave the writer inheritable, like a file opened by copyfile during a USB upload.
+        var descriptors: [Int32] = [-1, -1]
+        try expect(pipe(&descriptors) == 0, "open a pipe in the editor")
+        let reader = descriptors[0]
+        var writer = descriptors[1]
+        defer {
+            close(reader)
+            if writer >= 0 { close(writer) }
+        }
+        try expect(fcntl(reader, F_SETFL, O_NONBLOCK) == 0, "read the pipe without waiting")
+
+        let document = app.makeDocument()
+        defer { document.window.close() }
+        document.showTerminal()
+        let terminal = try require(document.window.firstResponder as? LocalProcessTerminalView, "focus the new shell")
+        try await waitFor("start the new shell with all three PTY streams") {
+            terminal.process.running && containsText("Terminal ready", in: terminal)
+        }
+        close(writer)
+        writer = -1
+        var byte: UInt8 = 0
+        try expect(read(reader, &byte, 1) == 0 && terminal.process.running,
+                   "reach EOF after Edit closes its writer while the new shell is still running")
     }
 
     private static func waitFor(_ description: String, interval: Duration = .milliseconds(20), until predicate: () -> Bool) async throws {
