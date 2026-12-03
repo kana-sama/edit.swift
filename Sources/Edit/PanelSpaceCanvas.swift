@@ -103,7 +103,7 @@ final class PanelSpaceCanvas: NSView {
     private var pinchAmount: CGFloat = 0
     private var pinchStarted = false
     private var swipe: Slide?
-    private var swipeSpan: CGFloat { bounds.width + PanelFrameEdges.borderWidth }
+    private var swipeSpan: CGFloat { bounds.width + PanelFrameBorder.width }
     var isTransitioning: Bool { motion != nil || pinchOpening != nil || swipe != nil }
     var stagedSwipeID: UUID? {
         guard let destination = swipe?.destination, destination.layout.superview === swipeHost else { return nil }
@@ -253,7 +253,7 @@ final class PanelSpaceCanvas: NSView {
         swipeHost.setAccessibilityHidden(true)
         zoomEdgeHost.wantsLayer = true
         zoomEdgeHost.setAccessibilityHidden(true)
-        zoomOutline.borderWidth = PanelFrameEdges.borderWidth
+        zoomOutline.borderWidth = PanelFrameBorder.width
         zoomEdgeHost.layer?.addSublayer(zoomOutline)
         addGestureRecognizer(NSMagnificationGestureRecognizer(target: self, action: #selector(magnifyPanel(_:))))
     }
@@ -487,7 +487,7 @@ final class PanelSpaceCanvas: NSView {
         CATransaction.setDisableActions(true)
         let mask = CALayer()
         mask.backgroundColor = NSColor.black.cgColor
-        mask.frame = texture.bounds.divided(atDistance: PanelFrameEdges.borderWidth, from: .maxYEdge).remainder
+        mask.frame = texture.bounds.divided(atDistance: PanelFrameBorder.width, from: .maxYEdge).remainder
         texture.mask = mask
         zoomEdgeHost.frame = bounds
         zoomOutline.frame = tile
@@ -715,7 +715,7 @@ final class PanelSpaceCanvas: NSView {
     }
 
     private func showSwipeSeparator(toward direction: PanelSpaceDirection) {
-        let gap = PanelFrameEdges.borderWidth
+        let gap = PanelFrameBorder.width
         let panelBounds = plane.bounds
         let x = direction == .next ? panelBounds.maxX : panelBounds.minX - gap
         swipeSeparator.frame = CGRect(x: x, y: panelBounds.minY, width: gap, height: panelBounds.height)

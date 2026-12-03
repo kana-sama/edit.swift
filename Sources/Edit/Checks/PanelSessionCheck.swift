@@ -554,7 +554,7 @@ enum PanelSessionCheck {
             guard let outline = canvas.zoomOutlineForCheck, let color = outline.borderColor, color.alpha > 0,
                   abs(outline.frame.minX - zoom.minX) < 0.01, abs(outline.frame.maxX - zoom.maxX) < 0.01,
                   abs(outline.frame.minY - zoom.minY) < 0.01, abs(outline.frame.maxY - zoom.maxY) < 0.01,
-                  outline.borderWidth == PanelFrameEdges.borderWidth else {
+                  outline.borderWidth == PanelFrameBorder.width else {
                 throw Failure("Keep the one-point outline around the shrinking space.")
             }
         }
@@ -647,7 +647,7 @@ enum PanelSessionCheck {
         guard let outline = canvas.zoomOutlineForCheck, let zoom = canvas.zoomFrameForCheck,
               let host = sequence(first: canvas as NSView, next: \.superview).first(where: { $0.layer != nil }),
               let compositor = host.layer else { throw Failure("Locate the actual panel compositor during a held pinch.") }
-        let width = PanelFrameEdges.borderWidth
+        let width = PanelFrameBorder.width
         let bands: [(String, CGRect)] = [
             ("top", NSRect(x: zoom.midX - 4, y: zoom.maxY - width, width: 8, height: width)),
             ("bottom", NSRect(x: zoom.midX - 4, y: zoom.minY, width: 8, height: width)),

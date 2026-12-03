@@ -188,7 +188,7 @@ enum PanelSpaceZoomCheck {
             guard same(from, clicked), same(to, canvas.bounds) else {
                 throw Failure("Expand the clicked tile from \(clicked) to the panel, observed \(from) → \(to).")
             }
-            guard let outline = canvas.zoomOutlineForCheck, outline.borderWidth == PanelFrameEdges.borderWidth,
+            guard let outline = canvas.zoomOutlineForCheck, outline.borderWidth == PanelFrameBorder.width,
                   same(outline.frame, to),
                   let group = outline.animation(forKey: "spaceZoom") as? CAAnimationGroup,
                   let position = group.animations?.first as? CABasicAnimation,

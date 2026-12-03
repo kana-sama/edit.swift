@@ -82,7 +82,7 @@ final class LeanInfoviewView: NSScrollView, NSMenuItemValidation {
         super.init(frame: .zero)
         identifier = .init("Edit.Lean.Infoview")
         borderType = .noBorder
-        // The surrounding panel frame draws the report's keyboard focus outline.
+        // The panel header indicates keyboard focus on the report.
         focusRingType = .none
         hasVerticalScroller = true
         autohidesScrollers = true

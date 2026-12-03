@@ -20,7 +20,7 @@ class PanelFrameView: NSView {
     let id: UUID
     weak var panel: TerminalPanel?
     let header = PanelFrameHeader()
-    let outline = PanelFrameBorder()
+    let topBorder = PanelFrameBorder()
     private let chooser = PanelFrameChooser()
     private let highlight = DropHighlight()
     private var isVacantDropTarget = false
@@ -44,10 +44,7 @@ class PanelFrameView: NSView {
         highlight.identifier = .init("Edit.Panel.DropPreview")
         addSubview(highlight)
         highlight.isHidden = true
-        // Paint above the header and live content, including SwiftTerm's clearing viewport.
-        outline.frame = bounds
-        outline.autoresizingMask = [.width, .height]
-        addSubview(outline)
+        addSubview(topBorder)
         registerForDraggedTypes([Self.pasteboardType])
         display(nil, kind: .empty, title: PanelFrameKind.empty.title)
     }
@@ -89,14 +86,8 @@ class PanelFrameView: NSView {
         return nil
     }
 
-    func invalidateOutline() {
-        outline.needsDisplay = true
-        // The split draws the shared edge for both of its children.
-        var ancestor = superview
-        while let view = ancestor, view !== panel?.view {
-            if let split = view as? NSSplitView { split.needsDisplay = true }
-            ancestor = view.superview
-        }
+    func setShowsTopBorder(_ visible: Bool) {
+        topBorder.isHidden = !visible || isVacantDropTarget
     }
 
     override func mouseDown(with event: NSEvent) { onFocus?() }
@@ -112,6 +103,7 @@ class PanelFrameView: NSView {
         super.layout()
         let height = min(22, bounds.height)
         header.frame = NSRect(x: 0, y: bounds.height - height, width: bounds.width, height: height)
+        topBorder.frame = bounds.divided(atDistance: PanelFrameBorder.width, from: .maxYEdge).slice
         let area = NSRect(x: 0, y: 0, width: bounds.width, height: header.frame.minY)
         body?.frame = area
         let headerArea = NSRect(x: 4, y: header.frame.minY, width: max(0, header.leadingWidth - 10), height: height)
@@ -123,7 +115,7 @@ class PanelFrameView: NSView {
         isVacantDropTarget = true
         header.isHidden = true
         chooser.isHidden = true
-        outline.isHidden = true
+        topBorder.isHidden = true
         setAccessibilityElement(false)
     }
 

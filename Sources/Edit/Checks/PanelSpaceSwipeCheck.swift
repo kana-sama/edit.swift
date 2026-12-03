@@ -94,7 +94,7 @@ enum PanelSpaceSwipeCheck {
                 let meetsLayout = delta > 0 ? edge.frame.maxX == canvas.bounds.minX : edge.frame.minX == canvas.bounds.maxX
                 let position = edge.position.x + second
                 guard meetsLayout, position > canvas.bounds.minX, position < canvas.bounds.maxX,
-                      canvas.stagedSwipeID == nil, edge.frame.width == PanelFrameEdges.borderWidth,
+                      canvas.stagedSwipeID == nil, edge.frame.width == PanelFrameBorder.width,
                       edge.backgroundColor == dividerColor else {
                     throw Failure("Follow the current space with a visible edge during overscroll. Edge \(edge.frame), panel \(canvas.bounds), rendered position \(position), offset \(second).")
                 }
@@ -141,7 +141,7 @@ enum PanelSpaceSwipeCheck {
         if !reduceMotion {
             guard let separator = canvas.swipeSeparatorForCheck, let canvasLayer = canvas.layer,
                   let incoming = canvas.swipeDestinationOffsetForCheck, separator.superlayer === layer,
-                  separator.frame.width == PanelFrameEdges.borderWidth, separator.frame.height == canvas.bounds.height,
+                  separator.frame.width == PanelFrameBorder.width, separator.frame.height == canvas.bounds.height,
                   separator.frame.minX == canvas.bounds.maxX, separator.frame.maxX == incoming,
                   canvasLayer.bounds.contains(canvasLayer.convert(separator.position, from: layer)),
                   separator.backgroundColor == dividerColor else {

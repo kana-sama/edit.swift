@@ -1,10 +1,10 @@
 import AppKit
 
 @MainActor
-enum PanelFrameOutlineCheck {
+enum PanelFramePresentationCheck {
     private struct Failure: LocalizedError {
         let errorDescription: String?
-        init(_ message: String) { errorDescription = "Panel frame outline: " + message }
+        init(_ message: String) { errorDescription = "Panel frame presentation: " + message }
     }
 
     private final class DragTimer: NSObject {
@@ -46,17 +46,9 @@ enum PanelFrameOutlineCheck {
         let position = inner.arrangedSubviews[0].frame.maxY
         let inspectorDivider = inspector.splitViewItems.count - 2
         let inspectorPosition = inspector.splitView.arrangedSubviews[inspectorDivider].frame.maxX
-        var paintedDivider = NSRect.zero
-        var paintedOutline = NSRect.zero
-        TerminalPanel.didPaintFocusedDividerForCheck = { split, rect in
-            if split === outer { paintedDivider = rect }
-        }
-        frame.outline.didPaintForCheck = { paintedOutline = $0 }
         window.setFrameOrigin(NSPoint(x: -16_000, y: -16_000))
         window.orderBack(nil)
         defer {
-            TerminalPanel.didPaintFocusedDividerForCheck = nil
-            frame.outline.didPaintForCheck = nil
             window.orderOut(nil)
             window.setFrame(originalWindow, display: false)
             inspector.splitView.setPosition(inspectorPosition, ofDividerAt: inspectorDivider)
@@ -64,7 +56,6 @@ enum PanelFrameOutlineCheck {
             window.layoutIfNeeded()
         }
         guard window.alphaValue == 0, !NSApp.isActive else { throw Failure("Keep the resize check invisible.") }
-        frame.invalidateOutline()
         func displayCycle() {
             window.layoutIfNeeded()
             window.displayIfNeeded()
@@ -73,16 +64,13 @@ enum PanelFrameOutlineCheck {
         }
         displayCycle()
 
+        let focusedColor = try headerColor(of: frame)
         func checkPaint(_ operation: String) throws {
-            let rect = outer.convert(frame.bounds, from: frame)
-            let divider = NSRect(x: outer.arrangedSubviews[0].frame.maxX, y: 0,
-                                 width: outer.dividerThickness, height: outer.bounds.height)
-            let expected = divider.intersection(rect.insetBy(dx: -outer.dividerThickness, dy: -outer.dividerThickness))
-            guard paintedDivider == expected, paintedOutline == frame.bounds else {
-                throw Failure("Repaint the focused frame during \(operation). Drew shared \(paintedDivider), outer \(paintedOutline); expected shared \(expected), outer \(frame.bounds).")
+            guard window.focusedPanelFrame === frame, frame.header.isFocused,
+                  try distance(headerColor(of: frame), focusedColor) < 0.06 else {
+                throw Failure("Keep the active header emphasized during \(operation).")
             }
         }
-        try checkPaint("initial layout")
         func mouse(_ type: NSEvent.EventType, by offset: CGFloat) throws -> NSEvent {
             let point = NSPoint(x: inner.bounds.midX, y: position + inner.dividerThickness / 2 + offset)
             guard let event = NSEvent.mouseEvent(with: type, location: inner.convert(point, to: nil),
@@ -96,8 +84,7 @@ enum PanelFrameOutlineCheck {
         let up = try mouse(.leftMouseUp, by: -18)
         var step = 0
         var failure: Error?
-        // Give AppKit a display cycle after each drag event. Reading paint callbacks here
-        // does not ask AppKit to draw the divider, unlike capturing the view or rendering its layer.
+        // Give AppKit a display cycle after each drag event before sampling the header.
         let driver = DragTimer {
             let offset: CGFloat = step == 0 ? 32 : -18
             do {
@@ -172,15 +159,12 @@ enum PanelFrameOutlineCheck {
             return color
         }
 
-        func distance(_ a: NSColor, _ b: NSColor) -> CGFloat {
-            abs(a.redComponent - b.redComponent) + abs(a.greenComponent - b.greenComponent) +
-                abs(a.blueComponent - b.blueComponent) + abs(a.alphaComponent - b.alphaComponent)
-        }
-
+        let restingHeader = try headerColor(of: frame)
         let resting = try samples.map { try pixel($0.1) }
-        frame.outline.isHidden = true
+        let wasHidden = frame.topBorder.isHidden
+        frame.topBorder.isHidden = true
         let background = try samples.map { try pixel($0.1) }
-        frame.outline.isHidden = false
+        frame.topBorder.isHidden = wasHidden
         let touchesTop = abs(space.maxY - bounds.maxY) < 0.5
         for index in samples.indices {
             let (edge, point) = samples[index]
@@ -198,12 +182,33 @@ enum PanelFrameOutlineCheck {
             throw Failure("Focus \(frame.kind.title) through its content.")
         }
         guard frame.bounds == bounds, frame.header.frame == headerRect, frame.body?.frame == bodyRect else {
-            throw Failure("Keep the \(frame.kind.title) frame, header and contents in place as the focus outline appears.")
+            throw Failure("Keep the \(frame.kind.title) frame, header and contents in place when focus moves.")
         }
-        for ((edge, point), before) in zip(samples, resting) {
-            guard try distance(pixel(point), before) > 0.12 else {
-                throw Failure("Draw the focused \(frame.kind.title) border \(edge).")
+        guard frame.header.isFocused, try distance(headerColor(of: frame), restingHeader) > 0.1 else {
+            throw Failure("Emphasize the focused \(frame.kind.title) header.")
+        }
+        for ((edge, point), before) in zip(samples, resting) where point.y < frame.header.frame.minY {
+            guard try distance(pixel(point), before) < 0.05 else {
+                throw Failure("Keep the \(frame.kind.title) body border \(edge) neutral.")
             }
         }
+    }
+
+    static func headerColor(of frame: PanelFrameView) throws -> NSColor {
+        let header = frame.header
+        let rect = NSRect(x: floor(header.bounds.midX), y: header.bounds.maxY - 3, width: 1, height: 1)
+        guard let bitmap = header.bitmapImageRepForCachingDisplay(in: rect) else {
+            throw Failure("Capture the frame header.")
+        }
+        header.cacheDisplay(in: rect, to: bitmap)
+        guard let color = bitmap.colorAt(x: bitmap.pixelsWide / 2, y: bitmap.pixelsHigh / 2)?.usingColorSpace(.deviceRGB) else {
+            throw Failure("Read a pixel from the frame header.")
+        }
+        return color
+    }
+
+    static func distance(_ a: NSColor, _ b: NSColor) -> CGFloat {
+        abs(a.redComponent - b.redComponent) + abs(a.greenComponent - b.greenComponent) +
+            abs(a.blueComponent - b.blueComponent) + abs(a.alphaComponent - b.alphaComponent)
     }
 }

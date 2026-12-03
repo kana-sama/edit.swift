@@ -18,7 +18,6 @@ enum TerminalZoom {
 final class TerminalPanel: NSObject {
 #if EDIT_AGENT_CHECKS
     static var shellForCheck: String?
-    static var didPaintFocusedDividerForCheck: ((NSSplitView, NSRect) -> Void)?
     var confirmForCheck: ((NSAlert) -> NSApplication.ModalResponse)?
 #endif
 
@@ -1077,8 +1076,10 @@ private final class TerminalSpace {
 private final class TerminalSlot: NSView {
     private(set) var content: NSView?
     var split: TerminalSplitView? { content as? TerminalSplitView }
-    var outerEdges: PanelFrameEdges = .all {
-        didSet { if outerEdges != oldValue { applyOuterEdges() } }
+    var showsTopBorder = true {
+        didSet {
+            if showsTopBorder != oldValue, let content { updateTopBorder(of: content) }
+        }
     }
 
     func display(_ view: NSView?) {
@@ -1098,16 +1099,15 @@ private final class TerminalSlot: NSView {
     }
 
     private func mount(_ view: NSView) {
-        (view as? PanelFrameView)?.outline.edges = outerEdges
-        (view as? TerminalSplitView)?.setOuterEdges(outerEdges)
+        updateTopBorder(of: view)
         view.frame = bounds
         view.autoresizingMask = [.width, .height]
         addSubview(view)
     }
 
-    private func applyOuterEdges() {
-        (content as? PanelFrameView)?.outline.edges = outerEdges
-        (content as? TerminalSplitView)?.setOuterEdges(outerEdges)
+    private func updateTopBorder(of view: NSView) {
+        (view as? PanelFrameView)?.setShowsTopBorder(showsTopBorder)
+        (view as? TerminalSplitView)?.setShowsTopBorder(showsTopBorder)
     }
 
     var frames: [PanelFrame] {
@@ -1163,68 +1163,20 @@ private final class TerminalSplitView: NSSplitView, NSSplitViewDelegate {
 
     required init?(coder: NSCoder) { nil }
 
-    override var dividerThickness: CGFloat { PanelFrameEdges.borderWidth }
+    override var dividerThickness: CGFloat { PanelFrameBorder.width }
 
-    func setOuterEdges(_ edges: PanelFrameEdges) {
-        let firstSharedEdge: PanelFrameEdges = isVertical ? .right : (isFlipped ? .bottom : .top)
-        let secondSharedEdge: PanelFrameEdges = isVertical ? .left : (isFlipped ? .top : .bottom)
-        first.outerEdges = edges.subtracting(firstSharedEdge)
-        second.outerEdges = edges.subtracting(secondSharedEdge)
+    func setShowsTopBorder(_ visible: Bool) {
+        first.showsTopBorder = visible && (isVertical || isFlipped)
+        second.showsTopBorder = visible && (isVertical || !isFlipped)
     }
 
     override func drawDivider(in rect: NSRect) {
         PanelFrameBorder.restingDividerColor.setFill()
-        guard let accent = focusedSegment(in: rect) else { rect.fill(); return }
-        // The keyboard focus tint is translucent. Paint each part of the divider once,
-        // just as the frame perimeter is painted directly over the panel background.
-        let separator = NSBezierPath(rect: rect)
-        separator.appendRect(accent)
-        separator.windingRule = .evenOdd
-        separator.fill()
-        NSColor.keyboardFocusIndicatorColor.setFill()
-        NSBezierPath.fill(accent)
-#if EDIT_AGENT_CHECKS
-        TerminalPanel.didPaintFocusedDividerForCheck?(self, accent)
-#endif
-    }
-
-    private func focusedSegment(in rect: NSRect) -> NSRect? {
-        guard let frame = (window as? EditorDocumentWindow)?.focusedPanelFrame,
-              frame.isDescendant(of: self) else { return nil }
-        let frameBounds = convert(frame.bounds, from: frame)
-        // Include the corner where this divider meets a divider in a child split.
-        let outlineBounds = frameBounds.insetBy(dx: -dividerThickness, dy: -dividerThickness)
-        let adjacent: Bool
-        let strip: NSRect
-        if isVertical {
-            adjacent = abs(frameBounds.maxX - rect.minX) < 0.5 || abs(frameBounds.minX - rect.maxX) < 0.5
-            strip = NSRect(x: rect.minX, y: outlineBounds.minY, width: rect.width, height: outlineBounds.height)
-        } else {
-            adjacent = abs(frameBounds.maxY - rect.minY) < 0.5 || abs(frameBounds.minY - rect.maxY) < 0.5
-            strip = NSRect(x: outlineBounds.minX, y: rect.minY, width: outlineBounds.width, height: rect.height)
-        }
-        let intersection = rect.intersection(strip)
-        return adjacent && !intersection.isEmpty ? intersection : nil
+        rect.fill()
     }
 
     private var availableLength: CGFloat {
         max(0, (isVertical ? bounds.width : bounds.height) - dividerThickness)
-    }
-
-    func splitViewDidResizeSubviews(_ notification: Notification) {
-        guard let focused = (window as? EditorDocumentWindow)?.focusedPanelFrame,
-              focused.isDescendant(of: self) else { return }
-        // The tracking split redraws itself. Its ancestors also paint part of this
-        // frame's outline, even when their own dividers have stayed in place.
-        var child = self
-        while let parent = child.superview?.superview as? TerminalSplitView {
-            let edge = parent.first.frame
-            let divider = parent.isVertical
-                ? NSRect(x: edge.maxX, y: 0, width: parent.dividerThickness, height: parent.bounds.height)
-                : NSRect(x: 0, y: edge.maxY, width: parent.bounds.width, height: parent.dividerThickness)
-            parent.setNeedsDisplay(divider)
-            child = parent
-        }
     }
 
     func snapshot() -> TerminalLayoutState? {

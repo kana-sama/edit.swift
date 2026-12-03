@@ -81,7 +81,7 @@ enum TerminalCheck {
         }
         try expect(terminal.window == nil && bottom.snapshot().spaces.first?.lastPane == moving,
                    "remove the last live frame from the visible layout while keeping its saved space intact")
-        try PanelFrameOutlineCheck.checkDropPreview(from: source, onto: destination, pasteboard: pasteboard)
+        try PanelFramePresentationCheck.checkDropPreview(from: source, onto: destination, pasteboard: pasteboard)
         let drag = CheckDraggingInfo(source: source, location: destination.convert(center, to: nil), pasteboard: pasteboard)
         try expect(destination.draggingEntered(drag) == .move, "accept a header dragged to the center of an empty frame")
         destination.draggingExited(drag)
@@ -95,7 +95,7 @@ enum TerminalCheck {
                    controller.snapshot().spaces.first?.lastPane == moving &&
                    view("Edit.Panel.ChooseContent", in: bottom.view) != nil,
                    "move a live terminal to the other panel and leave an empty frame in its place")
-        try PanelFrameOutlineCheck.run(in: document, responder: terminal)
+        try PanelFramePresentationCheck.run(in: document, responder: terminal)
         try PanelSessionCheck.frameAction("Split Right", in: rightPanel)
         let right = try chooseTerminal(in: rightPanel)
         try expect(right !== terminal && windowPosition(of: terminal).maxX < windowPosition(of: right).minX,
@@ -112,8 +112,10 @@ enum TerminalCheck {
         document.focusContent()
         try checkSharedDivider(outer)
         try checkSharedDivider(inner)
-        try checkFocusOutline(in: document, terminals: [terminal, right, below])
-        try PanelFrameOutlineCheck.checkResize(in: document, outer: outer, inner: inner, responder: below)
+        try checkFocusedHeaders(in: document, terminals: [terminal, right, below])
+        try checkSharedDivider(outer)
+        try checkSharedDivider(inner)
+        try PanelFramePresentationCheck.checkResize(in: document, outer: outer, inner: inner, responder: below)
 
         let increase = try key("+", [.command, .shift], code: 24)
         let reset = try key("0", .command, code: 29)
@@ -132,7 +134,7 @@ enum TerminalCheck {
         _ = try checkRightSidebar(in: document, panel: rightPanel)
         try PanelSessionCheck.createSpace(in: rightPanel)
         let emptyChoice = try require(window.firstResponder as? NSButton, "focus the new empty frame")
-        try PanelFrameOutlineCheck.run(in: document, responder: emptyChoice)
+        try PanelFramePresentationCheck.run(in: document, responder: emptyChoice)
         try expect(controller.snapshot().spaces.count == 2, "keep the two spaces independently selectable")
         try PanelSessionCheck.select(0, in: rightPanel)
         try expect(window.firstResponder === right && terminal.window === window,
@@ -634,13 +636,13 @@ enum TerminalCheck {
             try click(at: location, in: window, directlyOn: hit)
             try expect(window.focusedPanelFrame === PanelFrameView.containing(report), "focus the frame by clicking the \(description)")
         }
-        try PanelFrameOutlineCheck.run(in: document, responder: report) {
+        try PanelFramePresentationCheck.run(in: document, responder: report) {
             let visible = report.documentVisibleRect
             let blank = contents.convert(NSPoint(x: visible.midX, y: visible.maxY - 10), to: nil)
             try clickReport(contents, at: blank, description: "report background")
         }
         let disclosure = try require(view("Edit.Lean.AllMessages", in: report) as? NSButton, "find the All Messages disclosure")
-        try PanelFrameOutlineCheck.run(in: document, responder: report) {
+        try PanelFramePresentationCheck.run(in: document, responder: report) {
             let rect = windowPosition(of: disclosure)
             try clickReport(disclosure, at: NSPoint(x: rect.midX, y: rect.midY), description: "report disclosure")
         }
@@ -706,7 +708,7 @@ enum TerminalCheck {
         try checkInk(editor.attributedString())
         document.focusContent()
         try expect(window.firstResponder === document.editor && window.focusedPanelFrame == nil,
-                   "release the Lean focus outline when returning to the editor")
+                   "clear Lean frame focus when returning to the editor")
     }
 
     private static func checkTitleButtonHover(in window: NSWindow) throws {
@@ -822,7 +824,7 @@ enum TerminalCheck {
         try expect(continuation.superview == nil, "return to native tracking separators when the toolbar rejoins the window")
     }
 
-    private static func checkFocusOutline(in document: DocumentWindow,
+    private static func checkFocusedHeaders(in document: DocumentWindow,
                                           terminals: [LocalProcessTerminalView]) throws {
         let window = document.window
         window.layoutIfNeeded()
@@ -832,29 +834,16 @@ enum TerminalCheck {
         let frames = terminals.map { windowPosition(of: $0) }
         let grids = terminals.map { $0.terminalInputStateSnapshot()?.dimensions }
 
-        func edgeColor(of pane: NSView, leading: Bool) throws -> NSColor {
-            let bounds = pane.bounds
-            let bitmap = try require(pane.bitmapImageRepForCachingDisplay(in: bounds), "capture a terminal pane")
-            pane.cacheDisplay(in: bounds, to: bitmap)
-            let offset = Int(0.5 * CGFloat(bitmap.pixelsWide) / bounds.width)
-            let x = leading ? offset : bitmap.pixelsWide - offset - 1
-            return try require(bitmap.colorAt(x: x, y: bitmap.pixelsHigh / 2)?.usingColorSpace(.deviceRGB),
-                               "read the terminal's outer border")
-        }
-
         document.focusContent()
-        let resting = try panes.enumerated().map { try edgeColor(of: $0.element, leading: $0.offset == 0) }
+        let resting = try panes.map { try PanelFramePresentationCheck.headerColor(of: $0) }
 
         func check(_ focused: Int?) throws {
             window.layoutIfNeeded()
             for (index, pane) in panes.enumerated() {
-                let color = try edgeColor(of: pane, leading: index == 0)
-                let gray = resting[index]
-                let difference = abs(color.alphaComponent - gray.alphaComponent) +
-                    abs(color.redComponent - gray.redComponent) + abs(color.greenComponent - gray.greenComponent) +
-                    abs(color.blueComponent - gray.blueComponent)
+                let color = try PanelFramePresentationCheck.headerColor(of: pane)
+                let difference = PanelFramePresentationCheck.distance(color, resting[index])
                 try expect(index == focused ? difference > 0.1 : difference < 0.05,
-                           "accent only the focused pane and preserve the other outer edges")
+                           "emphasize only the focused frame's header")
             }
             try expect(terminals.map { windowPosition(of: $0) } == frames &&
                        terminals.map { $0.terminalInputStateSnapshot()?.dimensions } == grids,

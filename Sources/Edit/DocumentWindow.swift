@@ -77,11 +77,10 @@ final class EditorDocumentWindow: NSWindow {
         let previousPanel = previousFrame?.panel
         guard super.makeFirstResponder(responder) else { return false }
         let frame = PanelFrameView.containing(firstResponder)
-        if frame !== focusedPanelFrame {
-            let previous = focusedPanelFrame
+        if frame !== previousFrame {
             focusedPanelFrame = frame
-            previous?.invalidateOutline()
-            frame?.invalidateOutline()
+            previousFrame?.header.isFocused = false
+            frame?.header.isFocused = true
         }
         frame?.onContentFocus?()
         if firstResponder !== previous {

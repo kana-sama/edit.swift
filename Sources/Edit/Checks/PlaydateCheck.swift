@@ -85,8 +85,8 @@ enum PlaydateCheck {
         }
         let layout = try open(in: document)
         layout.shell.suspendsRenderingWhenNotVisible = false
-        try PanelFrameOutlineCheck.run(in: document, responder: layout.preview)
-        try PanelFrameOutlineCheck.run(in: document, responder: layout.logs)
+        try PanelFramePresentationCheck.run(in: document, responder: layout.preview)
+        try PanelFramePresentationCheck.run(in: document, responder: layout.logs)
         try await wait("Start the shell beside both device frames.", timeout: .seconds(8)) { layout.shell.process.running }
         let pid = layout.shell.process.shellPid
         layout.session.select(path)
