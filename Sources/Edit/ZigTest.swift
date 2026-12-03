@@ -37,32 +37,42 @@ struct ZigTestDeclaration: Equatable, Sendable {
     }
 }
 
+struct ZigTestTarget: Sendable {
+    let test: ZigTestDeclaration
+    let file: URL
+    let folder: URL?
+}
+
 // Zig's compiler filter matches substrings. Compare the complete compiler name before invoking a test.
 final class ZigTestInvocation: Sendable {
+    let target: ZigTestTarget
     let executable: URL
     let arguments: [String]
     let environment: [String: String]
     let directory: URL
     private let cache: ZigTestCache
 
-    @concurrent static func prepare(test: ZigTestDeclaration, file: URL, folder: URL?, cacheRoot: URL) async throws -> ZigTestInvocation {
+    @concurrent static func prepare(_ target: ZigTestTarget, cacheRoot: URL) async throws -> ZigTestInvocation {
         let environment = await ShellEnvironment.shared.values
         try Task.checkCancellation()
         guard let executable = ShellEnvironment.executable(in: environment["PATH"] ?? "", named: "zig") else {
             throw RunError.zigUnavailable
         }
-        let parent = file.deletingLastPathComponent()
-        let discoveredRoot = LanguageServer.zls.projectRoot(in: folder ?? parent, activeFile: file, previousRoot: nil,
-                                                             searchesParents: folder == nil) ?? parent
+        let parent = target.file.deletingLastPathComponent()
+        let discoveredRoot = LanguageServer.zls.projectRoot(in: target.folder ?? parent, activeFile: target.file,
+                                                             previousRoot: nil, searchesParents: target.folder == nil) ?? parent
         let root = FileBuffer.canonicalURL(discoveredRoot)
-        let project = await ZigProjectTest.find(executable: executable, environment: environment, directory: root, file: file)
+        let project = await ZigProjectTest.find(executable: executable, environment: environment, directory: root,
+                                                file: target.file)
         try Task.checkCancellation()
-        return try ZigTestInvocation(test: test, file: file, directory: root, executable: executable,
+        return try ZigTestInvocation(target: target, directory: root, executable: executable,
                                      environment: environment, project: project, cacheRoot: cacheRoot)
     }
 
-    private init(test: ZigTestDeclaration, file: URL, directory: URL, executable: URL,
+    private init(target: ZigTestTarget, directory: URL, executable: URL,
                  environment: [String: String], project: ZigProjectTest?, cacheRoot: URL) throws {
+        let file = target.file
+        let test = target.test
         let prefix = ZigTestDeclaration.quoted(file.deletingPathExtension().lastPathComponent + test.namePrefix)
         let source = Self.runner(selected: "\(prefix) ++ \(test.nameLiteral)")
         let inputs = [file.path, source] + (project?.cacheInputs(executable: executable, file: file) ?? [])
@@ -77,6 +87,7 @@ final class ZigTestInvocation: Sendable {
             }
             return ["test", file.path, "--test-runner", runner.path]
         }
+        self.target = target
         self.cache = cache
         self.executable = executable
         self.arguments = arguments

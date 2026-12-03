@@ -27,6 +27,7 @@ struct TerminalPanelState: Codable, Sendable, Equatable {
     let nextSpaceNumber: Int
     var mode: DockPanelMode? = nil
     var playdateGame: URL? = nil
+    var spaceRecency: [UUID]? = nil
 }
 
 struct TerminalSpaceState: Codable, Sendable, Equatable {

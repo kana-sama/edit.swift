@@ -738,27 +738,46 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
     }
 
     private func runZigTest(_ test: ZigTestDeclaration) {
-        guard zigTestStart == nil, canReplaceBuffer, editor.isEditable, !editor.hasMarkedText(), !app.isQuitting,
-              editor.conflictEdits.isEmpty, let file = zigTestFile, let lens = editor.testCodeLens else { return }
+        guard let file = zigTestFile, let lens = editor.testCodeLens else { return }
+        startZigTest(ZigTestTarget(test: test, file: file, folder: folderURL), validatingWith: lens)
+    }
+
+    private func startZigTest(_ target: ZigTestTarget, validatingWith lens: EditorTestCodeLens? = nil,
+                              rerunningIn pane: TerminalPane? = nil) {
+        guard zigTestStart == nil, !app.isQuitting, window.attachedSheet == nil else { return }
+        let source = fileURL == target.file && hasEditableTextDocument ? editor.sourceString : nil
+        if source != nil {
+            guard canReplaceBuffer, editor.isEditable, !editor.hasMarkedText(), editor.conflictEdits.isEmpty else { return }
+        }
         if let panel = orderedPanels.first(where: { $0.revealRunningTest() }) {
             showPanel(panel)
             return
         }
         let opening = openRequestGeneration
         let folder = folderURL
-        let source = editor.sourceString
-        zigTestStart = Task { [weak self] in
+        let isRerun = pane != nil
+        zigTestStart = Task { [weak self, weak pane] in
             guard let self else { return }
             defer { zigTestStart = nil }
             @MainActor func isCurrent() -> Bool {
-                !Task.isCancelled && !app.isQuitting && zigTestFile == file && folderURL == folder &&
-                    openRequestGeneration == opening && editor.sourceString == source && editor.conflictEdits.isEmpty
+                !Task.isCancelled && !app.isQuitting && folderURL == folder && openRequestGeneration == opening &&
+                    (!isRerun || pane?.canRerunTest == true) && (lens == nil || zigTestFile == target.file) &&
+                    (source == nil || (fileURL == target.file && editor.sourceString == source && editor.conflictEdits.isEmpty))
             }
-            guard await lens.isCurrent(test, file: file), isCurrent(), await save(formatIfEnabled: false), isCurrent() else { return }
+            if let lens {
+                guard await lens.isCurrent(target.test, file: target.file) else { return }
+            }
+            guard isCurrent() else { return }
+            if source != nil {
+                guard await save(formatIfEnabled: false), isCurrent() else { return }
+            }
             do {
-                let invocation = try await ZigTestInvocation.prepare(test: test, file: file, folder: folder,
-                                                                      cacheRoot: ZigTestCache.location(isolated: app.isAgentCheck))
+                let invocation = try await ZigTestInvocation.prepare(target, cacheRoot: ZigTestCache.location(isolated: app.isAgentCheck))
                 guard isCurrent() else { return }
+                if let pane {
+                    pane.runTest(invocation)
+                    return
+                }
                 preparePanels()
                 let ordered = orderedPanels
                 guard let panel = ordered.first(where: { $0.hasVisibleTestFrame })
@@ -837,6 +856,8 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
                                       leanInfoview: leanInfoview.model,
                                       playdateSession: { [unowned self] in sharedPlaydateSession() })
             panel.onFrameFocus = { [weak self] in self?.lastUsedPanel = dock }
+            panel.onLastSpaceClosed = { [weak self] in self?.hidePanel(dock) }
+            panel.onRerunTest = { [weak self] pane, target in self?.startZigTest(target, rerunningIn: pane) }
             panels[dock] = panel
             if dock == .below {
                 terminalDockView = TerminalDockView(terminal: panel.view, height: sizes.belowHeight) { [weak self] height in

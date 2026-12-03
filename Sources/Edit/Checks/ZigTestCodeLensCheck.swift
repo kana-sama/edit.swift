@@ -45,6 +45,10 @@ enum ZigTestCodeLensCheck {
         try expect(isPositioned("exactExtra", keyword: "\ntest \"exactExtra\"", in: editor), "place the button after the code")
         try capture(document.window)
         let testsFrame = try configureTestsFrame(in: document)
+        document.window.layoutIfNeeded()
+        let rerun = try require(PanelSessionCheck.find("Edit.Tests.Rerun", in: testsFrame.header) as? NSButton,
+                                "find the rerun button in the Tests header")
+        try expect(!rerun.isHidden && !rerun.isEnabled, "show an unavailable rerun action on a fresh frame")
 
         let incomplete = "test \"partial\" {\n"
         let end = (editor.string as NSString).length
@@ -83,6 +87,18 @@ enum ZigTestCodeLensCheck {
                    !document.isPanelVisible(.right), "reuse the configured Tests frame in the visible split")
         try checkRestoredFrame(testsFrame, in: document, app: app)
 
+        let edited = (editor.string as NSString).range(of: "true")
+        editor.insertText("2 + 2 == 4", replacementRange: edited)
+        try expect(rerun.isEnabled, "offer rerun after the first test exits")
+        rerun.performClick(nil)
+        try await waitForOutput("rerun the exact test in the same frame", in: document.window) { text in
+            text.components(separatedBy: "Zig exited with status 0.").count == 3
+        }
+        try expect(try String(contentsOf: zig, encoding: .utf8) == editor.string,
+                   "save the active test file before rerunning")
+        try expect(!output(in: document.window).contains("NeighborRan") && rerun.isEnabled,
+                   "keep the same test selection and make it available again after exit")
+
         try require(button("exactExtra", in: editor), "find the neighboring test").performClick(nil)
         try await waitForOutput("run again in the same terminal and retain the failure", in: document.window) { text in
             return text.contains("NeighborRan") && text.contains("status 1") && text.contains("Passed")
@@ -99,7 +115,7 @@ enum ZigTestCodeLensCheck {
         try require(button("exact", in: editor), "find the test after Save As").performClick(nil)
         try await waitForOutput("use the new file and its compiler name", in: document.window) { text in
             text.contains("Renamed tests.test.exact") &&
-                text.components(separatedBy: "Zig exited with status 0.").count == 3
+                text.components(separatedBy: "Zig exited with status 0.").count == 4
         }
 
         let title = document.window.title
@@ -123,6 +139,13 @@ enum ZigTestCodeLensCheck {
         try expect(try await opening.value === document, "open the plain-text file")
         try expect(document.window.title.hasSuffix("Plain.txt") && buttons(in: editor).isEmpty,
                    "clear the action on the first presentation of the new file")
+        rerun.performClick(nil)
+        try await waitForOutput("rerun the last test after switching to a different file", in: document.window) { text in
+            text.components(separatedBy: "Renamed tests.test.exact").count == 3 &&
+                text.components(separatedBy: "Zig exited with status 0.").count == 5
+        }
+        try expect(document.window.title.hasSuffix("Plain.txt") && testsFrame.window === document.window,
+                   "keep the current document and the original Tests frame during rerun")
 
         try await checkProject(in: app, document: document, under: root)
     }

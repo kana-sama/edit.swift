@@ -1321,9 +1321,12 @@ enum TerminalCheck {
         try expect(view("Edit.Terminal.Split", in: host) == nil && shell.window === document.window,
                    "remove an empty frame and expand its sibling")
         try press("Edit.Panel.FrameClose", in: header)
-        try expect(shell.window == nil &&
-                   view("Edit.Panel.ChooseContent", in: host) != nil && document.isPanelVisible(.below),
-                   "keep a usable root after closing the last frame")
+        let remaining = try require(PanelFrameView.containing(document.window.firstResponder), "focus the previous space")
+        try expect(shell.window == nil && document.isPanelVisible(.below) && remaining.kind == .empty,
+                   "close the terminal space and return to the previous chooser")
+        try press("Edit.Panel.FrameClose", in: remaining.header)
+        try expect(!document.isPanelVisible(.below) && document.window.firstResponder === document.editor,
+                   "hide the panel and restore editor focus after closing its last frame")
     }
 
     private static func checkShellExit(in app: Edit) async throws {

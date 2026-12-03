@@ -16,6 +16,7 @@ enum PanelSessionCheck {
         try checkContentButtons()
         try checkLeanFrame(in: app)
         try checkSpaceManagement(in: app)
+        try checkSpaceCloseOrder(in: app)
         let root = FileManager.default.temporaryDirectory.appending(path: "panel-spaces-\(UUID())", directoryHint: .isDirectory)
         let first = root.appending(path: "First", directoryHint: .isDirectory)
         let second = root.appending(path: "Second", directoryHint: .isDirectory)
@@ -693,6 +694,51 @@ enum PanelSessionCheck {
     private static func activate(_ control: NSControl) throws {
         guard let action = control.action, control.sendAction(action, to: control.target) else {
             throw Failure("Activate \(control.identifier?.rawValue ?? "control").")
+        }
+    }
+
+    private static func checkSpaceCloseOrder(in app: Edit) throws {
+        let document = app.makeDocument()
+        defer { document.window.close() }
+        document.togglePanel(.right)
+        document.togglePanel(.below)
+        let host = try panelView(.below, in: document.window)
+        let firstFrame = try frame(in: host)
+        guard let panel = firstFrame.panel, let first = panel.snapshot().selectedSpace else {
+            throw Failure("Create an initial bottom space.")
+        }
+        try fill(.tests, in: document)
+        try createSpace(in: host)
+        guard let second = panel.snapshot().selectedSpace else { throw Failure("Create a second bottom space.") }
+        try createSpace(in: host)
+        try select(0, in: host)
+        try select(2, in: host)
+
+        guard let stored = document.sessionDocument().terminal else { throw Failure("Save the visited spaces.") }
+        let restored = app.makeDocument()
+        defer { restored.window.close() }
+        restored.restoreTerminal(stored)
+        let restoredHost = try panelView(.below, in: restored.window)
+        let selected = try frame(in: restoredHost)
+        guard let restoredPanel = selected.panel else { throw Failure("Restore the bottom spaces.") }
+        try frameAction("Close Frame", in: restoredHost)
+        let previous = try frame(in: restoredHost)
+        guard restoredPanel.snapshot().selectedSpace == first, restoredPanel.snapshot().spaces.count == 2,
+              selected.window == nil, previous.id == firstFrame.id, previous.kind == .tests,
+              PanelFrameView.containing(restored.window.firstResponder) === previous else {
+            throw Failure("Show and focus the last visited space after closing the sole frame, even after a restore.")
+        }
+        try frameAction("Close Frame", in: restoredHost)
+        guard restoredPanel.snapshot().selectedSpace == second else { throw Failure("Return to the next visited space.") }
+        let gallery = try openOverview(in: restoredHost)
+        try press("Edit.Panel.DeleteSpace.\(second.uuidString)", in: gallery.view)
+        guard restoredPanel.snapshot().spaces.isEmpty, !restored.isPanelVisible(.below), restored.isPanelVisible(.right) else {
+            throw Failure("Hide only the panel whose final space closed.")
+        }
+        restored.togglePanel(.below)
+        let reopened = try frame(in: panelView(.below, in: restored.window))
+        guard reopened.kind == .empty, restoredPanel.snapshot().selectedSpace != second else {
+            throw Failure("Start with a fresh frame when reopening the empty panel.")
         }
     }
 }

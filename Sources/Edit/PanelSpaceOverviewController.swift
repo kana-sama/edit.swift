@@ -189,11 +189,6 @@ final class PanelSpaceOverviewController: NSViewController {
     }
 
     private func update(_ card: Card, at index: Int, with space: PanelSpacePreview) {
-        if spaces.count == 1, case .frame(.empty, _, _, _) = space.layout {
-            card.close.isEnabled = false
-        } else {
-            card.close.isEnabled = true
-        }
         card.open.update(space, number: index + 1, current: space.id == selected)
     }
 

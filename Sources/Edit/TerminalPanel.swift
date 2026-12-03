@@ -26,6 +26,8 @@ final class TerminalPanel: NSObject {
     let view = NSView()
     weak var peer: TerminalPanel?
     var onFrameFocus: (() -> Void)?
+    var onLastSpaceClosed: (() -> Void)?
+    var onRerunTest: ((TerminalPane, ZigTestTarget) -> Void)?
     private let content = TerminalSlot()
     private let canvas = PanelSpaceCanvas()
     private let directory: () -> URL
@@ -35,6 +37,7 @@ final class TerminalPanel: NSObject {
     private let shell: String?
     private var spaces: [TerminalSpace] = []
     private var selectedSpace: TerminalSpace?
+    private var spaceRecency: [UUID] = []
     private var nextEmptySpace: TerminalSpace?
     private var frameDrag: FrameDrag?
     private var foregroundProcessTask: Task<Void, Never>?
@@ -75,7 +78,7 @@ final class TerminalPanel: NSObject {
             guard let layout = space.root.snapshot() else { return nil }
             return TerminalSpaceState(id: space.id, name: "Space \(index + 1)", layout: layout, lastPane: space.last.id,
                                       lastTerminal: space.lastTerminal)
-        }, selectedSpace: selectedSpace?.id, nextSpaceNumber: spaces.count + 1)
+        }, selectedSpace: selectedSpace?.id, nextSpaceNumber: spaces.count + 1, spaceRecency: spaceRecency)
     }
 
     private func restore(_ state: TerminalPanelState) {
@@ -85,6 +88,8 @@ final class TerminalPanel: NSObject {
             space.lastTerminal = saved.lastTerminal
             spaces.append(space)
         }
+        let ids = Set(spaces.map(\.id))
+        spaceRecency = state.spaceRecency?.filter { ids.contains($0) } ?? []
         select(spaces.first(where: { $0.id == state.selectedSpace }) ?? spaces.first)
         // The legacy device mode showed a screen and console beside the saved terminal spaces.
         if state.mode == .playdate {
@@ -318,6 +323,7 @@ final class TerminalPanel: NSObject {
         setVisible(false)
         spaces.forEach { $0.frames.forEach(dispose) }
         spaces.removeAll()
+        spaceRecency.removeAll()
         select(nil)
     }
 
@@ -409,6 +415,13 @@ final class TerminalPanel: NSObject {
             guard let frame, let pane else { return }
             frame.updateTitle(pane.title)
         }
+        if pane.isTestOutput {
+            pane.onTestStateChange = { [weak frame, weak pane] in
+                frame?.header.setRerunEnabled(pane?.canRerunTest == true)
+            }
+            pane.onRerunTest = { [weak frame] pane, target in frame?.panel?.onRerunTest?(pane, target) }
+        }
+        frame.header.setRerunEnabled(false)
         frame.display(pane, kind: pane.isTestOutput ? .tests : .terminal, title: pane.title)
     }
 
@@ -420,11 +433,19 @@ final class TerminalPanel: NSObject {
 
     private func select(_ space: TerminalSpace?) {
         canvas.finishPendingMount()
-        if selectedSpace !== space { cancelFrameDrag() }
-        selectedSpace = space
+        rememberSelection(space)
         content.display(space?.root)
         refreshOverview()
         updatePresentedFrames()
+    }
+
+    private func rememberSelection(_ space: TerminalSpace?) {
+        if selectedSpace !== space { cancelFrameDrag() }
+        selectedSpace = space
+        if let id = space?.id, spaceRecency.last != id {
+            spaceRecency.removeAll { $0 == id }
+            spaceRecency.append(id)
+        }
     }
 
     fileprivate func invalidateThumbnail(containing frame: PanelFrame) {
@@ -592,8 +613,7 @@ final class TerminalPanel: NSObject {
         let gallery = PanelSpaceOverviewController(spaces: spacePreviews, selected: selectedSpace?.id) { [weak self] id in
             guard let self, let space = spaces.first(where: { $0.id == id }) else { return }
             canvas.close(to: id, select: {
-                if selectedSpace !== space { cancelFrameDrag() }
-                selectedSpace = space
+                rememberSelection(space)
             }, focus: {
                 if self.visible { self.focusPanel() }
             }) {
@@ -658,7 +678,6 @@ final class TerminalPanel: NSObject {
     private func confirmDeleteSpace(_ id: UUID) {
         guard let index = spaces.firstIndex(where: { $0.id == id }), let window = view.window, window.attachedSheet == nil else { return }
         let space = spaces[index]
-        if spaces.count == 1, space.frames.count == 1, space.last.kind == .empty { return }
         guard space.frames.contains(where: { $0.kind != .empty }) else { delete(space); return }
         confirm("Close Space \(index + 1)?", detail: "All frames in this space will close, including any running terminal sessions.",
                 action: "Close Space", in: window) { [weak self, weak space] confirmed in
@@ -687,11 +706,13 @@ final class TerminalPanel: NSObject {
     private func delete(_ space: TerminalSpace) {
         cancelFrameDrag()
         guard let index = spaces.firstIndex(where: { $0 === space }) else { return }
+        if spaces.count == 1 { onLastSpaceClosed?() }
         space.frames.forEach(dispose)
         spaces.remove(at: index)
-        if spaces.isEmpty { addSpace() }
-        else if space === selectedSpace { select(spaces[min(index, spaces.count - 1)]) }
-        else {
+        spaceRecency.removeAll { $0 == space.id }
+        if space === selectedSpace {
+            select(spaces.first { $0.id == spaceRecency.last } ?? spaces.last)
+        } else {
             updatePresentedFrames()
             refreshOverview()
         }
@@ -832,10 +853,14 @@ final class TerminalPanel: NSObject {
         case .splitRight: focus(split(frame, direction: .right))
         case .splitDown: focus(split(frame, direction: .down))
         case .close:
-            dispose(frame)
-            detach(frame, from: space)
-            updatePresentedFrames()
-            refreshOverview()
+            if space.frames.count == 1 {
+                delete(space)
+            } else {
+                dispose(frame)
+                detach(frame, from: space)
+                updatePresentedFrames()
+                refreshOverview()
+            }
             focusPanel()
         }
     }
@@ -1416,16 +1441,18 @@ final class TerminalScrollView: NSScrollView {
 }
 
 @MainActor
-private final class TerminalPane: NSView, LocalProcessTerminalViewDelegate {
+final class TerminalPane: NSView, LocalProcessTerminalViewDelegate {
     private static let defaultFontSize: CGFloat = 12
     private static let maximumSavedScrollbackRows = 2_000
     private static let defaultFixedColumns = 240
     private static let maximumFixedColumns = 1_024
     let id: UUID
-    let terminal = TerminalSessionView(frame: .zero)
+    fileprivate let terminal = TerminalSessionView(frame: .zero)
     var onClose: ((TerminalPane) -> Void)?
     var onSplit: ((TerminalPane, TerminalSplitDirection) -> Void)?
     var onTitleChange: (() -> Void)?
+    var onTestStateChange: (() -> Void)?
+    var onRerunTest: ((TerminalPane, ZigTestTarget) -> Void)?
     private(set) var workingDirectory: URL {
         didSet { if workingDirectory != oldValue { onTitleChange?() } }
     }
@@ -1441,8 +1468,12 @@ private final class TerminalPane: NSView, LocalProcessTerminalViewDelegate {
     }
     var wrapsLines: Bool { fixedColumns == nil }
     let isTestOutput: Bool
-    private var testInvocation: ZigTestInvocation?
+    private var testInvocation: ZigTestInvocation? {
+        didSet { onTestStateChange?() }
+    }
+    private var lastTest: ZigTestTarget?
     var isRunningTest: Bool { testInvocation != nil }
+    var canRerunTest: Bool { !closed && !isRunningTest && lastTest != nil }
 
     private let shell: String?
     private let scrollView = TerminalScrollView()
@@ -1778,6 +1809,7 @@ private final class TerminalPane: NSView, LocalProcessTerminalViewDelegate {
 
     func runTest(_ invocation: ZigTestInvocation) {
         guard isTestOutput, !closed, testInvocation == nil else { return }
+        lastTest = invocation.target
         testInvocation = invocation
         if pendingTranscript != nil && terminal.bounds.isEmpty {
             scrollView.layoutViewport(terminal.getOptimalFrameSize(), minimumColumns: fixedColumns)
@@ -1788,6 +1820,11 @@ private final class TerminalPane: NSView, LocalProcessTerminalViewDelegate {
         terminal.feed(text: "\r\n\(invocation.displayCommand)\r\n")
         terminal.startProcess(executable: invocation.executable.path, args: invocation.arguments,
                               environment: environment.map { "\($0.key)=\($0.value)" }, currentDirectory: workingDirectory.path)
+    }
+
+    func rerunTest() {
+        guard canRerunTest, let lastTest else { return }
+        onRerunTest?(self, lastTest)
     }
 
     private func learnStartupPrompt() {

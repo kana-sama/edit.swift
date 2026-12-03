@@ -33,6 +33,7 @@ final class PanelFrameHeader: NSView, NSDraggingSource, NSMenuDelegate {
     private let title = NSTextField(labelWithString: "")
     private let options = NSButton()
     private let chooseGame = NSButton()
+    private let rerun = NSButton()
     private let buttons = PanelFrameAction.allCases.map { (action: $0, button: NSButton()) }
     private static let buttonWidth: CGFloat = 24
     private static let trailingInset: CGFloat = 2
@@ -54,6 +55,9 @@ final class PanelFrameHeader: NSView, NSDraggingSource, NSMenuDelegate {
         addSubview(title)
         configure(chooseGame, title: "Choose Playdate Game…", symbol: "folder", identifier: "Edit.Playdate.ChooseGame", action: #selector(browseGame))
         chooseGame.isHidden = true
+        configure(rerun, title: "Rerun Last Test", symbol: "arrow.clockwise", identifier: "Edit.Tests.Rerun", action: #selector(rerunTest))
+        rerun.isHidden = true
+        rerun.isEnabled = false
         for (action, button) in buttons {
             let item = action.presentation
             configure(button, title: item.title, symbol: item.symbol, identifier: item.identifier, action: #selector(performAction(_:)))
@@ -105,8 +109,10 @@ final class PanelFrameHeader: NSView, NSDraggingSource, NSMenuDelegate {
     var showsGameButton: Bool { kind == .preview && bounds.width >= Self.trailingInset + 2 * Self.buttonWidth }
 
     private var fixedButtonsWidth: CGFloat {
-        Self.buttonWidth * (showsGameButton ? 2 : 1)
+        Self.buttonWidth * (showsGameButton || kind == .tests ? 2 : 1)
     }
+
+    func setRerunEnabled(_ enabled: Bool) { rerun.isEnabled = enabled }
 
     private var availableSlots: Int {
         // Reserve the leading part for the type, title and drag target. In a shallow
@@ -124,8 +130,9 @@ final class PanelFrameHeader: NSView, NSDraggingSource, NSMenuDelegate {
         let slots = availableSlots
         var x = leadingWidth
         chooseGame.isHidden = !showsGameButton
-        if showsGameButton {
-            chooseGame.frame = NSRect(x: x, y: 0, width: Self.buttonWidth, height: bounds.height)
+        rerun.isHidden = kind != .tests
+        for button in [chooseGame, rerun] where !button.isHidden {
+            button.frame = NSRect(x: x, y: 0, width: Self.buttonWidth, height: bounds.height)
             x += Self.buttonWidth
         }
         for (action, button) in buttons {
@@ -156,6 +163,8 @@ final class PanelFrameHeader: NSView, NSDraggingSource, NSMenuDelegate {
     }
 
     @objc private func browseGame() { (owner?.body as? PlaydatePreviewView)?.chooseGame() }
+
+    @objc private func rerunTest() { (owner?.body as? TerminalPane)?.rerunTest() }
 
     override func draw(_ dirtyRect: NSRect) {
         NSColor.labelColor.withAlphaComponent(0.035).setFill()

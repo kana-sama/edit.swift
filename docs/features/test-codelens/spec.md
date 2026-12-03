@@ -22,9 +22,13 @@ Store these files in Edit's own cache. After a run, expire groups unused for 14 
 
 Print the working directory and the actual Zig executable and arguments before launching. Send live output and the exit status to a **Tests** frame in the current window, keeping keyboard focus in the editor. Prefer a Tests frame in a visible space, using the most recently focused panel to break ties. Within that space use the selected frame if it holds Tests, otherwise the first Tests frame in layout order. If necessary, reveal an existing Tests frame in another space or panel. When the window has none, create one in its own space. Clicking Run test while a test in that window is running reveals the current output. Control-C in the test terminal interrupts the process. Keep the transcript after the run and inherit the [terminal's folder and window lifecycle](../terminal/spec.md).
 
+Use **Rerun Last Test** in the Tests frame header to run that frame's last Zig test again and append its output to the same transcript. Save the test file first when it is the active document. Otherwise use the test file on disk and keep the current document open. The button is disabled during execution and until a test has run in the current frame session.
+
 ## Acceptance
 
 Run `./script/check --only zig-test [screenshot-path]` with Zig on PATH. Verify that the multiline test's button follows its first display row after a UTF-16 edit and with word wrap. Click it with pending changes and check the saved file, precise selection, live output, and editor focus. Run the similarly named neighbor to verify failure output and reuse of the terminal. Verify the printed command for loose-file and project runs. In a project test with an injected module, check that two unchanged clicks execute the selected test with the same command and that the second compile step is cached. Change the module and check that Zig rebuilds and runs the updated test. Verify that cleanup skips active groups and trims inactive groups by age, count, and disk usage. Hold a file switch and check the outgoing action until the new text appears. The optional screenshot shows the inline controls on the original fixture.
+
+Use the header button with a pending edit to the test file. Check that it saves and repeats the selected test in the same frame. Switch to a plain text document and rerun again. Check that the last test runs and the plain text document stays open.
 
 [vscode-zig-tests]: https://github.com/ziglang/vscode-zig/blob/master/src/zigTestRunnerProvider.ts#L65-L88
 [zig-tests]: https://ziglang.org/documentation/0.17.1/#Zig-Test

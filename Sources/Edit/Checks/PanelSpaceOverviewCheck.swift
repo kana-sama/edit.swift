@@ -173,8 +173,9 @@ enum PanelSpaceOverviewCheck {
         controller.update(spaces: [spaces[3]], selected: ids[3])
         guard window.firstResponder === (try button("SpaceCard", 3)) else { throw Failure("Restore focus after closing the focused card.") }
         try press(kVK_Delete)
-        guard try !button("DeleteSpace", 3).isEnabled, closed.count == 2
-        else { throw Failure("Keep a single empty destination available after closing the other spaces.") }
+        guard try button("DeleteSpace", 3).isEnabled, closed == [ids[11], ids[9], ids[3]] else {
+            throw Failure("Allow closing the last space from the keyboard and the card's close button.")
+        }
     }
 
     private static func checkBackdrop(in host: NSView, gallery: PanelSpaceOverviewController, card: NSRect) throws {
