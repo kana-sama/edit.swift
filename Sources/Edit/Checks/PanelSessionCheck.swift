@@ -614,6 +614,20 @@ enum PanelSessionCheck {
         guard window.alphaValue == 0, window.ignoresMouseEvents, window.isVisible else {
             throw Failure("Isolate the ordered panel animation.")
         }
+        if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            canvas.magnify(state: .began, amount: 0, at: center)
+            canvas.magnify(state: .changed, amount: -0.18, at: center)
+            window.displayIfNeeded()
+            try checkPaintedZoomDivider(in: canvas)
+            canvas.magnify(state: .cancelled, amount: -0.18, at: center)
+            let returnDeadline = ContinuousClock.now + .seconds(2)
+            while canvas.isTransitioning && ContinuousClock.now < returnDeadline {
+                try await Task.sleep(for: .milliseconds(16))
+            }
+            guard panel.overviewForCheck == nil, !canvas.isTransitioning else {
+                throw Failure("Return to the live panel after checking the held pinch.")
+            }
+        }
         let gallery = try openOverview(in: host)
         if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
            !canvas.isTransitioning { throw Failure("Animate from the live panel on click.") }
@@ -628,6 +642,44 @@ enum PanelSessionCheck {
         _ = try openOverview(in: host)
         document.togglePanel(.below)
         guard window.firstResponder === document.editor else { throw Failure("Return typing to the editor when hiding the overview.") }
+    }
+
+    static func checkPaintedZoomDivider(in canvas: PanelSpaceCanvas) throws {
+        guard let edge = canvas.zoomTopEdgeForCheck, let zoom = canvas.zoomFrameForCheck,
+              let host = sequence(first: canvas as NSView, next: \.superview).first(where: { $0.layer != nil }),
+              let compositor = host.layer else { throw Failure("Locate the actual panel compositor during a held pinch.") }
+        let band = host.convert(NSRect(x: zoom.midX - 4, y: zoom.maxY - 1, width: 8, height: 1), from: canvas)
+        func pixels() throws -> [UInt8] {
+            guard let bitmap = CGContext(data: nil, width: 16, height: 2, bitsPerComponent: 8, bytesPerRow: 0,
+                                         space: CGColorSpaceCreateDeviceRGB(),
+                                         bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
+                  let data = bitmap.data?.assumingMemoryBound(to: UInt8.self) else {
+                throw Failure("Sample the composed pixels along the zooming top edge.")
+            }
+            bitmap.scaleBy(x: 2, y: 2)
+            bitmap.translateBy(x: -band.minX, y: -band.minY)
+            compositor.render(in: bitmap)
+            return Array(UnsafeBufferPointer(start: data, count: 2 * bitmap.bytesPerRow))
+        }
+        let visible = try pixels()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        edge.isHidden = true
+        defer {
+            edge.isHidden = false
+            CATransaction.commit()
+        }
+        let exposed = try pixels()
+        var expectedAlpha: CGFloat = 0
+        canvas.effectiveAppearance.performAsCurrentDrawingAppearance {
+            expectedAlpha = NSColor.separatorColor.cgColor.alpha
+        }
+        let strongestPixel = zip(visible, exposed).map { abs(Int($0) - Int($1)) }.max() ?? 0
+        // A line crossing the backing pixel grid can share its coverage across rows.
+        let minimum = Int((expectedAlpha * 255 * 0.67).rounded())
+        guard strongestPixel >= minimum, minimum > 0 else {
+            throw Failure("Render a visible native divider at the top of the held zoom. Pixel difference \(strongestPixel), expected at least \(minimum).")
+        }
     }
 
     private static func checkSpaceManagement(in app: Edit) throws {

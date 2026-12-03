@@ -52,7 +52,7 @@ enum PanelSpaceSwipeCheck {
         let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         var dividerColor: CGColor?
         canvas.effectiveAppearance.performAsCurrentDrawingAppearance {
-            dividerColor = PanelFrameBorder.restingDividerColor.cgColor
+            dividerColor = NSColor.separatorColor.cgColor
         }
 
         @discardableResult
@@ -289,6 +289,16 @@ enum PanelSpaceSwipeCheck {
             try wheel(phase: .cancelled, at: rightPoint)
             try await settle()
             window.showPanelControlFocusForCheck = false
+
+            let center = NSPoint(x: rightCanvas.bounds.midX, y: rightCanvas.bounds.midY)
+            rightCanvas.magnify(state: .began, amount: 0, at: center)
+            for amount in [-0.05, -0.18, -0.37] {
+                rightCanvas.magnify(state: .changed, amount: amount, at: center)
+                window.displayIfNeeded()
+                try PanelSessionCheck.checkPaintedZoomDivider(in: rightCanvas)
+            }
+            rightCanvas.magnify(state: .cancelled, amount: -0.37, at: center)
+            try await settle()
         }
 
         try PanelSessionCheck.select(0, in: right)

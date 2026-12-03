@@ -492,7 +492,7 @@ final class PanelSpaceCanvas: NSView {
         zoomEdgeHost.frame = bounds
         zoomTopEdge.frame = topEdge(of: tile)
         effectiveAppearance.performAsCurrentDrawingAppearance {
-            zoomTopEdge.backgroundColor = PanelFrameBorder.restingDividerColor.cgColor
+            zoomTopEdge.backgroundColor = NSColor.separatorColor.cgColor
         }
         addSubview(zoomEdgeHost, positioned: .above, relativeTo: plane)
         CATransaction.commit()
@@ -724,7 +724,7 @@ final class PanelSpaceCanvas: NSView {
         let x = direction == .next ? panelBounds.maxX : panelBounds.minX - gap
         swipeSeparator.frame = CGRect(x: x, y: panelBounds.minY, width: gap, height: panelBounds.height)
         effectiveAppearance.performAsCurrentDrawingAppearance {
-            swipeSeparator.backgroundColor = PanelFrameBorder.restingDividerColor.cgColor
+            swipeSeparator.backgroundColor = NSColor.separatorColor.cgColor
         }
         plane.layer?.addSublayer(swipeSeparator)
     }

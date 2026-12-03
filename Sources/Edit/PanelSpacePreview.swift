@@ -41,7 +41,7 @@ struct PanelSpacePreview {
                 let (leading, remaining) = rect.divided(atDistance: (length - divider) * fraction, from: edge)
                 let (line, trailing) = remaining.divided(atDistance: divider, from: edge)
                 first.draw(in: leading)
-                PanelFrameBorder.restingDividerColor.setFill()
+                NSColor.separatorColor.setFill()
                 line.fill()
                 second.draw(in: trailing)
             }
