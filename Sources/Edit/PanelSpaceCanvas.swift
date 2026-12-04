@@ -90,6 +90,7 @@ final class PanelSpaceCanvas: NSView {
     private let plane = NSView()
     private let swipeHost = NSView()
     private let swipeSeparator = CALayer()
+    private let swipeIncomingSeparator = CALayer()
     private let zoomEdgeHost = NSView()
     private let zoomOutline = CALayer()
     private var cachedGallery: PanelSpaceOverviewController?
@@ -644,7 +645,9 @@ final class PanelSpaceCanvas: NSView {
                 swipeHost.addSubview(destination.layout)
                 swipeHost.layer?.sublayerTransform = CATransform3DMakeTranslation(swipe.destinationOffset, 0, 0)
             }
-            if !swipe.reduceMotion { showSwipeSeparator(toward: direction) }
+            if !swipe.reduceMotion {
+                showSwipeSeparators(toward: direction, incomingOffset: stagedSwipeID == nil ? nil : swipe.destinationOffset)
+            }
             if previous != stagedSwipeID { onSwipePresentationChange?() }
             if stagedSwipeID != nil {
                 swipeHost.layoutSubtreeIfNeeded()
@@ -716,9 +719,10 @@ final class PanelSpaceCanvas: NSView {
         if let layout = swipe.destination?.layout, layout.superview === swipeHost { layout.removeFromSuperview() }
         swipeHost.removeFromSuperview()
         swipeSeparator.removeFromSuperlayer()
+        swipeIncomingSeparator.removeFromSuperlayer()
     }
 
-    private func showSwipeSeparator(toward direction: PanelSpaceDirection) {
+    private func showSwipeSeparators(toward direction: PanelSpaceDirection, incomingOffset: CGFloat?) {
         let width = PanelFrameBorder.width
         let panelBounds = plane.bounds
         let x = direction == .next ? panelBounds.maxX : panelBounds.minX - width
@@ -727,6 +731,12 @@ final class PanelSpaceCanvas: NSView {
             swipeSeparator.backgroundColor = PanelFrameBorder.restingDividerColor.cgColor
         }
         plane.layer?.addSublayer(swipeSeparator)
+        if let incomingOffset {
+            let incomingX = (direction == .next ? panelBounds.minX - width : panelBounds.maxX) + incomingOffset
+            swipeIncomingSeparator.frame = CGRect(x: incomingX, y: panelBounds.minY, width: width, height: panelBounds.height)
+            swipeIncomingSeparator.backgroundColor = swipeSeparator.backgroundColor
+            plane.layer?.addSublayer(swipeIncomingSeparator)
+        }
     }
 
     @objc private func magnifyPanel(_ sender: NSMagnificationGestureRecognizer) {
@@ -786,6 +796,7 @@ final class PanelSpaceCanvas: NSView {
     var swipeFocusLayerForCheck: CALayer? { swipe?.focusRing?.layer }
     var swipeLayerForCheck: CALayer? { plane.layer }
     var swipeSeparatorForCheck: CALayer? { swipeSeparator.superlayer == nil ? nil : swipeSeparator }
+    var swipeIncomingSeparatorForCheck: CALayer? { swipeIncomingSeparator.superlayer == nil ? nil : swipeIncomingSeparator }
     var swipeDestinationOffsetForCheck: CGFloat? {
         stagedSwipeID == nil ? nil : swipeHost.layer?.sublayerTransform.m41
     }

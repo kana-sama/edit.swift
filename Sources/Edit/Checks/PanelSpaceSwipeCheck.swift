@@ -75,8 +75,9 @@ enum PanelSpaceSwipeCheck {
                 guard ContinuousClock.now < deadline else { throw Failure("Finish the space slide.") }
                 try await Task.sleep(for: .milliseconds(10))
             }
-            guard layer.affineTransform().isIdentity, canvas.swipeSeparatorForCheck == nil, rightCanvas.swipeSeparatorForCheck == nil else {
-                throw Failure("Return the panel plane to rest and remove the separator.")
+            guard layer.affineTransform().isIdentity,
+                  [canvas, rightCanvas].allSatisfy({ $0.swipeSeparatorForCheck == nil && $0.swipeIncomingSeparatorForCheck == nil }) else {
+                throw Failure("Return the panel plane to rest and remove both swipe edges.")
             }
         }
 
@@ -89,8 +90,9 @@ enum PanelSpaceSwipeCheck {
                   reduceMotion || (second * CGFloat(delta) > 0 && abs(second) > first && abs(second) < CGFloat(abs(delta)) / 2)
             else { throw Failure("Rubber-band at the edge with increasing resistance.") }
             if !reduceMotion {
-                guard let edge = canvas.swipeSeparatorForCheck, edge.superlayer === layer else {
-                    throw Failure("Stage a separator during overscroll.")
+                guard let edge = canvas.swipeSeparatorForCheck, edge.superlayer === layer,
+                      canvas.swipeIncomingSeparatorForCheck == nil else {
+                    throw Failure("Stage only the current space's edge during overscroll.")
                 }
                 let meetsLayout = delta > 0 ? edge.frame.maxX == canvas.bounds.minX : edge.frame.minX == canvas.bounds.maxX
                 let position = edge.position.x + second
@@ -140,15 +142,7 @@ enum PanelSpaceSwipeCheck {
             throw Failure("Slide the native Tests layout in with its header while the first space stays selected.")
         }
         if !reduceMotion {
-            guard let separator = canvas.swipeSeparatorForCheck, let canvasLayer = canvas.layer,
-                  let incoming = canvas.swipeDestinationOffsetForCheck, separator.superlayer === layer,
-                  separator.frame.width == PanelFrameBorder.width, separator.frame.height == canvas.bounds.height,
-                  separator.frame.minX == canvas.bounds.maxX, separator.frame.maxX < incoming,
-                  canvasLayer.bounds.contains(canvasLayer.convert(separator.position, from: layer)),
-                  separator.backgroundColor == dividerColor else {
-                throw Failure("Show the one-point divider and exposed glass between moving spaces.")
-            }
-            bottomSwipeGap = incoming - canvas.bounds.width
+            bottomSwipeGap = try checkSwipeEdges(in: canvas, toward: .next, color: dividerColor)
         }
         try wheel(phase: .cancelled)
         try await settle()
@@ -240,10 +234,7 @@ enum PanelSpaceSwipeCheck {
         document.focusContent()
         try wheel(150, phase: .began)
         if !reduceMotion {
-            guard let separator = canvas.swipeSeparatorForCheck, let incoming = canvas.swipeDestinationOffsetForCheck,
-                  separator.frame.minX > incoming + canvas.bounds.width, separator.frame.maxX == canvas.bounds.minX else {
-                throw Failure("Show the divider and exposed glass even when swiping toward the previous space.")
-            }
+            try checkSwipeEdges(in: canvas, toward: .previous, color: dividerColor)
         }
         try wheel(phase: .ended)
         try await settle()
@@ -263,7 +254,7 @@ enum PanelSpaceSwipeCheck {
                   let layer = rightCanvas.layer, peer.snapshot().selectedSpace == peerIDs[1] else {
                 throw Failure("Make the incoming Lean report drawable on the first frame of the held swipe.")
             }
-            rightSwipeGap = -incoming - rightCanvas.bounds.width
+            rightSwipeGap = try checkSwipeEdges(in: rightCanvas, toward: .previous, color: dividerColor)
             window.displayIfNeeded()
             for field in [title, body] {
                 let rect = rightCanvas.convert(field.bounds, from: field)
@@ -329,6 +320,30 @@ enum PanelSpaceSwipeCheck {
             let bottomOverview = try PanelSessionCheck.openOverview(in: bottom)
             try checkGap(bottomSwipeGap, between: ids, in: bottomOverview, canvas: canvas)
         }
+    }
+
+    @discardableResult
+    private static func checkSwipeEdges(in canvas: PanelSpaceCanvas, toward direction: PanelSpaceDirection,
+                                        color: CGColor?) throws -> CGFloat {
+        guard let layer = canvas.swipeLayerForCheck, let viewport = canvas.layer,
+              let outgoing = canvas.swipeSeparatorForCheck, let arriving = canvas.swipeIncomingSeparatorForCheck,
+              let incomingOffset = canvas.swipeDestinationOffsetForCheck,
+              [outgoing, arriving].allSatisfy({ edge in
+                  edge.superlayer === layer && edge.frame.width == PanelFrameBorder.width &&
+                      edge.frame.height == canvas.bounds.height && edge.backgroundColor == color &&
+                      viewport.bounds.contains(viewport.convert(edge.position, from: layer))
+              }) else {
+            throw Failure("Show matching one-point edges on both spaces during the swipe.")
+        }
+        let current = canvas.bounds
+        let incoming = current.offsetBy(dx: incomingOffset, dy: 0)
+        let gap = direction == .next ? arriving.frame.minX - outgoing.frame.maxX : outgoing.frame.minX - arriving.frame.maxX
+        let outgoingEdge = direction == .next ? outgoing.frame.minX - current.maxX : outgoing.frame.maxX - current.minX
+        let arrivingEdge = direction == .next ? arriving.frame.maxX - incoming.minX : arriving.frame.minX - incoming.maxX
+        guard gap > 0, abs(outgoingEdge) < 0.01, abs(arrivingEdge) < 0.01 else {
+            throw Failure("Keep the exposed glass between the edges, with each edge attached to its space.")
+        }
+        return abs(incomingOffset) - current.width
     }
 
     private static func checkGap(_ swipeGap: CGFloat?, between ids: [UUID], in overview: PanelSpaceOverviewController,
