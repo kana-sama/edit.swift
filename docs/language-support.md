@@ -1,37 +1,37 @@
 # Language support
 
-Track highlighting quality separately for each bundled language mode. **✅** means confirmed, **❌** means missing or known to fail, and **❓** means unverified. In the last column, **❓** also covers modes with no LSP highlighting to compare against.
+Track highlighting quality separately for each bundled language mode. **✅** means confirmed, **❌** means missing or known to fail, and **❔** means unverified. In the last column, **❔** also covers modes with no LSP highlighting to compare against.
 
 | Language mode | Tree-sitter highlighting | Tokenizer and flicker-free editing | Unclosed strings | LSP highlighting | Tree-sitter as a base for LSP |
 | --- | :---: | :---: | :---: | :---: | :---: |
 | Zig | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Odin | ✅ | ✅ | ✅ | ✅ | ✅ |
-| Lean 4 | ✅ | ✅ | ❓ | ✅ | ✅ |
-| Ruby | ✅ | ✅ | ✅ | ❌ | ❓ |
-| Solidity | ✅ | ✅ | ✅ | ❌ | ❓ |
-| Swift | ✅ | ✅ | ❓ | ✅ | ❌ |
-| Makefile | ✅ | ✅ | ❓ | ❌ | ❓ |
-| Shell Script | ✅ | ✅ | ❓ | ❌ | ❓ |
-| C | ✅ | ✅ | ❓ | ❓ | ❌ |
-| C++ | ✅ | ✅ | ❓ | ❓ | ❌ |
-| Clojure | ✅ | ✅ | ❓ | ❌ | ❓ |
-| CSS | ✅ | ✅ | ❓ | ❌ | ❓ |
-| Erlang | ✅ | ✅ | ❓ | ❌ | ❓ |
-| Go | ✅ | ✅ | ❓ | ❌ | ❓ |
-| HTML | ✅ | ✅ | ❓ | ❌ | ❓ |
-| JavaScript | ✅ | ✅ | ❓ | ❌ | ❓ |
-| JavaScript JSX | ✅ | ✅ | ❓ | ❌ | ❓ |
-| JSON | ✅ | ✅ | ❓ | ❌ | ❓ |
-| Lua | ✅ | ✅ | ❓ | ❌ | ❓ |
-| Markdown | ✅ | ✅ | ❓ | ❌ | ❓ |
-| Objective-C | ✅ | ✅ | ❓ | ❓ | ❌ |
-| Objective-C++ | ✅ | ✅ | ❓ | ❓ | ❌ |
-| Python | ✅ | ✅ | ❓ | ❌ | ❓ |
-| Rust | ✅ | ✅ | ❓ | ❌ | ❓ |
-| TOML | ✅ | ✅ | ❓ | ❌ | ❓ |
-| TypeScript | ✅ | ✅ | ❓ | ❌ | ❓ |
-| TypeScript JSX | ✅ | ✅ | ❓ | ❌ | ❓ |
-| YAML | ✅ | ✅ | ❓ | ❌ | ❓ |
+| Lean 4 | ✅ | ✅ | ❔ | ✅ | ✅ |
+| Ruby | ✅ | ✅ | ✅ | ❌ | ❔ |
+| Solidity | ✅ | ✅ | ✅ | ❌ | ❔ |
+| Swift | ✅ | ✅ | ❔ | ✅ | ❌ |
+| Makefile | ✅ | ✅ | ❔ | ❌ | ❔ |
+| Shell Script | ✅ | ✅ | ❔ | ❌ | ❔ |
+| C | ✅ | ✅ | ❔ | ❔ | ❌ |
+| C++ | ✅ | ✅ | ❔ | ❔ | ❌ |
+| Clojure | ✅ | ✅ | ❔ | ❌ | ❔ |
+| CSS | ✅ | ✅ | ❔ | ❌ | ❔ |
+| Erlang | ✅ | ✅ | ❔ | ❌ | ❔ |
+| Go | ✅ | ✅ | ❔ | ❌ | ❔ |
+| HTML | ✅ | ✅ | ❔ | ❌ | ❔ |
+| JavaScript | ✅ | ✅ | ❔ | ❌ | ❔ |
+| JavaScript JSX | ✅ | ✅ | ❔ | ❌ | ❔ |
+| JSON | ✅ | ✅ | ❔ | ❌ | ❔ |
+| Lua | ✅ | ✅ | ❔ | ❌ | ❔ |
+| Markdown | ✅ | ✅ | ❔ | ❌ | ❔ |
+| Objective-C | ✅ | ✅ | ❔ | ❔ | ❌ |
+| Objective-C++ | ✅ | ✅ | ❔ | ❔ | ❌ |
+| Python | ✅ | ✅ | ❔ | ❌ | ❔ |
+| Rust | ✅ | ✅ | ❔ | ❌ | ❔ |
+| TOML | ✅ | ✅ | ❔ | ❌ | ❔ |
+| TypeScript | ✅ | ✅ | ❔ | ❌ | ❔ |
+| TypeScript JSX | ✅ | ✅ | ❔ | ❌ | ❔ |
+| YAML | ✅ | ✅ | ❔ | ❌ | ❔ |
 
 ## What to verify
 
@@ -47,4 +47,4 @@ The [native Odin comparison](../Sources/Edit/Checks/OdinLSPCheck.swift) checks a
 
 Solidity uses Tree-sitter for syntax colors and [Solar](features/solidity-lsp/spec.md) for language services. The Forge 1.10.0 Solar server does not supply semantic colors.
 
-Update the affected cells when adding a mode, changing highlighting, confirming a defect, or verifying a fix. Keep modes sorted by descending ✅ count, with alphabetical order for ties. Keep evidence beneath the table and leave ❓ until the relevant behavior is verified. The [bundled modes](../Sources/Edit/SyntaxLanguage.swift), [grammar inventory](../resources/syntax/README.md), and [server routing](../Sources/Edit/LanguageServer.swift) define the scope of the checklist.
+Update the affected cells when adding a mode, changing highlighting, confirming a defect, or verifying a fix. Keep modes sorted by descending ✅ count, with alphabetical order for ties. Keep evidence beneath the table and leave ❔ until the relevant behavior is verified. The [bundled modes](../Sources/Edit/SyntaxLanguage.swift), [grammar inventory](../resources/syntax/README.md), and [server routing](../Sources/Edit/LanguageServer.swift) define the scope of the checklist.
