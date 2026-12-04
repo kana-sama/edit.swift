@@ -158,7 +158,19 @@ extension LanguageServerCheck {
         try await wait("publish an error for the edited buffer") { !(zig.diagnostics ?? []).isEmpty }
         editor.insertText("x + y", replacementRange: NSRange(location: value.location, length: 3))
         try await wait("clear the error after correcting the buffer") { zig.diagnostics?.isEmpty == true }
+        let lineEnd = value.upperBound + 1 // Include the semicolon.
+        editor.insertText(" ", replacementRange: NSRange(location: lineEnd, length: 0))
+        editor.setCaretSelections([NSRange(location: lineEnd + 1, length: 0)], record: false)
+        document.setSaveCleanupEnabled(false)
+        document.toggleFormatOnSave()
         try expect(await document.save(), "save the corrected Zig file before following its import")
+        let formatted = editor.string
+        try expect(try formatted.contains("return x + y;\n}") && String(contentsOf: source, encoding: .utf8) == formatted,
+                   "remove the trailing space with the analyzer and save the result")
+        try expect(editor.selectedRange() == NSRange(location: lineEnd, length: 0),
+                   "keep the caret before the newline when the analyzer removes trailing whitespace")
+        document.toggleFormatOnSave()
+        document.setSaveCleanupEnabled(true)
         let importer = root.appending(path: "caller.zig")
         let caller = """
             const fixture = @import("fixture.zig");

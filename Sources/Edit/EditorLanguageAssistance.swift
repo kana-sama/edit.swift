@@ -756,7 +756,7 @@ final class EditorLanguageAssistance {
         }
     }
 
-    // Forge can return a whole-document edit for whitespace changes. Keep the carets on their tokens.
+    // A formatter can replace whole lines or the whole document for whitespace changes.
     private nonisolated static func whitespaceEdits(in old: String, replacingWith new: String,
                                                     at location: Int) -> [EditorTextEdit]? {
         let old = old as NSString
@@ -767,12 +767,25 @@ final class EditorLanguageAssistance {
         while left < old.length || right < new.length {
             let start = left
             let replacementStart = right
-            while left < old.length, isFormattingWhitespace(old.character(at: left)) { left += 1 }
-            while right < new.length, isFormattingWhitespace(new.character(at: right)) { right += 1 }
+            while left < old.length, isHorizontalWhitespace(old.character(at: left)) { left += 1 }
+            while right < new.length, isHorizontalWhitespace(new.character(at: right)) { right += 1 }
+            let lineEnding = lineEndingLength(in: old, at: left)
+            let keepsLineEnding = lineEnding > 0 && lineEnding == lineEndingLength(in: new, at: right)
+                && old.character(at: left) == new.character(at: right)
+            if !keepsLineEnding {
+                while left < old.length, isFormattingWhitespace(old.character(at: left)) { left += 1 }
+                while right < new.length, isFormattingWhitespace(new.character(at: right)) { right += 1 }
+            }
             let range = NSRange(location: start, length: left - start)
             let replacement = new.substring(with: NSRange(location: replacementStart, length: right - replacementStart))
             if old.substring(with: range) != replacement {
                 edits.append(EditorTextEdit(range: NSRange(location: location + start, length: range.length), text: replacement))
+            }
+            // Keep a caret in deleted trailing whitespace on its side of the line ending.
+            if keepsLineEnding {
+                left += lineEnding
+                right += lineEnding
+                continue
             }
             if left == old.length, right == new.length { break }
             guard left < old.length, right < new.length, old.character(at: left) == new.character(at: right) else { return nil }
@@ -782,8 +795,21 @@ final class EditorLanguageAssistance {
         return edits
     }
 
+    private nonisolated static func lineEndingLength(in text: NSString, at offset: Int) -> Int {
+        guard offset < text.length else { return 0 }
+        switch text.character(at: offset) {
+        case 10: return 1
+        case 13: return offset + 1 < text.length && text.character(at: offset + 1) == 10 ? 2 : 1
+        default: return 0
+        }
+    }
+
+    private nonisolated static func isHorizontalWhitespace(_ code: UInt16) -> Bool {
+        code == 32 || code == 9
+    }
+
     private nonisolated static func isFormattingWhitespace(_ code: UInt16) -> Bool {
-        code == 32 || code == 9 || code == 10 || code == 13
+        isHorizontalWhitespace(code) || code == 10 || code == 13
     }
 
 #if EDIT_AGENT_CHECKS
