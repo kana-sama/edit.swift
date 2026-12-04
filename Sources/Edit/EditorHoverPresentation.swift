@@ -219,7 +219,7 @@ private final class HoverSectionsView: NSView {
         let columnSpacing: CGFloat = 14
         let quoteInset: CGFloat = 12
         let codePadding = HoverTextView.codeInset
-        let textWidth = maximumWidth - 2 * inset - codePadding.width
+        let textWidth = maximumWidth - 2 * inset
         let sideLabelFont = NSFont.systemFont(ofSize: NSFont.smallSystemFontSize, weight: .medium)
         let fieldFont = NSFont.monospacedSystemFont(ofSize: 10.5, weight: .regular)
         let fieldWidth = ceil(sections.lazy.filter { $0.kind.showsHeading }
@@ -238,7 +238,7 @@ private final class HoverSectionsView: NSView {
             label.setAccessibilityRole(NSAccessibility.Role(rawValue: "AXHeading"))
             label.isHidden = !kind.followsDivider
 
-            let bodyWidth = textWidth - (kind.isCode ? codePadding.width : 0)
+            let bodyWidth = textWidth - (kind.isCode ? 2 * codePadding.width : 0)
             let text = section.content.attributedText(maximumWidth: bodyWidth,
                                                        natSpecLayout: kind.showsHeading ? natSpecLayout : nil, decoratesBlocks: !kind.isCode)
             let body = HoverTextView(width: maximumWidth, text: text, inset: .zero)
@@ -252,16 +252,19 @@ private final class HoverSectionsView: NSView {
             return ceil(row.label.fittingSize.width - insets.left - insets.right)
         }.max() ?? 0
         let labeledLeading = inset + labelWidth + columnSpacing
-        let leadingEdges = zip(rows, sections).map { row, section in
-            if section.kind == .note { return inset + quoteInset }
-            return section.kind.showsLabel ? labeledLeading : inset + (row.isCode ? codePadding.width : 0)
+        let bodyInsets = zip(rows, sections).map { row, section -> (leading: CGFloat, trailing: CGFloat) in
+            // Standalone code rows draw their padding outside the text view. Markdown fences draw inside it.
+            let padding = row.isCode ? codePadding.width : 0
+            let leading = if section.kind == .note { inset + quoteInset }
+                else if section.kind.showsLabel { labeledLeading }
+                else { inset + padding }
+            return (leading, inset + padding)
         }
-        let trailingInset = inset + codePadding.width
         var preferredWidth: CGFloat = 0
-        for (row, leading) in zip(rows, leadingEdges) {
-            let availableWidth = maximumWidth - leading - trailingInset
+        for (row, insets) in zip(rows, bodyInsets) {
+            let availableWidth = maximumWidth - insets.leading - insets.trailing
             guard availableWidth > 0, let size = row.body.measure(at: availableWidth) else { return nil }
-            preferredWidth = max(preferredWidth, leading + max(104, size.width) + trailingInset)
+            preferredWidth = max(preferredWidth, insets.leading + max(104, size.width) + insets.trailing)
         }
         let width = min(maximumWidth, preferredWidth)
         textViews = rows.map { $0.body }
@@ -278,8 +281,9 @@ private final class HoverSectionsView: NSView {
                 addSubview(separator)
                 top += 1 + rowSpacing
             }
-            let bodyLeading = leadingEdges[index]
-            let bodyWidth = width - bodyLeading - trailingInset
+            let insets = bodyInsets[index]
+            let bodyLeading = insets.leading
+            let bodyWidth = width - bodyLeading - insets.trailing
             guard let size = row.body.measure(at: bodyWidth), let bodyBaseline = row.body.firstTextBaseline else { return nil }
             let padding = row.isCode ? codePadding : .zero
             let labelHeight = ceil(row.label.fittingSize.height)

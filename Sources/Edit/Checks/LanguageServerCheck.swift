@@ -716,6 +716,8 @@ enum LanguageServerCheck {
         let declaration = "fn debug(\n            comptime format: []const u8,\n            args: anytype,\n        ) void"
         let wrappedType = "(fn (comptime []const u8, anytype) void)"
         let referenceLine = "Go to [A](file:///tmp/A.zig#L1) | [B](file:///tmp/B.zig#L2) | [C](file:///tmp/C.zig#L3)"
+        let shortExample = "std.log.debug(\"ready\", .{});"
+        let longExample = "std.log.debug(\"Log a debug message with enough context to help locate a problem during development: {s}\", .{context});"
         let raw = """
             ```zig
             \(declaration)
@@ -727,6 +729,14 @@ enum LanguageServerCheck {
             \(referenceLine)
 
             Log a debug message. This log level is intended to be used for messages which are only useful for debugging.
+
+            ```zig
+            \(shortExample)
+            ```
+
+            ```zig
+            \(longExample)
+            ```
             """
         let presentation = EditorHoverPresentation(text: raw, isMarkdown: true, server: .zls)
         guard let screen = owner.screen ?? NSScreen.main else { throw Failure("find a screen for the sections") }
@@ -783,8 +793,8 @@ enum LanguageServerCheck {
             else { throw Failure("draw the light hover near the top of the screen") }
             defer { lightPanel.close(restoreFocus: false) }
             try expect(lightPanel.frame.maxY < upperAnchor.minY, "leave the symbol above the light hover's pointer")
-            try checkLightCodeBackground(in: lightView)
             try capture(lightView, "hover-sections-light")
+            try checkLightCodeBackground(in: lightView, examples: [shortExample, longExample])
         }
 
         let columns = try [EditorHoverPresentation.Section.Kind.type, .references].map { kind in
@@ -858,24 +868,36 @@ enum LanguageServerCheck {
         }
     }
 
-    private static func checkLightCodeBackground(in view: NSView) throws {
+    private static func checkLightCodeBackground(in view: NSView, examples: [String]) throws {
         let bounds = view.bounds
         guard let bitmap = view.bitmapImageRepForCachingDisplay(in: bounds) else { throw Failure("capture the light hover") }
         view.cacheDisplay(in: bounds, to: bitmap)
 
+        func red(at x: CGFloat, _ y: CGFloat) -> CGFloat? {
+            let top = view.isFlipped ? y - bounds.minY : bounds.maxY - y
+            let row = Int(top * CGFloat(bitmap.pixelsHigh) / bounds.height)
+            let column = Int((x - bounds.minX) * CGFloat(bitmap.pixelsWide) / bounds.width)
+            return bitmap.colorAt(x: column, y: row)?.usingColorSpace(.sRGB)?.redComponent
+        }
         for kind in [EditorHoverPresentation.Section.Kind.declaration, .type] {
             guard let body = hoverBody(kind, in: view) else { throw Failure("find the light hover's \(kind.rawValue)") }
             let frame = body.convert(body.bounds, to: view)
-            let top = view.isFlipped ? frame.midY - bounds.minY : bounds.maxY - frame.midY
-            let y = Int(top * CGFloat(bitmap.pixelsHigh) / bounds.height)
-            let scale = CGFloat(bitmap.pixelsWide) / bounds.width
-            let codeX = Int((frame.maxX - bounds.minX + 2) * scale)
-            let marginX = Int(6 * scale)
-            guard let code = bitmap.colorAt(x: codeX, y: y)?.usingColorSpace(.sRGB),
-                  let margin = bitmap.colorAt(x: marginX, y: y)?.usingColorSpace(.sRGB)
+            guard let code = red(at: frame.maxX + 2, frame.midY), let margin = red(at: 6, frame.midY)
             else { throw Failure("sample the light hover's code padding and card margin") }
-            try expect(margin.redComponent - code.redComponent > 0.035,
+            try expect(margin - code > 0.035,
                        "make the \(kind.rawValue) background visibly darker than the card in light appearance")
+        }
+        guard let declaration = hoverBody(.declaration, in: view), let docs = hoverBody(.documentation, in: view),
+              let window = view.window else { throw Failure("find the declaration and examples in the light hover") }
+        let right = declaration.convert(declaration.bounds, to: view).maxX
+        for example in examples {
+            let range = (docs.string as NSString).range(of: example)
+            guard range.location != NSNotFound else { throw Failure("find the rendered code example") }
+            let glyph = docs.firstRect(forCharacterRange: NSRange(location: range.location, length: 1), actualRange: nil)
+            let y = view.convert(window.convertFromScreen(glyph), from: nil).midY
+            guard !glyph.isEmpty, let inside = red(at: right + 2, y), let outside = red(at: right + 8, y)
+            else { throw Failure("sample the example at the declaration's right edge") }
+            try expect(outside - inside > 0.035, "extend the code example background to the declaration's right edge")
         }
     }
 
