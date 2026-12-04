@@ -46,12 +46,24 @@ struct TerminalDockSizes: Codable, Sendable, Equatable {
 }
 
 @MainActor
+final class DocumentPanelSplitView: NSSplitView {
+    var onDividerChange: (() -> Void)?
+
+    override func mouseDown(with event: NSEvent) {
+        let frames = arrangedSubviews.map(\.frame)
+        super.mouseDown(with: event)
+        if frames != arrangedSubviews.map(\.frame) { onDividerChange?() }
+    }
+}
+
+@MainActor
 final class TerminalDockView: NSSplitView, NSSplitViewDelegate {
     private let buffer = NSView()
     private let terminal: NSView
     private let holder = NSView()
     private let glass = NSGlassEffectView()
     private let onHeightChange: (CGFloat) -> Void
+    var onDividerChange: (() -> Void)?
     private var hostConstraints: [NSLayoutConstraint] = []
     private var terminalConstraints: [NSLayoutConstraint] = []
     private(set) var savedHeight: CGFloat
@@ -142,7 +154,10 @@ final class TerminalDockView: NSSplitView, NSSplitViewDelegate {
 
     private func rememberDividerChange(from previous: CGFloat) {
         let current = holder.frame.height
-        if current > 0 && current != previous { savedHeight = current }
+        if current > 0 && current != previous {
+            savedHeight = current
+            onDividerChange?()
+        }
     }
 
     func splitView(_ splitView: NSSplitView, resizeSubviewsWithOldSize oldSize: NSSize) {

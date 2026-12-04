@@ -103,6 +103,7 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
     lazy var workspaceHighlighting = WorkspaceHighlighting(defaults: isAgentCheck ? nil : .standard)
     lazy var workspaceFormatOnSave = WorkspaceFormatOnSave(defaults: isAgentCheck ? nil : .standard)
     lazy var workspaceFindPreferences = WorkspaceFindPreferences(defaults: isAgentCheck ? nil : .standard)
+    lazy var workspacePanelLayouts = WorkspacePanelLayouts(directory: storageFolder.appending(path: "WorkspacePanels", directoryHint: .isDirectory))
     private weak var recentMenu: NSMenu?
     private weak var insertLineAboveItem: NSMenuItem?
     private weak var leanInfoviewItem: NSMenuItem?
@@ -1074,6 +1075,7 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
         Task { @MainActor in
             await startup?.value
             for document in documents { await document.flushAutosave() }
+            for document in documents { document.finishWorkspacePanelSave() }
             let session = sessionSnapshot()
             for index in documents.indices where index != session.activeIndex {
                 documents[index].rememberFilePosition(session.documents[index].editorPosition)
@@ -1331,11 +1333,11 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
                                openingConflicts: openingConflicts, restoredConflicts: restoredConflicts), warnings)
     }
 
-    private func installSessionOpening(_ opening: SessionOpening, in document: DocumentWindow) {
+    private func installSessionOpening(_ opening: SessionOpening, in document: DocumentWindow, useLegacyWorkspaceLayout: Bool) {
         let record = opening.record
         let folder = opening.folder
         let scratch = opening.scratch
-        if let folder { document.setFolder(folder) }
+        if let folder { document.setFolder(folder, restoringSession: true) }
         if let path = record.linkedWorktreePath, let url = opening.url {
             document.setWorktreeFilePath(URL(filePath: path), for: url)
         }
@@ -1360,7 +1362,7 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
             document.restoreDraft(record, text: "")
         }
         document.restoreSidebar(record)
-        document.restoreTerminals(from: record)
+        document.restoreTerminals(from: record, useLegacyWorkspaceLayout: useLegacyWorkspaceLayout)
         document.restoreEditorPosition(record.editorPosition)
     }
 
@@ -1369,6 +1371,7 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
         var restored: [(index: Int, document: DocumentWindow)] = []
         var warnings: [String] = []
         var recent: [(index: Int, url: URL?, folder: URL?, scratch: ScratchFile?)] = []
+        let windowsByFolder = Dictionary(grouping: previous.documents.compactMap(\.folderPath), by: { $0 })
 
         func install(_ opening: SessionOpening?, at index: Int) {
             guard let opening else { return }
@@ -1383,7 +1386,8 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
                 let insertion = successor.flatMap { successor in documents.firstIndex { $0 === successor } }
                 documents.insert(document, at: insertion ?? documents.endIndex)
             }
-            installSessionOpening(opening, in: document)
+            let uniqueFolder = opening.record.folderPath.flatMap { windowsByFolder[$0] }?.count == 1
+            installSessionOpening(opening, in: document, useLegacyWorkspaceLayout: uniqueFolder)
             if isQuitting { document.editor.isEditable = false }
             let insertion = restored.firstIndex { $0.index > index } ?? restored.endIndex
             restored.insert((index, document), at: insertion)

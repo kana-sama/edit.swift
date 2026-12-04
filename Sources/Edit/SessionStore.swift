@@ -1,4 +1,5 @@
 import AppKit
+import CryptoKit
 import Darwin
 import Foundation
 
@@ -56,18 +57,18 @@ struct WindowPlacement: Codable, Sendable {
     }
 }
 
-struct DocumentTerminalState: Codable, Sendable {
-    struct SavedPanel: Codable, Sendable {
-        let panel: TerminalPanelState
+struct DocumentTerminalState: Codable, Sendable, Equatable {
+    struct SavedPanel: Codable, Sendable, Equatable {
+        var panel: TerminalPanelState
         let isVisible: Bool
-        let wasFocused: Bool
+        var wasFocused: Bool
     }
 
     // The original session fields describe the last-used panel. Older sessions have only this panel.
-    let panel: TerminalPanelState
+    var panel: TerminalPanelState
     let sizes: TerminalDockSizes
     let isVisible: Bool
-    let wasFocused: Bool
+    var wasFocused: Bool
     var otherPanel: SavedPanel? = nil
     var playdateGame: URL? = nil
 
@@ -76,11 +77,54 @@ struct DocumentTerminalState: Codable, Sendable {
         if let otherPanel, otherPanel.panel.dock != panel.dock { return [lastUsed, otherPanel] }
         return [lastUsed]
     }
+
+    func restoringHistory(from previous: Self?) -> Self {
+        guard let previous else { return self }
+        var panes: [UUID: TerminalPaneState] = [:]
+        func collect(_ layout: TerminalLayoutState) {
+            switch layout {
+            case .pane(let pane): panes[pane.id] = pane
+            case .frame: break
+            case .split(_, _, let first, let second):
+                collect(first)
+                collect(second)
+            }
+        }
+        for saved in previous.panels {
+            for space in saved.panel.spaces { collect(space.layout) }
+        }
+        func restore(_ layout: TerminalLayoutState) -> TerminalLayoutState {
+            switch layout {
+            case .frame(let id, let kind, _):
+                if let pane = panes[id], kind == (pane.isTestOutput == true ? .tests : .terminal) { return .pane(pane) }
+                return layout
+            case .pane: return layout
+            case let .split(direction, fraction, first, second):
+                return .split(direction: direction, firstFraction: fraction, first: restore(first), second: restore(second))
+            }
+        }
+        func restore(_ panel: TerminalPanelState) -> TerminalPanelState {
+            var panel = panel
+            for index in panel.spaces.indices {
+                panel.spaces[index].layout = restore(panel.spaces[index].layout)
+            }
+            return panel
+        }
+        var state = self
+        state.panel = restore(panel)
+        state.wasFocused = previous.panels.contains { $0.panel.dock == panel.dock && $0.wasFocused }
+        if let otherPanel {
+            state.otherPanel?.panel = restore(otherPanel.panel)
+            state.otherPanel?.wasFocused = previous.panels.contains { $0.panel.dock == otherPanel.panel.dock && $0.wasFocused }
+        }
+        return state
+    }
 }
 
 struct SessionFolderTerminal: Codable, Sendable {
     let folderPath: String?
     let state: DocumentTerminalState
+    var layoutRevision: UUID? = nil
 }
 
 // Keep the existing session fields while search and sidebar state are managed separately at runtime.
@@ -131,9 +175,35 @@ struct SessionDocument: Codable, Sendable {
     var showsEmptyFolder: Bool? = nil
     var terminal: DocumentTerminalState? = nil
     var inactiveTerminals: [SessionFolderTerminal]? = nil
+    var panelLayoutWindowID: UUID? = nil
+    var panelLayoutRevision: UUID? = nil
     var draftRecovery: DraftRecoveryRevision? = nil
     var conflictDrafts: [JJConflictEdit.SavedDraft]? = nil
     var markdownRevision: MarkdownRevisionRecord? = nil
+}
+
+struct WorkspacePanelLayouts {
+    struct Layout: Codable {
+        let windowID: UUID
+        let revision: UUID
+        let state: DocumentTerminalState
+    }
+
+    let directory: URL
+
+    func read(for folder: URL) -> Layout? {
+        guard let data = try? Data(contentsOf: file(for: folder)) else { return nil }
+        return try? JSONDecoder().decode(Layout.self, from: data)
+    }
+
+    func write(_ layout: Layout, for folder: URL) throws {
+        try SessionStore.writePrivate(JSONEncoder().encode(layout), to: file(for: folder))
+    }
+
+    private func file(for folder: URL) -> URL {
+        let key = SHA256.hash(data: Data(folder.path.utf8)).map { String(format: "%02x", $0) }.joined()
+        return directory.appending(path: key + ".json", directoryHint: .notDirectory)
+    }
 }
 
 struct EditorSession: Codable, Sendable {

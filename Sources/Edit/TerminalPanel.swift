@@ -25,6 +25,7 @@ final class TerminalPanel: NSObject {
     let view = NSView()
     weak var peer: TerminalPanel?
     var onFrameFocus: (() -> Void)?
+    var onLayoutChange: (() -> Void)?
     var onLastSpaceClosed: (() -> Void)?
     var onRerunTest: ((TerminalPane, ZigTestTarget) -> Void)?
     private let content = TerminalSlot()
@@ -72,9 +73,9 @@ final class TerminalPanel: NSObject {
         }
     }
 
-    func snapshot() -> TerminalPanelState {
+    func snapshot(includingTerminalHistory: Bool = true) -> TerminalPanelState {
         TerminalPanelState(dock: dock, spaces: spaces.enumerated().compactMap { index, space in
-            guard let layout = space.root.snapshot() else { return nil }
+            guard let layout = space.root.snapshot(includingTerminalHistory: includingTerminalHistory) else { return nil }
             return TerminalSpaceState(id: space.id, name: "Space \(index + 1)", layout: layout, lastPane: space.last.id,
                                       lastTerminal: space.lastTerminal)
         }, selectedSpace: selectedSpace?.id, nextSpaceNumber: spaces.count + 1, spaceRecency: spaceRecency)
@@ -241,6 +242,7 @@ final class TerminalPanel: NSObject {
         let added = makeFrame(directory: frame.terminalPane?.workingDirectory ?? frame.startDirectory)
         insert(added, beside: frame, edge: direction == .right ? .right : .bottom)
         refreshOverview()
+        onLayoutChange?()
         return added
     }
 
@@ -395,6 +397,7 @@ final class TerminalPanel: NSObject {
         }
         updatePresentedFrames()
         refreshOverview()
+        onLayoutChange?()
     }
 
     private func installTerminal(in frame: PanelFrame, state: TerminalPaneState? = nil, isTestOutput: Bool = false) {
@@ -440,6 +443,7 @@ final class TerminalPanel: NSObject {
         content.display(space?.root)
         refreshOverview()
         updatePresentedFrames()
+        if !closed { onLayoutChange?() }
     }
 
     private func swipeDestination(_ direction: PanelSpaceDirection) -> PanelSpaceCanvas.SwipeDestination? {
@@ -736,6 +740,7 @@ final class TerminalPanel: NSObject {
         } else {
             updatePresentedFrames()
             refreshOverview()
+            onLayoutChange?()
         }
     }
 
@@ -881,6 +886,7 @@ final class TerminalPanel: NSObject {
                 detach(frame, from: space)
                 updatePresentedFrames()
                 refreshOverview()
+                onLayoutChange?()
             }
             focusPanel()
         }
@@ -911,6 +917,7 @@ final class TerminalPanel: NSObject {
         refreshOverview()
         updatePresentedFrames()
         focusPanel()
+        onLayoutChange?()
     }
 
     // The slots keep the original split and its proportions as the saved layout.
@@ -1000,6 +1007,7 @@ final class TerminalPanel: NSObject {
         refreshOverview()
         updatePresentedFrames()
         focus(frame)
+        onLayoutChange?()
         return true
     }
 
@@ -1015,8 +1023,8 @@ private final class PanelFrame: PanelFrameView {
     var terminalPane: TerminalPane? { body as? TerminalPane }
     var leanView: LeanInfoviewView? { body as? LeanInfoviewView }
     var deviceView: PlaydateDevicePanelView? { body as? PlaydateDevicePanelView }
-    func snapshot() -> TerminalLayoutState {
-        if let terminalPane { return .pane(terminalPane.snapshot()) }
+    func snapshot(includingTerminalHistory: Bool) -> TerminalLayoutState {
+        if includingTerminalHistory, let terminalPane { return .pane(terminalPane.snapshot()) }
         return .frame(id: id, content: kind, directory: startDirectory)
     }
 }
@@ -1115,9 +1123,9 @@ private final class TerminalSlot: NSView {
         return []
     }
 
-    func snapshot() -> TerminalLayoutState? {
-        if let frame = content as? PanelFrame { return frame.snapshot() }
-        return (content as? TerminalSplitView)?.snapshot()
+    func snapshot(includingTerminalHistory: Bool) -> TerminalLayoutState? {
+        if let frame = content as? PanelFrame { return frame.snapshot(includingTerminalHistory: includingTerminalHistory) }
+        return split?.snapshot(includingTerminalHistory: includingTerminalHistory)
     }
 
     func previewLayout(for leaf: (PanelFrame) -> PanelSpacePreview.Layout) -> PanelSpacePreview.Layout? {
@@ -1178,8 +1186,9 @@ private final class TerminalSplitView: NSSplitView, NSSplitViewDelegate {
         max(0, (isVertical ? bounds.width : bounds.height) - dividerThickness)
     }
 
-    func snapshot() -> TerminalLayoutState? {
-        guard let first = first.snapshot(), let second = second.snapshot() else { return nil }
+    func snapshot(includingTerminalHistory: Bool) -> TerminalLayoutState? {
+        guard let first = first.snapshot(includingTerminalHistory: includingTerminalHistory),
+              let second = second.snapshot(includingTerminalHistory: includingTerminalHistory) else { return nil }
         return .split(direction: direction, firstFraction: firstFraction, first: first, second: second)
     }
 
@@ -1226,7 +1235,10 @@ private final class TerminalSplitView: NSSplitView, NSSplitViewDelegate {
             split.fixedSide = nil
         }
         dragRange = nil
-        if moved, let frame = first.frames.first { frame.panel?.invalidateThumbnail(containing: frame) }
+        if moved, let frame = first.frames.first, let panel = frame.panel {
+            panel.invalidateThumbnail(containing: frame)
+            panel.onLayoutChange?()
+        }
     }
 
     // Follow the moving edge down the tree. A parallel divider keeps its far side at

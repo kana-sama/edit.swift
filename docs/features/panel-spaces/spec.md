@@ -42,6 +42,8 @@ Close Frame removes the frame and lets its sibling occupy the freed space. Closi
 
 Save both panels with the owning window and folder, including independent visibility, size, ordered spaces, selection history, frame contents and split proportions. Restore a legacy terminal layout in its former dock position, with its terminal history and saved size. Restore the former Playdate view as a preview and log in a space, preserving the selected game and existing terminal spaces. The terminal and Playdate specifications define the lifetimes of shell processes, build watches and device connections.
 
+Save changes to a workspace's panel layout as they happen. When reopening the workspace in a new window, use its most recently saved layout if no other window has that workspace open. Give new terminal and Tests frames fresh sessions. A restored window keeps its own layout, updated by any newer layout saved by that window. Reuse its saved terminal output for frames still present in the layout.
+
 ## Acceptance
 
 - Open the overview on each panel. Create two spaces with identical shell titles and different output, open the intended layout by its miniature and switch back using the keyboard. Open and cancel a partial pinch, then pinch outward over a different miniature. Check the rendered first frame after clicking a scrolled card and the plus tile. Watch new output arrive in a background terminal or device card, then resize the panel and check its updated contents. Cancel a close, then close a background space and verify the selected shell stays in place.
@@ -58,3 +60,4 @@ Save both panels with the owning window and folder, including independent visibi
 - Drag a running terminal onto the other panel and move it to another space through its menu. Check its process and transcript. Cancel a second drag and check both layouts.
 - Exit the shell and check the empty chooser at the same coordinates. Choose another content type there. Close that frame and check that its sibling expands. Visit three spaces out of order, restore the layout and close the last frame in the current space. Check that the most recently visited remaining space opens with focus. Close the remaining spaces and check that only their panel hides.
 - Save a window with both panels populated. Reopen it, switch folders and return. Verify the layouts and game path, restored terminal history, fresh shells and independence from a second window.
+- Run a test in a workspace, move its Tests frame from the bottom to the right and hide the bottom panel. Restore a session written before the move and run the test again after opening the workspace in a fresh window. Check that Tests stays on the right in both cases.

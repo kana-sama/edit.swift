@@ -22,7 +22,7 @@ enum PanelFrameKind: String, Codable, Sendable, CaseIterable {
 
 struct TerminalPanelState: Codable, Sendable, Equatable {
     let dock: TerminalDock
-    let spaces: [TerminalSpaceState]
+    var spaces: [TerminalSpaceState]
     let selectedSpace: UUID?
     let nextSpaceNumber: Int
     var mode: DockPanelMode? = nil
@@ -33,7 +33,7 @@ struct TerminalPanelState: Codable, Sendable, Equatable {
 struct TerminalSpaceState: Codable, Sendable, Equatable {
     let id: UUID
     let name: String
-    let layout: TerminalLayoutState
+    var layout: TerminalLayoutState
     let lastPane: UUID
     var lastTerminal: UUID? = nil
 }

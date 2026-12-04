@@ -163,7 +163,7 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
     let editor: EditorTextView
     let scrollView: NSScrollView
     let editorContentView: NSView
-    let documentSplitView = NSSplitView(frame: .zero)
+    let documentSplitView = DocumentPanelSplitView(frame: .zero)
     private var documentSplit: NSSplitViewController?
     private var panels: [TerminalDock: TerminalPanel] = [:]
     private(set) lazy var leanInfoview = DocumentLeanInfoview(document: self, preferences: app.leanGoalPreferences)
@@ -171,6 +171,11 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
     private var lastUsedPanel: TerminalDock = .below
     private(set) var playdateSession: PlaydatePanelSession?
     private var inactiveTerminals: [String?: DocumentTerminalState] = [:]
+    private var panelLayoutWindowID = UUID()
+    private var panelLayoutRevisions: [String: UUID] = [:]
+    private var lastWorkspacePanelLayout: DocumentTerminalState?
+    private var workspacePanelSave: Task<Void, Never>?
+    private var restoringPanelLayout = false
     private var terminalDockView: TerminalDockView?
     private var terminalSidebar: NSSplitViewItem?
     private var terminalSidebarPanelConstraints: [NSLayoutConstraint] = []
@@ -349,9 +354,9 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
         app.recordNavigation(in: self, reason: .selection)
     }
 
-    func setFolder(_ url: URL?) {
+    func setFolder(_ url: URL?, restoringSession: Bool = false) {
         guard folderURL != url else { return }
-        changeFolder(to: url) {
+        changeFolder(to: url, restoringSession: restoringSession) {
             if url == nil && showsEmptyFolder {
                 let wasFocused = contentHasFocus
                 removeEmptyFolder()
@@ -630,6 +635,7 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
         let split = NSSplitViewController()
         documentSplitView.isVertical = true
         documentSplitView.dividerStyle = .thin
+        documentSplitView.onDividerChange = { [weak self] in self?.scheduleWorkspacePanelSave() }
         split.splitView = documentSplitView
         split.addSplitViewItem(editorItem)
         split.view.setFrameSize(size)
@@ -841,6 +847,11 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
 
     func restoreTerminal(_ state: DocumentTerminalState?) {
         guard let state else { return }
+        restoringPanelLayout = true
+        defer {
+            restoringPanelLayout = false
+            lastWorkspacePanelLayout = terminalSessionState(includingTerminalHistory: false)
+        }
         preparePanels(restoring: state)
         for saved in state.panels where saved.isVisible { pendingPanelFocus[saved.panel.dock] = saved.wasFocused }
         if pendingFullScreen && pendingPanelFocus[.right] != nil { _ = installDocumentSplit() }
@@ -848,17 +859,31 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
         for panel in panels.values { panel.startSavedShells() }
     }
 
-    func restoreTerminals(from record: SessionDocument) {
+    func restoreTerminals(from record: SessionDocument, useLegacyWorkspaceLayout: Bool) {
         for terminal in record.inactiveTerminals ?? [] where terminal.folderPath != folderURL?.path {
             inactiveTerminals[terminal.folderPath] = terminal.state
+            if let path = terminal.folderPath { panelLayoutRevisions[path] = terminal.layoutRevision }
         }
-        restoreTerminal(record.terminal)
+        if let id = record.panelLayoutWindowID { panelLayoutWindowID = id }
+        if let folderURL, let saved = app.workspacePanelLayouts.read(for: folderURL),
+           saved.revision != record.panelLayoutRevision,
+           saved.windowID == panelLayoutWindowID || (record.panelLayoutWindowID == nil && useLegacyWorkspaceLayout) {
+            panelLayoutWindowID = saved.windowID
+            panelLayoutRevisions[folderURL.path] = saved.revision
+            restoreTerminal(saved.state.restoringHistory(from: record.terminal))
+        } else {
+            if let folderURL { panelLayoutRevisions[folderURL.path] = record.panelLayoutRevision }
+            restoreTerminal(record.terminal)
+        }
     }
 
     private func restoreVisiblePanelsIfReady() {
         guard !pendingFullScreen, !pendingPanelFocus.isEmpty else { return }
         let restoring = pendingPanelFocus
         pendingPanelFocus.removeAll()
+        let wasRestoring = restoringPanelLayout
+        restoringPanelLayout = true
+        defer { restoringPanelLayout = wasRestoring }
         for dock in [TerminalDock.right, .below] {
             guard restoring[dock] != nil, let panel = panels[dock] else { continue }
             panel.prepareSpace()
@@ -886,6 +911,7 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
         device = PlaydateDevice()
 #endif
         let session = PlaydatePanelSession(device: device, directory: relativeFileDirectory)
+        session.onSelectionChange = { [weak self] in self?.scheduleWorkspacePanelSave() }
         playdateSession = session
         return session
     }
@@ -905,6 +931,7 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
                                       leanInfoview: leanInfoview.model,
                                       playdateSession: { [unowned self] in sharedPlaydateSession() })
             panel.onFrameFocus = { [weak self] in self?.lastUsedPanel = dock }
+            panel.onLayoutChange = { [weak self] in self?.scheduleWorkspacePanelSave() }
             panel.onLastSpaceClosed = { [weak self] in self?.hidePanel(dock) }
             panel.onRerunTest = { [weak self] pane, target in self?.startZigTest(target, rerunningIn: pane) }
             panels[dock] = panel
@@ -912,6 +939,7 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
                 terminalDockView = TerminalDockView(terminal: panel.view, height: sizes.belowHeight) { [weak self] height in
                     self?.setEditorBottomInset(height)
                 }
+                terminalDockView?.onDividerChange = { [weak self] in self?.scheduleWorkspacePanelSave() }
             }
         }
         panels[.below]?.peer = panels[.right]
@@ -927,20 +955,47 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
             panel.setVisible(true)
             titleBar.updatePanelButtons()
         }
+        scheduleWorkspacePanelSave()
     }
 
-    private func terminalSessionState() -> DocumentTerminalState? {
+    private func terminalSessionState(includingTerminalHistory: Bool = true) -> DocumentTerminalState? {
         guard let primary = panels[lastUsedPanel], let terminalDockView else { return nil }
         func snapshot(_ panel: TerminalPanel) -> DocumentTerminalState.SavedPanel {
             let pending = pendingPanelFocus[panel.dock]
-            return .init(panel: panel.snapshot(), isVisible: isPanelVisible(panel.dock) || pending != nil,
-                         wasFocused: pending ?? panel.containsFrameResponder(window.firstResponder))
+            return .init(panel: panel.snapshot(includingTerminalHistory: includingTerminalHistory),
+                         isVisible: isPanelVisible(panel.dock) || pending != nil,
+                         wasFocused: includingTerminalHistory && (pending ?? panel.containsFrameResponder(window.firstResponder)))
         }
         let sizes = TerminalDockSizes(belowHeight: terminalDockView.savedHeight, rightWidth: currentTerminalSidebarWidth)
         let saved = snapshot(primary)
         return DocumentTerminalState(panel: saved.panel, sizes: sizes, isVisible: saved.isVisible,
                                      wasFocused: saved.wasFocused, otherPanel: primary.peer.map(snapshot),
                                      playdateGame: playdateSession?.game)
+    }
+
+    private func scheduleWorkspacePanelSave() {
+        guard folderURL != nil, !restoringPanelLayout, workspacePanelSave == nil else { return }
+        // Panel commands can update both panels and focus in one AppKit action.
+        workspacePanelSave = Task { [weak self] in
+            guard !Task.isCancelled else { return }
+            self?.finishWorkspacePanelSave()
+        }
+    }
+
+    func finishWorkspacePanelSave() {
+        guard workspacePanelSave != nil else { return }
+        workspacePanelSave?.cancel()
+        workspacePanelSave = nil
+        guard let folderURL, let state = terminalSessionState(includingTerminalHistory: false),
+              state != lastWorkspacePanelLayout else { return }
+        do {
+            let revision = UUID()
+            try app.workspacePanelLayouts.write(.init(windowID: panelLayoutWindowID, revision: revision, state: state), for: folderURL)
+            panelLayoutRevisions[folderURL.path] = revision
+            lastWorkspacePanelLayout = state
+        } catch {
+            NSLog("Could not save Edit's workspace panel layout: %@", error.localizedDescription)
+        }
     }
 
     private func showTerminalSidebar(_ panel: TerminalPanel) {
@@ -1012,6 +1067,7 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
         if let responder = responder as? NSView, responder.window === window, window.firstResponder !== responder {
             window.makeFirstResponder(responder)
         }
+        scheduleWorkspacePanelSave()
     }
 
     private func preserveEditorViewport(_ change: () -> Void) {
@@ -1655,8 +1711,10 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
             showsEmptyFolder: folderURL != nil && displayedFileURL == nil ? showsEmptyFolder || sourceControlRevision != nil : nil,
             terminal: terminalSessionState(),
             inactiveTerminals: inactiveTerminals.isEmpty ? nil : inactiveTerminals.map { path, terminal in
-                SessionFolderTerminal(folderPath: path, state: terminal)
+                SessionFolderTerminal(folderPath: path, state: terminal, layoutRevision: path.flatMap { panelLayoutRevisions[$0] })
             }.sorted { ($0.folderPath ?? "") < ($1.folderPath ?? "") },
+            panelLayoutWindowID: panelLayoutWindowID,
+            panelLayoutRevision: folderURL.flatMap { panelLayoutRevisions[$0.path] },
             draftRecovery: draftRecoveryRevision,
             conflictDrafts: conflictDrafts.isEmpty ? nil : conflictDrafts,
             markdownRevision: markdownRevisionRecord
@@ -2511,22 +2569,36 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
         range.nsRange(in: text).map { NSRange(location: $0.location, length: 0) }
     }
 
-    private func changeFolder(to folder: URL?, _ install: () -> Void) {
+    private func changeFolder(to folder: URL?, restoringSession: Bool = false, _ install: () -> Void) {
         guard folderURL?.path != folder?.path else { install(); return }
+        finishWorkspacePanelSave()
         let terminalHadFocus = panelHasFocus(window.firstResponder)
         if let state = terminalSessionState() {
             inactiveTerminals[folderURL?.path] = state
             pendingPanelFocus.removeAll()
+            restoringPanelLayout = true
             hidePanel(.below, restoringContentFocus: false)
             hidePanel(.right, restoringContentFocus: false)
             closeTerminalSessions()
             panels.removeAll()
             terminalDockView = nil
+            restoringPanelLayout = false
         }
+        lastWorkspacePanelLayout = nil
         folderURL = folder
         install()
         if terminalHadFocus { focusContent() }
-        restoreTerminal(inactiveTerminals.removeValue(forKey: folder?.path))
+        guard !restoringSession else { return }
+        let previous = inactiveTerminals.removeValue(forKey: folder?.path)
+        if let folder, let saved = app.workspacePanelLayouts.read(for: folder),
+           saved.revision != panelLayoutRevisions[folder.path],
+           saved.windowID == panelLayoutWindowID || (previous == nil &&
+               !app.documents.contains(where: { $0 !== self && $0.folderURL == folder })) {
+            panelLayoutRevisions[folder.path] = saved.revision
+            restoreTerminal(saved.state.restoringHistory(from: previous))
+        } else {
+            restoreTerminal(previous)
+        }
     }
 
     private func installUntitled() {
@@ -2657,6 +2729,7 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
     }
 
     func windowWillClose(_ notification: Notification) {
+        finishWorkspacePanelSave()
         app.recordClosedFile(in: self)
         if !app.isQuitting { discardDraftCheckpoint() }
         fileRefresh.stop()

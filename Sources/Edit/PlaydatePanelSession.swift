@@ -4,6 +4,7 @@ import AppKit
 @MainActor
 final class PlaydatePanelSession {
     let device: PlaydateDevice
+    var onSelectionChange: (() -> Void)?
     private(set) var game: URL?
     private let directory: URL
     private let views = NSHashTable<PlaydateDevicePanelView>.weakObjects()
@@ -110,6 +111,7 @@ final class PlaydatePanelSession {
         for case let preview as PlaydatePreviewView in views.allObjects { preview.setGame(url) }
         updateConnection()
         deployment.select(url)
+        onSelectionChange?()
     }
 
     func prepareForDisplay(_ view: PlaydateDevicePanelView) {

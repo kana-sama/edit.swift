@@ -216,6 +216,7 @@ enum ZigTestCodeLensCheck {
                    "rebuild after an imported module changes\nTerminal output:\n\(rebuilt)")
         try expect(try FileManager.default.contentsOfDirectory(atPath: projectCache.path) == ["existing"],
                    "store the CodeLens build artifacts in Edit's cache")
+        try await checkWorkspacePanelLayout(in: app, document: document, folder: project, file: file)
 
         let environment = ProcessInfo.processInfo.environment
         if let fixture = environment["EDIT_ZIG_TEST_PROJECT_FILE"], let name = environment["EDIT_ZIG_TEST_PROJECT_CASE"] {
@@ -224,6 +225,81 @@ enum ZigTestCodeLensCheck {
             let root = LanguageServer.zls.projectRoot(in: parent, activeFile: file, previousRoot: nil, searchesParents: true) ?? parent
             try await runProjectCase(project: root, file: file, name: name, in: app, document: document)
         }
+    }
+
+    private static func checkWorkspacePanelLayout(in app: Edit, document: DocumentWindow, folder: URL, file: URL) async throws {
+        let previous = document.sessionDocument()
+        let outputFrame = try require(PanelFrameView.containing(testsTerminal(in: document.window.contentView)),
+                                      "find the test output frame")
+        let bottom = try require(outputFrame.panel, "find the starting bottom panel")
+        try expect(bottom.dock == .below, "start a fresh project's Tests below the editor")
+
+        document.togglePanel(.right)
+        let destination = try require(PanelFrameView.containing(document.window.firstResponder), "focus the right panel chooser")
+        document.window.layoutIfNeeded()
+        let pasteboard = NSPasteboard.withUniqueName()
+        defer { pasteboard.releaseGlobally() }
+        let drag = CheckDraggingInfo(source: outputFrame.header, location: destination.convert(
+            NSPoint(x: destination.bounds.midX, y: destination.bounds.midY), to: nil), pasteboard: pasteboard)
+        try expect(bottom.beginFrameDrag(outputFrame) && destination.performDragOperation(drag),
+                   "drag the Tests frame from the bottom into the right panel")
+        document.togglePanel(.below)
+        try await wait("save the changed workspace layout while the original window is still open") {
+            guard let saved = app.workspacePanelLayouts.read(for: folder) else { return false }
+            return saved.state.panel.dock == .right && saved.state.isVisible && saved.state.otherPanel?.isVisible == false
+        }
+
+        var legacy = previous
+        legacy.panelLayoutWindowID = nil
+        legacy.panelLayoutRevision = nil
+        let session = SessionStore(url: folder.deletingLastPathComponent().appending(path: "stale-session.json"))
+        for record in [previous, legacy] {
+            try session.write(.init(documents: [record], activeIndex: 0, lastWindow: nil))
+            let old = try require(session.read(), "read the session saved before the panel move")
+            let restored = app.makeDocument()
+            defer { restored.window.close() }
+            await app.restore(old, reusing: restored)
+            let right = try PanelSessionCheck.panelView(.right, in: restored.window)
+            let priorOutput = try require(testsTerminal(in: right), "restore Tests on the right from an older session")
+            try expect(!restored.isPanelVisible(.below) && PanelFrameView.containing(priorOutput)?.id == outputFrame.id &&
+                       output(in: restored.window).contains("expected 42, found 43"),
+                       "apply the saved right-hand layout while preserving the older session's transcript")
+        }
+
+        document.closeWorkspace()
+        try await wait("close the original workspace") { document.folderURL == nil }
+        await app.recentFiles.recordWorktree(folder, opening: file)
+        let reopened = app.makeDocument()
+        defer { reopened.window.close() }
+        let plain = folder.deletingLastPathComponent().appending(path: "Plain.txt")
+        _ = try await app.openFile(plain, in: reopened)
+        let outgoingTitle = reopened.window.title
+        let (hold, release) = AsyncStream<Void>.makeStream()
+        var isPending = false
+        reopened.beforeInstallFileForCheck = { incoming in
+            guard incoming.url == file else { return }
+            isPending = true
+            for await _ in hold { break }
+        }
+        let opening = Task { try await app.openFile(folder, in: reopened) }
+        defer {
+            release.finish()
+            opening.cancel()
+            reopened.beforeInstallFileForCheck = nil
+        }
+        try await wait("hold the remembered file before reopening the workspace") { isPending }
+        try expect(reopened.fileURL == plain && reopened.window.title == outgoingTitle && !reopened.isPanelVisible(.right),
+                   "keep the outgoing file, title and panel layout while the workspace is pending")
+        release.finish()
+        try expect(try await opening.value === reopened, "reopen the folder in a new window")
+        let reopenedRight = try PanelSessionCheck.panelView(.right, in: reopened.window)
+        try expect(reopened.fileURL == file && reopened.window.title.hasSuffix(file.lastPathComponent) &&
+                   !reopened.isPanelVisible(.below) &&
+                   !output(in: reopened.window).contains("Zig exited with status"),
+                   "reopen the workspace with its right-hand Tests frame and a fresh transcript")
+        let result = try await runProjectTest(named: "project import", in: reopened)
+        try expect(result.contains("expected 42, found 43") && testsTerminal(in: reopenedRight) != nil &&
+                   !reopened.isPanelVisible(.below), "route a fresh test run to the restored right-hand frame")
     }
 
     private static func runProjectCase(project: URL, file: URL, name: String, in app: Edit, document: DocumentWindow) async throws {
