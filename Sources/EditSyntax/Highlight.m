@@ -854,12 +854,29 @@ void edit_syntax_tree_release_v1(void *tree) {
     dispatch_async_f(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), tree, releaseSyntaxTree);
 }
 
-EDIT_VISIBLE EditZigTestsFunction edit_zig_tests_v1;
-bool edit_zig_tests_v1(const void *tree, EditZigTestCapture test, EditSyntaxCancelled check, void *context) {
+static TSNode zigDefinitionName(TSNode declaration, const char *type) {
+    if (strcmp(type, "function_declaration") == 0) return ts_node_child_by_field_name(declaration, "name", 4);
+    if (strcmp(type, "variable_declaration") == 0) {
+        // A const/var binding's identifier follows its keyword in the Zig grammar.
+        for (TSNode child = ts_node_child(declaration, 0); !ts_node_is_null(child); child = ts_node_next_sibling(child)) {
+            const char *childType = ts_node_type(child);
+            if (strcmp(childType, "const") != 0 && strcmp(childType, "var") != 0) continue;
+            TSNode name = ts_node_next_named_sibling(child);
+            while (!ts_node_is_null(name) && ts_node_is_extra(name)) name = ts_node_next_named_sibling(name);
+            return name;
+        }
+    }
+    return (TSNode){0};
+}
+
+EDIT_VISIBLE EditZigTestsFunction edit_zig_tests_v2;
+bool edit_zig_tests_v2(const void *tree, EditZigTestCapture test, EditZigDefinitionCapture definition,
+                       EditSyntaxCancelled check, void *context) {
     if (ts_tree_language(tree) != languageForName("zig")) return false;
     TSTree *snapshot = ts_tree_copy(tree);
     if (!snapshot) return false;
     TSTreeCursor cursor = ts_tree_cursor_new(ts_tree_root_node(snapshot));
+    bool hasDeclarationTest = false;
     if (ts_tree_cursor_goto_first_child(&cursor)) {
         do {
             if (check(context)) break;
@@ -896,7 +913,21 @@ bool edit_zig_tests_v1(const void *tree, EditZigTestCapture test, EditSyntaxCanc
             test(context, ts_node_start_byte(keyword) / 2, ts_node_end_byte(brace) / 2,
                  ts_node_is_null(name) ? 0 : ts_node_start_byte(name) / 2,
                  ts_node_is_null(name) ? 0 : ts_node_end_byte(name) / 2, isIdentifier);
+            hasDeclarationTest |= isIdentifier;
         } while (ts_tree_cursor_goto_next_sibling(&cursor));
+    }
+    if (hasDeclarationTest) {
+        ts_tree_cursor_reset(&cursor, ts_tree_root_node(snapshot));
+        if (ts_tree_cursor_goto_first_child(&cursor)) {
+            do {
+                if (check(context)) break;
+                TSNode declaration = ts_tree_cursor_current_node(&cursor);
+                TSNode name = zigDefinitionName(declaration, ts_node_type(declaration));
+                if (ts_node_is_null(name) || strcmp(ts_node_type(name), "identifier") != 0 ||
+                    ts_node_is_missing(name) || ts_node_has_error(name)) continue;
+                definition(context, ts_node_start_byte(name) / 2, ts_node_end_byte(name) / 2);
+            } while (ts_tree_cursor_goto_next_sibling(&cursor));
+        }
     }
     ts_tree_cursor_delete(&cursor);
     ts_tree_delete(snapshot);

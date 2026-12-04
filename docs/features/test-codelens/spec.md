@@ -2,6 +2,8 @@
 
 In an editable Zig file, show **Run test** to the right of the code on the visual row containing the declaration's `test` keyword. Align the gray label with the code's baseline. For a multiline header, anchor the button to the keyword even when the name and opening brace are below it. Keep the button outside text layout so it leaves line heights, wrapping, and the gutter geometry intact. The action moves with its row during scrolling and zooming. When a wrapped row fills the available width, use **Run test** in that row's context menu. The button's tooltip and VoiceOver label include the test name.
 
+For a top-level `test qwe {}`, also show **Run test** on the visual row containing the name of the matching top-level function or binding in the same file. Both actions run the same test. If the declaration and test keyword share a visual row, show one action there. String-named tests such as `test "qwe" {}` have their action on the test row.
+
 ## Discovery
 
 Use the current buffer's incremental Zig syntax tree to identify top-level named tests, doctests, and unnamed blocks. This works with ZLS stopped and with syntax colors switched off. Match declarations by their syntax nodes to skip test-like text in comments and literals. Preserve the anchors of existing declarations as edits move them, and validate the clicked target against the current tree before running. Clear the previous file's actions as the next document is installed. [Asynchronous updates](../../design.md#asynchronous-updates)
@@ -29,6 +31,8 @@ Use **Rerun Last Test** in the Tests frame header to run that frame's last Zig t
 Run `./script/check --only zig-test [screenshot-path]` with Zig on PATH. Verify that the multiline test's button follows its first display row after a UTF-16 edit and with word wrap. Click it with pending changes and check the saved file, precise selection, live output, and editor focus. Run the similarly named neighbor to verify failure output and reuse of the terminal. Verify the printed command for loose-file and project runs. In a project test with an injected module, check that two unchanged clicks execute the selected test with the same command and that the second compile step is cached. Change the module and check that Zig rebuilds and runs the updated test. Verify that cleanup skips active groups and trims inactive groups by age, count, and disk usage. Hold a file switch and check the outgoing action until the new text appears. The optional screenshot shows the inline controls on the original fixture.
 
 Use the header button with a pending edit to the test file. Check that it saves and repeats the selected test in the same frame. Switch to a plain text document and rerun again. Check that the last test runs and the plain text document stays open.
+
+Verify both action rows for declaration tests with the matching function before the test and a binding after it. Check the declaration row's context menu, a test and declaration on one row, and the removal of the extra action when the test name becomes a string. Edit the function and run its test from the function row to verify the save and exact selection.
 
 [vscode-zig-tests]: https://github.com/ziglang/vscode-zig/blob/master/src/zigTestRunnerProvider.ts#L65-L88
 [zig-tests]: https://ziglang.org/documentation/0.17.1/#Zig-Test

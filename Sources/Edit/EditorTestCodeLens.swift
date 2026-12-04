@@ -84,6 +84,13 @@ final class EditorTestCodeLens: NSObject {
                 } else if change.range.location < test.header.upperBound {
                     test.header.length = max(4, test.header.length + change.delta)
                 }
+                if let definition = test.definition {
+                    if change.range.upperBound <= definition.location {
+                        test.definition?.location += change.delta
+                    } else if change.range.location < definition.upperBound {
+                        test.definition = nil
+                    }
+                }
             }
             return test
         }
@@ -107,20 +114,25 @@ final class EditorTestCodeLens: NSObject {
         var rowEnd: [CGFloat: CGFloat] = [:]
         var count = 0
         var requiredWidth = editor.wrapsWords ? 0 : minimumWidth
-        for test in tests where NSLocationInRange(test.header.location, visible) {
-            guard let metrics = editor.laidOutLineMetrics(at: test.header.location),
-                  metrics.bounds.maxY > editor.visibleRect.minY, metrics.bounds.minY < editor.visibleRect.maxY else { continue }
-            let row = metrics.bounds
-            let x = max(row.maxX, rowEnd[row.minY] ?? 0) + Self.gap
-            let frame = NSRect(x: x, y: row.minY, width: width, height: row.height)
-            let edge = frame.maxX + Self.trailingInset
-            guard !editor.wrapsWords || edge <= editor.bounds.maxX else { continue }
-            rowEnd[row.minY] = frame.maxX
-            requiredWidth = editor.wrapsWords ? 0 : max(requiredWidth, edge)
-            let button = count < buttons.count ? buttons[count] : addButton()
-            button.configure(test: test, font: font, baseline: metrics.baseline - row.minY)
-            if button.frame != frame { button.frame = frame }
-            count += 1
+        for test in tests {
+            var previousRow: CGFloat?
+            for anchor in test.anchors where NSLocationInRange(anchor, visible) {
+                guard let metrics = editor.laidOutLineMetrics(at: anchor),
+                      metrics.bounds.maxY > editor.visibleRect.minY, metrics.bounds.minY < editor.visibleRect.maxY else { continue }
+                let row = metrics.bounds
+                guard row.minY != previousRow else { continue }
+                previousRow = row.minY
+                let x = max(row.maxX, rowEnd[row.minY] ?? 0) + Self.gap
+                let frame = NSRect(x: x, y: row.minY, width: width, height: row.height)
+                let edge = frame.maxX + Self.trailingInset
+                guard !editor.wrapsWords || edge <= editor.bounds.maxX else { continue }
+                rowEnd[row.minY] = frame.maxX
+                requiredWidth = editor.wrapsWords ? 0 : max(requiredWidth, edge)
+                let button = count < buttons.count ? buttons[count] : addButton()
+                button.configure(test: test, font: font, baseline: metrics.baseline - row.minY)
+                if button.frame != frame { button.frame = frame }
+                count += 1
+            }
         }
         removeButtons(startingAt: count)
         setMinimumWidth(requiredWidth)
@@ -141,9 +153,13 @@ final class EditorTestCodeLens: NSObject {
     func unwrappedButtonWidths(in source: NSString) -> [Int: CGFloat] {
         let span = Self.gap + buttonWidth(using: buttonFont)
         var widths: [Int: CGFloat] = [:]
-        for test in tests where test.header.location < source.length {
-            let end = LineEditing.line(at: test.header.location, in: source).contentEnd
-            widths[end, default: 0] += span
+        for test in tests {
+            var previousEnd: Int?
+            for anchor in test.anchors where anchor < source.length {
+                let end = LineEditing.line(at: anchor, in: source).contentEnd
+                if end != previousEnd { widths[end, default: 0] += span }
+                previousEnd = end
+            }
         }
         return widths
     }
@@ -153,8 +169,10 @@ final class EditorTestCodeLens: NSObject {
               let text = editor.textStorage?.mutableString, (0...text.length).contains(offset),
               let row = editor.laidOutLineBounds(at: offset) else { return [] }
         let line = LineEditing.line(at: offset, in: text).contentRange
-        let onRow = tests.filter {
-            NSLocationInRange($0.header.location, line) && editor.laidOutLineBounds(at: $0.header.location)?.minY == row.minY
+        let onRow = tests.filter { test in
+            test.anchors.contains { anchor in
+                NSLocationInRange(anchor, line) && editor.laidOutLineBounds(at: anchor)?.minY == row.minY
+            }
         }
         return onRow.map { test in
             let title = onRow.count == 1 ? "Run test" : "Run test “\(test.name)”"

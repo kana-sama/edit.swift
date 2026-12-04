@@ -147,7 +147,65 @@ enum ZigTestCodeLensCheck {
         try expect(document.window.title.hasSuffix("Plain.txt") && testsFrame.window === document.window,
                    "keep the current document and the original Tests frame during rerun")
 
+        try await checkDeclarationTests(in: app, document: document, under: root)
         try await checkProject(in: app, document: document, under: root)
+    }
+
+    private static func checkDeclarationTests(in app: Edit, document: DocumentWindow, under root: URL) async throws {
+        let file = root.appending(path: "Declaration tests.zig")
+        try """
+        const std = @import("std");
+        pub fn qwe() bool { return false; }
+        test qwe { try std.testing.expect(qwe()); }
+        test answer {}
+        const answer = 42;
+        fn textOnly() void {}
+        test "textOnly" { return error.OtherTestRan; }
+        fn sameRow() void {} test sameRow {}
+
+        """.write(to: file, atomically: true, encoding: .utf8)
+        try expect(try await app.openFile(file, in: document) === document, "open the declaration tests")
+        let editor = document.editor
+        editor.textLayoutManager?.textViewportLayoutController.layoutViewport()
+        try await wait("show both actions for declaration tests and one for a shared row") {
+            buttons(in: editor).count == 6
+        }
+        try expect(isPositioned("qwe", keyword: "fn qwe", in: editor) &&
+                   isPositioned("qwe", keyword: "test qwe", in: editor) &&
+                   isPositioned("answer", keyword: "const answer", in: editor) &&
+                   !isPositioned("textOnly", keyword: "fn textOnly", in: editor),
+                   "match top-level declarations in either order and leave string-named tests on their own rows")
+        let answer = (editor.string as NSString).range(of: "test answer")
+        editor.insertText("test \"answer\"", replacementRange: answer)
+        try await wait("remove the definition action when the test name becomes a string") {
+            buttons(in: editor).count == 5 && !isPositioned("answer", keyword: "const answer", in: editor)
+        }
+
+        editor.insertText("// 🧪 Shift both actions\n", replacementRange: NSRange(location: 0, length: 0))
+        try await wait("move both actions after an edit") {
+            isPositioned("qwe", keyword: "fn qwe", in: editor) && isPositioned("qwe", keyword: "test qwe", in: editor)
+        }
+        let definition = (editor.string as NSString).range(of: "fn qwe").location
+        try expect(editor.testCodeLens?.menuItems(at: definition).map(\.title) == ["Run test"],
+                   "make the test available from the definition row's context menu")
+        let previousButton = try require(positionedButton("qwe", keyword: "fn qwe", in: editor),
+                                         "find the definition's Run test button before editing")
+        let previousX = previousButton.frame.minX
+        let failing = (editor.string as NSString).range(of: "false")
+        editor.insertText("true", replacementRange: failing)
+        try await wait("place the definition action after the edited code") {
+            guard let button = positionedButton("qwe", keyword: "fn qwe", in: editor) else { return false }
+            return button.frame.minX < previousX
+        }
+        try require(positionedButton("qwe", keyword: "fn qwe", in: editor),
+                    "find the updated definition action").performClick(nil)
+        try await waitForOutput("run the declaration test from the definition", in: document.window) { text in
+            guard let selected = text.range(of: "Declaration tests.decltest.qwe\nPassed") else { return false }
+            return text[selected.upperBound...].contains("Zig exited with status 0.")
+        }
+        try expect(try String(contentsOf: file, encoding: .utf8) == editor.string &&
+                   !output(in: document.window).contains("OtherTestRan"),
+                   "save latest edits and run only the linked test")
     }
 
     private static func configureTestsFrame(in document: DocumentWindow) throws -> PanelFrameView {
@@ -381,11 +439,15 @@ enum ZigTestCodeLensCheck {
     }
 
     private static func isPositioned(_ name: String, keyword: String, in editor: EditorTextView) -> Bool {
+        positionedButton(name, keyword: keyword, in: editor) != nil
+    }
+
+    private static func positionedButton(_ name: String, keyword: String, in editor: EditorTextView) -> NSButton? {
         let start = (editor.string as NSString).range(of: keyword).location
-        guard start != NSNotFound, let row = editor.laidOutLineBounds(at: start + 1), let button = button(name, in: editor) else {
-            return false
+        guard start != NSNotFound, let row = editor.laidOutLineBounds(at: start + 1) else { return nil }
+        return buttons(in: editor).first { button in
+            button.toolTip == "Run test “\(name)”" && abs(button.frame.minY - row.minY) < 0.5 && button.frame.minX > row.maxX
         }
-        return abs(button.frame.minY - row.minY) < 0.5 && button.frame.minX > row.maxX
     }
 
     private static func testsTerminal(in root: NSView?) -> LocalProcessTerminalView? {

@@ -1,20 +1,38 @@
 import Foundation
 
 struct ZigTestDeclaration: Equatable, Sendable {
-    struct Capture {
-        let header: Range<Int>
-        let name: Range<Int>
-        let isIdentifier: Bool
+    struct Captures {
+        struct Test {
+            let header: Range<Int>
+            let name: Range<Int>
+            let isIdentifier: Bool
+        }
+
+        var tests: [Test] = []
+        var definitions: [Range<Int>] = []
     }
 
     var header: NSRange
+    var definition: NSRange? = nil
     let name: String
     let namePrefix: String
     let nameLiteral: String
 
-    static func read(_ captures: [Capture], from units: [UInt16]) -> [Self] {
+    var anchors: [Int] {
+        if let definition { return [header.location, definition.location] }
+        return [header.location]
+    }
+
+    static func read(_ captures: Captures, from units: [UInt16]) -> [Self] {
+        func identifier(_ range: Range<Int>) -> ArraySlice<UInt16> {
+            let token = units[range]
+            if token.starts(with: "@\"".utf16), token.count >= 3 { return token.dropFirst(2).dropLast() }
+            return token
+        }
+
+        let definitions = Dictionary(grouping: captures.definitions, by: identifier)
         var anonymous = 0
-        return captures.compactMap { capture in
+        return captures.tests.compactMap { capture in
             let header = NSRange(capture.header)
             guard !capture.name.isEmpty else {
                 let ordinal = anonymous
@@ -24,11 +42,14 @@ struct ZigTestDeclaration: Equatable, Sendable {
             let token = String(decoding: units[capture.name], as: UTF16.self)
             let literal = capture.isIdentifier && token.hasPrefix("@\"") ? String(token.dropFirst()) : token
             let prefix = capture.isIdentifier ? ".decltest." : ".test."
+            let matches = capture.isIdentifier ? definitions[identifier(capture.name)] : nil
+            let definition = matches?.count == 1 ? matches?.first.map { NSRange($0) } : nil
             if literal.first == "\"", literal.last == "\"", literal.count >= 2 {
-                return Self(header: header, name: String(literal.dropFirst().dropLast()), namePrefix: prefix, nameLiteral: literal)
+                return Self(header: header, definition: definition, name: String(literal.dropFirst().dropLast()),
+                            namePrefix: prefix, nameLiteral: literal)
             }
             guard capture.isIdentifier else { return nil }
-            return Self(header: header, name: token, namePrefix: prefix, nameLiteral: quoted(token))
+            return Self(header: header, definition: definition, name: token, namePrefix: prefix, nameLiteral: quoted(token))
         }
     }
 

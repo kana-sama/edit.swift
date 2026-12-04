@@ -170,7 +170,7 @@ enum SyntaxEngine {
     }()
 
     private static let readZigTests: EditZigTests? = {
-        guard let library, let entry = dlsym(library, "edit_zig_tests_v1") else { return nil }
+        guard let library, let entry = dlsym(library, "edit_zig_tests_v2") else { return nil }
         return unsafeBitCast(entry, to: EditZigTests.self)
     }()
 
@@ -261,12 +261,16 @@ enum SyntaxEngine {
 
         func zigTests() -> [ZigTestDeclaration]? {
             guard language == .zig, let readZigTests else { return nil }
-            var captures: [ZigTestDeclaration.Capture] = []
+            var captures = ZigTestDeclaration.Captures()
             let found = withUnsafeMutablePointer(to: &captures) { output in
                 readZigTests(UnsafeRawPointer(tree), { context, start, headerEnd, nameStart, nameEnd, isIdentifier in
-                    context?.assumingMemoryBound(to: [ZigTestDeclaration.Capture].self).pointee.append(.init(
+                    context?.assumingMemoryBound(to: ZigTestDeclaration.Captures.self).pointee.tests.append(.init(
                         header: Int(start)..<Int(headerEnd), name: Int(nameStart)..<Int(nameEnd), isIdentifier: isIdentifier
                     ))
+                }, { context, nameStart, nameEnd in
+                    context?.assumingMemoryBound(to: ZigTestDeclaration.Captures.self).pointee.definitions.append(
+                        Int(nameStart)..<Int(nameEnd)
+                    )
                 }, { _ in Task.isCancelled }, output)
             }
             return found ? ZigTestDeclaration.read(captures, from: units) : nil
