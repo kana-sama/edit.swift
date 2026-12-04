@@ -38,11 +38,12 @@ enum PanelSpaceOverviewCheck {
             onDelete: { closed.append($0) }, onDismiss: { dismissed += 1 })
         let bottomSize = NSSize(width: 920, height: 200)
         let rightSize = NSSize(width: 340, height: 640)
-        let window = NSWindow(contentRect: NSRect(origin: .zero, size: bottomSize),
-                              styleMask: .borderless, backing: .buffered, defer: false)
+        let window = EditorDocumentWindow(contentRect: NSRect(origin: .zero, size: bottomSize),
+                                             styleMask: .borderless, backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.alphaValue = 0
         window.ignoresMouseEvents = true
+        window.showPanelControlFocusForCheck = true
         guard let host = window.contentView else { throw Failure("Host the gallery inside a panel.") }
         controller.view.frame = host.bounds
         controller.view.autoresizingMask = [.width, .height]
@@ -70,11 +71,14 @@ enum PanelSpaceOverviewCheck {
             view.cacheDisplay(in: view.bounds, to: image)
             return image
         }
+        func showsFocusRing(_ button: NSButton) -> Bool {
+            button.layer?.sublayers?.contains { $0 is CAShapeLayer && !$0.isHidden } == true
+        }
         window.layoutIfNeeded()
         controller.focusSelection()
         let first = try button("SpaceCard", 0)
         guard window.firstResponder === first, first.accessibilityHelp()?.contains("Pong") == true,
-              !first.bounds.isEmpty, !window.isVisible else {
+              showsFocusRing(first), !first.bounds.isEmpty, !window.isVisible else {
             throw Failure("Focus the current space and describe its contents in the unordered overview.")
         }
         try capture(window)
@@ -134,7 +138,7 @@ enum PanelSpaceOverviewCheck {
         }
         try checkBackdrop(in: host, gallery: controller, card: portrait)
         controller.setTransitionSpace(ids[0])
-        guard try greenBounds() == nil, controller.thumbnailRect(for: ids[0], in: host) == portrait else {
+        guard try greenBounds() == nil, !showsFocusRing(first), controller.thumbnailRect(for: ids[0], in: host) == portrait else {
             throw Failure("Leave room for the animated picture at exactly the same destination.")
         }
         controller.setTransitionSpace(nil)
@@ -150,7 +154,10 @@ enum PanelSpaceOverviewCheck {
             throw Failure("Reveal the current space on a deep row while the overview stays compact.")
         }
         try press(kVK_RightArrow)
-        guard window.firstResponder === (try button("NewSpace")) else { throw Failure("Reach the plus tile using the arrows.") }
+        let plus = try button("NewSpace")
+        guard window.firstResponder === plus, showsFocusRing(plus), !showsFocusRing(last) else {
+            throw Failure("Move the local focus outline from the selected card to the plus tile.")
+        }
         try press(kVK_Return)
         try press(kVK_LeftArrow)
         try press(kVK_UpArrow)

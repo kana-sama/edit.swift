@@ -14,25 +14,18 @@ extension PanelFrameKind {
 }
 
 @MainActor
-final class PanelFrameChooser: NSView {
+final class PanelFrameChooser: NSView, PanelFocusRingHost {
     private let buttons = PanelFrameKind.allCases.filter { $0 != .empty }.map { ContentButton($0) }
     private let compact = NSPopUpButton(frame: .zero, pullsDown: true)
-    private let focusRing = CAShapeLayer()
+    private let focusRing = PanelFocusRing()
     private var columns = 0
     var onChoose: ((PanelFrameKind) -> Void)?
 
     override init(frame: NSRect) {
         super.init(frame: frame)
         identifier = .init("Edit.Panel.ChooseContent")
-        // Keep the ring in the chooser hierarchy so compositor transforms move
-        // it with the control from the first frame of a gesture.
         wantsLayer = true
         clipsToBounds = false
-        focusRing.fillColor = nil
-        focusRing.lineWidth = 3
-        focusRing.zPosition = 1
-        focusRing.isHidden = true
-        layer?.addSublayer(focusRing)
         compact.identifier = .init("Edit.Panel.ChooseMenu")
         compact.controlSize = .small
         compact.bezelStyle = .accessoryBarAction
@@ -122,29 +115,13 @@ final class PanelFrameChooser: NSView {
     }
 
     func refreshFocusRing() {
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        defer { CATransaction.commit() }
-        guard let window = window as? EditorDocumentWindow, window.showsPanelControlFocus,
-              let control = window.firstResponder as? NSControl, control.superview === self,
-              !control.isHiddenOrHasHiddenAncestor, !control.bounds.isEmpty else {
-            focusRing.isHidden = true
-            return
-        }
-        let radius: CGFloat = control === compact ? 7 : 9
-        let halfStroke = focusRing.lineWidth / 2
-        focusRing.frame = control.frame.insetBy(dx: -2 - halfStroke, dy: -2 - halfStroke)
-        let outline = focusRing.bounds.insetBy(dx: halfStroke, dy: halfStroke)
-        focusRing.path = CGPath(roundedRect: outline, cornerWidth: radius, cornerHeight: radius, transform: nil)
-        effectiveAppearance.performAsCurrentDrawingAppearance {
-            focusRing.strokeColor = NSColor.keyboardFocusIndicatorColor.cgColor
-        }
-        focusRing.contentsScale = window.backingScaleFactor
-        focusRing.isHidden = false
+        let control = PanelFocusRing.focusedView(in: window)
+        let rect = control?.superview === self ? control?.frame.insetBy(dx: -2, dy: -2) : nil
+        focusRing.update(in: self, rect: rect, radius: control === compact ? 7 : 9)
     }
 
 #if EDIT_AGENT_CHECKS
-    var focusRingForCheck: CALayer? { focusRing.isHidden ? nil : focusRing }
+    var focusRingForCheck: CAShapeLayer? { focusRing.visibleLayerForCheck }
 #endif
 
     @objc private func chooseButton(_ button: ContentButton) { onChoose?(button.kind) }

@@ -27,7 +27,7 @@ enum PanelFrameAction: Int, CaseIterable {
 }
 
 @MainActor
-final class PanelFrameHeader: NSView, NSDraggingSource, NSMenuDelegate {
+final class PanelFrameHeader: NSView, PanelFocusRingHost, NSDraggingSource, NSMenuDelegate {
     weak var owner: PanelFrameView?
     var isFocused = false {
         didSet {
@@ -44,6 +44,7 @@ final class PanelFrameHeader: NSView, NSDraggingSource, NSMenuDelegate {
     private let chooseGame = NSButton()
     private let rerun = NSButton()
     private let buttons = PanelFrameAction.allCases.map { (action: $0, button: NSButton()) }
+    private let focusRing = PanelFocusRing()
     private static let buttonWidth: CGFloat = 24
     private static let trailingInset: CGFloat = 2
     private var kind: PanelFrameKind = .empty
@@ -53,6 +54,7 @@ final class PanelFrameHeader: NSView, NSDraggingSource, NSMenuDelegate {
     override init(frame: NSRect) {
         super.init(frame: frame)
         identifier = .init("Edit.Panel.FrameHeader")
+        wantsLayer = true
         icon.imageScaling = .scaleNone
         icon.contentTintColor = .secondaryLabelColor
         icon.setAccessibilityElement(false)
@@ -136,6 +138,7 @@ final class PanelFrameHeader: NSView, NSDraggingSource, NSMenuDelegate {
 
     override func layout() {
         super.layout()
+        defer { refreshFocusRing() }
         let slots = availableSlots
         var x = leadingWidth
         chooseGame.isHidden = !showsGameButton
@@ -160,6 +163,26 @@ final class PanelFrameHeader: NSView, NSDraggingSource, NSMenuDelegate {
         icon.frame = NSRect(x: 3, y: 0.5, width: min(22, max(0, leadingWidth - 3)), height: bounds.height)
         title.frame = NSRect(x: 24, y: floor((bounds.height - 16) / 2), width: max(0, leadingWidth - 26), height: 16)
     }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        refreshFocusRing()
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        refreshFocusRing()
+    }
+
+    func refreshFocusRing() {
+        let button = PanelFocusRing.focusedView(in: window) as? NSButton
+        let rect = button?.superview === self ? button?.frame.insetBy(dx: 2, dy: 2) : nil
+        focusRing.update(in: self, rect: rect, radius: 5)
+    }
+
+#if EDIT_AGENT_CHECKS
+    var focusRingForCheck: CAShapeLayer? { focusRing.visibleLayerForCheck }
+#endif
 
     override func hitTest(_ point: NSPoint) -> NSView? {
         let hit = super.hitTest(point)

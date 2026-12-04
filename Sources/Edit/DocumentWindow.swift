@@ -48,15 +48,13 @@ final class EditorDocumentWindow: NSWindow {
     override func becomeKey() {
         updateTitlebarTrackingArea()
         super.becomeKey()
-        focusedPanelFrame?.refreshChooserFocusRing()
-        focusedPanelFrame?.panel?.refreshSwipeFocusRing()
+        PanelFocusRing.host(for: firstResponder)?.refreshFocusRing()
     }
 
     override func resignKey() {
         panelSwipe.reset()
         super.resignKey()
-        focusedPanelFrame?.refreshChooserFocusRing()
-        focusedPanelFrame?.panel?.refreshSwipeFocusRing()
+        PanelFocusRing.host(for: firstResponder)?.refreshFocusRing()
     }
 
     private(set) weak var focusedPanelFrame: PanelFrameView?
@@ -74,8 +72,11 @@ final class EditorDocumentWindow: NSWindow {
     override func makeFirstResponder(_ responder: NSResponder?) -> Bool {
         let previous = firstResponder
         let previousFrame = focusedPanelFrame
-        let previousPanel = previousFrame?.panel
+        let previousRingHost = PanelFocusRing.host(for: previous)
+        PanelFocusRing.suppressNativeRing(for: responder)
         guard super.makeFirstResponder(responder) else { return false }
+        // AppKit can substitute the field editor or another view for the requested responder.
+        PanelFocusRing.suppressNativeRing(for: firstResponder)
         let frame = PanelFrameView.containing(firstResponder)
         if frame !== previousFrame {
             focusedPanelFrame = frame
@@ -84,10 +85,9 @@ final class EditorDocumentWindow: NSWindow {
         }
         frame?.onContentFocus?()
         if firstResponder !== previous {
-            previousFrame?.refreshChooserFocusRing()
-            if previousFrame !== frame { frame?.refreshChooserFocusRing() }
-            if previousPanel !== frame?.panel { previousPanel?.refreshSwipeFocusRing() }
-            frame?.panel?.refreshSwipeFocusRing()
+            previousRingHost?.refreshFocusRing()
+            let host = PanelFocusRing.host(for: firstResponder)
+            if host !== previousRingHost { host?.refreshFocusRing() }
         }
         return true
     }

@@ -178,7 +178,7 @@ enum PanelSpaceSwipeCheck {
             guard let choice = window.firstResponder as? NSButton,
                   let nextChoice = PanelSessionCheck.find("Edit.Panel.Choose.preview", in: right) as? NSButton,
                   let chooser = choice.superview as? PanelFrameChooser, let chooserLayer = chooser.layer,
-                  let ring = chooser.focusRingForCheck as? CAShapeLayer, ring.superlayer === chooserLayer,
+                  let ring = chooser.focusRingForCheck, ring.superlayer === chooserLayer,
                   let ringColor = ring.strokeColor,
                   let rightPlane = rightCanvas.swipeLayerForCheck, let canvasLayer = rightCanvas.layer,
                   choice.focusRingType == .none, nextChoice.focusRingType == .none else {
@@ -190,7 +190,7 @@ enum PanelSpaceSwipeCheck {
                 throw Failure("Paint the chooser’s ring before the swipe.")
             }
             try wheel(82, phase: .began, at: rightPoint)
-            guard chooser.focusRingForCheck === ring, rightCanvas.swipeFocusLayerForCheck == nil,
+            guard chooser.focusRingForCheck === ring, choice.focusRingType == .none,
                   window.firstResponder === choice else {
                 throw Failure("Keep the chooser's own ring and keyboard focus through the swipe.")
             }
@@ -212,7 +212,7 @@ enum PanelSpaceSwipeCheck {
             }
             try wheel(phase: .cancelled, at: rightPoint)
             try await settle()
-            guard chooser.focusRingForCheck === ring, rightCanvas.swipeFocusLayerForCheck == nil,
+            guard chooser.focusRingForCheck === ring,
                   nextChoice.focusRingType == .none, window.firstResponder === nextChoice else {
                 throw Failure("Restore the resting focus ring after the return animation.")
             }
@@ -288,7 +288,7 @@ enum PanelSpaceSwipeCheck {
                 throw Failure("Focus the Lean report and its frame before swiping.")
             }
             try wheel(-80, phase: .began, at: rightPoint)
-            guard rightCanvas.stagedSwipeID == peerIDs[1], rightCanvas.swipeFocusLayerForCheck == nil,
+            guard rightCanvas.stagedSwipeID == peerIDs[1], report.focusRingType == .none,
                   window.firstResponder === report, window.focusedPanelFrame === frame else {
                 throw Failure("Keep only the Lean frame outline while its focused report is sliding.")
             }
@@ -320,6 +320,70 @@ enum PanelSpaceSwipeCheck {
             let bottomOverview = try PanelSessionCheck.openOverview(in: bottom)
             try checkGap(bottomSwipeGap, between: ids, in: bottomOverview, canvas: canvas)
         }
+
+        try PanelSessionCheck.select(1, in: right)
+        try await settle()
+        try PanelSessionCheck.fill(.preview, in: document)
+        window.layoutIfNeeded()
+        window.showPanelControlFocusForCheck = true
+        guard let frame = window.focusedPanelFrame, let preview = frame.body as? PlaydatePreviewView,
+              let button = PanelSessionCheck.find("Edit.Playdate.ChooseGame", in: frame.header) as? NSButton,
+              let lcd = PanelSessionCheck.find("Edit.Playdate.LCD", in: preview)?.layer,
+              let headerLayer = frame.header.layer, let canvasLayer = rightCanvas.layer else {
+            throw Failure("Find the mounted Playdate display and its header action.")
+        }
+
+        // The window must enforce this before a native control gets focus, even if a new control requests a ring.
+        button.focusRingType = .exterior
+        guard window.makeFirstResponder(button), window.firstResponder === button, button.focusRingType == .none,
+              let ring = frame.header.focusRingForCheck, ring.superlayer === headerLayer else {
+            throw Failure("Focus a native header control using its own composited ring.")
+        }
+        let restingRing = canvasLayer.convert(ring.frame, from: headerLayer)
+        try wheel(82, phase: .began, at: rightPoint)
+        if !reduceMotion {
+            let movingRing = canvasLayer.convert(ring.frame, from: headerLayer)
+            guard frame.header.focusRingForCheck === ring, window.firstResponder === button,
+                  movingRing.midX > restingRing.midX + 20,
+                  movingRing == restingRing.offsetBy(dx: rightCanvas.swipeLayerForCheck?.affineTransform().tx ?? 0, dy: 0) else {
+                throw Failure("Move the header control's focus ring with its space.")
+            }
+        }
+        try wheel(phase: .cancelled, at: rightPoint)
+        try await settle()
+        window.displayIfNeeded()
+        let bezel = try paintedBezel(above: lcd, in: canvasLayer)
+        preview.focusControls()
+        guard window.firstResponder === preview, frame.header.isFocused, frame.header.focusRingForCheck == nil,
+              preview.focusRingType == .none, preview.focusRingMaskBounds.isEmpty,
+              try paintedBezel(above: lcd, in: canvasLayer) == bezel else {
+            throw Failure("Indicate Playdate keyboard focus in its header and leave the bezel clear.")
+        }
+        try wheel(125, phase: .began, at: rightPoint)
+        guard window.firstResponder === preview, peer.snapshot().selectedSpace == peerIDs[1],
+              preview.focusRingType == .none, frame.header.focusRingForCheck == nil,
+              try paintedBezel(above: lcd, in: canvasLayer) == bezel else {
+            throw Failure("Keep Playdate focused without adding an outline while the swipe is held.")
+        }
+        try wheel(phase: .ended, at: rightPoint)
+        try await settle()
+        guard preview.window == nil, window.firstResponder === report, peer.snapshot().selectedSpace == peerIDs[0] else {
+            throw Failure("Hand keyboard focus from Playdate to the previous space after landing.")
+        }
+    }
+
+    private static func paintedBezel(above lcd: CALayer, in panel: CALayer) throws -> Data {
+        let screen = panel.convert(lcd.bounds, from: lcd)
+        guard !screen.isEmpty, screen.midX + 6 < panel.bounds.maxX,
+              let bitmap = CGContext(data: nil, width: 12, height: 14, bitsPerComponent: 8, bytesPerRow: 0,
+                                     space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
+              let pixels = bitmap.data else { throw Failure("Sample the LCD and surrounding bezel inside the panel.") }
+        bitmap.translateBy(x: -(floor(screen.midX) - 6), y: -(floor(screen.maxY) - 3))
+        panel.render(in: bitmap)
+        guard pixels.load(fromByteOffset: 3, as: UInt8.self) == 255 else {
+            throw Failure("Render the Playdate case and bezel in the sampled frame.")
+        }
+        return Data(bytes: pixels, count: bitmap.bytesPerRow * bitmap.height)
     }
 
     @discardableResult

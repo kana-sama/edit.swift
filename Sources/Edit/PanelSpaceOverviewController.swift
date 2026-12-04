@@ -36,7 +36,6 @@ final class PanelSpaceOverviewController: NSViewController {
         view.identifier = .init("Edit.Panel.SpaceOverview")
         view.setAccessibilityLabel("Spaces")
         add.identifier = .init("Edit.Panel.NewSpace")
-        add.wantsLayer = true
         add.setAccessibilityLabel("New Space")
         add.toolTip = "New Space"
         add.target = self
@@ -300,12 +299,47 @@ final class PanelSpaceOverviewController: NSViewController {
 
     private final class Grid: NSView { override var isFlipped: Bool { true } }
 
-    private class OverviewButton: NSButton {
+    private class OverviewButton: NSButton, PanelFocusRingHost {
+        private let focusRing = PanelFocusRing()
         weak var overview: PanelSpaceOverviewController?
+
+        override init(frame: NSRect) {
+            super.init(frame: frame)
+            wantsLayer = true
+            focusRingType = .none
+        }
+
+        required init?(coder: NSCoder) { nil }
+
         override var acceptsFirstResponder: Bool { isEnabled }
         override var isFlipped: Bool { true }
         override func keyDown(with event: NSEvent) {
             if overview?.handleKey(event, from: self) != true { super.keyDown(with: event) }
+        }
+
+        var focusOutline: (rect: NSRect, radius: CGFloat, opacity: CGFloat?) {
+            (bounds.insetBy(dx: 1.5, dy: 1.5), 7, nil)
+        }
+
+        func refreshFocusRing() {
+            let outline = focusOutline
+            let focused = PanelFocusRing.focusedView(in: window) === self
+            focusRing.update(in: self, rect: focused ? outline.rect : nil, radius: outline.radius, opacity: outline.opacity)
+        }
+
+        override func layout() {
+            super.layout()
+            refreshFocusRing()
+        }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            refreshFocusRing()
+        }
+
+        override func viewDidChangeEffectiveAppearance() {
+            super.viewDidChangeEffectiveAppearance()
+            refreshFocusRing()
         }
 
         func symbol(_ name: String, color: NSColor, weight: NSFont.Weight, in rect: NSRect) {
@@ -317,20 +351,28 @@ final class PanelSpaceOverviewController: NSViewController {
     }
 
     private class TileButton: OverviewButton {
-        override func drawFocusRingMask() { outline.fill() }
         var outline: NSBezierPath { NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 1), xRadius: 7, yRadius: 7) }
-        override var focusRingMaskBounds: NSRect { bounds }
 
         override init(frame: NSRect) {
             super.init(frame: frame)
             title = ""
             isBordered = false
-            focusRingType = .exterior
         }
         required init?(coder: NSCoder) { nil }
     }
 
     private final class AddButton: TileButton {
+        override var focusOutline: (rect: NSRect, radius: CGFloat, opacity: CGFloat?) {
+            (bounds, 8, nil)
+        }
+
+        override init(frame: NSRect) {
+            super.init(frame: frame)
+            clipsToBounds = false
+        }
+
+        required init?(coder: NSCoder) { nil }
+
         override func draw(_ dirtyRect: NSRect) {
             let path = outline
             NSColor.windowBackgroundColor.setFill()
@@ -348,6 +390,11 @@ final class PanelSpaceOverviewController: NSViewController {
 
     private final class CloseButton: OverviewButton {
         weak var tile: ThumbnailButton?
+
+        override var focusOutline: (rect: NSRect, radius: CGFloat, opacity: CGFloat?) {
+            (bounds.insetBy(dx: 1.5, dy: 1.5), 10, nil)
+        }
+
         override func resignFirstResponder() -> Bool {
             let result = super.resignFirstResponder()
             if result { DispatchQueue.main.async { [weak self] in self?.tile?.updateClose() } }
@@ -374,6 +421,7 @@ final class PanelSpaceOverviewController: NSViewController {
             didSet {
                 guard oldValue != transitioning else { return }
                 updateClose()
+                refreshFocusRing()
                 needsDisplay = true
                 needsLayout = true
             }
@@ -383,9 +431,6 @@ final class PanelSpaceOverviewController: NSViewController {
             self.space = space
             super.init(frame: .zero)
             identifier = .init("Edit.Panel.SpaceCard.\(space.id.uuidString)")
-            // Keep the focus outline on the thumbnail layer, beneath its close button.
-            focusRingType = .none
-            wantsLayer = true
             layerContentsRedrawPolicy = .onSetNeedsDisplay
             layerContentsPlacement = .scaleProportionallyToFit
             layer?.cornerRadius = 7
@@ -399,6 +444,10 @@ final class PanelSpaceOverviewController: NSViewController {
                                            owner: self))
         }
         required init?(coder: NSCoder) { nil }
+
+        override var focusOutline: (rect: NSRect, radius: CGFloat, opacity: CGFloat?) {
+            (transitioning ? .zero : bounds.insetBy(dx: 1.5, dy: 1.5), 5.5, 1)
+        }
 
         func update(_ space: PanelSpacePreview, number: Int, current: Bool) {
             if space.snapshot !== self.space.snapshot || (space.snapshot == nil && space.layout != self.space.layout) {
@@ -486,13 +535,8 @@ final class PanelSpaceOverviewController: NSViewController {
             }
             layer.contents = preparedPixels
             layer.contentsGravity = .resizeAspect
-            if window?.firstResponder === self {
-                layer.borderWidth = 3
-                layer.borderColor = NSColor.keyboardFocusIndicatorColor.withAlphaComponent(1).cgColor
-            } else {
-                layer.borderWidth = PanelFrameBorder.width
-                layer.borderColor = PanelFrameBorder.restingDividerColor.cgColor
-            }
+            layer.borderWidth = PanelFrameBorder.width
+            layer.borderColor = PanelFrameBorder.restingDividerColor.cgColor
         }
     }
 }

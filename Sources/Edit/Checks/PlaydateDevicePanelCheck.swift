@@ -113,7 +113,9 @@ enum PlaydateDevicePanelCheck {
                              charactersIgnoringModifiers: "", isARepeat: repeated, keyCode: UInt16(code))!
         }
         panel.focusControls()
-        guard window.firstResponder === panel else { throw Failure("Focus controls after selecting the game") }
+        guard window.firstResponder === panel, panel.focusRingType == .none, panel.focusRingMaskBounds.isEmpty else {
+            throw Failure("Focus the game controls without outlining the display")
+        }
         for (code, name) in keys {
             transitions = []
             window.sendEvent(event(.keyDown, code))

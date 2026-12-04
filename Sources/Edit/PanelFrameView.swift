@@ -75,10 +75,7 @@ class PanelFrameView: NSView {
     }
 
     static func containing(_ responder: NSResponder?) -> PanelFrameView? {
-        var view = responder as? NSView
-        if let editor = view as? NSTextView, editor.isFieldEditor, let field = editor.delegate as? NSView {
-            view = field
-        }
+        var view = PanelFocusRing.responderView(responder)
         while let current = view {
             if let frame = current as? PanelFrameView { return frame }
             view = current.superview
@@ -96,8 +93,6 @@ class PanelFrameView: NSView {
         layoutSubtreeIfNeeded()
         chooser.focus()
     }
-
-    func refreshChooserFocusRing() { chooser.refreshFocusRing() }
 
     override func layout() {
         super.layout()

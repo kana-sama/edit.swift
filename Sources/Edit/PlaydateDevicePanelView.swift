@@ -73,7 +73,7 @@ final class PlaydatePreviewView: PlaydateDevicePanelView, NSOpenSavePanelDelegat
         bezel.layer?.backgroundColor = Self.bezelColor.cgColor
         bezel.layer?.cornerRadius = Self.bezelRadius
         addSubview(bezel)
-        focusRingType = .exterior
+        focusRingType = .none
         lcd.identifier = .init("Edit.Playdate.LCD")
         lcd.onClick = { [weak self] in self?.focusControls() }
         lcd.setAccessibilityElement(true)
@@ -133,7 +133,6 @@ final class PlaydatePreviewView: PlaydateDevicePanelView, NSOpenSavePanelDelegat
         if lcd.frame != screen {
             lcd.frame = screen
             bezel.frame = screen.isEmpty ? .zero : screen.insetBy(dx: -Self.bezelWidth, dy: -Self.bezelWidth)
-            noteFocusRingMaskChanged()
         }
         let side = min(32, screen.width, screen.height)
         indicator.frame = NSRect(x: screen.midX - side / 2, y: screen.midY - side / 2, width: side, height: side)
@@ -281,11 +280,6 @@ final class PlaydatePreviewView: PlaydateDevicePanelView, NSOpenSavePanelDelegat
         let pressed = held
         held.removeAll()
         for key in pressed { onButton?(key, false) }
-    }
-
-    override var focusRingMaskBounds: NSRect { bezel.frame }
-    override func drawFocusRingMask() {
-        NSBezierPath(roundedRect: focusRingMaskBounds, xRadius: Self.bezelRadius, yRadius: Self.bezelRadius).fill()
     }
 
     override func resignFirstResponder() -> Bool {

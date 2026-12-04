@@ -266,7 +266,6 @@ final class TerminalPanel: NSObject {
     func clear() { selectedSpace?.last.terminalPane?.clear() }
     func stopLearningStartupPrompt() { selectedSpace?.last.terminalPane?.stopLearningStartupPrompt() }
     func focusPanel() { if let frame = selectedSpace?.last { focus(frame) } }
-    func refreshSwipeFocusRing() { canvas.refreshSwipeFocusRing() }
 
     private func remember(_ frame: PanelFrame) {
         guard frameDrag == nil, let space = selectedSpace, frame.panel === self, space.frames.contains(frame) else { return }
