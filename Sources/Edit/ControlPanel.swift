@@ -720,7 +720,7 @@ final class ControlPanel: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSTab
         let rows = sourceEntries()
         let pinnedFiles = mode == .files ? pinnedFileEntries(reusing: rows) : []
         let folder = mode == .files ? document?.folderURL : nil
-        let reference = mode == .files ? RelativeFileReference(query.trimmingCharacters(in: .whitespaces)) : nil
+        let reference = mode == .files ? FileReference(relativePath: query.trimmingCharacters(in: .whitespaces)) : nil
         let referenceDirectory = reference?.hasPosition == true ? document?.relativeFileDirectory : nil
         let path = folder == nil ? nil : FolderFileSearch.DirectoryQuery(query)
         let scope = folder.map { FolderFileSearch.Scope(folder: $0, components: path?.components) }
@@ -736,7 +736,7 @@ final class ControlPanel: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSTab
         pending = true
         request = Task { [weak self] in
             let worker = Task.detached(priority: .userInitiated) {
-                () -> ([ControlMatch], [ControlEntry], String?, RelativeFileReference.Target?) in
+                () -> ([ControlMatch], [ControlEntry], String?, FileReference.Target?) in
                 if let reference, let referenceDirectory, let target = await reference.resolve(in: referenceDirectory),
                    !FolderFileSearch.isExcludedFile(target.file) {
                     return ([], [], nil, target)

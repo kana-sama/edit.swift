@@ -1501,7 +1501,7 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
                                   filesOnly: filesOnly)
     }
 
-    func openTerminalLink(_ link: RelativeFileReference, relativeTo directory: URL, in document: DocumentWindow) {
+    func openTerminalLink(_ link: FileReference, relativeTo directory: URL, in document: DocumentWindow) {
         guard let request = beginOpening(in: document, while: { true }) else { return }
         Task {
             guard let target = await link.resolve(in: directory), isCurrent(request, at: target.file) else { return }

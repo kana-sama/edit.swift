@@ -176,7 +176,7 @@ enum TerminalCheck {
     }
 
     static func checkFolderSessions(in app: Edit) async throws {
-        try await checkRelativeFileLinks(in: app)
+        try await checkFileLinks(in: app)
         let root = FileManager.default.temporaryDirectory.appending(path: "terminal-projects-\(UUID())", directoryHint: .isDirectory)
         let first = root.appending(path: "Project One", directoryHint: .isDirectory)
         let second = root.appending(path: "Project Two", directoryHint: .isDirectory)
@@ -349,7 +349,7 @@ enum TerminalCheck {
         print("Edit passed its native terminal folder-session checks without activation.")
     }
 
-    private static func checkRelativeFileLinks(in app: Edit) async throws {
+    private static func checkFileLinks(in app: Edit) async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: "terminal-links-\(UUID())", directoryHint: .isDirectory)
         let nested = root.appending(path: "nested", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: nested, withIntermediateDirectories: true)
@@ -358,6 +358,7 @@ enum TerminalCheck {
         let folderTarget = root.appending(path: "target.txt")
         let compilerTarget = root.appending(path: "src/main.zig")
         let partialMatchTarget = root.appending(path: "src%/main.zig")
+        let absoluteTarget = root.appending(path: "aoc/aoc.zig")
         let sibling = nested.appending(path: "target.txt")
         let compilerPrefix = String(repeating: "// line\n", count: 110)
         let compilerText = compilerPrefix + "// " + String(repeating: "x", count: 40)
@@ -366,6 +367,11 @@ enum TerminalCheck {
             try FileManager.default.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
             try compilerText.write(to: target, atomically: true, encoding: .utf8)
         }
+        let absolutePrefix = String(repeating: "// line\n", count: 218)
+        let absoluteText = absolutePrefix + "// " + String(repeating: "y", count: 50)
+        let absoluteCaret = NSRange(location: absolutePrefix.utf16.count + 41, length: 0)
+        try FileManager.default.createDirectory(at: absoluteTarget.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try absoluteText.write(to: absoluteTarget, atomically: true, encoding: .utf8)
         try "original".write(to: source, atomically: true, encoding: .utf8)
         try "root\nsecond".write(to: folderTarget, atomically: true, encoding: .utf8)
         try "sibling".write(to: sibling, atomically: true, encoding: .utf8)
@@ -393,8 +399,9 @@ enum TerminalCheck {
         document.showTerminal()
         let terminal = try require(document.window.firstResponder as? LocalProcessTerminalView, "focus the folder terminal")
         terminal.feed(text: "\u{1b}]7;\(nested.absoluteString)\u{7}")
+        let absoluteLink = absoluteTarget.path + ":219:42"
         let generation = document.openRequestGeneration
-        try click("src/main.zig:111:34: error: expected expression", in: terminal, modifiers: [])
+        try click(absoluteLink, in: terminal, modifiers: [])
         try expect(document.openRequestGeneration == generation, "leave an ordinary terminal click available for selection")
         let (pending, release) = AsyncStream<Void>.makeStream()
         var staged = false
@@ -406,15 +413,19 @@ enum TerminalCheck {
             release.finish()
             document.beforeInstallFileForCheck = nil
         }
-        try click("src/main.zig:111:34: error: expected expression", in: terminal)
-        try await waitFor("stage the clicked file from the project root") { staged }
+        try click(absoluteLink, in: terminal)
+        try await waitFor("stage the file clicked through an absolute compiler location") { staged }
         try expect(document.window.title.hasSuffix("start here.txt") && document.editor.string == "original",
                    "keep the current title and text while the terminal link opens")
         release.finish()
+        try await waitFor("show the absolute target with its title on the first frame") { document.window.title.hasSuffix("aoc.zig") }
+        try expect(document.editor.string == absoluteText && document.editor.selectedRange() == absoluteCaret &&
+                   document.window.attachedSheet == nil, "open the absolute path with the caret at line 219, column 42")
+        document.beforeInstallFileForCheck = nil
+        try click("src/main.zig:111:34: error: expected expression", in: terminal)
         try await waitFor("open the folder target at the compiler location") { document.window.title.hasSuffix("main.zig") }
         try expect(document.editor.string == compilerText && document.editor.selectedRange() == compilerCaret,
                    "show the target text and caret together with the title")
-        document.beforeInstallFileForCheck = nil
         try click("src%/main.zig:111:34", in: terminal, column: 9)
         try await waitFor("recover the relative token when SwiftTerm matches only /main.zig:111:34") {
             document.fileURL == FileBuffer.canonicalURL(partialMatchTarget)
@@ -425,6 +436,10 @@ enum TerminalCheck {
         try await waitFor("open the dot-relative path at the compiler location") {
             document.window.title.hasSuffix("target.txt") && document.editor.string == "root\nsecond" &&
             document.editor.selectedRange() == NSRange(location: 7, length: 0)
+        }
+        try click("\u{1b}]8;;\(source.absoluteString):1:4\u{7}source\u{1b}]8;;\u{7}", in: terminal)
+        try await waitFor("open a local file URL with an encoded space and a compiler location") {
+            document.editor.string == "original" && document.editor.selectedRange() == NSRange(location: 3, length: 0)
         }
 
         let standalone = app.makeDocument()
@@ -440,12 +455,13 @@ enum TerminalCheck {
         try await waitFor("resolve an OSC 8 link from the newly displayed file in the same pane") {
             standalone.editor.string == "original" && standalone.window.title.hasSuffix("start here.txt")
         }
-        try expect(document.editor.string == "root\nsecond" && !standalone.window.isVisible,
+        try expect(document.editor.string == "original" && !standalone.window.isVisible,
                    "open each terminal link in its own window")
-        let missing = try require(RelativeFileReference("../missing.txt"), "recognize a parent-relative link")
+        let missing = try require(TerminalFileLink.reference(for: "../missing.txt"), "recognize a parent-relative link")
         try expect(await missing.resolve(in: nested) == nil, "leave a missing target unopened")
-        try expect(RelativeFileReference("https://example.com") == nil && RelativeFileReference("/tmp/file") == nil,
-                   "delegate web links and absolute paths to SwiftTerm")
+        try expect(TerminalFileLink.reference(for: "https://example.com") == nil &&
+                   TerminalFileLink.reference(for: "file://example.com/tmp/file", isExplicit: true) == nil,
+                   "delegate web links and remote file URLs to SwiftTerm")
     }
 
     private static func checkFrameTitlesAndContextActions(in app: Edit) async throws {

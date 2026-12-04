@@ -31,7 +31,7 @@ final class TerminalPanel: NSObject {
     private let content = TerminalSlot()
     private let canvas = PanelSpaceCanvas()
     private let directory: () -> URL
-    private let onFileLink: (RelativeFileReference) -> Void
+    private let onFileLink: (FileReference) -> Void
     private let playdateSession: () -> PlaydatePanelSession
     private let leanInfoview: LeanInfoviewModel
     private let shell: String?
@@ -45,7 +45,7 @@ final class TerminalPanel: NSObject {
     private var visible = false
     private var closed = false
 
-    init(dock: TerminalDock, directory: @escaping () -> URL, onFileLink: @escaping (RelativeFileReference) -> Void,
+    init(dock: TerminalDock, directory: @escaping () -> URL, onFileLink: @escaping (FileReference) -> Void,
          shell: String?, restoredState: TerminalPanelState? = nil, leanInfoview: LeanInfoviewModel,
          playdateSession: @escaping () -> PlaydatePanelSession) {
         self.dock = dock
@@ -1306,7 +1306,7 @@ extension LocalProcessTerminalView {
 
 @MainActor
 private final class TerminalSessionView: LocalProcessTerminalView {
-    var onFileLink: ((RelativeFileReference) -> Void)?
+    var onFileLink: ((FileReference) -> Void)?
     var hasRemoteDirectory = false
     private var commandClick: NSPoint?
     private var linkClick: NSPoint?
@@ -1351,10 +1351,12 @@ private final class TerminalSessionView: LocalProcessTerminalView {
             linkClick = nil
         }
         super.mouseUp(with: event)
-        if !activatedLink, let link = clickedFileReference() { onFileLink?(link) }
+        if !activatedLink, let token = clickedFileToken(), let link = TerminalFileLink.reference(for: token) {
+            onFileLink?(link)
+        }
     }
 
-    private func clickedFileReference() -> RelativeFileReference? {
+    private func clickedFileToken() -> String? {
         guard let linkClick else { return nil }
         let index = characterIndex(for: linkClick)
         guard index >= 0, let screen = terminalContentSnapshot(region: .viewport), screen.dimensions.cols > 0 else { return nil }
@@ -1363,14 +1365,18 @@ private final class TerminalSessionView: LocalProcessTerminalView {
 
     override func requestOpenLink(source: TerminalView, request: TerminalLinkRequest) {
         activatedLink = true
+        guard !hasRemoteDirectory else {
+            super.requestOpenLink(source: source, request: request)
+            return
+        }
         let path = request.link.trimmingCharacters(in: .whitespaces)
-        if !request.isExplicit, let token = clickedFileReference(), token.hasPosition,
-           token.path.hasSuffix(path) || path.hasPrefix(token.path + ":") {
+        if !request.isExplicit, let token = clickedFileToken(),
+           token.hasSuffix(path) || path.hasPrefix(token + ":"),
+           let link = TerminalFileLink.reference(for: token), link.hasPosition {
             // SwiftTerm can match only a suffix of the printed path or include diagnostic text after it.
-            onFileLink?(token)
-        } else if !hasRemoteDirectory,
-                  let path = request.isExplicit ? request.link.removingPercentEncoding : path,
-                  let link = RelativeFileReference(path) {
+            onFileLink?(link)
+        } else if let link = TerminalFileLink.reference(for: request.isExplicit ? request.link : path,
+                                                        isExplicit: request.isExplicit) {
             onFileLink?(link)
         } else {
             super.requestOpenLink(source: source, request: request)
@@ -1847,12 +1853,8 @@ final class TerminalPane: NSView, LocalProcessTerminalViewDelegate {
     func setTerminalTitle(source: LocalProcessTerminalView, title: String) {}
 
     func hostCurrentDirectoryUpdate(source: TerminalView, directory: String?) {
-        func hostName(_ value: String) -> String {
-            let name = value.lowercased()
-            return name.hasSuffix(".local") ? String(name.dropLast(6)) : name
-        }
-        let host = directory.flatMap { URLComponents(string: $0)?.host }.map(hostName) ?? ""
-        terminal.hasRemoteDirectory = !host.isEmpty && host != "localhost" && host != hostName(ProcessInfo.processInfo.hostName)
+        let host = directory.flatMap { URLComponents(string: $0)?.host } ?? ""
+        terminal.hasRemoteDirectory = !TerminalFileLink.isLocalHost(host)
         guard let directory else { return }
         if directory.hasPrefix("/") {
             workingDirectory = URL(fileURLWithPath: directory, isDirectory: true)

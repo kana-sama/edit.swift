@@ -1,15 +1,20 @@
 import Foundation
 
-struct RelativeFileReference {
+struct FileReference {
     typealias Target = (file: URL, position: LSPPosition?)
 
-    let path: String
+    private let path: String
     private let location: (path: String, position: LSPPosition)?
 
     var hasPosition: Bool { location != nil }
 
+    init?(relativePath path: String) {
+        guard !path.hasPrefix("/"), !path.hasPrefix("~") else { return nil }
+        self.init(path)
+    }
+
     init?(_ path: String) {
-        guard !path.isEmpty, !path.hasPrefix("/"), !path.hasPrefix("~"),
+        guard !path.isEmpty,
               !path.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains) else { return nil }
         let suffix = path.firstMatch(of: #/:([0-9]+)(?::([0-9]+))?$/#)
         if let scheme = URLComponents(string: path)?.scheme {
@@ -28,10 +33,16 @@ struct RelativeFileReference {
 
     @concurrent
     func resolve(in directory: URL) async -> Target? {
-        let exact = directory.appending(path: path, directoryHint: .notDirectory)
+        func fileURL(for path: String) -> URL {
+            let expanded = path.hasPrefix("~") ? (path as NSString).expandingTildeInPath : path
+            if expanded.hasPrefix("/") { return URL(filePath: expanded, directoryHint: .notDirectory) }
+            return directory.appending(path: expanded, directoryHint: .notDirectory)
+        }
+
+        let exact = fileURL(for: path)
         if FileIdentity.at(exact) != nil { return (FileBuffer.canonicalURL(exact), nil) }
         guard let location else { return nil }
-        let file = directory.appending(path: location.path, directoryHint: .notDirectory)
+        let file = fileURL(for: location.path)
         guard FileIdentity.at(file) != nil else { return nil }
         return (FileBuffer.canonicalURL(file), location.position)
     }

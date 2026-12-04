@@ -24,7 +24,7 @@ SwiftTerm renders the terminal and runs the user's login shell in a local PTY wi
 
 Shells and Tests processes inherit only the PTY's standard input, output and error streams. Files and pipes open in Edit during launch stay with Edit.
 
-Command-click a [relative file link](../terminal-file-links/spec.md) in terminal output to open it in the current editor window.
+Command-click a [local file link](../terminal-file-links/spec.md) in terminal output to open it in the current editor window.
 
 A terminal uses the same emphasized header on focus as every other [panel frame](../panel-spaces/spec.md#arranging-a-space). Inset the shell and Tests viewport by 8 points on either side and 5 points vertically. The vertical inset yields in a short frame so the last available row stays readable. Fit the terminal grid and horizontal scrolling to that viewport. Focus changes preserve the terminal grid size.
 
