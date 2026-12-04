@@ -450,7 +450,7 @@ final class TerminalPanel: NSObject {
         guard spaces.indices.contains(next) else { return nil }
         let space = spaces[next]
         guard space.root.superview == nil else { return nil }
-        return .init(id: space.id, layout: space.root) { [weak self, weak source, weak space] in
+        return .init(id: space.id, layout: space.root, spaceCount: spaces.count) { [weak self, weak source, weak space] in
             guard let self, let space, selectedSpace === source, spaces.contains(where: { $0 === space }) else { return }
             let hadFocus = containsFrameResponder(view.window?.firstResponder)
             select(space)

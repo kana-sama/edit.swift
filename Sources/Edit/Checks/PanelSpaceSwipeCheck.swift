@@ -341,8 +341,9 @@ enum PanelSpaceSwipeCheck {
         let horizontal = abs(first.midX - second.midX) - first.width
         let vertical = abs(first.midY - second.midY) - first.height
         let overviewGap = max(horizontal, vertical)
-        guard abs(swipeGap - overviewGap) < 0.01 else {
-            throw Failure("Match the swipe gap \(swipeGap) to the overview's \(overviewGap)-point gap.")
+        let fullSizeGap = overviewGap * canvas.bounds.width / first.width
+        guard abs(swipeGap - fullSizeGap) < 0.01 else {
+            throw Failure("Match the swipe gap \(swipeGap) to the overview's \(overviewGap)-point gap scaled to \(fullSizeGap) points.")
         }
     }
 

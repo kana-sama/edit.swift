@@ -192,8 +192,29 @@ final class PanelSpaceOverviewController: NSViewController {
         card.open.update(space, number: index + 1, current: space.id == selected)
     }
 
-    static func spaceGap(for size: NSSize) -> CGFloat {
-        min(18, max(8, min(size.width, size.height) * 0.07))
+    struct GridLayout {
+        let gap: CGFloat
+        let columns: Int
+        let rows: Int
+        let tileSize: NSSize
+
+        init(size: NSSize, spaceCount: Int) {
+            let aspect = size.width / size.height
+            gap = min(18, max(8, min(size.width, size.height) * 0.07))
+            let innerWidth = max(1, size.width - 2 * gap)
+            let innerHeight = max(1, size.height - 2 * gap)
+            // Keep previews recognizable, then scroll when more rows are needed.
+            let minimumWidth = min(innerWidth, max(104, min(290, 49 * aspect)))
+            let count = spaceCount + 1 // The plus tile occupies a cell.
+            let fittingColumns = max(1, Int((innerWidth + gap) / (minimumWidth + gap)))
+            columns = min(fittingColumns, Int(ceil(sqrt(Double(count)))))
+            rows = (count + columns - 1) / columns
+            let width = (innerWidth - CGFloat(columns - 1) * gap) / CGFloat(columns)
+            let height = (innerHeight - CGFloat(rows - 1) * gap) / CGFloat(rows)
+            let maximumWidth = min(width, size.width * 0.5, innerHeight * aspect)
+            let tileWidth = min(maximumWidth, max(minimumWidth, height * aspect))
+            tileSize = NSSize(width: tileWidth, height: tileWidth / aspect)
+        }
     }
 
     override func viewDidLayout() {
@@ -203,30 +224,18 @@ final class PanelSpaceOverviewController: NSViewController {
         let focused = view.window?.firstResponder as? OverviewButton
         let retainVisibleFocus = resized && focused?.superview === grid && focused.map { scroll.documentVisibleRect.intersects($0.frame) } == true
         scroll.frame = view.bounds
-        let size = scroll.contentSize
+        let size = view.bounds.size
         guard size.width > 0, size.height > 0 else { return }
-        let aspect = view.bounds.width / view.bounds.height
-        let gap = Self.spaceGap(for: view.bounds.size)
-        let inset = gap
-        let innerWidth = max(1, size.width - 2 * inset)
-        let innerHeight = max(1, size.height - 2 * inset)
-        // Keep a useful preview for each panel shape. Scroll once additional rows
-        // would make a narrow shell or a portrait device frame hard to recognize.
-        let minimumWidth = min(innerWidth, max(104, min(290, 49 * aspect)))
-        let count = cards.count + 1
-        let fittingColumns = max(1, Int((innerWidth + gap) / (minimumWidth + gap)))
-        columns = min(fittingColumns, Int(ceil(sqrt(Double(count)))))
-        let rows = (count + columns - 1) / columns
-        let width = (innerWidth - CGFloat(columns - 1) * gap) / CGFloat(columns)
-        let height = (innerHeight - CGFloat(rows - 1) * gap) / CGFloat(rows)
-        let maximumWidth = min(width, size.width * 0.5, innerHeight * aspect)
-        let tileWidth = min(maximumWidth, max(minimumWidth, height * aspect))
-        let tileHeight = tileWidth / aspect
+        let layout = GridLayout(size: size, spaceCount: cards.count)
+        columns = layout.columns
+        let gap = layout.gap
+        let tileWidth = layout.tileSize.width
+        let tileHeight = layout.tileSize.height
         let gridWidth = tileWidth * CGFloat(columns) + gap * CGFloat(columns - 1)
-        let gridHeight = tileHeight * CGFloat(rows) + gap * CGFloat(rows - 1)
-        grid.frame.size = NSSize(width: size.width, height: max(size.height, gridHeight + 2 * inset))
+        let gridHeight = tileHeight * CGFloat(layout.rows) + gap * CGFloat(layout.rows - 1)
+        grid.frame.size = NSSize(width: size.width, height: max(size.height, gridHeight + 2 * gap))
         let origin = NSPoint(x: (size.width - gridWidth) / 2, y: (grid.frame.height - gridHeight) / 2)
-        for index in 0..<count {
+        for index in 0...cards.count {
             let rect = NSRect(x: origin.x + CGFloat(index % columns) * (tileWidth + gap),
                               y: origin.y + CGFloat(index / columns) * (tileHeight + gap),
                               width: tileWidth, height: tileHeight)

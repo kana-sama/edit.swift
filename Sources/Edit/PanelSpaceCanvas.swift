@@ -77,6 +77,7 @@ final class PanelSpaceCanvas: NSView {
     struct SwipeDestination {
         let id: UUID
         let layout: NSView
+        let spaceCount: Int
         let select: () -> Void
     }
 
@@ -103,7 +104,6 @@ final class PanelSpaceCanvas: NSView {
     private var pinchAmount: CGFloat = 0
     private var pinchStarted = false
     private var swipe: Slide?
-    private var swipeSpan: CGFloat { bounds.width + PanelSpaceOverviewController.spaceGap(for: bounds.size) }
     var isTransitioning: Bool { motion != nil || pinchOpening != nil || swipe != nil }
     var stagedSwipeID: UUID? {
         guard let destination = swipe?.destination, destination.layout.superview === swipeHost else { return nil }
@@ -113,6 +113,7 @@ final class PanelSpaceCanvas: NSView {
     private final class Slide {
         var direction: PanelSpaceDirection?
         var destination: SwipeDestination?
+        var destinationOffset: CGFloat = 0
         var distance: CGFloat = 0
         var offset: CGFloat = 0
         var landing: Bool?
@@ -631,14 +632,17 @@ final class PanelSpaceCanvas: NSView {
             unstageSwipeDestination(swipe)
             swipe.direction = direction
             swipe.destination = makeSwipeDestination?(direction)
-            if !swipe.reduceMotion, let layout = swipe.destination?.layout {
+            if !swipe.reduceMotion, let destination = swipe.destination {
+                let grid = PanelSpaceOverviewController.GridLayout(size: bounds.size, spaceCount: destination.spaceCount)
+                let scale = bounds.width / grid.tileSize.width
+                swipe.destinationOffset = CGFloat(direction.rawValue) * (bounds.width + grid.gap * scale)
                 // AppKit clips native text against view geometry. Keep both layouts
                 // inside the canvas and offset the neighboring space in the compositor.
                 swipeHost.frame = plane.bounds
-                layout.frame = swipeHost.bounds
+                destination.layout.frame = swipeHost.bounds
                 plane.addSubview(swipeHost)
-                swipeHost.addSubview(layout)
-                swipeHost.layer?.sublayerTransform = CATransform3DMakeTranslation(CGFloat(direction.rawValue) * swipeSpan, 0, 0)
+                swipeHost.addSubview(destination.layout)
+                swipeHost.layer?.sublayerTransform = CATransform3DMakeTranslation(swipe.destinationOffset, 0, 0)
             }
             if !swipe.reduceMotion { showSwipeSeparator(toward: direction) }
             if previous != stagedSwipeID { onSwipePresentationChange?() }
@@ -652,7 +656,7 @@ final class PanelSpaceCanvas: NSView {
             let distance = abs(distance)
             let amount: CGFloat
             if swipe.destination != nil {
-                amount = min(swipeSpan, distance)
+                amount = min(abs(swipe.destinationOffset), distance)
             } else {
                 let limit = min(96, width * 0.22)
                 let resisted = distance * 0.55
@@ -669,7 +673,7 @@ final class PanelSpaceCanvas: NSView {
         let threshold = min(110, max(44, bounds.width * 0.18))
         let lands = commit && swipe.destination != nil && abs(swipe.distance) >= threshold
         swipe.landing = lands
-        let target = lands ? -CGFloat(swipe.direction?.rawValue ?? 0) * swipeSpan : 0
+        let target = lands ? -swipe.destinationOffset : 0
         guard let layer = plane.layer, !swipe.reduceMotion, window?.isVisible == true,
               abs(target - swipe.offset) > 0.5 else { finishSwipe(); return }
         let animation = CABasicAnimation(keyPath: "transform.translation.x")
