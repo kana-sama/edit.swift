@@ -49,6 +49,8 @@ enum PanelSpaceSwipeCheck {
         let rightPoint = right.convert(NSPoint(x: right.bounds.midX, y: right.bounds.midY), to: nil)
         let editorPoint = NSPoint(x: point.x, y: point.y + canvas.bounds.height)
         let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        var bottomSwipeGap: CGFloat?
+        var rightSwipeGap: CGFloat?
         var dividerColor: CGColor?
         canvas.effectiveAppearance.performAsCurrentDrawingAppearance {
             dividerColor = PanelFrameBorder.restingDividerColor.cgColor
@@ -141,11 +143,12 @@ enum PanelSpaceSwipeCheck {
             guard let separator = canvas.swipeSeparatorForCheck, let canvasLayer = canvas.layer,
                   let incoming = canvas.swipeDestinationOffsetForCheck, separator.superlayer === layer,
                   separator.frame.width == PanelFrameBorder.width, separator.frame.height == canvas.bounds.height,
-                  separator.frame.minX == canvas.bounds.maxX, separator.frame.maxX == incoming,
+                  separator.frame.minX == canvas.bounds.maxX, separator.frame.maxX < incoming,
                   canvasLayer.bounds.contains(canvasLayer.convert(separator.position, from: layer)),
                   separator.backgroundColor == dividerColor else {
-                throw Failure("Use the same divider between moving spaces as between frames.")
+                throw Failure("Show the one-point divider and exposed glass between moving spaces.")
             }
+            bottomSwipeGap = incoming - canvas.bounds.width
         }
         try wheel(phase: .cancelled)
         try await settle()
@@ -238,8 +241,8 @@ enum PanelSpaceSwipeCheck {
         try wheel(150, phase: .began)
         if !reduceMotion {
             guard let separator = canvas.swipeSeparatorForCheck, let incoming = canvas.swipeDestinationOffsetForCheck,
-                  separator.frame.minX == incoming + canvas.bounds.width, separator.frame.maxX == canvas.bounds.minX else {
-                throw Failure("Put the separator between the current and previous space when swiping right.")
+                  separator.frame.minX > incoming + canvas.bounds.width, separator.frame.maxX == canvas.bounds.minX else {
+                throw Failure("Show the divider and exposed glass even when swiping toward the previous space.")
             }
         }
         try wheel(phase: .ended)
@@ -260,6 +263,7 @@ enum PanelSpaceSwipeCheck {
                   let layer = rightCanvas.layer, peer.snapshot().selectedSpace == peerIDs[1] else {
                 throw Failure("Make the incoming Lean report drawable on the first frame of the held swipe.")
             }
+            rightSwipeGap = -incoming - rightCanvas.bounds.width
             window.displayIfNeeded()
             for field in [title, body] {
                 let rect = rightCanvas.convert(field.bounds, from: field)
@@ -319,6 +323,26 @@ enum PanelSpaceSwipeCheck {
         guard case let .frame(.leanInfoview, _, lines, _) = overview.spaces.first(where: { $0.id == peerIDs[0] })?.layout,
               lines.contains("OverviewProof.lean:23:16"), lines.contains("No information at this position.") else {
             throw Failure("Show the latest available report in the first overview frame, before the native capture.")
+        }
+        if !reduceMotion {
+            try checkGap(rightSwipeGap, between: peerIDs, in: overview, canvas: rightCanvas)
+            let bottomOverview = try PanelSessionCheck.openOverview(in: bottom)
+            try checkGap(bottomSwipeGap, between: ids, in: bottomOverview, canvas: canvas)
+        }
+    }
+
+    private static func checkGap(_ swipeGap: CGFloat?, between ids: [UUID], in overview: PanelSpaceOverviewController,
+                                 canvas: PanelSpaceCanvas) throws {
+        guard let swipeGap,
+              let first = overview.thumbnailRect(for: ids[0], in: canvas),
+              let second = overview.thumbnailRect(for: ids[1], in: canvas) else {
+            throw Failure("Measure the spacing between the laid-out overview cards and live spaces.")
+        }
+        let horizontal = abs(first.midX - second.midX) - first.width
+        let vertical = abs(first.midY - second.midY) - first.height
+        let overviewGap = max(horizontal, vertical)
+        guard abs(swipeGap - overviewGap) < 0.01 else {
+            throw Failure("Match the swipe gap \(swipeGap) to the overview's \(overviewGap)-point gap.")
         }
     }
 

@@ -103,7 +103,7 @@ final class PanelSpaceCanvas: NSView {
     private var pinchAmount: CGFloat = 0
     private var pinchStarted = false
     private var swipe: Slide?
-    private var swipeSpan: CGFloat { bounds.width + PanelFrameBorder.width }
+    private var swipeSpan: CGFloat { bounds.width + PanelSpaceOverviewController.spaceGap(for: bounds.size) }
     var isTransitioning: Bool { motion != nil || pinchOpening != nil || swipe != nil }
     var stagedSwipeID: UUID? {
         guard let destination = swipe?.destination, destination.layout.superview === swipeHost else { return nil }
@@ -715,10 +715,10 @@ final class PanelSpaceCanvas: NSView {
     }
 
     private func showSwipeSeparator(toward direction: PanelSpaceDirection) {
-        let gap = PanelFrameBorder.width
+        let width = PanelFrameBorder.width
         let panelBounds = plane.bounds
-        let x = direction == .next ? panelBounds.maxX : panelBounds.minX - gap
-        swipeSeparator.frame = CGRect(x: x, y: panelBounds.minY, width: gap, height: panelBounds.height)
+        let x = direction == .next ? panelBounds.maxX : panelBounds.minX - width
+        swipeSeparator.frame = CGRect(x: x, y: panelBounds.minY, width: width, height: panelBounds.height)
         effectiveAppearance.performAsCurrentDrawingAppearance {
             swipeSeparator.backgroundColor = PanelFrameBorder.restingDividerColor.cgColor
         }

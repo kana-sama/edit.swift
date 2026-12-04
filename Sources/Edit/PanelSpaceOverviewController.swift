@@ -192,6 +192,10 @@ final class PanelSpaceOverviewController: NSViewController {
         card.open.update(space, number: index + 1, current: space.id == selected)
     }
 
+    static func spaceGap(for size: NSSize) -> CGFloat {
+        min(18, max(8, min(size.width, size.height) * 0.07))
+    }
+
     override func viewDidLayout() {
         super.viewDidLayout()
         let resized = scroll.frame.size != view.bounds.size
@@ -202,7 +206,7 @@ final class PanelSpaceOverviewController: NSViewController {
         let size = scroll.contentSize
         guard size.width > 0, size.height > 0 else { return }
         let aspect = view.bounds.width / view.bounds.height
-        let gap = min(18, max(8, min(size.width, size.height) * 0.07))
+        let gap = Self.spaceGap(for: view.bounds.size)
         let inset = gap
         let innerWidth = max(1, size.width - 2 * inset)
         let innerHeight = max(1, size.height - 2 * inset)
