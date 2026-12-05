@@ -54,7 +54,13 @@ struct ZigTestDeclaration: Equatable, Sendable {
     }
 
     static func quoted(_ string: String) -> String {
-        "\"" + string.utf8.map { String(format: "\\x%02x", $0) }.joined() + "\""
+        let contents = string.utf8.map { byte in
+            if (0x20...0x7e).contains(byte), byte != 0x22, byte != 0x5c {
+                return String(UnicodeScalar(byte))
+            }
+            return String(format: "\\x%02x", byte)
+        }.joined()
+        return "\"\(contents)\""
     }
 }
 
@@ -95,18 +101,19 @@ final class ZigTestInvocation: Sendable {
         let file = target.file
         let test = target.test
         let prefix = ZigTestDeclaration.quoted(file.deletingPathExtension().lastPathComponent + test.namePrefix)
-        let source = Self.runner(selected: "\(prefix) ++ \(test.nameLiteral)")
-        let inputs = [file.path, source] + (project?.cacheInputs(executable: executable, file: file) ?? [])
+        // Pass the full name as a Zig string literal, preserving escapes in the declaration.
+        let selection = Self.selectionFlag + prefix.dropLast() + test.nameLiteral.dropFirst()
+        let inputs = [Self.runner] + (project?.cacheInputs ?? [])
         let (cache, arguments) = try ZigTestCache.prepare(in: cacheRoot, project: directory, executable: executable,
                                                           inputs: inputs) { generated, staging in
             let runner = generated.appending(path: "runner.zig")
             if let staging {
-                try source.write(to: staging.appending(path: "runner.zig"), atomically: true, encoding: .utf8)
+                try Self.runner.write(to: staging.appending(path: "runner.zig"), atomically: true, encoding: .utf8)
             }
             if let project {
-                return try project.arguments(executable: executable, file: file, runner: runner, generated: generated, staging: staging)
+                return try project.arguments(runner: runner, generated: generated, staging: staging) + ["--", selection]
             }
-            return ["test", file.path, "--test-runner", runner.path]
+            return ["test", file.path, "--test-runner", runner.path, "--test-cmd-bin", "--test-cmd", selection]
         }
         self.target = target
         self.cache = cache
@@ -143,24 +150,34 @@ final class ZigTestInvocation: Sendable {
         var errorDescription: String? { "Zig was not found on PATH." }
     }
 
-    private static func runner(selected: String) -> String {
+    private static let selectionFlag = "--edit-test="
+    private static let runner =
         """
         const std = @import("std");
         const builtin = @import("builtin");
-        const selected = \(selected);
+        const selection_flag = "\(selectionFlag)";
         var logged_error = std.atomic.Value(bool).init(false);
         pub const std_options: std.Options = .{ .logFn = log };
         pub const main = if (@hasDecl(std.testing, "io_instance")) mainWithEnvironment else mainLegacy;
 
         fn mainWithEnvironment(init: std.process.Init.Minimal) !void {
-            return runSelected(init);
+            var args = std.process.Args.Iterator.init(init.args);
+            return runSelected(init, &args);
         }
 
         fn mainLegacy() !void {
-            return runSelected({});
+            var args = std.process.args();
+            return runSelected({}, &args);
         }
 
-        fn runSelected(init: anytype) !void {
+        fn runSelected(init: anytype, args: anytype) !void {
+            _ = args.next(); // executable
+            const literal = while (args.next()) |arg| {
+                if (std.mem.startsWith(u8, arg, selection_flag)) break arg[selection_flag.len..];
+            } else return error.MissingTestSelection;
+            const allocator = std.heap.page_allocator;
+            const selected = try std.zig.string_literal.parseAlloc(allocator, literal);
+            defer allocator.free(selected);
             for (builtin.test_functions) |test_fn| {
                 if (!std.mem.eql(u8, test_fn.name, selected)) continue;
                 return run(test_fn, init);
@@ -211,5 +228,4 @@ final class ZigTestInvocation: Sendable {
             }
         }
         """
-    }
 }

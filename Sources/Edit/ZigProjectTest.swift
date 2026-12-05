@@ -23,11 +23,11 @@ struct ZigProjectTest: Sendable {
         return Self(library: library, configurer: source, relativeFile: relativeFile)
     }
 
-    func cacheInputs(executable: URL, file: URL) -> [String] {
-        [library.path, configuration(executable: executable, file: file, runner: URL(filePath: "/runner.zig"), step: "edit-selected-test")]
+    var cacheInputs: [String] {
+        [library.path, configuration(runner: URL(filePath: "/runner.zig"), step: "edit-selected-test")]
     }
 
-    func arguments(executable: URL, file: URL, runner: URL, generated: URL, staging: URL?) throws -> [String] {
+    func arguments(runner: URL, generated: URL, staging: URL?) throws -> [String] {
         let overlay = generated.appending(path: "zig-lib", directoryHint: .isDirectory)
         let step = "edit-selected-test-\(generated.lastPathComponent.prefix(16))"
         if let staging {
@@ -36,14 +36,14 @@ struct ZigProjectTest: Sendable {
             try FileManager.default.createDirectory(at: compiler, withIntermediateDirectories: true)
             try linkEntries(in: library, to: stagedOverlay, excluding: "compiler")
             try linkEntries(in: library.appending(path: "compiler", directoryHint: .isDirectory), to: compiler, excluding: "configurer.zig")
-            try configuration(executable: executable, file: file, runner: runner, step: step)
+            try configuration(runner: runner, step: step)
                 .write(to: compiler.appending(path: "configurer.zig"), atomically: true, encoding: .utf8)
         }
-        return ["build", "--zig-lib=\(overlay.path)", step, "--summary", "all"]
+        return ["build", "--zig-lib=\(overlay.path)", step, "-Dedit-codelens-test-file=\(relativeFile)", "--summary", "all"]
     }
 
-    private func configuration(executable: URL, file: URL, runner: URL, step: String) -> String {
-        configurer + "\n" + selector(executable: executable, file: file, runner: runner, step: step)
+    private func configuration(runner: URL, step: String) -> String {
+        configurer + "\n" + selector(runner: runner, step: step)
     }
 
     private static func libraryPath(executable: URL, environment: [String: String], directory: URL) async -> URL? {
@@ -73,17 +73,14 @@ struct ZigProjectTest: Sendable {
         }
     }
 
-    private func selector(executable: URL, file: URL, runner: URL, step: String) -> String {
-        let relative = ZigTestDeclaration.quoted(relativeFile)
-        let absolute = ZigTestDeclaration.quoted(file.path)
-        let executable = ZigTestDeclaration.quoted(executable.path)
+    private func selector(runner: URL, step: String) -> String {
         let runner = ZigTestDeclaration.quoted(runner.path)
         return """
-        fn editFindTestRun(step: *Step, builder: *std.Build, visited: *std.AutoHashMap(*Step, void), selected: *?*Step.Run) !void {
+        fn editFindTestRun(step: *Step, builder: *std.Build, relative: []const u8, absolute: []const u8, visited: *std.AutoHashMap(*Step, void), selected: *?*Step.Run) !void {
             if ((try visited.getOrPut(step)).found_existing) return;
             if (step.cast(Step.Run)) |run| {
                 if (run.producer) |artifact| {
-                    if (artifact.kind == .@"test" and editMatchesTestSource(artifact, builder)) {
+                    if (artifact.kind == .@"test" and editMatchesTestSource(artifact, builder, relative, absolute)) {
                         const target = artifact.rootModuleTarget();
                         const host = builder.graph.host.result;
                         if (target.cpu.arch == host.cpu.arch and target.os.tag == host.os.tag) {
@@ -93,24 +90,29 @@ struct ZigProjectTest: Sendable {
                     }
                 }
             }
-            for (step.dependencies.items) |dependency| try editFindTestRun(dependency, builder, visited, selected);
+            for (step.dependencies.items) |dependency| {
+                try editFindTestRun(dependency, builder, relative, absolute, visited, selected);
+            }
         }
 
-        fn editMatchesTestSource(artifact: *Step.Compile, builder: *std.Build) bool {
+        fn editMatchesTestSource(artifact: *Step.Compile, builder: *std.Build, relative: []const u8, absolute: []const u8) bool {
             const source = artifact.root_module.root_source_file orelse return false;
             return switch (source) {
-                .src_path => |path| path.owner == builder and mem.eql(u8, path.sub_path, \(relative)),
-                .cwd_relative => |path| mem.eql(u8, path, \(absolute)) or mem.eql(u8, path, \(relative)),
+                .src_path => |path| path.owner == builder and mem.eql(u8, path.sub_path, relative),
+                .cwd_relative => |path| mem.eql(u8, path, absolute) or mem.eql(u8, path, relative),
                 else => false,
             };
         }
 
         fn editSelectTest(builder: *std.Build) !void {
+            const relative = builder.option([]const u8, "edit-codelens-test-file", "Root file of the Edit test") orelse return;
+            const cwd = try std.process.currentPathAlloc(builder.graph.io, builder.allocator);
+            const absolute = try std.Io.Dir.path.join(builder.allocator, &.{ cwd, relative });
             var visited = std.AutoHashMap(*Step, void).init(builder.allocator);
             defer visited.deinit();
             var selected: ?*Step.Run = null;
             if (builder.top_level_steps.get("test")) |test_step| {
-                try editFindTestRun(&test_step.step, builder, &visited, &selected);
+                try editFindTestRun(&test_step.step, builder, relative, absolute, &visited, &selected);
             }
             const step = builder.step("\(step)", "Run the selected test");
             if (selected) |run| {
@@ -119,9 +121,15 @@ struct ZigProjectTest: Sendable {
                 artifact.test_runner = .{ .path = .{ .cwd_relative = \(runner) }, .mode = .simple };
                 run.stdio = .inherit;
                 run.has_side_effects = true;
+                for (run.argv.items) |arg| {
+                    if (arg == .passthru) break;
+                } else run.addPassthruArgs();
                 step.dependOn(&run.step);
             } else {
-                const run = builder.addSystemCommand(&.{ \(executable), "test", \(absolute), "--test-runner", \(runner) });
+                const run = builder.addSystemCommand(&.{
+                    builder.graph.zig_exe, "test", absolute, "--test-runner", \(runner), "--test-cmd-bin", "--test-cmd",
+                });
+                run.addPassthruArgs();
                 run.stdio = .inherit;
                 step.dependOn(&run.step);
             }

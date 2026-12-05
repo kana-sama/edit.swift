@@ -141,7 +141,7 @@ enum ZigTestCodeLensCheck {
                    "clear the action on the first presentation of the new file")
         rerun.performClick(nil)
         try await waitForOutput("rerun the last test after switching to a different file", in: document.window) { text in
-            text.components(separatedBy: "Renamed tests.test.exact").count == 3 &&
+            text.components(separatedBy: "\nRenamed tests.test.exact\n").count == 3 &&
                 text.components(separatedBy: "Zig exited with status 0.").count == 5
         }
         try expect(document.window.title.hasSuffix("Plain.txt") && testsFrame.window === document.window,
@@ -267,6 +267,38 @@ enum ZigTestCodeLensCheck {
         """.write(to: file, atomically: true, encoding: .utf8)
         try await runProjectCase(project: project, file: file, name: "project import", in: app, document: document)
         try expect(!output(in: document.window).contains("WholeSuiteRan"), "leave the project test's neighbor unexecuted")
+
+        let makers = makerBinaries()
+        try expect(!makers.isEmpty, "find Zig's cached Maker binary")
+        let added = #"test "\u{2603} added" { return error.AddedTestRan; }"#
+        document.editor.insertText("\n\(added)\n", replacementRange: NSRange(location: document.editor.string.utf16.count, length: 0))
+        let afterEdit = try await runProjectTest(named: "project import", in: document)
+        let start = ContinuousClock.now
+        let switched = try await runProjectTest(named: #"\u{2603} added"#, in: document)
+        let returned = try await runProjectTest(named: "project import", in: document)
+        let elapsed = start.duration(to: .now)
+        try expect(compileLine(in: afterEdit)?.contains("cached") == false &&
+                   afterEdit.contains("Passed") && !afterEdit.contains("AddedTestRan"),
+                   "build the changed source and run only the original test\n\(afterEdit)")
+        try expect(compileLine(in: switched)?.contains("cached") == true &&
+                   switched.contains(".test.☃ added") && switched.contains("AddedTestRan") &&
+                   switched.contains("Zig exited with status 1."),
+                   "run the new escaped test from the cached binary\n\(switched)")
+        try expect(compileLine(in: returned)?.contains("cached") == true && returned.contains("Passed") &&
+                   returned.contains("Zig exited with status 0.") && !returned.contains("AddedTestRan"),
+                   "return to the original test using the same cached binary\n\(returned)")
+        print("Zig CodeLens switch and return in \(elapsed): \(compileLine(in: switched) ?? "missing compile summary") → \(compileLine(in: returned) ?? "missing compile summary")")
+
+        let loose = project.appending(path: "Loose test.zig")
+        try "test \"loose\" {}\n".write(to: loose, atomically: true, encoding: .utf8)
+        try expect(try await app.openFile(loose, in: document) === document, "open a Zig file outside the project's test artifacts")
+        let fallback = try await runProjectTest(named: "loose", in: document)
+        try expect(fallback.contains("Loose test.test.loose") && fallback.contains("Passed") &&
+                   fallback.contains("Zig exited with status 0."),
+                   "pass the selection to a loose file inside a project\n\(fallback)")
+        try expect(makerBinaries() == makers, "use one Maker across selections and source files")
+        try expect(try await app.openFile(file, in: document) === document, "return to the test artifact")
+
         try "pub const answer = 43;\n".write(to: project.appending(path: "value.zig"), atomically: true, encoding: .utf8)
         let rebuilt = try await runProjectTest(named: "project import", in: document)
         try expect(rebuilt.contains("expected 42, found 43") && rebuilt.contains("Zig exited with status 1.") &&
@@ -385,11 +417,27 @@ enum ZigTestCodeLensCheck {
         output.split(separator: "\n").first { $0.contains("compile test ") }
     }
 
+    private static func makerBinaries() -> Set<URL> {
+        let root = ZigTestCache.location(isolated: true)
+        guard let entries = FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil) else { return [] }
+        var binaries: Set<URL> = []
+        for case let entry as URL in entries where entry.lastPathComponent == "maker" {
+            binaries.insert(entry)
+        }
+        return binaries
+    }
+
     private static func runProjectTest(named name: String, in document: DocumentWindow) async throws -> String {
         let completion = "Zig exited with status "
         let previous = output(in: document.window).components(separatedBy: completion).count
-        try await wait("discover the project test") { button(name, in: document.editor) != nil }
-        try require(button(name, in: document.editor), "find the project test button").performClick(nil)
+        let editor = document.editor
+        if button(name, in: editor) == nil {
+            let range = (editor.string as NSString).range(of: "\"\(name)\"")
+            if range.location != NSNotFound { editor.scrollRangeToVisible(range) }
+            editor.textLayoutManager?.textViewportLayoutController.layoutViewport()
+        }
+        try await wait("discover \(name) in \(document.window.title)") { button(name, in: editor) != nil }
+        try require(button(name, in: editor), "find the project test button").performClick(nil)
         try await waitForOutput("finish the project test", in: document.window, seconds: 120) { text in
             let parts = text.components(separatedBy: completion)
             return parts.count == previous + 1 && parts.last?.contains(".") == true
