@@ -1034,7 +1034,9 @@ enum EditorCheck {
         try expect(editor.string == "‹› ⟨Star⟩ ‹Starred› «quoted»", "delete the Lean name without its brackets")
 
         let matches = OccurrenceSearch.Input(text: lean as String, scopes: nil, selections: [[name]], activeEnd: name.upperBound)
-        try expect(matches.wordMatches(language: .lean) == [name, other], "highlight the same Lean word beside both Unicode brackets")
+        try expect(matches.wordRange(language: .lean) == name
+                   && matches.wordMatches(for: name, language: .lean) == [name, other],
+                   "highlight the same Lean word beside both Unicode brackets")
         var options = FindOptions()
         options.wholeWord = true
         try expect(matches.selectionMatches(options: options, activeFindQuery: nil, session: nil, language: .lean) == [other],

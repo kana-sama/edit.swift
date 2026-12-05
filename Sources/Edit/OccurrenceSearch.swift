@@ -56,15 +56,18 @@ enum OccurrenceSearch {
         let selections: [[NSRange]]
         let activeEnd: Int?
 
-        func wordMatches(language: SyntaxLanguage) -> [NSRange] {
+        func wordMatches(for word: NSRange, language: SyntaxLanguage) -> [NSRange] {
             let source = text as NSString
-            guard let activeWord = wordRange(in: source, language: language) else { return [] }
-            let query = Query(text: source.substring(with: activeWord), caseSensitive: true, wholeWord: true)
+            let query = Query(text: source.substring(with: word), caseSensitive: true, wholeWord: true)
             return matches(query, in: source, language: language)
         }
 
+        func wordRange(language: SyntaxLanguage) -> NSRange? {
+            wordRange(in: text as NSString, language: language)
+        }
+
         func symbolRange(language: SyntaxLanguage) -> NSRange? {
-            if language == .lean { return wordRange(in: text as NSString, language: .lean) }
+            if language == .lean { return wordRange(language: .lean) }
             return wordRange(in: text as NSString, language: .zig, pattern: OccurrenceSearch.zigIdentifierPattern)
         }
 

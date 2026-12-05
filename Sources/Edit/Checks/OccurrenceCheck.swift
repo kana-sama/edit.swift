@@ -69,6 +69,9 @@ enum OccurrenceCheck {
             state.wordRanges == ranges([0, 4]) && state.selectionRanges.isEmpty
         }
         editor.setCaretSelections(ranges([0]))
+        guard state.wordRanges == ranges([0, 4]) else {
+            throw Failure("Selecting within the current word must keep its highlights on the first frame.")
+        }
         try await waitFor("both word and selected-text highlights in a focused editor") {
             state.wordRanges == ranges([0, 4]) && state.selectionRanges == ranges([4, 12, 17])
         }

@@ -17,6 +17,7 @@ final class OccurrenceHighlighting {
     private var usesSemanticWords = false
     private var occurrenceSession: Session?
     private var textSnapshot: String?
+    private var wordQueryRange: NSRange?
     private var wordTask: Task<Void, Never>?
     private var selectionTask: Task<Void, Never>?
     private var wordGeneration = 0
@@ -50,8 +51,7 @@ final class OccurrenceHighlighting {
     func contentChanged() {
         occurrenceSession = nil
         textSnapshot = nil
-        cancelWordQuery()
-        wordRanges = []
+        clearWords()
         selectionRanges = []
         refreshSelection(input(), after: .milliseconds(300))
         layout()
@@ -60,9 +60,8 @@ final class OccurrenceHighlighting {
     func reset() {
         occurrenceSession = nil
         textSnapshot = nil
-        cancelWordQuery()
+        clearWords()
         cancelSelectionQuery()
-        wordRanges = []
         selectionRanges = []
         layout()
     }
@@ -74,7 +73,7 @@ final class OccurrenceHighlighting {
     func update(language: SyntaxLanguage) {
         guard self.language != language else { return }
         self.language = language
-        wordRanges = []
+        clearWords()
         let selection = input()
         refreshWords(selection)
         refreshSelection(selection)
@@ -84,7 +83,7 @@ final class OccurrenceHighlighting {
     func setSemanticWordHighlightsEnabled(_ enabled: Bool) {
         guard usesSemanticWords != enabled else { return }
         usesSemanticWords = enabled
-        wordRanges = []
+        clearWords()
         refreshWords(input())
         layout()
     }
@@ -106,10 +105,12 @@ final class OccurrenceHighlighting {
                                       selections: selections, activeEnd: editor.activeEnd(of: primary))
     }
 
-    private func cancelWordQuery() {
+    private func clearWords() {
         wordGeneration &+= 1
         wordTask?.cancel()
         wordTask = nil
+        wordQueryRange = nil
+        wordRanges = []
     }
 
     private func cancelSelectionQuery() {
@@ -119,29 +120,34 @@ final class OccurrenceHighlighting {
     }
 
     private func refreshWords(_ input: OccurrenceSearch.Input?) {
-        cancelWordQuery()
         guard editor?.hasBufferFocus == true, let input else {
-            wordRanges = []
+            clearWords()
             layout()
             return
         }
-        if let group = input.selections.last, group.count == 1, let caret = group.first, caret.length == 0,
-           wordRanges.contains(where: { $0.location <= caret.location && caret.location <= $0.upperBound }) {
-            return
-        }
-        if !wordRanges.isEmpty {
-            wordRanges = []
-            layout()
-        }
-        let generation = wordGeneration
         let language = self.language
-        if usesSemanticWords, let semanticWordHighlights {
+        let provider = usesSemanticWords ? semanticWordHighlights : nil
+        let queryRange = provider == nil ? input.wordRange(language: language) : input.symbolRange(language: language)
+        guard let word = queryRange else {
+            clearWords()
+            layout()
+            return
+        }
+        // Changing the selection within an identifier only changes the literal search.
+        if word == wordQueryRange, wordTask != nil || !wordRanges.isEmpty { return }
+        if wordRanges.contains(word) { return }
+
+        let hadHighlights = !wordRanges.isEmpty
+        clearWords()
+        wordQueryRange = word
+        if hadHighlights { layout() }
+        let generation = wordGeneration
+        if let provider {
             wordTask = Task { [weak self] in
                 do { try await Task.sleep(for: .milliseconds(50)) } catch { return }
-                guard let word = input.symbolRange(language: language) else { return }
                 let activeEnd = input.activeEnd ?? word.location
                 let offset = NSLocationInRange(activeEnd, word) ? activeEnd : word.location
-                let ranges = await semanticWordHighlights(offset).filter { range in
+                let ranges = await provider(offset).filter { range in
                     range.length > 0 && (input.scopes?.contains {
                         $0.location <= range.location && range.upperBound <= $0.upperBound
                     } ?? true)
@@ -153,7 +159,7 @@ final class OccurrenceHighlighting {
         }
         wordTask = Task.detached(priority: .userInitiated) { [weak self] in
             do { try await Task.sleep(for: .milliseconds(50)) } catch { return }
-            let ranges = input.wordMatches(language: language)
+            let ranges = input.wordMatches(for: word, language: language)
             if !Task.isCancelled { await self?.applyWords(ranges, generation: generation) }
         }
     }

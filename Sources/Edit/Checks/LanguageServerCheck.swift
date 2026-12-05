@@ -317,17 +317,53 @@ enum LanguageServerCheck {
         window.layoutIfNeeded()
         window.makeFirstResponder(editor)
         let highlights = editor.occurrenceHighlighting
-        highlights.semanticWordHighlights = provider
+        var requestCount = 0
+        var holdReply = false
+        highlights.semanticWordHighlights = { offset in
+            requestCount += 1
+            while holdReply && !Task.isCancelled { try? await Task.sleep(for: .milliseconds(5)) }
+            guard !Task.isCancelled else { return [] }
+            return await provider(offset)
+        }
         highlights.setSemanticWordHighlightsEnabled(true)
+        let firstSymbol = Array(wordRanges.prefix(2))
         let firstCaret = NSRange(location: wordRanges[1].location + 2, length: 0)
         editor.setCaretSelections([firstCaret])
-        try await wait("highlight only references to the first local symbol") { highlights.wordRanges == Array(wordRanges.prefix(2)) }
+        try await wait("highlight only references to the first local symbol") { highlights.wordRanges == firstSymbol }
         try expect(editor.selectedRange() == firstCaret, "semantic highlights do not change the caret")
         try capture(scroll, "document-highlights")
 
+        let settledRequests = requestCount
+        holdReply = true
+        for length in 1...3 {
+            editor.doCommand(by: #selector(NSResponder.moveRightAndModifySelection(_:)))
+            let match = NSRange(location: wordRanges[0].location + 2, length: length)
+            try expect(editor.selectedRange() == NSRange(location: firstCaret.location, length: length),
+                       "extend the native selection within the symbol")
+            try expect(highlights.wordRanges == firstSymbol, "keep semantic highlights on the first frame of selection")
+            try await wait("update literal selection matches while keeping semantic highlights") {
+                highlights.selectionRanges.contains(match)
+            }
+            try expect(highlights.wordRanges == firstSymbol, "keep semantic highlights beside the new literal matches")
+        }
+        try capture(scroll, "document-highlights-selection")
+        try await Task.sleep(for: .milliseconds(100))
+        try expect(requestCount == settledRequests, "reuse the document highlights within the same identifier")
+
+        let remainingCharacters = wordRanges[1].upperBound - editor.selectedRange().upperBound
+        for _ in 0...remainingCharacters {
+            editor.doCommand(by: #selector(NSResponder.moveRightAndModifySelection(_:)))
+        }
+        try expect(editor.selectedRange().upperBound > wordRanges[1].upperBound, "extend the selection past the identifier")
+        try expect(highlights.wordRanges.isEmpty, "clear semantic highlights when the selection crosses the identifier")
         let secondCaret = NSRange(location: wordRanges[3].location + 2, length: 0)
         editor.setCaretSelections([secondCaret])
+        try await wait("hold the response for the second symbol") { requestCount > settledRequests }
+        try expect(highlights.wordRanges.isEmpty, "keep highlights cleared while a different symbol is pending")
+        editor.doCommand(by: #selector(NSResponder.moveRightAndModifySelection(_:)))
+        holdReply = false
         try await wait("move highlights to the second local symbol") { highlights.wordRanges == Array(wordRanges.suffix(2)) }
+        try expect(requestCount == settledRequests + 1, "reuse the pending request within the second identifier")
         highlights.setSemanticWordHighlightsEnabled(false)
         try await wait("fall back to all text matches when the semantic provider is unavailable") {
             highlights.wordRanges == wordRanges
