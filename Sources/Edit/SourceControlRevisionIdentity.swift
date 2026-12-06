@@ -68,6 +68,8 @@ final class SourceControlRevisionIdentity: NSView {
             label.cell?.usesSingleLineMode = true
             label.lineBreakMode = .byTruncatingTail
         }
+        // The cell's single-line drawing mode lowers Monaspace Neon inside the badge.
+        if showsBadge { changeID.cell?.usesSingleLineMode = false }
         symbols.orientation = .horizontal
         symbols.spacing = 4
         symbols.alignment = .centerY
@@ -86,7 +88,7 @@ final class SourceControlRevisionIdentity: NSView {
         NSLayoutConstraint.activate([
             symbols.leadingAnchor.constraint(equalTo: leadingAnchor, constant: horizontalInset),
             symbols.centerYAnchor.constraint(equalTo: centerYAnchor), symbolWidth,
-            statusGap, changeID.centerYAnchor.constraint(equalTo: centerYAnchor),
+            statusGap, changeID.centerYAnchor.constraint(equalTo: centerYAnchor, constant: showsBadge ? -1 : 0),
             changeID.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -horizontalInset),
             authorGap, author.leadingAnchor.constraint(greaterThanOrEqualTo: changeID.trailingAnchor),
             author.centerYAnchor.constraint(equalTo: centerYAnchor),
