@@ -85,6 +85,8 @@ final class EditorAssistancePopup {
 
 @MainActor
 final class EditorCompletionChoices: NSObject, NSTableViewDataSource, NSTableViewDelegate {
+    private static let minimumPathWidth: CGFloat = 720
+
     struct Item: Equatable {
         let label: String
         let detail: String?
@@ -103,6 +105,7 @@ final class EditorCompletionChoices: NSObject, NSTableViewDataSource, NSTableVie
     private var documentationWidth: CGFloat?
     private var outlinedSize: NSSize?
     private var naturalListWidth: CGFloat = 230
+    private var naturalPathWidth = EditorCompletionChoices.minimumPathWidth
     private var pending = false
     private var pathCompletion = false
 
@@ -143,6 +146,17 @@ final class EditorCompletionChoices: NSObject, NSTableViewDataSource, NSTableVie
             if table.selectedRow != selected { select(selected) }
             return
         }
+        let labelFont = NSFont.monospacedSystemFont(ofSize: 12, weight: .medium)
+        let detailFont = NSFont.systemFont(ofSize: 11)
+        if pathCompletion {
+            naturalPathWidth = items.reduce(Self.minimumPathWidth) { width, item in
+                guard let detail = item.detail else { return width }
+                let pathWidth = (detail as NSString).size(withAttributes: [.font: detailFont]).width
+                let labelWidth = (item.label as NSString).size(withAttributes: [.font: labelFont]).width
+                let fit = max(labelWidth + pathWidth + 42, (pathWidth + 2) / CompletionCell.pathDetailFraction)
+                return max(width, ceil(fit))
+            }
+        }
         if panel != nil, self.pathCompletion == pathCompletion,
            self.items.map(\.label) == items.map(\.label) {
             let changed = IndexSet(items.indices.filter { self.items[$0] != items[$0] })
@@ -153,8 +167,6 @@ final class EditorCompletionChoices: NSObject, NSTableViewDataSource, NSTableVie
         }
         self.pathCompletion = pathCompletion
         self.items = items
-        let labelFont = NSFont.monospacedSystemFont(ofSize: 12, weight: .medium)
-        let detailFont = NSFont.systemFont(ofSize: 11)
         let naturalWidth = items.prefix(30).map { item in
             (item.label as NSString).size(withAttributes: [.font: labelFont]).width +
                 ((item.detail ?? "") as NSString).size(withAttributes: [.font: detailFont]).width
@@ -170,7 +182,7 @@ final class EditorCompletionChoices: NSObject, NSTableViewDataSource, NSTableVie
         let gap: CGFloat = 4
         let right = anchor.maxX + gap
         let left = anchor.minX - gap
-        let wantedWidth: CGFloat = pathCompletion ? 720 : naturalListWidth + 320
+        let wantedWidth = pathCompletion ? naturalPathWidth : naturalListWidth + 320
         let rightSpace = bounds.maxX - right
         let leftSpace = left - bounds.minX
         let below = anchor.minY - gap - bounds.minY
@@ -260,6 +272,10 @@ final class EditorCompletionChoices: NSObject, NSTableViewDataSource, NSTableVie
 
 #if EDIT_AGENT_CHECKS
     var documentationForCheck: String? { (documentation.documentView as? NSTextView)?.string }
+    var documentationStartsWithCodeForCheck: Bool {
+        guard let text = (documentation.documentView as? NSTextView)?.textStorage, text.length > 0 else { return false }
+        return text.attribute(HoverTextView.codeKey, at: 0, effectiveRange: nil) != nil
+    }
     var documentationFrameForCheck: NSRect? { pathCompletion ? nil : screenFrame(of: documentation) }
     var listFrameForCheck: NSRect? { screenFrame(of: scroll) }
     var listForCheck: NSTableView? { panel == nil ? nil : table }
@@ -306,10 +322,12 @@ private final class CompletionTable: NSTableView {
 }
 
 private final class CompletionCell: NSTableCellView {
+    static let pathDetailFraction: CGFloat = 0.77
+
     private let name = NSTextField(labelWithString: "")
     private let detail = NSTextField(labelWithString: "")
     private lazy var standardDetailWidth = detail.widthAnchor.constraint(lessThanOrEqualTo: widthAnchor, multiplier: 0.47)
-    private lazy var pathDetailWidth = detail.widthAnchor.constraint(lessThanOrEqualTo: widthAnchor, multiplier: 0.77)
+    private lazy var pathDetailWidth = detail.widthAnchor.constraint(lessThanOrEqualTo: widthAnchor, multiplier: Self.pathDetailFraction)
 
     init() {
         super.init(frame: .zero)

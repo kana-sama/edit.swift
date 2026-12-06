@@ -25,20 +25,20 @@ final class EditorLanguageAssistance {
         var selected: Int
         let path: ImportPath?
         var supplemental: [String: [LSPCompletionItem]] = [:]
-        var resolved: LSPCompletionItem?
+        var resolved: [Int: LSPCompletionItem] = [:]
 
         var rows: [EditorCompletionChoices.Item] {
-            return items.map { candidate in
+            return items.enumerated().map { index, candidate in
                 guard case .server(let item) = candidate else { return candidate.row }
                 guard let path else {
-                    return .init(label: item.label, detail: type(for: item) ?? item.detail)
+                    return .init(label: item.label, detail: type(for: item, resolvedDetail: resolved[index]?.detail) ?? item.detail)
                 }
                 let label: String
                 let detail: String?
                 switch item.kind {
                 case 9:
                     label = item.label
-                    detail = context.session.server == .zls ? item.detail : metadata(for: item)?.detail
+                    detail = metadata(for: item)?.detail ?? item.detail
                 case 17, 19:
                     label = item.label.split(separator: "/").last.map(String.init) ?? item.label
                     let name = item.textEdit?.newText ?? item.label
@@ -70,7 +70,8 @@ final class EditorLanguageAssistance {
                 if candidate.kind == item.kind { return true }
                 // The analyzer can express extended kinds using their nearest base kind.
                 switch (item.kind, candidate.kind) {
-                case (2, 3), (3, 2), (6, 21), (7, 22), (7, 25), (13, 20): return true
+                case (2, 3), (3, 2), (6, 21), (7, 21), (7, 22), (7, 25), (13, 20): return true
+                case (2, 22), (3, 22): return candidate.detail?.hasPrefix("fn ") == true
                 default: return false
                 }
             }
@@ -265,7 +266,6 @@ final class EditorLanguageAssistance {
             let selection = min(max(0, completion.selected + direction), completion.items.count - 1)
             guard selection != completion.selected else { return true }
             completion.selected = selection
-            completion.resolved = nil
             self.completion = completion
             choices.select(completion.selected)
             updateCompletionDocumentation()
@@ -330,10 +330,11 @@ final class EditorLanguageAssistance {
                 clearCompletion()
             } else {
                 let selected = matches.firstIndex { $0.row == previousRow } ?? 0
+                let resolved = matches[selected].row == previousRow ? previous.resolved[previous.selected] : nil
                 completion = Completion(context: previous.context, caret: previous.caret, range: previous.range, items: matches,
                                         isIncomplete: previous.isIncomplete, selected: selected, path: previous.path,
                                         supplemental: previous.supplemental,
-                                        resolved: matches[selected].row == previousRow ? previous.resolved : nil)
+                                        resolved: resolved.map { [selected: $0] } ?? [:])
                 if matches[selected].row != previousRow { updateCompletionDocumentation(resolve: false) }
                 if let completion { choices.update(completion.rows, selected: selected, pending: true, pathCompletion: path != nil) }
                 if completionExpiry == nil {
@@ -365,7 +366,11 @@ final class EditorLanguageAssistance {
             if let beforeApply = editor?.beforeApplyCompletionForCheck { await beforeApply() }
 #endif
             guard !Task.isCancelled, isCurrent(state, for: .completion, caret: caret) else { return }
-            var items = result?.items.map(Candidate.server) ?? []
+            var items = (result?.items ?? []).compactMap { item -> Candidate? in
+                // Named Zig modules are complete import strings.
+                if path?.directory.isEmpty == false, item.kind == 9 { return nil }
+                return .server(item)
+            }
             if (enumReceiver != nil || offersDocumentWords),
                !items.contains(where: { Self.matchRank(for: $0.filterText, prefix: prefix) < 2 }) {
                 // Solar can lose the current source's semantic index on an incomplete statement.
@@ -402,7 +407,9 @@ final class EditorLanguageAssistance {
             current.supplemental = Dictionary(grouping: supplement.items, by: \.label)
             completion = current
             choices.update(current.rows, selected: current.selected, pending: false, pathCompletion: path != nil)
-            if path == nil, case .server(let item) = current.items[current.selected], Self.hasZigType(item),
+            if path != nil {
+                viewportChanged()
+            } else if case .server(let item) = current.items[current.selected], Self.hasZigType(item),
                       let details = current.metadata(for: item), details.detail != nil || details.labelDetails?.description != nil {
                 showCompletionDocumentation()
             }
@@ -499,6 +506,7 @@ final class EditorLanguageAssistance {
         documentationTask = nil
         showCompletionDocumentation()
         guard resolve, let completion, completion.path == nil,
+              completion.resolved[completion.selected] == nil,
               case .server(let item) = completion.items[completion.selected],
               completion.context.session.supportsCompletionResolve else { return }
         let analyzer = completion.context.session.server == .zigAnalyzer
@@ -511,7 +519,12 @@ final class EditorLanguageAssistance {
                 let item = try await completion.context.session.resolveCompletion(item)
                 guard !Task.isCancelled, isCurrent(completion.context, for: .completion, caret: completion.caret),
                       self.completion?.selected == completion.selected else { return }
-                self.completion?.resolved = item
+                guard var current = self.completion else { return }
+                current.resolved[completion.selected] = item
+                self.completion = current
+                if analyzer {
+                    choices.update(current.rows, selected: current.selected, pending: false, pathCompletion: false)
+                }
                 showCompletionDocumentation()
             } catch {
                 // The item's original detail remains useful while resolve is unavailable.
@@ -529,7 +542,7 @@ final class EditorLanguageAssistance {
             let language = editor?.syntaxLanguage ?? .plainText
             choices.showDocumentation(EditorHoverContent(code: [word.line], language: language))
         case .server(let item):
-            let resolved = completion.resolved
+            let resolved = completion.resolved[completion.selected]
             let doc = resolved?.documentation ?? item.documentation
             let detail = resolved?.detail ?? item.detail
             let leadingType = completion.type(for: item, resolvedDetail: resolved?.detail)
@@ -1008,6 +1021,7 @@ final class EditorLanguageAssistance {
         return Self.anchor(for: caret, in: editor)
     }
     var completionDocumentationForCheck: String? { choices.documentationForCheck }
+    var completionDocumentationStartsWithCodeForCheck: Bool { choices.documentationStartsWithCodeForCheck }
     var completionDocumentationFrameForCheck: NSRect? { choices.documentationFrameForCheck }
     var completionListFrameForCheck: NSRect? { choices.listFrameForCheck }
     var completionListForCheck: NSTableView? { choices.listForCheck }

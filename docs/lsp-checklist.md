@@ -40,11 +40,11 @@ The [Format on Save switch](features/format-on-save/spec.md) runs document forma
 | [`textDocument/prepareRename`][lsp-preparerename]                            | ✅     | ✅            | ✅         | ✅     | ✅     | ✅      |
 | [`textDocument/rename`][lsp-rename]                                          | ✅     | ✅            | ✅         | ✅     | ✅     | ✅      |
 | [`textDocument/publishDiagnostics`][lsp-publishdiagnostics]                  | ✅     | ✅            | ✅         | ✅     | ✅     | ✅      |
-| [`textDocument/didSave`][lsp-didsave]                                        |       | ✅            |           |       | ✅     | ✅      |
+| [`textDocument/didSave`][lsp-didsave]                                        | ✅     | ✅            |           |       | ✅     | ✅      |
 | [`window/workDoneProgress/create`][lsp-win-workdoneprogress-create]          | ✅     | ✅            | ✅         | ❌     | ✅     | ❌      |
 | [`$/progress`][lsp-progress]                                                 | ✅     | ✅            | ✅         | ❌     | ✅     | ❌      |
 | [`workspace/didChangeWorkspaceFolders`][lsp-ws-didchangeworkspacefolders]    | ✅     |              |           | ❌     |       | ❌      |
-| [`workspace/didChangeWatchedFiles`][lsp-ws-didchangewatchedfiles]            |       | ✅            | ✅         | ✅     | ✅     | ✅      |
+| [`workspace/didChangeWatchedFiles`][lsp-ws-didchangewatchedfiles]            | ✅     | ✅            | ✅         | ✅     | ✅     | ✅      |
 | [`textDocument/semanticTokens/full/delta`][lsp-semantictokens-deltarequest]  | ❌     | ✅            | ❌         | ❌     | ❌     | ❌      |
 | [`textDocument/declaration`][lsp-declaration]                                |       |              | ❌         | ❌     |       |        |
 | [`textDocument/typeDefinition`][lsp-typedefinition]                          |       |              |           |       |       |        |

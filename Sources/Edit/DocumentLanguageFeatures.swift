@@ -211,7 +211,12 @@ final class DocumentLanguageFeatures: NSObject, NSUserInterfaceValidations {
 
     func documentDidSave(_ url: URL, text: String) {
         guard !isClosed, sourceURL == url else { return }
-        for session in sourceSessions { session.didSave(url, text: text) }
+        let provider = sourceSession(supporting: \.supportsDidSave)
+        provider?.didSave(url, text: text)
+        if provider?.server == .zigAnalyzer, url.lastPathComponent == "build.zig" {
+            // ZLS invalidates its module graph on didSave, independently of the diagnostics provider.
+            session(for: .zls)?.didSave(url, text: text)
+        }
     }
 
     func workspaceSymbols(query: String) async throws -> [LSPSymbol] {

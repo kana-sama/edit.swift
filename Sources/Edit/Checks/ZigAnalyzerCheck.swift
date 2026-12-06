@@ -251,6 +251,8 @@ extension LanguageServerCheck {
         lsp.perform(.start, for: .zigAnalyzer)
         try await wait("resume zig-analyzer without disturbing ZLS") { zig.supportsHover && zls.supportsHover }
 
+        try await checkZigCompletionInEachServerMode(in: app, profile: profile)
+
         let other = profile.appending(path: "Other workspace", directoryHint: .isDirectory)
         try files.createDirectory(at: other, withIntermediateDirectories: true)
         try text.write(to: other.appending(path: "other.zig"), atomically: true, encoding: .utf8)
@@ -358,8 +360,124 @@ extension LanguageServerCheck {
                   let type = documentation.split(whereSeparator: \.isNewline).first else { return false }
             let rowHasType = cell.subviews.contains { ($0 as? NSTextField)?.stringValue == String(type) }
             return type.hasPrefix("fn (") && type.contains("i32") && documentation.contains("Adds two pixel offsets.") &&
-                rowHasType && editor.completionDocumentationFrameForCheck != nil
+                rowHasType && editor.languageAssistance?.completionDocumentationStartsWithCodeForCheck == true
         }
+    }
+
+    private static func checkZigCompletionInEachServerMode(in app: Edit, profile: URL) async throws {
+        let folder = profile.appending(path: "Member completion")
+        let nested = folder.appending(path: "nested")
+        try FileManager.default.createDirectory(at: nested, withIntermediateDirectories: true)
+        let dependency = nested.appending(path: "dependency.zig")
+        try "pub const beforeEdit = 1;\n".write(to: dependency, atomically: true, encoding: .utf8)
+        let file = folder.appending(path: "members.zig")
+        let text = """
+            const std = @import("std");
+            const dep = @import("nested/dependency.zig");
+            const Helpers = struct {
+                pub const alias = usize;
+                pub fn Factory(comptime T: type) type { return T; }
+            };
+            pub fn example() void {
+                _ = Helpers.alias;
+                _ = dep.beforeEdit;
+                _ = std.mem.Allocator.;
+            }
+
+            """
+        try text.write(to: file, atomically: true, encoding: .utf8)
+        let document = app.makeDocument()
+        defer { document.window.close() }
+        document.setFolder(folder)
+        try expect(try await app.openFile(file, in: document) === document, "open the Allocator member completion fixture")
+        let features = document.languageFeatures
+        guard let analyzer = features.session(for: .zigAnalyzer), let zls = features.session(for: .zls) else {
+            throw Failure("find both completion providers")
+        }
+        try await wait("start both completion providers") { analyzer.supportsCompletion && zls.supportsCompletion }
+        let editor = document.editor
+        let buffer = text as NSString
+        let member = buffer.range(of: "Allocator.").upperBound
+        func complete(at offset: Int) {
+            document.window.makeFirstResponder(editor)
+            editor.setCaretSelections([NSRange(location: offset, length: 0)], record: false)
+            editor.complete(nil)
+        }
+        func leftType(_ label: String) -> String? {
+            guard let index = editor.completionLabelsForCheck.firstIndex(of: label),
+                  let cell = editor.completionListForCheck?.view(atColumn: 0, row: index, makeIfNecessary: true) else { return nil }
+            return cell.subviews.compactMap { ($0 as? NSTextField)?.stringValue }
+                .first { !$0.isEmpty && $0 != label }
+        }
+        func checkSelectedType(_ message: String, fromZLS: Bool) async throws {
+            complete(at: member + "noRes".utf16.count)
+            try await wait(message) {
+                guard editor.completionLabelsForCheck.first == "noResize", let left = leftType("noResize"),
+                      let right = editor.completionDocumentationForCheck?.split(whereSeparator: \.isNewline).first else { return false }
+                let prefix = fromZLS ? "fn (" : "pub fn noResize("
+                return left.hasPrefix(prefix) && left == String(right)
+                    && editor.languageAssistance?.completionDocumentationStartsWithCodeForCheck == true
+            }
+            editor.cancelOperation(nil)
+        }
+
+        // A server can initialize before it has loaded the standard library for this file.
+        let indexingDeadline = ContinuousClock.now + .seconds(15)
+        var indexed = false
+        repeat {
+            let result = try? await analyzer.completion(at: member)
+            indexed = result?.items.contains { $0.label == "noResize" } == true
+            if !indexed { try await Task.sleep(for: .milliseconds(100)) }
+        } while !indexed && ContinuousClock.now < indexingDeadline
+        try expect(indexed, "index Allocator in the analyzer before opening the native completion list")
+
+        complete(at: member)
+        do {
+            try await wait("show ZLS types on multiple Allocator rows at once") {
+                leftType("noResize")?.hasSuffix("bool") == true && leftType("noRemap")?.hasSuffix("?[*]u8") == true
+            }
+        } catch {
+            let candidates = editor.completionLabelsForCheck
+            let resize = leftType("noResize")
+            let remap = leftType("noRemap")
+            throw Failure("show types on Allocator rows (candidates \(candidates), noResize \(String(describing: resize)), noRemap \(String(describing: remap)))")
+        }
+        editor.cancelOperation(nil)
+        complete(at: buffer.range(of: "Helpers.").upperBound)
+        try await wait("show types for aliases and type factories with different server kinds") {
+            leftType("alias") == "usize" && leftType("Factory")?.contains("comptime T: type") == true
+        }
+        editor.cancelOperation(nil)
+        editor.insertText("noRes", replacementRange: NSRange(location: member, length: 0))
+        try await checkSelectedType("show the same ZLS type in the selected row and first code block", fromZLS: true)
+
+        features.perform(.stop, for: .zls)
+        try await wait("keep analyzer completion available with ZLS stopped") { zls.state == .stopped && analyzer.supportsCompletion }
+        try await checkSelectedType("show analyzer-resolved type in the selected row and first code block", fromZLS: false)
+
+        features.perform(.start, for: .zls)
+        features.perform(.stop, for: .zigAnalyzer)
+        try await wait("keep ZLS completion available with analyzer stopped") { analyzer.state == .stopped && zls.supportsCompletion }
+        try await checkSelectedType("show ZLS's own completion type in the selected row and first code block", fromZLS: true)
+        complete(at: buffer.range(of: "nested/").upperBound)
+        try await wait("offer a relative path but no bare module names inside a directory") {
+            editor.languageAssistance?.completionPathDetailsForCheck["dependency.zig"] == "nested/dependency.zig"
+                && !editor.completionLabelsForCheck.contains("std") && !editor.completionLabelsForCheck.contains("builtin")
+                && editor.completionDocumentationFrameForCheck == nil
+        }
+        editor.cancelOperation(nil)
+
+        let field = buffer.range(of: "dep.beforeEdit").location + "dep.".utf16.count
+        let before = try await zls.completion(at: field)
+        try expect(before.items.contains { $0.label == "beforeEdit" }, "cache the imported file without opening it")
+        try "pub const afterEdit = 2;\n".write(to: dependency, atomically: true, encoding: .utf8)
+        let deadline = ContinuousClock.now + .seconds(12)
+        repeat {
+            let items = try await zls.completion(at: field)
+            if items.items.contains(where: { $0.label == "afterEdit" }) { return }
+            try await Task.sleep(for: .milliseconds(100))
+        } while ContinuousClock.now < deadline
+        throw Failure("refresh the closed import after an external edit with only ZLS running")
     }
 
     private static func checkZigImportCompletion(in document: DocumentWindow, text: String) async throws {

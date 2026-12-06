@@ -83,6 +83,7 @@ final class LanguageServerSession {
     var signatureTriggers: Set<String> { Set(capabilities?.signature?.triggerCharacters ?? []) }
     var signatureRetriggers: Set<String> { Set(capabilities?.signature?.retriggerCharacters ?? []) }
     var supportsFormatting: Bool { isReady && capabilities?.formatting == true }
+    var supportsDidSave: Bool { isReady && server.sendsDidSave && capabilities.map { $0.save != .none } == true }
     var workspaceRoot: URL? { root }
 
     private var canControl: Bool { isEligible && rootLookup?.blocksServer != true }
@@ -213,7 +214,7 @@ final class LanguageServerSession {
     }
 
     func didSave(_ url: URL, text: String) {
-        guard server.sendsDidSave, isReady, document.url?.standardizedFileURL == url.standardizedFileURL,
+        guard supportsDidSave, document.url?.standardizedFileURL == url.standardizedFileURL,
               document.text.utf8.elementsEqual(text.utf8) else { return }
         connection?.didSave(document)
     }
@@ -506,10 +507,8 @@ final class LanguageServerSession {
             let capabilities = try await connection.start()
             guard !Task.isCancelled, self.generation == generation, self.connection === connection else { return }
             self.capabilities = capabilities
-            if server.usesCanonicalFileURLs {
-                indexMonitor = FileSystemEvents(directory: root) { [weak connection, server] events in
-                    connection?.updateWatchedFiles(server.indexChanges(events, in: root))
-                }
+            indexMonitor = FileSystemEvents(directory: root) { [weak connection, server] events in
+                connection?.updateWatchedFiles(server.indexChanges(events, in: root))
             }
             if canControl { connection.updateDocument(document) }
             setPhase(.ready)

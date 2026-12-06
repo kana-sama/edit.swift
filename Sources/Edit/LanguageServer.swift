@@ -38,7 +38,7 @@ enum LanguageServer: Sendable {
     }
 
     var usesCanonicalFileURLs: Bool { self != .zls }
-    var sendsDidSave: Bool { self == .solidity || self == .zigAnalyzer || self == .lean }
+    var sendsDidSave: Bool { self == .zls || self == .zigAnalyzer || self == .solidity || self == .lean }
 
     func handles(_ language: SyntaxLanguage) -> Bool {
         switch self {

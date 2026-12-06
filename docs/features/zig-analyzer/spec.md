@@ -17,11 +17,11 @@ Use the preferred server when it is ready and supports the operation in the curr
 | Semantic highlighting and deltas | zig-analyzer |
 | Format Document and Format on Save | ZLS |
 | Diagnostics and Worktree error markers | zig-analyzer |
-| Save notifications and workspace file updates for the analyzer | zig-analyzer |
+| Save notifications | zig-analyzer |
 
 Query workspace symbols through one eligible Zig server alongside the other applicable languages. Keep both phases of rename with the same server and apply one workspace edit. Use one reply for formatting and one semantic legend and delta stream per source session. During a same-buffer provider handoff, retain the current colors while waiting for the replacement, with a 750 ms limit. Clear colors from the outgoing document when the replacement document and title are installed.
 
-Both sessions synchronize the same committed document contents, including unsaved edits. On file switch and Save As, open and close the correct document URI on each session. Cancel or discard responses for an old document, revision or connection. Use UTF-16 positions. zig-analyzer receives language IDs `zig` and `zon`, save notifications and relevant file changes. ZLS 0.17.0 keeps the existing workspace index refresh after a document closes.
+Both sessions synchronize the same committed document contents, including unsaved edits. On file switch and Save As, open and close the correct document URI on each session. Cancel or discard responses for an old document, revision or connection. Use UTF-16 positions. zig-analyzer receives language IDs `zig` and `zon`. Send relevant workspace file changes to both sessions to keep their indexes current. Send saves to the preferred provider and to ZLS for a saved `build.zig` so it reloads its own module graph. On ZLS 0.17.0, evict stale closed-file contents on a disk change and refresh the workspace index before the next symbol query.
 
 ## Hover
 
@@ -31,9 +31,9 @@ Request both hovers for the same synchronized snapshot. Accept the supplemental 
 
 ## Completion
 
-Take entries, insertion edits and resolved documentation from zig-analyzer. Request ZLS completion data for the same position and use its type information for compatible matching entries. Show types next to their names in the left list and as the first code block in the selected item's documentation pane. Update the visible rows in place when the types arrive. Resolve and apply the item on the connection that produced it. Discard supplemental data superseded by editing, caret movement, a file switch or a server restart.
+Take entries, insertion edits and resolved documentation from zig-analyzer. Request ZLS completion data for the same position and use its type information for matching entries, including type aliases and functions returning types that the servers classify differently. Show types next to their names in the left list and as the first code block in the selected item's documentation pane. Update the visible rows in place when the types arrive. When zig-analyzer is the sole provider, use the selected item's resolved type in both places and keep it in that row while the list is open. Resolve and apply the item on the connection that produced it. Discard supplemental data superseded by editing, caret movement, a file switch or a server restart.
 
-Inside the string argument of `@import`, show a wider results list with module or file paths on the right, using the appropriate relative or absolute path where it is available. Use paths from ZLS for matching entries and paths available from the insertion source when ZLS is unavailable. Hide the documentation pane there. Use the normal two-column popup for other completion results.
+Inside the string argument of `@import`, show a wider results list with module or file paths on the right, using the appropriate relative or absolute path where it is available. Size the list to the supplied paths within the available screen area. Use paths from ZLS for matching entries and paths available from the insertion source when ZLS is unavailable. Once a directory prefix is present, offer file and directory entries for that prefix. Hide the documentation pane there. Use the normal two-column popup for other completion results.
 
 ## Verification
 

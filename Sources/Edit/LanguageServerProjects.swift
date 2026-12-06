@@ -76,7 +76,8 @@ extension LanguageServer {
 
     func indexChanges(_ events: [FileSystemEvents.Event], in folder: URL) -> [LSPWatchedFileChange] {
         let root = folder.pathComponents
-        let alternateRoot = folder.resolvingSymlinksInPath().pathComponents
+        // File events can use the real path (/private/var) while the server uses /var in its URIs.
+        let alternateRoot = FileBuffer.canonicalURL(folder).pathComponents
         let structural = FSEventStreamEventFlags(kFSEventStreamEventFlagItemCreated | kFSEventStreamEventFlagItemRemoved
                                                   | kFSEventStreamEventFlagItemRenamed)
         let modified = FSEventStreamEventFlags(kFSEventStreamEventFlagItemModified)

@@ -250,7 +250,7 @@ final class LanguageServerConnection: @unchecked Sendable {
         let capabilities: LSPCapabilities
         let serverInfo: ServerInfo?
 
-        var dropsClosedFilesFromWorkspace: Bool { serverInfo?.name == "zls" && serverInfo?.version == "0.17.0" }
+        var needsZLSIndexWorkarounds: Bool { serverInfo?.name == "zls" && serverInfo?.version == "0.17.0" }
     }
     private struct DocumentHighlight: Decodable { let range: LSPRange }
 
@@ -297,7 +297,7 @@ final class LanguageServerConnection: @unchecked Sendable {
     private var stopping = false
     private var closed = false
     private var capabilities: LSPCapabilities?
-    private var dropsClosedFilesFromWorkspace = false
+    private var needsZLSIndexWorkarounds = false
     private var workspaceSymbolsNeedRefresh = false
     private var document: LSPDocument?
     private var index: LSPTextIndex?
@@ -332,7 +332,7 @@ final class LanguageServerConnection: @unchecked Sendable {
             guard !self.stopping else { throw CancellationError() }
             try self.notify("initialized", [:])
             self.capabilities = capabilities
-            self.dropsClosedFilesFromWorkspace = result.dropsClosedFilesFromWorkspace
+            self.needsZLSIndexWorkarounds = result.needsZLSIndexWorkarounds
         }
         return capabilities
     }
@@ -367,7 +367,9 @@ final class LanguageServerConnection: @unchecked Sendable {
         guard !changes.isEmpty else { return }
         queue.async {
             guard !self.stopping, !self.closed, self.capabilities != nil else { return }
-            let events: [[String: Any]] = changes.map { change in
+            var events: [[String: Any]] = []
+            var invalidatedZLSFiles: Set<URL> = []
+            for change in changes {
                 let type: Int
                 if change.structural {
                     let exists = FileManager.default.fileExists(atPath: change.url.path)
@@ -375,7 +377,22 @@ final class LanguageServerConnection: @unchecked Sendable {
                 } else {
                     type = 2
                 }
-                return ["uri": change.url.absoluteString, "type": type]
+                let uri = change.url.absoluteString
+                let isZigFile = ["zig", "zon"].contains(change.url.pathExtension)
+                if self.needsZLSIndexWorkarounds, isZigFile, change.url != self.document?.url {
+                    guard invalidatedZLSFiles.insert(change.url).inserted else { continue }
+                    self.workspaceSymbolsNeedRefresh = true
+                    if type != 3 {
+                        // ZLS 0.17.0 ignores Changed for file URIs. Atomic saves may surface as Created.
+                        // Evict the old disk contents first. ZLS preserves LSP-open buffers.
+                        events.append(["uri": uri, "type": 3])
+                        if FileManager.default.fileExists(atPath: change.url.path) {
+                            events.append(["uri": uri, "type": 1])
+                        }
+                        continue
+                    }
+                }
+                events.append(["uri": uri, "type": type])
             }
             do { try self.notify("workspace/didChangeWatchedFiles", ["changes": events]) }
             catch { self.fail(error.localizedDescription) }
@@ -620,8 +637,8 @@ final class LanguageServerConnection: @unchecked Sendable {
             guard !stopping, !closed else { throw CancellationError() }
             if let snapshot { try synchronize(snapshot) }
             if case .workspaceSymbols = request, workspaceSymbolsNeedRefresh {
-                // ZLS 0.17.0 drops a document from its workspace index on didClose.
-                // Reload once before the next search, even if several documents closed.
+                // ZLS 0.17.0 can lose files from its index after didClose or disk invalidation.
+                // Reload once before the next search.
                 try notify("workspace/didChangeWorkspaceFolders", ["event": ["added": [], "removed": [workspace]]])
                 try notify("workspace/didChangeWorkspaceFolders", ["event": ["added": [workspace], "removed": []]])
                 workspaceSymbolsNeedRefresh = false
@@ -756,7 +773,7 @@ final class LanguageServerConnection: @unchecked Sendable {
             leanRPC = nil
             if let previousURL = previous?.url {
                 try notify("textDocument/didClose", ["textDocument": ["uri": previousURL.absoluteString]])
-                if dropsClosedFilesFromWorkspace { workspaceSymbolsNeedRefresh = true }
+                if needsZLSIndexWorkarounds { workspaceSymbolsNeedRefresh = true }
             }
             if let url = snapshot.url, let language = snapshot.language {
                 let languageID: String
