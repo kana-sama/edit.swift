@@ -104,6 +104,7 @@ final class EditorCompletionChoices: NSObject, NSTableViewDataSource, NSTableVie
     private var panel: NSPanel?
     private var documentationContent: EditorHoverContent?
     private var documentationWidth: CGFloat?
+    private var noticeHeight: CGFloat?
     private var outlinedSize: NSSize?
     private var naturalListWidth = EditorCompletionChoices.minimumListWidth
     private var naturalPathWidth = EditorCompletionChoices.minimumPathWidth
@@ -182,7 +183,9 @@ final class EditorCompletionChoices: NSObject, NSTableViewDataSource, NSTableVie
     func showNotice(_ content: EditorHoverContent) {
         showsNotice = true
         pathCompletion = false
-        showDocumentation(content)
+        documentationContent = content
+        documentationWidth = nil
+        noticeHeight = nil
     }
 
     func show(_ anchor: NSRect, in owner: NSWindow, appearance: NSAppearance) {
@@ -196,9 +199,6 @@ final class EditorCompletionChoices: NSObject, NSTableViewDataSource, NSTableVie
         let leftSpace = left - bounds.minX
         let below = anchor.minY - gap - bounds.minY
         let above = bounds.maxY - anchor.maxY - gap
-        let wantedHeight = CGFloat(min(8, max(6, showsNotice ? 0 : items.count))) * table.rowHeight + 8
-        let goesBelow = below >= wantedHeight || below >= above
-        let height = min(wantedHeight, goesBelow ? below : above)
         // Prefer enough width for paths or both columns before aligning against a screen edge.
         let minimumSideWidth: CGFloat = pathCompletion ? wantedWidth : min(wantedWidth, 420)
         let width: CGFloat
@@ -213,7 +213,25 @@ final class EditorCompletionChoices: NSObject, NSTableViewDataSource, NSTableVie
             width = min(wantedWidth, bounds.width)
             x = max(bounds.minX, min(right, bounds.maxX - width))
         }
-        guard width > 0, height >= table.rowHeight else { close(); return }
+        guard width > 0 else { close(); return }
+        let noticeView: HoverTextView?
+        let wantedHeight: CGFloat
+        if showsNotice {
+            if documentationWidth != width {
+                // Measure before the old scroll viewport can expand the text view.
+                noticeView = makeDocumentationView(width: width)
+                noticeHeight = noticeView?.frame.height
+            } else {
+                noticeView = nil
+            }
+            wantedHeight = noticeHeight ?? 0
+        } else {
+            noticeView = nil
+            wantedHeight = CGFloat(min(8, max(6, items.count))) * table.rowHeight + 8
+        }
+        let goesBelow = below >= wantedHeight || below >= above
+        let height = min(wantedHeight, goesBelow ? below : above)
+        guard height >= table.rowHeight else { close(); return }
         let y = goesBelow ? anchor.minY - gap - height : anchor.maxY + gap
         let frame = NSRect(x: x, y: y, width: width, height: height)
         if panel == nil {
@@ -244,7 +262,12 @@ final class EditorCompletionChoices: NSObject, NSTableViewDataSource, NSTableVie
             let detailX: CGFloat = showsNotice ? 0 : listWidth + 1
             let details = NSRect(x: detailX, y: 0, width: width - detailX, height: height)
             if documentation.frame != details { documentation.frame = details }
-            if documentationWidth != details.width { layoutDocumentation() }
+            if let noticeView {
+                documentationWidth = width
+                installDocumentationView(noticeView)
+            } else if !showsNotice, documentationWidth != details.width {
+                layoutDocumentation()
+            }
         }
         if owner.isVisible, panel.parent == nil { owner.addChildWindow(panel, ordered: .above) }
     }
@@ -255,19 +278,28 @@ final class EditorCompletionChoices: NSObject, NSTableViewDataSource, NSTableVie
     }
 
     private func layoutDocumentation() {
-        let width = documentation.contentSize.width
         documentationWidth = documentation.frame.width
-        guard width > 24, let documentationContent else {
-            documentation.documentView = nil
-            return
-        }
-        let text = documentationContent.attributedText(maximumWidth: width - 24, decoratesBlocks: true)
-        let view = HoverTextView(width: width, text: text, inset: NSSize(width: 12, height: 10))
+        installDocumentationView(makeDocumentationView(width: documentation.contentSize.width))
+    }
+
+    private func makeDocumentationView(width: CGFloat) -> HoverTextView? {
+        guard width > 24, let documentationContent else { return nil }
+        let padding: CGFloat = 12
+        // The code background extends above the first text line by its vertical inset.
+        let codeOutset = showsNotice ? HoverTextView.codeInset.height : 0
+        let inset = NSSize(width: padding, height: showsNotice ? padding + codeOutset : 10)
+        let text = documentationContent.attributedText(maximumWidth: width - inset.width * 2, decoratesBlocks: true)
+        let view = HoverTextView(width: width, text: text, inset: inset)
         view.isSelectable = false
         if let height = view.measure(at: width)?.height {
             view.setFrameSize(NSSize(width: width, height: height))
         }
+        return view
+    }
+
+    private func installDocumentationView(_ view: HoverTextView?) {
         documentation.documentView = view
+        guard view != nil else { return }
         documentation.contentView.scroll(to: .zero)
         documentation.reflectScrolledClipView(documentation.contentView)
     }
@@ -297,6 +329,11 @@ final class EditorCompletionChoices: NSObject, NSTableViewDataSource, NSTableVie
             stop.pointee = true
         }
         return found
+    }
+    var noticeLayoutForCheck: (content: NSRect, code: NSRect)? {
+        guard showsNotice, let view = documentation.documentView as? HoverTextView,
+              let code = view.firstCodeBlockFrameForCheck else { return nil }
+        return (view.bounds, code)
     }
     var documentationFrameForCheck: NSRect? { pathCompletion ? nil : screenFrame(of: documentation) }
     var listFrameForCheck: NSRect? { showsNotice ? nil : screenFrame(of: scroll) }

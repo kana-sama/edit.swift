@@ -632,12 +632,23 @@ extension LanguageServerCheck {
                 editor.completionDocumentationForCheck?.contains("Handle the error") == true
         }
         guard let frame = editor.completionFrameForCheck, let anchor = editor.completionCaretFrameForCheck,
+              let layout = assistance.completionNoticeLayoutForCheck,
               let screen = document.window.screen else { throw Failure("measure the completion notice at the caret") }
+        let code = layout.code
+        try expect(abs(frame.height - layout.content.height) <= 1 && frame.height < 120,
+                   "fit the first notice to its content (panel \(frame.height), content \(layout.content.height))")
+        try expect(abs(code.minY - code.minX) <= 1 && abs(code.minY - (layout.content.maxX - code.maxX)) <= 1,
+                   "give the code block equal top and side margins on first display (code \(code))")
         let rightSpace = screen.visibleFrame.maxX - 8 - anchor.maxX - 4
+        guard let documentation = editor.completionDocumentationFrameForCheck else {
+            throw Failure("find the notice inside the completion panel")
+        }
+        try expect(abs(documentation.minX - frame.minX) <= 1 && abs(documentation.maxX - frame.maxX) <= 1 &&
+                   abs(documentation.minY - frame.minY) <= 1 && abs(documentation.maxY - frame.maxY) <= 1,
+                   "fill the completion panel (panel \(frame), message \(documentation))")
         try expect(editor.completionLabelsForCheck.isEmpty && editor.completionListForCheck == nil &&
-                   editor.completionDocumentationFrameForCheck == frame &&
                    assistance.completionNoticeHasSyntaxColorsForCheck && document.window.firstResponder === editor,
-                   "use the full completion panel for the colored notice and retain editor focus")
+                   "keep the notice colored and informational with focus in the editor")
         if rightSpace >= 550 {
             let expectedX = anchor.maxX + 4
             try expect(abs(frame.width - 550) <= 1 && abs(frame.minX - expectedX) <= 1,

@@ -1100,6 +1100,7 @@ final class EditorLanguageAssistance {
     var beforeApplyCompletionNoticeForCheck: (() async -> Void)?
     var completionNoticeFrameForCheck: NSRect? { completionNotice == nil ? nil : choices.frame }
     var completionNoticeHasSyntaxColorsForCheck: Bool { choices.documentationHasSyntaxColorsForCheck }
+    var completionNoticeLayoutForCheck: (content: NSRect, code: NSRect)? { choices.noticeLayoutForCheck }
     var completionLabelsForCheck: [String] { completion?.items.map(\.label) ?? [] }
     var completionPathDetailsForCheck: [String: String] {
         guard let completion, completion.path != nil else { return [:] }

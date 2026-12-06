@@ -736,9 +736,7 @@ final class HoverTextView: NSTextView {
         let left = textContainerOrigin.x
         let width = bounds.width - left * 2
         for range in codeRanges {
-            guard let lines = lineBounds(for: range) else { continue }
-            let frame = NSRect(x: left, y: lines.minY - Self.codeInset.height,
-                               width: width, height: lines.height + 2 * Self.codeInset.height)
+            guard let frame = codeBlockFrame(for: range) else { continue }
             if dirtyRect.intersects(frame) {
                 Self.codeBackground.setFill()
                 NSBezierPath(roundedRect: frame, xRadius: 6, yRadius: 6).fill()
@@ -754,6 +752,17 @@ final class HoverTextView: NSTextView {
         }
         super.draw(dirtyRect)
     }
+
+    private func codeBlockFrame(for range: NSRange) -> NSRect? {
+        guard let lines = lineBounds(for: range) else { return nil }
+        let left = textContainerOrigin.x
+        return NSRect(x: left, y: lines.minY - Self.codeInset.height, width: bounds.width - left * 2,
+                      height: lines.height + 2 * Self.codeInset.height)
+    }
+
+#if EDIT_AGENT_CHECKS
+    var firstCodeBlockFrameForCheck: NSRect? { codeRanges.first.flatMap(codeBlockFrame(for:)) }
+#endif
 
     private func lineBounds(for range: NSRange) -> NSRect? {
         var union = NSRect.null
