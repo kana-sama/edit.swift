@@ -1,4 +1,5 @@
 import AppKit
+import QuartzCore
 
 extension LanguageServerCheck {
     static func checkZigAnalyzer(in app: Edit, replacing initial: DocumentWindow,
@@ -368,24 +369,35 @@ extension LanguageServerCheck {
             let prefix = "EditorLanguageHover.\(kind.rawValue)"
             guard let label = descend(view, matching: { $0.identifier?.rawValue == "\(prefix).label" }) as? NSTextField,
                   !label.isHidden, label.stringValue == kind.rawValue,
-                  let skeleton = descend(view, matching: { $0.identifier?.rawValue == "\(prefix).skeleton" }) as? NSBox,
-                  !skeleton.isHidden, !skeleton.bounds.isEmpty, skeleton.fillColor.alphaComponent > 0,
+                  let status = descend(view, matching: { $0.identifier?.rawValue == "\(prefix).status" }) as? NSTextView,
+                  !status.isHidden, status.string == "Waiting for ZLS…", !status.isSelectable,
+                  let highlight = descend(view, matching: { $0.identifier?.rawValue == "\(prefix).loadingHighlight" }),
+                  let gradient = highlight.layer?.sublayers?.first as? CAGradientLayer,
                   hoverBody(kind, in: view) == nil else {
-                throw Failure("show the \(kind.rawValue) label and a visible skeleton while ZLS is pending")
+                throw Failure("show the \(kind.rawValue) label and waiting message while ZLS is pending")
             }
             let labelFrame = label.convert(label.bounds, to: view)
-            let skeletonFrame = skeleton.convert(skeleton.bounds, to: view)
-            try expect(labelFrame.maxX < skeletonFrame.minX && (labelFrame.minY...labelFrame.maxY).contains(skeletonFrame.midY),
-                       "align the \(kind.rawValue) skeleton to the right of its label")
-            if kind == .type {
-                try expect(skeleton.superview?.subviews.prefix(while: { $0 !== skeleton }).contains { view in
-                    guard let background = view as? NSBox else { return false }
-                    return background.fillColor == HoverTextView.codeBackground && background.frame.contains(skeleton.frame)
-                } == true, "draw the Type skeleton inside the normal code block background")
+            let statusFrame = status.convert(status.bounds, to: view)
+            try expect(labelFrame.maxX < statusFrame.minX && (statusFrame.minY...statusFrame.maxY).contains(labelFrame.midY) &&
+                       highlight.frame.contains(status.frame), "align the \(kind.rawValue) waiting message inside its highlight")
+            let sweep = gradient.animation(forKey: "sweep") as? CABasicAnimation
+            if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+                try expect(sweep == nil, "keep the waiting text still with Reduce Motion")
+            } else {
+                let startX = (sweep?.fromValue as? NSNumber)?.doubleValue ?? 0
+                let endX = (sweep?.toValue as? NSNumber)?.doubleValue ?? 0
+                try expect(sweep?.keyPath == "position.x" && startX < 0 && endX > highlight.bounds.width,
+                           "sweep the loading highlight from left to right across the \(kind.rawValue) row")
             }
-            return skeletonFrame.minX
+            if kind == .type {
+                try expect(highlight.superview?.subviews.prefix(while: { $0 !== highlight }).contains { view in
+                    guard let background = view as? NSBox else { return false }
+                    return background.fillColor == HoverTextView.codeBackground && background.frame.contains(status.frame)
+                } == true, "draw the Type waiting message inside the normal code block background")
+            }
+            return statusFrame.minX
         }
-        try expect(loadingColumns[0] == loadingColumns[1], "align the Type and Links skeletons in one content column")
+        try expect(loadingColumns[0] == loadingColumns[1], "align the Type and Links waiting messages in one content column")
         try expect(hoverBody(.documentation, in: view)?.string == "A point in screen coordinates." &&
                    hoverBody(.size, in: view)?.string == "8 bytes" && hoverBody(.alignment, in: view)?.string == "4 bytes",
                    "show the analyzer description and layout while ZLS is pending")
@@ -406,9 +418,9 @@ extension LanguageServerCheck {
                    document.window.title == title && editor.string == source &&
                    panel.firstResponder === updatedDeclaration && updatedDeclaration?.selectedRange() == selection,
                    "fit the one-line Type while keeping the card anchored and preserving its selection")
-        try expect(descend(view, matching: { $0.identifier?.rawValue.hasSuffix(".skeleton") == true }) == nil &&
+        try expect(descend(view, matching: { $0.identifier?.rawValue.hasSuffix(".loadingHighlight") == true }) == nil &&
                    descend(view, matching: { $0.identifier?.rawValue == "EditorLanguageHover.Links.label" }) == nil,
-                   "clear both skeletons and remove the Links row when ZLS supplies only Type")
+                   "clear both loading highlights and remove the Links row when ZLS supplies only Type")
         updatedDeclaration?.setSelectedRange(NSRange(location: 0, length: 0))
         try capture(view, nil)
     }

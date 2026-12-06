@@ -1,4 +1,5 @@
 import AppKit
+import QuartzCore
 
 enum EditorHoverPresentation: Sendable {
     struct Section: Sendable {
@@ -80,8 +81,9 @@ enum EditorHoverPresentation: Sendable {
             var type = zlsSupplement.flatMap(Self.zlsType)
             var links = zlsSupplement.flatMap(Self.zlsLinks)
             if awaitsZLSSupplement {
-                type = Section(kind: .type, content: EditorHoverContent(code: [" "], language: .zig), isPlaceholder: true)
-                links = Section(kind: .references, content: EditorHoverContent(text: " ", isMarkdown: false), isPlaceholder: true)
+                let status = EditorHoverContent(text: "Waiting for ZLS…", isMarkdown: false)
+                type = Section(kind: .type, content: status, isPlaceholder: true)
+                links = Section(kind: .references, content: status, isPlaceholder: true)
             }
             if analyzer != nil || type != nil || links != nil {
                 var sections = analyzer ?? [Section(kind: .documentation, content: EditorHoverContent(text: text, isMarkdown: isMarkdown))]
@@ -245,6 +247,7 @@ private final class HoverSectionsView: NSView {
         let columnSpacing: CGFloat = 14
         let quoteInset: CGFloat = 12
         let codePadding = HoverTextView.codeInset
+        let codeCornerRadius: CGFloat = 6
         let textWidth = maximumWidth - 2 * inset
         let sideLabelFont = NSFont.systemFont(ofSize: NSFont.smallSystemFontSize, weight: .medium)
         let fieldFont = MonospaceFont.regular.at(10.5)
@@ -268,7 +271,16 @@ private final class HoverSectionsView: NSView {
             let text = section.content.attributedText(maximumWidth: bodyWidth,
                                                        natSpecLayout: kind.showsHeading ? natSpecLayout : nil, decoratesBlocks: !kind.isCode)
             let body = HoverTextView(width: maximumWidth, text: text, inset: .zero)
-            body.identifier = .init("EditorLanguageHover.\(name).body")
+            if section.isPlaceholder {
+                body.identifier = .init("EditorLanguageHover.\(name).status")
+                body.isSelectable = false
+                body.setAccessibilityRole(.staticText)
+                let range = NSRange(location: 0, length: text.length)
+                body.textStorage?.addAttribute(.foregroundColor, value: NSColor.labelColor.withAlphaComponent(0.64), range: range)
+                if kind.isCode { body.textStorage?.addAttribute(.font, value: EditorTextView.defaultFont, range: range) }
+            } else {
+                body.identifier = .init("EditorLanguageHover.\(name).body")
+            }
             if label.isHidden { body.setAccessibilityLabel(name) }
             return (label: label, body: body, isCode: kind.isCode)
         }
@@ -333,7 +345,7 @@ private final class HoverSectionsView: NSView {
                 background.boxType = .custom
                 background.titlePosition = .noTitle
                 background.borderWidth = 0
-                background.cornerRadius = 6
+                background.cornerRadius = codeCornerRadius
                 background.fillColor = HoverTextView.codeBackground
                 background.setAccessibilityElement(false)
                 addSubview(background)
@@ -349,23 +361,12 @@ private final class HoverSectionsView: NSView {
                 addSubview(rail)
             }
             if sections[index].isPlaceholder {
-                let height: CGFloat = 8
-                let width = min(bodyWidth, row.isCode ? 64 : 92)
-                let skeleton = NSBox(frame: NSRect(x: bodyLeading, y: floor(bodyFrame.midY - height / 2),
-                                                   width: width, height: height))
-                skeleton.identifier = .init("EditorLanguageHover.\(kind.rawValue).skeleton")
-                skeleton.boxType = .custom
-                skeleton.titlePosition = .noTitle
-                skeleton.borderWidth = 0
-                skeleton.cornerRadius = height / 2
-                skeleton.fillColor = .labelColor.withAlphaComponent(0.16)
-                skeleton.setAccessibilityElement(false)
-                row.label.setAccessibilityHelp("Waiting for ZLS")
-                addSubview(skeleton)
-            } else {
-                row.body.frame = bodyFrame
-                addSubview(row.body)
+                let highlight = HoverLoadingHighlight(frame: paddedBody, cornerRadius: codeCornerRadius)
+                highlight.identifier = .init("EditorLanguageHover.\(kind.rawValue).loadingHighlight")
+                addSubview(highlight)
             }
+            row.body.frame = bodyFrame
+            addSubview(row.body)
             top = max(labelFrame.maxY, paddedBody.maxY)
             if index < rows.count - 1 {
                 top += kind == .parameters && sections[index + 1].kind == .returns ? fieldGroupSpacing : rowSpacing
@@ -375,4 +376,52 @@ private final class HoverSectionsView: NSView {
     }
 
     required init?(coder: NSCoder) { fatalError("Hover sections are created in code.") }
+}
+
+private final class HoverLoadingHighlight: NSView {
+    private let gradient = CAGradientLayer()
+
+    init(frame: NSRect, cornerRadius: CGFloat) {
+        super.init(frame: frame)
+        setAccessibilityElement(false)
+        wantsLayer = true
+        layer?.cornerRadius = cornerRadius
+        layer?.masksToBounds = true
+        gradient.startPoint = CGPoint(x: 0, y: 0.5)
+        gradient.endPoint = CGPoint(x: 1, y: 0.5)
+        let width = frame.width * 0.65
+        gradient.frame = CGRect(x: -width, y: 0, width: width, height: frame.height)
+        layer?.addSublayer(gradient)
+        updateColors()
+    }
+
+    required init?(coder: NSCoder) { fatalError("Hover loading highlights are created in code.") }
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateColors()
+    }
+
+    private func updateColors() {
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            let clear = NSColor.labelColor.withAlphaComponent(0).cgColor
+            gradient.colors = [clear, NSColor.labelColor.withAlphaComponent(0.09).cgColor, clear]
+        }
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        guard window != nil, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else {
+            gradient.removeAllAnimations()
+            return
+        }
+        let sweep = CABasicAnimation(keyPath: "position.x")
+        sweep.fromValue = gradient.position.x
+        sweep.toValue = bounds.maxX + gradient.bounds.midX
+        sweep.duration = 1.5
+        sweep.repeatCount = .infinity
+        gradient.add(sweep, forKey: "sweep")
+    }
 }
