@@ -272,6 +272,9 @@ final class EditorLanguageAssistance {
                 completionStart = range.location
             }
             let result = try? await state.session.completion(at: caret, trigger: trigger, retriggering: incomplete)
+#if EDIT_AGENT_CHECKS
+            if let beforeApply = editor?.beforeApplyCompletionForCheck { await beforeApply() }
+#endif
             guard !Task.isCancelled, isCurrent(state, caret: caret) else { return }
             var items = result?.items.map(Candidate.server) ?? []
             if (enumReceiver != nil || offersDocumentWords),

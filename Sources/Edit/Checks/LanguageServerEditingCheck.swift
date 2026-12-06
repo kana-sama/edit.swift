@@ -272,23 +272,47 @@ enum LanguageServerEditingCheck {
                 editor.completionLabelsForCheck.contains(candidate) && editor.completionFrameForCheck != nil
             }
 
+            func refresh(_ code: UInt16, _ character: String, prefix: String) async throws {
+                guard let table = editor.completionListForCheck, let panel = table.window else {
+                    throw Failure(detail: "find the completion panel before editing to \(prefix)")
+                }
+                func keepsListVisible() -> Bool {
+                    showsCandidate() && editor.completionListForCheck === table && table.window === panel && table.alphaValue == 1
+                }
+                func canChooseRow() -> Bool {
+                    table.selectedRow >= 0 && table.delegate?.tableView?(table, shouldSelectRow: table.selectedRow) == true
+                }
+
+                var heldReply: CheckedContinuation<Void, Never>?
+                editor.beforeApplyCompletionForCheck = {
+                    await withCheckedContinuation { heldReply = $0 }
+                }
+                defer {
+                    editor.beforeApplyCompletionForCheck = nil
+                    heldReply?.resume()
+                }
+
+                try key(code, character, in: document, modifiers: character.first?.isUppercase == true ? .shift : [])
+                try require(keepsListVisible(), "keep the completion rows at full opacity on the first frame of \(prefix)")
+                try await wait("hold the completion response for \(prefix)", session: session) { heldReply != nil }
+                try require(keepsListVisible() && !canChooseRow(), "keep matching rows visible and block stale choices for \(prefix)")
+
+                heldReply?.resume()
+                heldReply = nil
+                try await wait("allow choosing a fresh completion for \(prefix)", session: session) { canChooseRow() }
+                try require(keepsListVisible(), "apply the fresh completion in the same visible panel for \(prefix)")
+            }
+
             var prefix = receiver + trigger.1
             try key(trigger.0, trigger.1, in: document, modifiers: modifiers)
             try await wait("open completion for \(prefix)", session: session) { showsCandidate() }
             for (code, letter) in keys {
                 prefix += letter
-                try key(code, letter, in: document, modifiers: letter.first?.isUppercase == true ? .shift : [])
-                try require(showsCandidate(), "keep \(candidate) visible after typing \(prefix)")
-                try await wait("refresh completion for \(prefix)", session: session) {
-                    showsCandidate() && editor.completionListForCheck?.alphaValue == 1
-                }
+                try await refresh(code, letter, prefix: prefix)
             }
 
-            try key(51, "\u{7F}", in: document)
             prefix.removeLast()
-            try await wait("refresh completion after Backspace to \(prefix)", session: session) {
-                showsCandidate() && editor.completionListForCheck?.alphaValue == 1
-            }
+            try await refresh(51, "\u{7F}", prefix: prefix)
             try await Task.sleep(for: .milliseconds(210))
             try key(36, "\r", in: document)
             let inserted = NSRange(originalRange.location..<editor.selectedRange().location)

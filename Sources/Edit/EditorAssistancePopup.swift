@@ -137,8 +137,12 @@ final class EditorCompletionChoices: NSObject, NSTableViewDataSource, NSTableVie
     }
 
     func update(_ items: [Item], selected: Int, pending: Bool) {
+        self.pending = pending
+        if panel != nil, self.items == items {
+            if table.selectedRow != selected { select(selected) }
+            return
+        }
         self.items = items
-        setPending(pending)
         let labelFont = NSFont.monospacedSystemFont(ofSize: 12, weight: .medium)
         let detailFont = NSFont.systemFont(ofSize: 11)
         let naturalWidth = items.prefix(30).map { item in
@@ -148,11 +152,6 @@ final class EditorCompletionChoices: NSObject, NSTableViewDataSource, NSTableVie
         naturalListWidth = min(330, max(230, ceil(naturalWidth) + 42))
         table.reloadData()
         select(selected)
-    }
-
-    private func setPending(_ value: Bool) {
-        pending = value
-        table.alphaValue = value ? 0.58 : 1
     }
 
     func show(_ anchor: NSRect, in owner: NSWindow, appearance: NSAppearance) {

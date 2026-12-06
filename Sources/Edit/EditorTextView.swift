@@ -1883,6 +1883,7 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
     }
 
 #if EDIT_AGENT_CHECKS
+    var beforeApplyCompletionForCheck: (() async -> Void)?
     var beforeApplyLanguageFormattingForCheck: (() async -> Void)?
     var beforeApplySignatureHelpForCheck: (() async -> Void)?
     var completionLabelsForCheck: [String] { languageAssistance?.completionLabelsForCheck ?? [] }
