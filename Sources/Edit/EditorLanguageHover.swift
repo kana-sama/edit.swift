@@ -6,9 +6,11 @@ struct EditorLanguageHover: Sendable {
     let range: NSRange?
     let server: LanguageServer
     let solidityDocumentation: SolarHover.Documentation?
+    let zlsSupplement: ZLSHover?
 
     var presentation: EditorHoverPresentation {
-        EditorHoverPresentation(text: text, isMarkdown: isMarkdown, server: server, solidityDocumentation: solidityDocumentation)
+        EditorHoverPresentation(text: text, isMarkdown: isMarkdown, server: server, solidityDocumentation: solidityDocumentation,
+                                zlsSupplement: zlsSupplement)
     }
 }
 
@@ -133,6 +135,10 @@ struct EditorHoverContent: Sendable {
             let spans = Task.isCancelled ? [] : SyntaxEngine.analysis(in: snippet, language: language, includesBrackets: false)?.spans ?? []
             return Block(isCode: true, codeSpans: spans, runs: [Run(text: snippet)])
         }
+    }
+
+    init(completionType: String, documentation: Self?) {
+        blocks = Self(code: [completionType], language: .zig).blocks + (documentation?.blocks ?? [])
     }
 
     init(references: [ZLSHover.Reference]) {

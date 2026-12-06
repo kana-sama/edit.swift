@@ -1,7 +1,7 @@
 import AppKit
 
 @MainActor
-final class LanguageServerStatusPopover: NSObject, NSPopoverDelegate {
+final class LanguageServerStatusPopover: NSObject {
     enum Indicator: Equatable {
         case ready, stopped, partial, busy
 
@@ -29,7 +29,6 @@ final class LanguageServerStatusPopover: NSObject, NSPopoverDelegate {
     private let popover: NSPopover
     private let stack = NSStackView()
     private let perform: (LanguageServer, LanguageServerCommand) -> Void
-    private let selectZigServer: (LanguageServer) -> Void
     private var cards: [LanguageServer: ServerPopoverCard] = [:]
     private var visibleServers: [LanguageServer] = []
 
@@ -40,10 +39,8 @@ final class LanguageServerStatusPopover: NSObject, NSPopoverDelegate {
         let enabled: Set<LanguageServerCommand>
     }
 
-    init(popover: NSPopover = NSPopover(), perform: @escaping (LanguageServer, LanguageServerCommand) -> Void,
-         selectZigServer: @escaping (LanguageServer) -> Void) {
+    init(popover: NSPopover = NSPopover(), perform: @escaping (LanguageServer, LanguageServerCommand) -> Void) {
         self.popover = popover
-        self.selectZigServer = selectZigServer
         self.perform = perform
         super.init()
 
@@ -65,18 +62,17 @@ final class LanguageServerStatusPopover: NSObject, NSPopoverDelegate {
         controller.view = stack
         popover.contentViewController = controller
         popover.behavior = .transient
-        popover.delegate = self
     }
 
     func update(_ statuses: [ServerStatus]) {
         if statuses.isEmpty { close() }
         button.isHidden = statuses.isEmpty
         statusButton.indicator = Indicator(states: statuses.map(\.state), hasProgress: statuses.contains { !$0.progress.isEmpty })
-        // Both Zig providers occupy the same card, including while its controls have focus.
-        let servers = statuses.map { $0.server.handles(.zig) ? .zls : $0.server }
-        let descriptions = zip(servers, statuses).map { key, status in
-            let card = cards[key] ?? ServerPopoverCard(server: status.server, selectZigServer: selectZigServer, perform: perform)
-            cards[key] = card
+        let servers = statuses.map(\.server)
+        let descriptions = statuses.map { status in
+            let server = status.server
+            let card = cards[server] ?? ServerPopoverCard(server: server, perform: perform)
+            cards[server] = card
             return card.update(status)
         }
         let summary = (["Language Servers"] + descriptions).joined(separator: ", ")
@@ -121,10 +117,6 @@ final class LanguageServerStatusPopover: NSObject, NSPopoverDelegate {
         if popover.isShown { popover.close() }
     }
 
-    func popoverDidClose(_ notification: Notification) {
-        cards[.zls]?.hideChooser(restoreFocus: false)
-    }
-
 #if EDIT_AGENT_CHECKS
     var contentForCheck: NSView {
         sizeContent()
@@ -134,7 +126,7 @@ final class LanguageServerStatusPopover: NSObject, NSPopoverDelegate {
 }
 
 @MainActor
-enum LanguageServerLogo {
+private enum LanguageServerLogo {
     static func image(for server: LanguageServer) -> NSImage? { logos[server] }
 
     private static let logos: [LanguageServer: NSImage] = {
@@ -179,60 +171,39 @@ enum LanguageServerLogo {
 
 @MainActor
 private final class ServerPopoverCard: NSView {
-    private var server: LanguageServer
-    private let overview = NSView()
+    private let server: LanguageServer
     private let logo = NSImageView()
     private let name = NSTextField(labelWithString: "")
     private let detail = NSTextField(labelWithString: "")
     private let dot = NSImageView()
     private let restart = CardActionButton()
     private let toggle = CardActionButton()
-    private var disclosure: NSButton?
-    private var chooser: ZigServerChooser?
     private var toggleCommand: LanguageServerCommand = .start
     private let perform: (LanguageServer, LanguageServerCommand) -> Void
 
-    init(server: LanguageServer, selectZigServer: @escaping (LanguageServer) -> Void,
-         perform: @escaping (LanguageServer, LanguageServerCommand) -> Void) {
+    init(server: LanguageServer, perform: @escaping (LanguageServer, LanguageServerCommand) -> Void) {
         self.server = server
         self.perform = perform
         super.init(frame: .zero)
+        identifier = .init("Edit.LanguageServer.card.\(server.executable)")
         setAccessibilityRole(.group)
         setAccessibilityElement(true)
+        setAccessibilityLabel(server.name)
         widthAnchor.constraint(equalToConstant: 266).isActive = true
         heightAnchor.constraint(equalToConstant: 112).isActive = true
-        inset(overview)
-        configureOverview()
-        if server.handles(.zig) {
-            let picker = ZigServerChooser(onBack: { [weak self] in self?.hideChooser() }, onSelect: { [weak self] chosen in
-                guard let self else { return }
-                hideChooser()
-                if chosen != self.server { selectZigServer(chosen) }
-            })
-            picker.isHidden = true
-            inset(picker)
-            chooser = picker
-        }
+        configureContents()
     }
 
     required init?(coder: NSCoder) { nil }
 
-    private func inset(_ view: NSView) {
-        view.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(view)
-        NSLayoutConstraint.activate([
-            view.topAnchor.constraint(equalTo: topAnchor, constant: 16),
-            view.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -16),
-            view.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 16),
-            view.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -16),
-        ])
-    }
-
-    private func configureOverview() {
+    private func configureContents() {
+        let inset: CGFloat = 16
         logo.identifier = .init("Edit.LanguageServer.logo")
+        logo.image = LanguageServerLogo.image(for: server) ?? NSImage(systemSymbolName: "server.rack", accessibilityDescription: nil)
         logo.imageScaling = .scaleProportionallyUpOrDown
         logo.contentTintColor = .secondaryLabelColor
         logo.setAccessibilityElement(false)
+        name.stringValue = server.name
         name.font = .systemFont(ofSize: 15, weight: .semibold)
         detail.identifier = .init("Edit.LanguageServer.detail")
         detail.font = .systemFont(ofSize: 12)
@@ -255,73 +226,39 @@ private final class ServerPopoverCard: NSView {
             view.translatesAutoresizingMaskIntoConstraints = false
             header.addSubview(view)
         }
-        var labelsEnd = header.trailingAnchor
-        if server.handles(.zig) {
-            let arrow = NSImageView()
-            arrow.image = NSImage(systemSymbolName: "chevron.right", accessibilityDescription: nil)
-            arrow.contentTintColor = .tertiaryLabelColor
-            arrow.setAccessibilityElement(false)
-            arrow.translatesAutoresizingMaskIntoConstraints = false
-            header.addSubview(arrow)
-            let button = NSButton(title: "", target: self, action: #selector(showChooser(_:)))
-            button.identifier = .init("Edit.LanguageServer.zigServer")
-            button.isBordered = false
-            button.translatesAutoresizingMaskIntoConstraints = false
-            header.addSubview(button)
-            disclosure = button
-            labelsEnd = arrow.leadingAnchor
-            NSLayoutConstraint.activate([
-                arrow.trailingAnchor.constraint(equalTo: header.trailingAnchor),
-                arrow.centerYAnchor.constraint(equalTo: header.centerYAnchor),
-                arrow.widthAnchor.constraint(equalToConstant: 13),
-                button.leadingAnchor.constraint(equalTo: header.leadingAnchor),
-                button.trailingAnchor.constraint(equalTo: header.trailingAnchor),
-                button.topAnchor.constraint(equalTo: header.topAnchor),
-                button.bottomAnchor.constraint(equalTo: header.bottomAnchor),
-            ])
-        }
         restart.configure(.restart, server: server, target: self, action: #selector(performRestart(_:)))
         toggle.configure(.start, server: server, target: self, action: #selector(performToggle(_:)))
         for view in [header, restart, toggle] {
             view.translatesAutoresizingMaskIntoConstraints = false
-            overview.addSubview(view)
+            addSubview(view)
         }
         NSLayoutConstraint.activate([
-            header.leadingAnchor.constraint(equalTo: overview.leadingAnchor),
-            header.trailingAnchor.constraint(equalTo: overview.trailingAnchor),
-            header.topAnchor.constraint(equalTo: overview.topAnchor),
+            header.leadingAnchor.constraint(equalTo: leadingAnchor, constant: inset),
+            header.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -inset),
+            header.topAnchor.constraint(equalTo: topAnchor, constant: inset),
             header.bottomAnchor.constraint(equalTo: restart.topAnchor, constant: -14),
             logo.leadingAnchor.constraint(equalTo: header.leadingAnchor),
             logo.centerYAnchor.constraint(equalTo: header.centerYAnchor),
             logo.widthAnchor.constraint(equalToConstant: 22),
             logo.heightAnchor.constraint(equalTo: logo.widthAnchor),
             labels.leadingAnchor.constraint(equalTo: logo.trailingAnchor, constant: 10),
-            labels.trailingAnchor.constraint(equalTo: labelsEnd, constant: -4),
+            labels.trailingAnchor.constraint(equalTo: header.trailingAnchor, constant: -4),
             labels.centerYAnchor.constraint(equalTo: header.centerYAnchor),
             statusLine.widthAnchor.constraint(lessThanOrEqualTo: labels.widthAnchor),
             dot.widthAnchor.constraint(equalToConstant: 6),
             dot.heightAnchor.constraint(equalTo: dot.widthAnchor),
-            restart.leadingAnchor.constraint(equalTo: overview.leadingAnchor),
-            restart.bottomAnchor.constraint(equalTo: overview.bottomAnchor),
+            restart.leadingAnchor.constraint(equalTo: leadingAnchor, constant: inset),
+            restart.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -inset),
             restart.heightAnchor.constraint(equalToConstant: 29),
             toggle.leadingAnchor.constraint(equalTo: restart.trailingAnchor, constant: 7),
             toggle.widthAnchor.constraint(equalTo: restart.widthAnchor, multiplier: 1 / 1.15),
-            toggle.trailingAnchor.constraint(equalTo: overview.trailingAnchor),
+            toggle.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -inset),
             toggle.topAnchor.constraint(equalTo: restart.topAnchor),
             toggle.bottomAnchor.constraint(equalTo: restart.bottomAnchor),
         ])
     }
 
     func update(_ status: LanguageServerStatusPopover.ServerStatus) -> String {
-        let changed = server != status.server
-        server = status.server
-        if changed || name.stringValue.isEmpty {
-            name.stringValue = server.name
-            logo.image = LanguageServerLogo.image(for: server) ?? NSImage(systemSymbolName: "server.rack", accessibilityDescription: nil)
-            setAccessibilityLabel(server.name)
-            disclosure?.setAccessibilityLabel("Choose Zig language server, currently \(server.name)")
-            if let chooser, !chooser.isHidden { chooser.select(server) }
-        }
         let state = status.state
         let work = status.progress.map { activity in
             activity.title + (activity.percentage.map { " (\($0)%)" } ?? "")
@@ -335,39 +272,22 @@ private final class ServerPopoverCard: NSView {
         let statusDescription = descriptions.isEmpty
             ? state.failureReason ?? state.title
             : ([state.title] + descriptions).joined(separator: ", ")
-        overview.toolTip = statusDescription
+        toolTip = statusDescription
         detail.toolTip = statusDescription
         detail.setAccessibilityLabel(statusDescription)
-        disclosure?.toolTip = "Choose Zig language server · \(statusDescription)"
         switch state {
         case .ready: dot.contentTintColor = work.isEmpty ? .systemGreen : .systemYellow
         case .starting, .stopping: dot.contentTintColor = .systemYellow
         default: dot.contentTintColor = .systemRed
         }
         let command: LanguageServerCommand = [.starting, .ready, .stopping].contains(state) ? .stop : .start
-        if command != toggleCommand || changed {
+        if command != toggleCommand {
             toggleCommand = command
             toggle.display(command, server: server)
         }
-        if changed { restart.display(.restart, server: server) }
         toggle.isEnabled = status.enabled.contains(command)
         restart.isEnabled = status.enabled.contains(.restart)
         return "\(server.name) \(statusDescription)"
-    }
-
-    @objc private func showChooser(_ sender: NSButton) {
-        guard let chooser else { return }
-        chooser.select(server)
-        overview.isHidden = true
-        chooser.isHidden = false
-        chooser.focusSelection()
-    }
-
-    func hideChooser(restoreFocus: Bool = true) {
-        guard let chooser, !chooser.isHidden else { return }
-        chooser.isHidden = true
-        overview.isHidden = false
-        if restoreFocus { window?.makeFirstResponder(disclosure) }
     }
 
     @objc private func performToggle(_ sender: NSButton) { perform(server, toggleCommand) }

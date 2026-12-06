@@ -1,6 +1,6 @@
 # LSP editing commands
 
-Completion, signature help, and document formatting are shared Edit features. Use the same commands and interaction for Solar, ZLS, OLS, and SourceKit-LSP, including the C-family modes that SourceKit-LSP serves through clangd. Offer each command when the language server is ready and advertises its capability for the active source.
+Completion, signature help, and document formatting are shared Edit features. Use the same commands and interaction for Solar, the Zig language servers, OLS, and SourceKit-LSP, including the C-family modes that SourceKit-LSP serves through clangd. Offer each command when the language server is ready and advertises its capability for the active source.
 
 ## Completion
 
@@ -20,7 +20,7 @@ Use Up and Down to move the selection and scroll it into view. Scroll the list w
 
 **Format Document** (Option-Shift-F) formats the current buffer using the language server's formatter and project settings. Apply the response as one Undo action and retain caret positions across whitespace changes. When formatting removes trailing whitespace from a line that keeps its line ending, a caret in the removed whitespace moves to the end of that line. Discard replies superseded by a buffer change, server restart, or file switch. Offer document formatting outside Focus so the server can edit the whole document. Use the ordinary save flow for disk writes.
 
-The commands appear in Edit and Control. Capabilities and results follow the currently installed language server. [LSP checklist](../../lsp-checklist.md)
+The commands appear in Edit and Control. Zig files use the [route for each operation](../zig-analyzer/spec.md#request-priorities). Other languages use their active server. [LSP checklist](../../lsp-checklist.md)
 
 ## Acceptance
 

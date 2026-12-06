@@ -2,7 +2,9 @@ import AppKit
 
 @MainActor
 final class EditorLanguageAssistance {
-    struct Context: Equatable {
+    struct Context: Equatable, Sendable {
+        enum Operation { case completion, signatureHelp, formatting }
+
         let session: LanguageServerSession
         let revision: Int
         let generation: Int
@@ -21,6 +23,52 @@ final class EditorLanguageAssistance {
         let items: [Candidate]
         let isIncomplete: Bool
         var selected: Int
+        let path: ImportPath?
+        var supplemental: [String: [LSPCompletionItem]] = [:]
+        var resolved: LSPCompletionItem?
+
+        var rows: [EditorCompletionChoices.Item] {
+            guard let path else { return items.map(\.row) }
+            return items.map { candidate in
+                guard case .server(let item) = candidate else { return candidate.row }
+                let label: String
+                let detail: String?
+                switch item.kind {
+                case 9:
+                    label = item.label
+                    detail = context.session.server == .zls ? item.detail : metadata(for: item)?.detail
+                case 17, 19:
+                    label = item.label.split(separator: "/").last.map(String.init) ?? item.label
+                    let name = item.textEdit?.newText ?? item.label
+                    detail = context.session.server == .zls ? path.directory + name : name
+                default:
+                    label = item.label
+                    detail = nil
+                }
+                return .init(label: label, detail: detail)
+            }
+        }
+
+        func metadata(for item: LSPCompletionItem) -> LSPCompletionItem? {
+            guard item.additionalTextEdits?.isEmpty != false, let byName = supplemental[item.label] else { return nil }
+            let matching = byName.filter { candidate in
+                if candidate.kind == item.kind { return true }
+                // The analyzer can express extended kinds using their nearest base kind.
+                switch (item.kind, candidate.kind) {
+                case (2, 3), (3, 2), (6, 21), (7, 22), (7, 25), (13, 20): return true
+                default: return false
+                }
+            }
+            return matching.count == 1 ? matching.first : nil
+        }
+    }
+
+    private struct ImportPath {
+        let full: NSRange
+        let component: NSRange
+        let directory: String
+
+        func prefix(for server: LanguageServer) -> NSRange { server == .zls ? component : full }
     }
 
     private enum Candidate {
@@ -65,7 +113,8 @@ final class EditorLanguageAssistance {
     }
 
     private weak var editor: EditorTextView?
-    private let context: () -> Context?
+    private let context: (Context.Operation) -> Context?
+    private let completionMetadata: () -> Context?
     private var completion: Completion?
     private var signature: Signature?
     private var completionTask: Task<Void, Never>?
@@ -74,6 +123,7 @@ final class EditorLanguageAssistance {
     private var completionStart: Int?
     private var completionIsAutomatic = false
     private var returnReadyAt: ContinuousClock.Instant?
+    private var signatureContext: Context?
     private var signatureResponse: LSPSignatureHelp?
     private var pendingSignatureTrigger: LSPSignatureContext.Trigger?
     private var signatureRequestStarted = false
@@ -88,18 +138,20 @@ final class EditorLanguageAssistance {
     private static let identifiers = CharacterSet.alphanumerics.union(.nonBaseCharacters)
         .union(CharacterSet(charactersIn: "_$"))
 
-    init(editor: EditorTextView, context: @escaping () -> Context?) {
+    init(editor: EditorTextView, context: @escaping (Context.Operation) -> Context?,
+         completionMetadata: @escaping () -> Context?) {
         self.editor = editor
         self.context = context
+        self.completionMetadata = completionMetadata
     }
 
     var isPresenting: Bool { completion != nil || signature != nil }
     var isTrackingInput: Bool { isPresenting || completionTask != nil || signatureTask != nil }
-    var canComplete: Bool { caret != nil && context()?.session.supportsCompletion == true }
-    var canShowSignature: Bool { caret != nil && context()?.session.supportsSignatureHelp == true }
-    var offersCompletion: Bool { context()?.session.supportsCompletion == true }
-    var offersSignatureHelp: Bool { context()?.session.supportsSignatureHelp == true }
-    var canFormat: Bool { editor?.focusRanges == nil && context()?.session.supportsFormatting == true }
+    var canComplete: Bool { caret != nil && offersCompletion }
+    var canShowSignature: Bool { caret != nil && offersSignatureHelp }
+    var offersCompletion: Bool { context(.completion)?.session.supportsCompletion == true }
+    var offersSignatureHelp: Bool { context(.signatureHelp)?.session.supportsSignatureHelp == true }
+    var canFormat: Bool { editor?.focusRanges == nil && context(.formatting)?.session.supportsFormatting == true }
 
     private var caret: Int? {
         guard let editor, editor.window?.firstResponder === editor, !editor.hasSecondarySelections else { return nil }
@@ -111,27 +163,32 @@ final class EditorLanguageAssistance {
     func showSignature() { requestSignature(.invoked) }
 
     func typed(_ character: String?) {
-        guard let state = context(), let editor, let caret else {
+        guard let editor, let caret else {
             dismiss()
             return
         }
         let text = editor.string as NSString
-        let prefix = Self.prefix(in: text, endingAt: caret)
+        let completionServer = context(.completion)?.session
+        let path = completionServer.flatMap { $0.server.handles(.zig) ? Self.importPath(in: text, before: caret) : nil }
+        let prefix = path.flatMap { path in completionServer.map { path.prefix(for: $0.server) } }
+            ?? Self.prefix(in: text, endingAt: caret)
         let typedIdentifier = character.map(Self.isIdentifier) == true
-        let active = prefix.length > 0 && completionStart == prefix.location
-        let quick = typedIdentifier && Self.isQuickSuggestionPosition(prefix, in: text) &&
+        let active = completionStart == (path?.full.location ?? prefix.location) && (prefix.length > 0 || path != nil)
+        let quick = path == nil && typedIdentifier && Self.isQuickSuggestionPosition(prefix, in: text) &&
             editor.syntaxHighlighting?.isInCommentOrString(at: caret - 1) != true
-        if active, character == nil || typedIdentifier {
+        if let character, completionServer?.completionTriggers.contains(character) == true, path != nil {
+            requestCompletion(trigger: character, automatic: true)
+        } else if active, character == nil || typedIdentifier || path != nil {
             requestCompletion(trigger: nil, automatic: completionIsAutomatic)
         } else if quick {
             requestCompletion(trigger: nil, automatic: true, quick: true)
-        } else if let character, state.session.completionTriggers.contains(character) {
+        } else if let character, completionServer?.completionTriggers.contains(character) == true {
             requestCompletion(trigger: character, automatic: true)
         } else {
             closeCompletion()
         }
-        if let character, state.session.signatureTriggers.contains(character) ||
-            (hasActiveSignature && state.session.signatureRetriggers.contains(character)) {
+        if let character, let server = context(.signatureHelp)?.session, server.signatureTriggers.contains(character) ||
+            (hasActiveSignature && server.signatureRetriggers.contains(character)) {
             requestSignature(.character(character))
         } else if hasActiveSignature {
             requestSignature(.contentChange)
@@ -143,8 +200,11 @@ final class EditorLanguageAssistance {
     func selectionChanged(fromKeyboard: Bool) {
         guard caret != trackedCaret else { return }
         guard let editor, let caret else { dismiss(); return }
-        let prefix = Self.prefix(in: editor.string as NSString, endingAt: caret)
-        if fromKeyboard, prefix.length > 0, prefix.location == completionStart {
+        let text = editor.string as NSString
+        let server = context(.completion)?.session.server
+        let path = server.flatMap { $0.handles(.zig) ? Self.importPath(in: text, before: caret) : nil }
+        let prefix = path.flatMap { path in server.map { path.prefix(for: $0) } } ?? Self.prefix(in: text, endingAt: caret)
+        if fromKeyboard, prefix.length > 0 || path != nil, (path?.full.location ?? prefix.location) == completionStart {
             requestCompletion(trigger: nil, automatic: completionIsAutomatic)
         } else {
             closeCompletion()
@@ -156,6 +216,11 @@ final class EditorLanguageAssistance {
         dismiss()
         formatTask?.cancel()
         lastBufferEdit = nil
+    }
+
+    func providerStateChanged() {
+        if let completion, !hasSameProvider(completion.context, for: .completion) { closeCompletion() }
+        if let signatureContext, !hasSameProvider(signatureContext, for: .signatureHelp) { closeSignature() }
     }
 
     func bufferChanged(whileTyping: Bool) {
@@ -177,12 +242,15 @@ final class EditorLanguageAssistance {
 
     func handleKey(_ event: NSEvent) -> Bool {
         guard event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty,
-              var completion, isCurrent(completion.context, caret: completion.caret) else { return false }
+              var completion, isCurrent(completion.context, for: .completion, caret: completion.caret) else { return false }
         switch event.keyCode {
         case 125, 126:
             returnReadyAt = nil
             let direction = event.keyCode == 125 ? 1 : -1
-            completion.selected = min(max(0, completion.selected + direction), completion.items.count - 1)
+            let selection = min(max(0, completion.selected + direction), completion.items.count - 1)
+            guard selection != completion.selected else { return true }
+            completion.selected = selection
+            completion.resolved = nil
             self.completion = completion
             choices.select(completion.selected)
             updateCompletionDocumentation()
@@ -224,16 +292,17 @@ final class EditorLanguageAssistance {
     }
 
     private func requestCompletion(trigger: String?, automatic: Bool, quick: Bool = false) {
-        guard let state = context(), state.session.supportsCompletion, let editor, let caret else { return }
+        guard let state = context(.completion), state.session.supportsCompletion, let editor, let caret else { return }
         trackedCaret = caret
         let source = editor.string
         let text = source as NSString
-        let range = Self.prefix(in: text, endingAt: caret)
+        let path = state.session.server.handles(.zig) ? Self.importPath(in: text, before: caret) : nil
+        let range = path?.prefix(for: state.session.server) ?? Self.prefix(in: text, endingAt: caret)
         let prefix = text.substring(with: range)
-        let offersDocumentWords = prefix.utf16.count >= 2 && Self.isBarePrefix(at: range.location, in: text)
+        let offersDocumentWords = path == nil && range.length >= 2 && Self.isBarePrefix(at: range.location, in: text)
         let enumReceiver = state.session.server == .solidity ? Self.memberReceiver(before: range.location, in: text) : nil
         let previous = completion.flatMap { previous in
-            previous.range.location == range.location && previous.context.session === state.session
+            (previous.path != nil) == (path != nil) && previous.range.location == range.location && previous.context.session === state.session
                 && previous.context.opening == state.opening && previous.context.generation == state.generation ? previous : nil
         }
         let incomplete = trigger == nil && previous?.isIncomplete == true
@@ -247,9 +316,11 @@ final class EditorLanguageAssistance {
             } else {
                 let selected = matches.firstIndex { $0.row == previousRow } ?? 0
                 completion = Completion(context: previous.context, caret: previous.caret, range: previous.range, items: matches,
-                                        isIncomplete: previous.isIncomplete, selected: selected)
+                                        isIncomplete: previous.isIncomplete, selected: selected, path: previous.path,
+                                        supplemental: previous.supplemental,
+                                        resolved: matches[selected].row == previousRow ? previous.resolved : nil)
                 if matches[selected].row != previousRow { updateCompletionDocumentation(resolve: false) }
-                choices.update(matches.map(\.row), selected: selected, pending: true)
+                if let completion { choices.update(completion.rows, selected: selected, pending: true, pathCompletion: path != nil) }
                 if completionExpiry == nil {
                     completionExpiry = Task { [weak self] in
                         do { try await Task.sleep(for: Self.staleInterval) } catch { return }
@@ -262,20 +333,23 @@ final class EditorLanguageAssistance {
         }
         completionIsAutomatic = automatic
         if !automatic { returnReadyAt = nil }
-        completionStart = quick ? nil : range.location
+        let start = path?.full.location ?? range.location
+        completionStart = quick ? nil : start
+        let metadataState = state.session.server == .zigAnalyzer ? completionMetadata() : nil
         completionTask = Task { [weak self, weak editor] in
             guard let self else { return }
             defer { if !Task.isCancelled { completionTask = nil } }
             if quick {
                 do { try await Task.sleep(for: .milliseconds(10)) } catch { return }
-                guard isCurrent(state, caret: caret) else { return }
-                completionStart = range.location
+                guard isCurrent(state, for: .completion, caret: caret) else { return }
+                completionStart = start
             }
+            async let supplementary = Self.requestMetadata(metadataState, at: caret, trigger: trigger)
             let result = try? await state.session.completion(at: caret, trigger: trigger, retriggering: incomplete)
 #if EDIT_AGENT_CHECKS
             if let beforeApply = editor?.beforeApplyCompletionForCheck { await beforeApply() }
 #endif
-            guard !Task.isCancelled, isCurrent(state, caret: caret) else { return }
+            guard !Task.isCancelled, isCurrent(state, for: .completion, caret: caret) else { return }
             var items = result?.items.map(Candidate.server) ?? []
             if (enumReceiver != nil || offersDocumentWords),
                !items.contains(where: { Self.matchRank(for: $0.filterText, prefix: prefix) < 2 }) {
@@ -286,7 +360,7 @@ final class EditorLanguageAssistance {
                 } else {
                     await Self.documentWords(matching: prefix, excluding: range, in: source)
                 }
-                guard isCurrent(state, caret: caret), !Task.isCancelled else { return }
+                guard isCurrent(state, for: .completion, caret: caret), !Task.isCancelled else { return }
                 let labels = Set(items.map(\.filterText))
                 items += words.filter { !labels.contains($0.name) }.map(Candidate.word)
             }
@@ -299,17 +373,38 @@ final class EditorLanguageAssistance {
             let selected = items.firstIndex { $0.row == previousRow } ?? 0
             completionExpiry?.cancel()
             completionExpiry = nil
-            completion = Completion(context: state, caret: caret, range: range, items: items,
-                                    isIncomplete: result?.isIncomplete == true, selected: selected)
-            choices.update(items.map(\.row), selected: selected, pending: false)
+            let current = Completion(context: state, caret: caret, range: range, items: items,
+                                     isIncomplete: result?.isIncomplete == true, selected: selected, path: path)
+            completion = current
+            choices.update(current.rows, selected: selected, pending: false, pathCompletion: path != nil)
             updateCompletionDocumentation()
             editor?.invalidateLanguageInteraction()
             viewportChanged()
+            // The primary list can be used while the other server is still computing display metadata.
+            guard let metadataState, let supplement = await supplementary, !Task.isCancelled,
+                  completionMetadata() == metadataState, isCurrent(state, for: .completion, caret: caret),
+                  var current = completion, current.context == state, current.caret == caret else { return }
+            current.supplemental = Dictionary(grouping: supplement.items, by: \.label)
+            completion = current
+            if path != nil {
+                choices.update(current.rows, selected: current.selected, pending: false, pathCompletion: true)
+            } else if case .server(let item) = current.items[current.selected], Self.hasZigType(item),
+                      let details = current.metadata(for: item), details.detail != nil || details.labelDetails?.description != nil {
+                showCompletionDocumentation()
+            }
         }
     }
 
+    private static func requestMetadata(_ state: Context?, at caret: Int, trigger: String?) async -> LSPCompletionList? {
+        guard let state else { return nil }
+        let compatibleTrigger = trigger.flatMap { state.session.completionTriggers.contains($0) ? $0 : nil }
+        return try? await state.session.completion(at: caret, trigger: compatibleTrigger)
+    }
+
     private func requestSignature(_ trigger: LSPSignatureContext.Trigger) {
-        guard let state = context(), state.session.supportsSignatureHelp, let caret else { closeSignature(); return }
+        guard let state = context(.signatureHelp), state.session.supportsSignatureHelp, let caret else { closeSignature(); return }
+        if let signatureContext, !hasSameProvider(signatureContext, for: .signatureHelp) { closeSignature() }
+        signatureContext = state
         trackedCaret = caret
         let active = signatureResponse != nil || signatureRequestStarted
         let debounced: Bool
@@ -338,7 +433,7 @@ final class EditorLanguageAssistance {
             if debounced {
                 do { try await Task.sleep(for: .milliseconds(120)) } catch { return }
             }
-            guard isCurrent(state, caret: caret), let trigger = pendingSignatureTrigger else { return }
+            guard isCurrent(state, for: .signatureHelp, caret: caret), let trigger = pendingSignatureTrigger else { return }
             pendingSignatureTrigger = nil
             signatureRequestStarted = true
             let request = LSPSignatureContext(trigger: trigger, isRetrigger: active, activeSignatureHelp: signatureResponse)
@@ -349,7 +444,7 @@ final class EditorLanguageAssistance {
                     // Solar returns null while its debounced source analysis is pending.
                     for delay in [Duration.milliseconds(220), .milliseconds(280), .milliseconds(500)] where result == nil {
                         try await Task.sleep(for: delay)
-                        guard isCurrent(state, caret: caret) else { return }
+                        guard isCurrent(state, for: .signatureHelp, caret: caret) else { return }
                         result = try await state.session.signatureHelp(
                             at: caret, context: .init(trigger: .contentChange, isRetrigger: true, activeSignatureHelp: signatureResponse))
                     }
@@ -362,7 +457,7 @@ final class EditorLanguageAssistance {
 #if EDIT_AGENT_CHECKS
             if let beforeApply = editor?.beforeApplySignatureHelpForCheck { await beforeApply() }
 #endif
-            guard !Task.isCancelled, isCurrent(state, caret: caret) else { return }
+            guard !Task.isCancelled, isCurrent(state, for: .signatureHelp, caret: caret) else { return }
             guard let result, !result.signatures.isEmpty else {
                 clearSignature()
                 return
@@ -388,41 +483,77 @@ final class EditorLanguageAssistance {
     private func updateCompletionDocumentation(resolve: Bool = true) {
         documentationTask?.cancel()
         documentationTask = nil
-        guard let completion else { return }
+        showCompletionDocumentation()
+        guard resolve, let completion, completion.path == nil,
+              case .server(let item) = completion.items[completion.selected],
+              completion.context.session.supportsCompletionResolve else { return }
+        let analyzer = completion.context.session.server == .zigAnalyzer
+        guard item.documentation == nil || (analyzer && item.detail == nil && Self.hasZigType(item)) else { return }
+        documentationTask = Task { [weak self] in
+            do {
+                try await Task.sleep(for: .milliseconds(70))
+                guard let self, !Task.isCancelled, isCurrent(completion.context, for: .completion, caret: completion.caret),
+                      self.completion?.selected == completion.selected else { return }
+                let item = try await completion.context.session.resolveCompletion(item)
+                guard !Task.isCancelled, isCurrent(completion.context, for: .completion, caret: completion.caret),
+                      self.completion?.selected == completion.selected else { return }
+                self.completion?.resolved = item
+                showCompletionDocumentation()
+            } catch {
+                // The item's original detail remains useful while resolve is unavailable.
+            }
+        }
+    }
+
+    private func showCompletionDocumentation() {
+        guard let completion, completion.path == nil else {
+            choices.showDocumentation(nil)
+            return
+        }
         switch completion.items[completion.selected] {
         case .word(let word):
             let language = editor?.syntaxLanguage ?? .plainText
             choices.showDocumentation(EditorHoverContent(code: [word.line], language: language))
         case .server(let item):
-            showDocumentation(for: item)
-            guard resolve, item.documentation == nil, completion.context.session.supportsCompletionResolve else { return }
-            documentationTask = Task { [weak self] in
-                do {
-                    try await Task.sleep(for: .milliseconds(70))
-                    let item = try await completion.context.session.resolveCompletion(item)
-                    guard let self, !Task.isCancelled, isCurrent(completion.context, caret: completion.caret),
-                          self.completion?.selected == completion.selected else { return }
-                    showDocumentation(for: item)
-                } catch {
-                    // The item's original detail remains useful while resolve is unavailable.
+            let resolved = completion.resolved
+            let doc = resolved?.documentation ?? item.documentation
+            let detail = resolved?.detail ?? item.detail
+            let server = completion.context.session.server
+            let leadingType: String?
+            if server.handles(.zig), Self.hasZigType(item) {
+                func usable(_ value: String?) -> String? {
+                    guard let value = value?.trimmingCharacters(in: .whitespacesAndNewlines),
+                          !value.isEmpty, value != item.label else { return nil }
+                    return value
                 }
+                let supplementary = completion.metadata(for: item)
+                leadingType = usable(supplementary?.detail) ?? usable(supplementary?.labelDetails?.description)
+                    ?? usable(detail) ?? (server == .zls ? usable(item.labelDetails?.description) : nil)
+            } else {
+                leadingType = nil
             }
+            let content: EditorHoverContent?
+            if let doc, !doc.value.isEmpty {
+                content = EditorHoverContent(text: doc.value, isMarkdown: doc.isMarkdown, preservesSoftBreaks: true)
+            } else if leadingType == nil, let detail, !detail.isEmpty, detail != item.label {
+                content = EditorHoverContent(text: detail, isMarkdown: false)
+            } else {
+                content = nil
+            }
+            choices.showDocumentation(leadingType.map { EditorHoverContent(completionType: $0, documentation: content) } ?? content)
         }
     }
 
-    private func showDocumentation(for item: LSPCompletionItem) {
-        if let doc = item.documentation, !doc.value.isEmpty {
-            choices.showDocumentation(EditorHoverContent(text: doc.value, isMarkdown: doc.isMarkdown, preservesSoftBreaks: true))
-        } else if let detail = item.detail, !detail.isEmpty, detail != item.label {
-            choices.showDocumentation(EditorHoverContent(text: detail, isMarkdown: false))
-        } else {
-            choices.showDocumentation(nil)
-        }
+    private static func hasZigType(_ item: LSPCompletionItem) -> Bool {
+        // CompletionItemKind for methods, functions, constructors, fields, variables, classes,
+        // properties, enums and their members, constants, structs, and type parameters.
+        guard let kind = item.kind else { return false }
+        return [2, 3, 4, 5, 6, 7, 10, 13, 20, 21, 22, 25].contains(kind)
     }
 
     private func accept(_ row: Int) {
         guard let editor, let completion, completion.items.indices.contains(row),
-              isCurrent(completion.context, caret: completion.caret) else { return }
+              isCurrent(completion.context, for: .completion, caret: completion.caret) else { return }
         closeCompletion()
         do {
             switch completion.items[row] {
@@ -443,7 +574,8 @@ final class EditorLanguageAssistance {
         let index = LSPTextIndex(text)
         let edit: EditorTextEdit
         if let serverEdit = item.textEdit {
-            guard let range = index.nsRange(serverEdit.insertRange, clampingColumns: false),
+            let editRange = completion.path == nil ? serverEdit.insertRange : serverEdit.replaceRange
+            guard let range = index.nsRange(editRange, clampingColumns: false),
                   range.location <= completion.caret, completion.caret <= range.upperBound else {
                 throw LSPFailure.invalidMessage
             }
@@ -498,27 +630,27 @@ final class EditorLanguageAssistance {
     }
 
     private func startFormatting(reportFailure: Bool, onFinish: (() -> Void)? = nil) -> Task<Void, Never>? {
-        guard canFormat, let state = context(), let editor else { return nil }
+        guard canFormat, let state = context(.formatting), let editor else { return nil }
         dismiss()
         let text = editor.string
         formatTask?.cancel()
         let request = Task { [weak self] in
             defer { onFinish?() }
-            guard let self, !Task.isCancelled, context() == state else { return }
+            guard let self, !Task.isCancelled, context(.formatting) == state else { return }
             do {
                 let raw = try await state.session.formatting(tabSize: 4, insertSpaces: true)
                 let edits = try await Self.formattingEdits(raw, in: text)
 #if EDIT_AGENT_CHECKS
                 if let beforeFormat = editor.beforeApplyLanguageFormattingForCheck { await beforeFormat() }
 #endif
-                guard !Task.isCancelled, context() == state, canFormat,
+                guard !Task.isCancelled, context(.formatting) == state, canFormat,
                       editor.string.utf8.elementsEqual(text.utf8) else { return }
                 let selections = MultiCaretEditing.mapped(editor.caretSelections, after: edits)
                 Self.apply(edits, selections: selections, named: "Format Document", in: editor)
             } catch is CancellationError {
                 return
             } catch {
-                guard reportFailure, context() == state, !Task.isCancelled else { return }
+                guard reportFailure, context(.formatting) == state, !Task.isCancelled else { return }
                 editor.showLanguageFeedback("Could not format the document: \(error.localizedDescription)", at: editor.selectedRange())
             }
         }
@@ -531,8 +663,13 @@ final class EditorLanguageAssistance {
         if editor.applyMultiEdits(edits, selections: selections) { editor.undoManager?.setActionName(name) }
     }
 
-    private func isCurrent(_ state: Context, caret: Int) -> Bool {
-        context() == state && self.caret == caret
+    private func isCurrent(_ state: Context, for operation: Context.Operation, caret: Int) -> Bool {
+        context(operation) == state && self.caret == caret
+    }
+
+    private func hasSameProvider(_ state: Context, for operation: Context.Operation) -> Bool {
+        guard let current = context(operation) else { return false }
+        return current.session === state.session && current.generation == state.generation && current.opening == state.opening
     }
 
     private func clearCompletion() {
@@ -555,6 +692,7 @@ final class EditorLanguageAssistance {
     }
 
     private func clearSignature() {
+        signatureContext = nil
         signatureResponse = nil
         signature = nil
         signatureView = nil
@@ -584,6 +722,44 @@ final class EditorLanguageAssistance {
                                               range: NSRange(location: line.location, length: caret - line.location))
         let start = separator.location == NSNotFound ? line.location : separator.upperBound
         return NSRange(location: start, length: caret - start)
+    }
+
+    private static func importPath(in text: NSString, before caret: Int) -> ImportPath? {
+        guard caret <= text.length else { return nil }
+        let line = LineEditing.line(at: caret, in: text)
+        var quote: Int?
+        var characterLiteral = false
+        var index = line.start
+        while index < caret {
+            let character = text.character(at: index)
+            if character == 92, quote != nil || characterLiteral {
+                index += 2
+                continue
+            }
+            if character == 34, !characterLiteral { quote = quote == nil ? index : nil }
+            if character == 39, quote == nil { characterLiteral.toggle() }
+            if quote == nil, !characterLiteral, index + 1 < caret,
+               (character == 47 || character == 92), text.character(at: index + 1) == character { return nil }
+            index += 1
+        }
+        guard let quote else { return nil }
+        func ignoreWhitespace(before end: Int) -> Int {
+            var pos = end
+            while pos > 0, [9, 10, 13, 32].contains(text.character(at: pos - 1)) { pos -= 1 }
+            return pos
+        }
+        let opening = ignoreWhitespace(before: quote)
+        guard opening > 0, text.character(at: opening - 1) == 40 else { return nil }
+        let builtinEnd = ignoreWhitespace(before: opening - 1)
+        let builtinLength = "@import".utf16.count
+        guard builtinEnd >= builtinLength,
+              text.substring(with: NSRange(location: builtinEnd - builtinLength, length: builtinLength)) == "@import" else { return nil }
+        let start = quote + 1
+        let full = NSRange(start..<caret)
+        let slash = text.range(of: "/", options: .backwards, range: full)
+        let componentStart = slash.location == NSNotFound ? start : slash.upperBound
+        return ImportPath(full: full, component: NSRange(componentStart..<caret),
+                          directory: text.substring(with: NSRange(start..<componentStart)))
     }
 
     private static func isQuickSuggestionPosition(_ prefix: NSRange, in text: NSString) -> Bool {
@@ -817,6 +993,12 @@ final class EditorLanguageAssistance {
 
 #if EDIT_AGENT_CHECKS
     var completionLabelsForCheck: [String] { completion?.items.map(\.label) ?? [] }
+    var completionPathDetailsForCheck: [String: String] {
+        guard let completion, completion.path != nil else { return [:] }
+        return Dictionary(zip(completion.items, completion.rows).compactMap { candidate, row in
+            row.detail.map { (candidate.label, $0) }
+        }, uniquingKeysWith: { first, _ in first })
+    }
     var signatureLabelForCheck: String? { signature?.label }
     var signatureParameterForCheck: NSRange? { signature?.parameter }
     var completionFrameForCheck: NSRect? { choices.frame }

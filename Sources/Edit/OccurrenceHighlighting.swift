@@ -14,7 +14,7 @@ final class OccurrenceHighlighting {
     private var language = SyntaxLanguage.plainText
     private var findOptions = FindOptions()
     private var activeFindQuery: String?
-    private var usesSemanticWords = false
+    private var semanticWordSource: LanguageServer?
     private var occurrenceSession: Session?
     private var textSnapshot: String?
     private var wordQueryRange: NSRange?
@@ -80,9 +80,9 @@ final class OccurrenceHighlighting {
         layout()
     }
 
-    func setSemanticWordHighlightsEnabled(_ enabled: Bool) {
-        guard usesSemanticWords != enabled else { return }
-        usesSemanticWords = enabled
+    func setSemanticWordSource(_ source: LanguageServer?) {
+        guard semanticWordSource != source else { return }
+        semanticWordSource = source
         clearWords()
         refreshWords(input())
         layout()
@@ -126,7 +126,7 @@ final class OccurrenceHighlighting {
             return
         }
         let language = self.language
-        let provider = usesSemanticWords ? semanticWordHighlights : nil
+        let provider = semanticWordSource == nil ? nil : semanticWordHighlights
         let queryRange = provider == nil ? input.wordRange(language: language) : input.symbolRange(language: language)
         guard let word = queryRange else {
             clearWords()

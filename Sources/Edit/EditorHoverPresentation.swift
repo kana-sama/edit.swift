@@ -56,7 +56,8 @@ enum EditorHoverPresentation: Sendable {
         }
     }
 
-    init(text: String, isMarkdown: Bool, server: LanguageServer? = nil, solidityDocumentation: SolarHover.Documentation? = nil) {
+    init(text: String, isMarkdown: Bool, server: LanguageServer? = nil, solidityDocumentation: SolarHover.Documentation? = nil,
+         zlsSupplement: ZLSHover? = nil) {
         if isMarkdown, server == .solidity {
             let content = EditorHoverContent(text: SolarHover.markdownWithoutCommentMargins(text), isMarkdown: true)
             let sections = content.natSpecSections(source: solidityDocumentation)
@@ -73,9 +74,20 @@ enum EditorHoverPresentation: Sendable {
             self = .structured(sections)
             return
         }
-        if isMarkdown, server == .zigAnalyzer, let sections = ZigAnalyzerHover.sections(in: text) {
-            self = .structured(sections)
-            return
+        if server == .zigAnalyzer {
+            let analyzer = isMarkdown ? ZigAnalyzerHover.sections(in: text) : nil
+            let type = zlsSupplement.flatMap(Self.zlsType)
+            let links = zlsSupplement.flatMap(Self.zlsLinks)
+            if analyzer != nil || type != nil || links != nil {
+                var sections = analyzer ?? [Section(kind: .documentation, content: EditorHoverContent(text: text, isMarkdown: isMarkdown))]
+                if let type {
+                    let firstMetadata = sections.firstIndex { $0.kind.followsDivider } ?? sections.endIndex
+                    sections.insert(type, at: firstMetadata)
+                }
+                if let links { sections.append(links) }
+                self = .structured(sections)
+                return
+            }
         }
         guard isMarkdown, server == .zls, let hover = ZLSHover(markdown: text) else {
             self = .markdown(EditorHoverContent(text: text, isMarkdown: isMarkdown))
@@ -86,14 +98,20 @@ enum EditorHoverPresentation: Sendable {
         if let documentation = hover.documentation {
             sections.append(Section(kind: .documentation, content: EditorHoverContent(text: documentation, isMarkdown: true)))
         }
-        if !hover.types.isEmpty {
-            let types = hover.hasMoreTypes ? hover.types + ["…"] : hover.types
-            sections.append(Section(kind: .type, content: EditorHoverContent(code: types, language: .zig)))
-        }
-        if !hover.references.isEmpty {
-            sections.append(Section(kind: .references, content: EditorHoverContent(references: hover.references)))
-        }
+        if let type = Self.zlsType(hover) { sections.append(type) }
+        if let links = Self.zlsLinks(hover) { sections.append(links) }
         self = .structured(sections)
+    }
+
+    private static func zlsType(_ hover: ZLSHover) -> Section? {
+        guard !hover.types.isEmpty else { return nil }
+        let types = hover.hasMoreTypes ? hover.types + ["…"] : hover.types
+        return Section(kind: .type, content: EditorHoverContent(code: types, language: .zig))
+    }
+
+    private static func zlsLinks(_ hover: ZLSHover) -> Section? {
+        guard !hover.references.isEmpty else { return nil }
+        return Section(kind: .references, content: EditorHoverContent(references: hover.references))
     }
 }
 

@@ -22,38 +22,41 @@ enum LanguageServerProgressCheck {
             """.write(to: buildFile, atomically: true, encoding: .utf8)
 
         let lsp = document.languageFeatures
+        guard let zls = lsp.session(for: .zls) else { throw Failure(detail: "find the ZLS progress session") }
+        app.workspaceLanguageServers.setStopped(true, for: .zigAnalyzer, in: root)
         document.setFolder(FileBuffer.canonicalURL(root))
         try await wait("show initialization in the header") { lsp.statusIndicatorForCheck == .busy }
         try captureActivity("Initializing", in: lsp, suffix: "servers-initializing", capture: capture)
-        try await wait("finish initializing before opening a Zig file") { lsp.statusIndicatorForCheck == .ready }
+        try await wait("finish initializing before opening a Zig file") { lsp.statusIndicatorForCheck == .partial }
 
         let title = "Loading build configuration"
         var loading: Result<Void, Error>?
-        let update = lsp.session.onProgressChange
-        lsp.session.onProgressChange = {
+        let update = zls.onProgressChange
+        zls.onProgressChange = {
             update?()
-            guard loading == nil, lsp.session.progress.contains(where: { $0.title == title }) else { return }
+            guard loading == nil, zls.progress.contains(where: { $0.title == title }) else { return }
             loading = Result {
-                guard lsp.session.supportsDefinition else { throw Failure(detail: "keep language requests available during background work") }
+                guard zls.supportsDefinition else { throw Failure(detail: "keep language requests available during background work") }
                 try captureActivity(title, in: lsp, suffix: "servers-build-progress", capture: capture)
                 try capture(lsp.statusButton, "servers-header-progress")
             }
         }
-        defer { lsp.session.onProgressChange = update }
+        defer { zls.onProgressChange = update }
         guard try await app.openFile(buildFile, in: document) === document else {
             throw Failure(detail: "open a project build file")
         }
         try await wait("receive build configuration progress from ZLS") { loading != nil }
         try loading?.get()
         try await wait("restore the ready dot after the build runner finishes") {
-            lsp.session.progress.isEmpty && lsp.statusIndicatorForCheck == .ready && lsp.statusButton.image != nil
+            zls.progress.isEmpty && lsp.statusIndicatorForCheck == .partial && lsp.statusButton.image != nil
         }
     }
 
     private static func captureActivity(_ expected: String, in lsp: DocumentLanguageFeatures, suffix: String,
                                         capture: (NSView, String) throws -> Void) throws {
         guard let content = lsp.statusPopoverForCheck,
-              let detail: NSTextField = LanguageServerCheck.statusView("detail", in: content)
+              let card: NSView = LanguageServerCheck.statusView("card.zls", in: content),
+              let detail: NSTextField = LanguageServerCheck.statusView("detail", in: card)
         else { throw Failure(detail: "find the visible status line") }
         let button = lsp.statusButton
         let spinner = button.subviews.first(where: { $0 is NSProgressIndicator })

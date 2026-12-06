@@ -239,20 +239,19 @@ enum SourceKitLSPCheck {
             return symbols?.contains(where: { $0.name == "NewlyIndexedSwiftType" }) == true
         }
 
-        guard let stack = lsp.statusPopoverForCheck as? NSStackView else { throw Failure(detail: "get the native server popover") }
-        let rows = stack.arrangedSubviews
-        try require(rows.map { $0.accessibilityLabel() } == ["ZLS", "SourceKit-LSP"], "show both servers in the mixed folder")
-        let zigCard = rows[0]
-        let swiftCard = rows[1]
-        guard let zigDetail: NSTextField = LanguageServerCheck.statusView("detail", in: zigCard),
-              let zigHeading: NSButton = LanguageServerCheck.statusView("zigServer", in: zigCard),
+        guard let stack = lsp.statusPopoverForCheck as? NSStackView,
+              let zlsCard: NSView = LanguageServerCheck.statusView("card.zls", in: stack),
+              let analyzerCard: NSView = LanguageServerCheck.statusView("card.zig-analyzer", in: stack),
+              let swiftCard: NSView = LanguageServerCheck.statusView("card.sourcekit-lsp", in: stack),
+              let zls = lsp.session(for: .zls), let analyzer = lsp.session(for: .zigAnalyzer),
               let toggle: NSButton = LanguageServerCheck.statusView("toggle", in: swiftCard),
-              let restart: NSButton = LanguageServerCheck.statusView("restart", in: swiftCard) else {
-            throw Failure(detail: "find the Zig provider and the independent Swift lifecycle controls")
+              let restart: NSButton = LanguageServerCheck.statusView("restart", in: swiftCard)
+        else { throw Failure(detail: "find both Zig cards and the Swift lifecycle controls") }
+        try await wait("finish launching both Zig sessions in the mixed workspace") {
+            zls.state != .starting && analyzer.state != .starting
         }
-        let swiftPicker: NSButton? = LanguageServerCheck.statusView("zigServer", in: swiftCard)
-        try require(swiftPicker == nil, "show the provider chooser only in the Zig card")
-        let zigStatus = zigDetail.stringValue
+        let zigGenerations = [zls.generation, analyzer.generation]
+        let zigStates = [zls.state, analyzer.state]
         let window = NSWindow(contentRect: stack.frame, styleMask: .borderless, backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.alphaValue = 0
@@ -260,45 +259,15 @@ enum SourceKitLSPCheck {
         window.contentView = stack
         defer { window.contentView = nil; window.close() }
         window.layoutIfNeeded()
+        try require(stack.arrangedSubviews.count == 3 && !zlsCard.frame.intersects(analyzerCard.frame) &&
+                    !swiftCard.frame.intersects(zlsCard.frame) && !swiftCard.frame.intersects(analyzerCard.frame),
+                    "show all three cards and their controls together in the mixed folder")
         try capture(stack, "servers")
-        let popoverSize = stack.fittingSize
-        let swiftFrame = swiftCard.frame
-        zigHeading.performClick(nil)
-        window.layoutIfNeeded()
-        guard let back: NSButton = LanguageServerCheck.statusView("back", in: zigCard),
-              let zls: NSButton = LanguageServerCheck.statusView("provider.zls", in: zigCard),
-              let analyzer: NSButton = LanguageServerCheck.statusView("provider.zigAnalyzer", in: zigCard) else {
-            throw Failure(detail: "open the Zig provider choices in the mixed workspace")
-        }
-        try require(zls.state == .on && analyzer.state == .off && stack.fittingSize == popoverSize &&
-                    swiftCard.frame == swiftFrame && !toggle.isHiddenOrHasHiddenAncestor && toggle.isEnabled,
-                    "keep the Swift card and its actions in place while choosing a Zig server")
-        try require(window.firstResponder === zls, "focus the selected Zig provider when opening its chooser")
-        try capture(stack, "servers-zig-providers")
         toggle.performClick(nil)
         try await wait("stop SourceKit-LSP from the adjacent card") { swift.state == .stopped }
-        let currentBack: NSButton? = LanguageServerCheck.statusView("back", in: zigCard)
-        try require(currentBack === back && zls.state == .on && !swift.supportsHover,
-                    "keep the Zig choice open when another server stops")
-        back.performClick(nil)
-        window.layoutIfNeeded()
-        let restoredZigDetail: NSTextField? = LanguageServerCheck.statusView("detail", in: zigCard)
-        try require(restoredZigDetail?.stringValue == zigStatus && swiftCard.frame == swiftFrame &&
-                    window.firstResponder === zigHeading,
-                    "Back returns focus to the running ZLS heading and preserves the Swift card")
-        zigHeading.performClick(nil)
-        try require(!zls.isHiddenOrHasHiddenAncestor && window.firstResponder === zls,
-                    "reopen the Zig chooser with its selected provider focused")
-        guard let escape = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
-                                            windowNumber: window.windowNumber, context: nil,
-                                            characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}",
-                                            isARepeat: false, keyCode: 53) else {
-            throw Failure(detail: "create the Escape key event")
-        }
-        window.firstResponder?.keyDown(with: escape)
-        try require(back.isHiddenOrHasHiddenAncestor && !zigHeading.isHiddenOrHasHiddenAncestor &&
-                    window.firstResponder === zigHeading && swiftCard.frame == swiftFrame,
-                    "the first Escape returns to the Zig heading with the Swift card still in place")
+        try require(stack.arrangedSubviews.contains { $0 === zlsCard } && stack.arrangedSubviews.contains { $0 === analyzerCard }
+                    && zigGenerations == [zls.generation, analyzer.generation] && zigStates == [zls.state, analyzer.state],
+                    "stop Swift independently while both Zig cards retain their states and sessions")
         toggle.performClick(nil)
         try await wait("start SourceKit-LSP again") { swift.supportsHover }
         let generation = swift.generation

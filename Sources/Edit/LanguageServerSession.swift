@@ -23,7 +23,7 @@ final class LanguageServerSession {
         }
     }
 
-    private(set) var server: LanguageServer
+    let server: LanguageServer
     var onStateChange: (() -> Void)?
     var onProgressChange: (() -> Void)?
     var onSemanticTokensRefresh: (() -> Void)?
@@ -86,7 +86,7 @@ final class LanguageServerSession {
     var workspaceRoot: URL? { root }
 
     private var canControl: Bool { isEligible && rootLookup?.blocksServer != true }
-    private var isServerReady: Bool { canControl && phase == .ready }
+    var isServerReady: Bool { canControl && phase == .ready }
     private var isReady: Bool { isServerReady && document.url != nil }
     private var phase = State.stopped
     private var document = LSPDocument(url: nil, language: nil, text: "", revision: 0)
@@ -242,8 +242,7 @@ final class LanguageServerSession {
 
     func workspacePreferenceDidChange() {
         guard isEligible, let workspace = preferenceWorkspace,
-              (server.handles(.zig) && server != workspacePreferences.zigServer(in: workspace))
-                || isManuallyStopped != workspacePreferences.isStopped(server, in: workspace) else { return }
+              isManuallyStopped != workspacePreferences.isStopped(server, in: workspace) else { return }
         activate(root: root, scope: recognizedScope)
     }
 
@@ -276,11 +275,11 @@ final class LanguageServerSession {
         return result
     }
 
-    func hover(at offset: Int) async throws -> LSPHover? {
+    func hover(at offset: Int, timeout: TimeInterval = 5) async throws -> LSPHover? {
         guard supportsHover, let connection else { throw LSPFailure.unavailable }
         let snapshot = document
         let generation = generation
-        let result = try await connection.hover(at: offset, in: snapshot)
+        let result = try await connection.hover(at: offset, in: snapshot, timeout: timeout)
         try validate(revision: snapshot.revision, generation: generation)
         return result
     }
@@ -403,12 +402,8 @@ final class LanguageServerSession {
         let settingsFolderChanged = server.handles(.zig) && root != nil && recognizedScope?.openedFolder != scope?.openedFolder
         recognizedScope = scope
         self.root = root
-        let previousServer = server
-        if server.handles(.zig), let workspace = preferenceWorkspace {
-            server = workspacePreferences.zigServer(in: workspace)
-        }
         let stopped = preferenceWorkspace.map { workspacePreferences.isStopped(server, in: $0) } ?? false
-        if previousServer == server && previousRoot == root && stopped == isManuallyStopped && !settingsFolderChanged {
+        if previousRoot == root && stopped == isManuallyStopped && !settingsFolderChanged {
             if phase == .ready { connection?.updateDocument(document) }
             onStateChange?()
             return

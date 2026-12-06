@@ -23,6 +23,7 @@ enum LanguageServerCheck {
             try? FileManager.default.removeItem(at: folder)
         }
         let root = FileBuffer.canonicalURL(folder)
+        app.workspaceLanguageServers.setStopped(true, for: .zigAnalyzer, in: root)
         try checkPathOrder(in: root)
         let empty = root.appending(path: "empty", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: empty, withIntermediateDirectories: false)
@@ -76,13 +77,14 @@ enum LanguageServerCheck {
         try typedText.write(to: typed, atomically: true, encoding: .utf8)
 
         let lsp = document.languageFeatures
+        guard let zls = lsp.session(for: .zls) else { throw Failure("find the ZLS fixture session") }
         document.setFolder(empty)
         try await wait("finish discovering an unrelated folder") { lsp.session.state == .stopped }
         try expect(lsp.statusButton.isHidden && lsp.statusIndicatorForCheck == nil, "omit LSP controls in a folder without a project")
         document.setFolder(root)
-        try await wait("discover ZLS while an untitled buffer is active") { lsp.statusIndicatorForCheck == .ready }
+        try await wait("discover ZLS while an untitled buffer is active") { lsp.statusIndicatorForCheck == .partial }
         try expect(try await app.openFile(notes, in: document) === document, "open a non-Zig file in the project folder")
-        try expect(lsp.statusIndicatorForCheck == .ready && lsp.canPerform(.stop), "keep folder controls available over a text file")
+        try expect(lsp.statusIndicatorForCheck == .partial && zls.canStop, "keep folder controls available over a text file")
         let clipboardTitles = ["Cut", "Copy", "Paste"]
         let plainMenu = try editorMenu(in: document, at: NSRange(location: 0, length: 5))
         try expect(plainMenu.items.map(\.title) == clipboardTitles && !plainMenu.allowsContextMenuPlugIns &&
@@ -92,15 +94,15 @@ enum LanguageServerCheck {
         try await wait("initialize ZLS from PATH (\(lsp.session.state.title))") { lsp.session.supportsDefinition }
         document.window.layoutIfNeeded()
         let button = lsp.statusButton
-        try expect(!button.isHidden && button.title.isEmpty && button.image != nil && lsp.statusIndicatorForCheck == .ready,
-                   "show the ready state as an icon without a title")
+        try expect(!button.isHidden && button.title.isEmpty && button.image != nil && lsp.statusIndicatorForCheck == .partial,
+                   "show partial readiness as an icon without a title")
         guard let panelButtons = document.window.toolbar?.items.first(where: {
             $0.itemIdentifier == DocumentTitleBar.panelButtonsItemIdentifier
         })?.view else { throw Failure("find the panel controls beside Language Servers") }
         try expect(button.window === document.window &&
                    button.convert(button.bounds, to: nil).maxX <= panelButtons.convert(panelButtons.bounds, to: nil).minX,
                    "anchor Language Servers in the document header before the panel controls")
-        try expect(lsp.canPerform(.stop) && lsp.canPerform(.restart) && !lsp.canPerform(.start), "ready server controls")
+        try expect(zls.canStop && zls.canRestart && !zls.canStart, "ready ZLS controls")
         let readyControls = try checkPopoverControls(in: lsp, toggle: .stop, capture: captureServers)
         try await checkDocumentHighlights(in: document, capture: captureHover)
         try await ControlPanel(app: app).checkSymbols(in: document, documentSymbol: "run", workspaceSymbol: "identify",
@@ -245,31 +247,38 @@ enum LanguageServerCheck {
                    "Go Back returns to the word whose hover was followed")
 
         try await wait("enable Stop for the returned Zig document") { lsp.canPerform(.stop) }
-        guard let stop: NSButton = statusView("toggle", in: lsp.statusPopoverForCheck), stop.isEnabled, stop.title == "Stop"
-        else { throw Failure("find the enabled Stop button in the Zig card") }
+        guard let zlsCard: NSView = statusView("card.zls", in: lsp.statusPopoverForCheck),
+              let stop: NSButton = statusView("toggle", in: zlsCard), stop.isEnabled, stop.title == "Stop"
+        else { throw Failure("find the enabled Stop button in the ZLS card") }
         stop.performClick(nil)
-        try await wait("stop the server") { lsp.session.state.title == "Stopped" }
+        try await wait("stop ZLS") { zls.state == .stopped }
         try expect(lsp.canPerform(.start) && !document.editor.languageInteractionEnabled, "stop disables language gestures")
         try expect(lsp.statusIndicatorForCheck == .stopped, "show the stopped workspace in red")
         let stoppedControls = try checkPopoverControls(in: lsp, toggle: .start, capture: captureServers)
         try expect(readyControls == stoppedControls, "switching between Start and Stop keeps both controls in place")
         try expect(try await app.openFile(main, in: document) === document, "navigate after stopping ZLS")
         try await wait("resolve the stopped document's workspace") { lsp.canPerform(.start) }
-        try expect(lsp.session.state.title == "Stopped", "stop holds while switching files in the same project")
+        try expect(zls.state == .stopped, "stop holds while switching files in the same project")
         let stoppedMenu = try editorMenu(in: document, at: use)
         try expect(stoppedMenu.items.map(\.title) == clipboardTitles, "hide symbol commands when ZLS is stopped")
         guard let start = ControlCommand.languageServerCommands(for: document).first(where: { $0.id == "lsp.start" })
         else { throw Failure("find Start LSP in Command Mode") }
         try expect(start.isAvailable(in: document, focus: document.editor), "Start LSP is available in Command Mode")
-        start.run(in: document)
-        try await wait("start with the Command Mode action") { lsp.session.supportsHover }
+        guard let startZLS: NSButton = statusView("toggle", in: zlsCard), startZLS.title == "Start", startZLS.isEnabled else {
+            throw Failure("find the ZLS Start action while both Zig servers are stopped")
+        }
+        startZLS.performClick(nil)
+        try await wait("start explicitly from the ZLS card") { zls.supportsHover }
         let unsaved = mainText.replacingOccurrences(of: "return helper.identify()", with: "return   helper.identify()")
         document.editor.string = unsaved
         lsp.documentTextChanged()
         let moved = (unsaved as NSString).range(of: "identify")
         try expect(moved != use, "test moves the unsaved symbol")
-        lsp.perform(.restart)
-        try await wait("restart ZLS") { lsp.session.supportsHover }
+        guard let restart = ControlCommand.languageServerCommands(for: document).first(where: { $0.id == "lsp.restart" }) else {
+            throw Failure("find Restart LSP in Command Mode")
+        }
+        restart.run(in: document)
+        try await wait("restart the ready ZLS session with the Command Mode action") { zls.supportsHover }
         let updatedHover = await lsp.hover(at: moved.location + 2, word: moved)
         try expect(updatedHover?.range == moved && updatedHover?.text.contains("Returns a value.") == true,
                    "restart synchronizes unsaved text")
@@ -325,7 +334,7 @@ enum LanguageServerCheck {
             guard !Task.isCancelled else { return [] }
             return await provider(offset)
         }
-        highlights.setSemanticWordHighlightsEnabled(true)
+        highlights.setSemanticWordSource(.zls)
         let firstSymbol = Array(wordRanges.prefix(2))
         let firstCaret = NSRange(location: wordRanges[1].location + 2, length: 0)
         editor.setCaretSelections([firstCaret])
@@ -364,7 +373,7 @@ enum LanguageServerCheck {
         holdReply = false
         try await wait("move highlights to the second local symbol") { highlights.wordRanges == Array(wordRanges.suffix(2)) }
         try expect(requestCount == settledRequests + 1, "reuse the pending request within the second identifier")
-        highlights.setSemanticWordHighlightsEnabled(false)
+        highlights.setSemanticWordSource(nil)
         try await wait("fall back to all text matches when the semantic provider is unavailable") {
             highlights.wordRanges == wordRanges
         }
@@ -411,36 +420,37 @@ enum LanguageServerCheck {
         try Data(#"{"zls_path":"missing-zls"}"#.utf8).write(to: config)
 
         let lsp = document.languageFeatures
+        guard let zls = lsp.session(for: .zls) else { throw Failure("find the ZLS settings session") }
         document.setFolder(FileBuffer.canonicalURL(workspace))
         try await wait("launch the outer folder's relative zls_path for its nested Zig project") {
-            lsp.session.workspaceRoot?.path == FileBuffer.canonicalURL(project).path
-                && lsp.session.state == .ready && files.fileExists(atPath: marker.path)
+            zls.workspaceRoot?.path == FileBuffer.canonicalURL(project).path
+                && zls.state == .ready && files.fileExists(atPath: marker.path)
         }
         try expect(try await app.openFile(source, in: document) === document, "open the nested Zig project")
         document.setFolder(project)
         try await wait("report the newly opened folder's missing executable for the same project root") {
-            lsp.session.failureReason?.contains("missing-zls") == true
+            zls.failureReason?.contains("missing-zls") == true
         }
         try Data("{".utf8).write(to: config, options: .atomic)
-        lsp.perform(.restart)
-        try await wait("report a malformed folder settings file") { lsp.session.failureReason?.contains("JSON object") == true }
+        lsp.perform(.restart, for: .zls)
+        try await wait("report a malformed folder settings file") { zls.failureReason?.contains("JSON object") == true }
 
         try files.removeItem(at: marker)
         try JSONEncoder().encode(["zls_path": executable.path]).write(to: config, options: .atomic)
-        lsp.perform(.start)
+        lsp.perform(.start, for: .zls)
         try await wait("recover using the corrected absolute zls_path") {
-            lsp.session.supportsDefinition && files.fileExists(atPath: marker.path)
+            zls.supportsDefinition && files.fileExists(atPath: marker.path)
         }
         try files.removeItem(at: marker)
         try Data("{}".utf8).write(to: config, options: .atomic)
-        lsp.perform(.restart)
-        try await wait("use PATH when zls_path is absent") { lsp.session.supportsDefinition }
+        lsp.perform(.restart, for: .zls)
+        try await wait("use PATH when zls_path is absent") { zls.supportsDefinition }
         try expect(!files.fileExists(atPath: marker.path), "discard the old executable override")
         try Data(#"{"zls_path":"missing-again"}"#.utf8).write(to: config, options: .atomic)
-        lsp.perform(.restart)
-        try await wait("re-read settings when restarting a ready server") { lsp.session.failureReason?.contains("missing-again") == true }
+        lsp.perform(.restart, for: .zls)
+        try await wait("re-read settings when restarting a ready server") { zls.failureReason?.contains("missing-again") == true }
         document.setFolder(nil)
-        try await wait("use PATH for a standalone document in the same project") { lsp.session.supportsDefinition }
+        try await wait("use PATH for a standalone document in the same project") { zls.supportsDefinition }
     }
 
     private static func checkCardMarginsOnOpen() throws {
@@ -452,7 +462,7 @@ enum LanguageServerCheck {
             override func close() { presented = false }
         }
         let native = UnorderedPopover()
-        let popover = LanguageServerStatusPopover(popover: native, perform: { _, _ in }, selectZigServer: { _ in })
+        let popover = LanguageServerStatusPopover(popover: native, perform: { _, _ in })
         let anchor = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 48, height: 32),
                               styleMask: .borderless, backing: .buffered, defer: true)
         anchor.isReleasedWhenClosed = false
@@ -460,7 +470,7 @@ enum LanguageServerCheck {
         anchor.ignoresMouseEvents = true
         anchor.contentView = popover.button
         defer { anchor.close() }
-        for servers: [LanguageServer] in [[.lean], [.lean], [.zls, .sourceKit]] {
+        for servers: [LanguageServer] in [[.lean], [.lean], [.zls, .zigAnalyzer, .sourceKit]] {
             popover.update(servers.map { .init(server: $0, state: .ready, progress: [], enabled: [.stop, .restart]) })
             popover.button.performClick(nil)
             guard native.isShown, let stack = native.contentViewController?.view as? NSStackView,
@@ -492,8 +502,9 @@ enum LanguageServerCheck {
         }
         window.layoutIfNeeded()
         try expect(window.acceptsMouseMovedEvents, "track the pointer in the server popover before the window becomes key")
+        guard let card: NSView = statusView("card.zls", in: view) else { throw Failure("find the ZLS card") }
         let frames = try [("toggle", toggle), ("restart", LanguageServerCommand.restart)].map { id, command in
-            guard let button: NSButton = statusView(id, in: view) else {
+            guard let button: NSButton = statusView(id, in: card) else {
                 throw Failure("find \(command.title) in the server popover")
             }
             let title = command.rawValue.capitalized

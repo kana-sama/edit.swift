@@ -41,6 +41,7 @@ final class SyntaxHighlighting {
     private var semanticTask: Task<Void, Never>?
     private var semanticPreviewTask: Task<Void, Never>?
     private var semanticExpiry: Task<Void, Never>?
+    private var semanticProviderExpiry: Task<Void, Never>?
 #if EDIT_AGENT_CHECKS
     var usesLSPForCheck: Bool { !semanticSpans.isEmpty }
     var treeSpansForCheck: [SyntaxSpan] { treeSpans }
@@ -65,6 +66,7 @@ final class SyntaxHighlighting {
         semanticPreviewTask?.cancel()
         semanticTask?.cancel()
         semanticExpiry?.cancel()
+        semanticProviderExpiry?.cancel()
     }
 
     func update(language: SyntaxLanguage, immediate: Bool, treeSitter: Bool, session: LanguageServerSession?) {
@@ -116,7 +118,22 @@ final class SyntaxHighlighting {
             (request.session, request.generation, request.language) {
             semanticExpiry?.cancel()
             semanticExpiry = nil
-            displaySemantic([])
+            if request.language == .zig, previous.language == .zig, previous.session != request.session, !semanticSpans.isEmpty {
+                // A file replacement clears the spans separately. A provider handoff for the same
+                // buffer can keep its colors until the alternate answer arrives.
+                if semanticProviderExpiry == nil {
+                    semanticProviderExpiry = Task { [weak self] in
+                        try? await Task.sleep(for: .milliseconds(750))
+                        guard !Task.isCancelled, let self else { return }
+                        semanticProviderExpiry = nil
+                        displaySemantic([])
+                    }
+                }
+            } else {
+                semanticProviderExpiry?.cancel()
+                semanticProviderExpiry = nil
+                displaySemantic([])
+            }
         } else if semanticExpiry == nil, semanticSpans.contains(where: \.provisional) {
             // Only a token whose text changed has a speculative color. Keep the rest until replacement.
             semanticExpiry = Task { [weak self] in
@@ -174,6 +191,8 @@ final class SyntaxHighlighting {
         semanticPreviewTask = nil
         semanticExpiry?.cancel()
         semanticExpiry = nil
+        semanticProviderExpiry?.cancel()
+        semanticProviderExpiry = nil
         displaySemantic(spans)
     }
 
@@ -185,6 +204,8 @@ final class SyntaxHighlighting {
         semanticRequest = nil
         semanticExpiry?.cancel()
         semanticExpiry = nil
+        semanticProviderExpiry?.cancel()
+        semanticProviderExpiry = nil
     }
 
     private func updateTreeSitter(language: SyntaxLanguage) {

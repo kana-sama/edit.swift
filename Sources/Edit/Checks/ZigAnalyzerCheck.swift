@@ -44,59 +44,65 @@ extension LanguageServerCheck {
         document.setFolder(root)
         try expect(try await app.openFile(source, in: document) === document, "open Zig source")
         let lsp = document.languageFeatures
-        let zig = lsp.session
+        guard let zig = lsp.session(for: .zigAnalyzer), let zls = lsp.session(for: .zls) else {
+            throw Failure("find independent Zig language sessions")
+        }
         if restoring {
-            try await wait("restore zig-analyzer on the next launch") { zig.server == .zigAnalyzer && zig.supportsHover }
-            try checkZigChoice(in: lsp, selected: .zigAnalyzer, switchingTo: .zls)
-            try await wait("restore the previous ZLS stop after switching back") { zig.server == .zls && zig.canStart }
-            lsp.perform(.start)
-            try await wait("start ZLS again") { zig.supportsHover }
+            try await wait("restore the independent Stop setting on the next launch") {
+                zig.supportsHover && zls.isEligible && zls.state == .stopped
+            }
+            try checkZigCards(in: lsp, zlsAction: "Start", analyzerAction: "Stop", toggle: .zls)
+            try await wait("start ZLS without stopping zig-analyzer") { zls.supportsHover && zig.supportsHover }
             return
         }
 
-        try await wait("start the default ZLS") { zig.server == .zls && zig.supportsHover }
         let peer = app.makeDocument()
         defer { peer.window.close() }
         peer.setFolder(root)
-        try await wait("show Zig controls in the second window without an active file") { peer.languageFeatures.canPerform(.stop) }
-        lsp.perform(.stop)
-        try await wait("stop ZLS in both windows") { zig.canStart && peer.languageFeatures.canPerform(.start) }
-        try checkZigChoice(in: lsp, selected: .zls, switchingTo: .zigAnalyzer)
-        try await wait("show the chosen analyzer's launch error in both windows") {
-            zig.failureReason?.contains("missing-analyzer") == true &&
-                peer.languageFeatures.session.failureReason?.contains("missing-analyzer") == true
+        try await wait("start ZLS and show the missing analyzer in both windows") {
+            zls.supportsHover && zig.failureReason?.contains("missing-analyzer") == true &&
+                peer.languageFeatures.session(for: .zigAnalyzer)?.failureReason?.contains("missing-analyzer") == true
         }
-        try checkZigChoice(in: lsp, selected: .zigAnalyzer)
-        let other = profile.appending(path: "Other workspace", directoryHint: .isDirectory)
-        try files.createDirectory(at: other, withIntermediateDirectories: true)
-        try text.write(to: other.appending(path: "other.zig"), atomically: true, encoding: .utf8)
-        peer.setFolder(other)
-        try await wait("use the default ZLS in a separate workspace") {
-            peer.languageFeatures.session.server == .zls && peer.languageFeatures.canPerform(.stop)
-        }
-        try Data(#"{"zls_path":"missing-zls"}"#.utf8).write(to: config, options: .atomic)
+        try checkZigCards(in: lsp, zlsAction: "Stop", analyzerAction: "Start")
+
         let editor = document.editor
         let originalDoc = (text as NSString).range(of: "Adds two coordinates.")
         editor.insertText("Adds two pixel offsets.", replacementRange: originalDoc)
-        lsp.perform(.restart)
-        try await wait("start zig-analyzer with the current buffer") { zig.server == .zigAnalyzer && zig.supportsHover }
-
         let buffer = editor.string as NSString
         let call = buffer.range(of: "addPoint", options: .backwards)
         let declaration = buffer.range(of: "addPoint")
         let offset = call.location + 2
+        guard let fallback = await lsp.hover(at: offset, word: call), case .structured(let fallbackSections) = fallback.presentation else {
+            throw Failure("use ZLS hover when zig-analyzer is missing")
+        }
+        try expect(fallbackSections.contains { $0.kind == .type } && fallback.text.contains("Adds two pixel offsets.")
+                   && lsp.documentSymbolSession === zls && lsp.renameSession === zls && lsp.highlightingSession === zls,
+                   "use ZLS routes and its unsaved text while zig-analyzer is unavailable")
+        try expect(try String(contentsOf: source, encoding: .utf8) == text, "keep the fixture edit unsaved")
+
+        let zlsGeneration = zls.generation
+        try Data("{}".utf8).write(to: config, options: .atomic)
+        lsp.perform(.restart, for: .zigAnalyzer)
+        try await wait("start zig-analyzer alongside ZLS with the edited buffer") { zig.supportsHover && zls.supportsHover }
+        try expect(zls.generation == zlsGeneration && lsp.documentSymbolSession === zig && lsp.renameSession === zig
+                   && lsp.highlightingSession === zig && lsp.formattingSession === zls,
+                   "prefer zig-analyzer for symbols, rename and semantic tokens, and ZLS for formatting")
+        try checkZigCards(in: lsp, zlsAction: "Stop", analyzerAction: "Stop")
+
         guard let hover = await lsp.hover(at: offset, word: call), case .structured(let function) = hover.presentation else {
             throw Failure("structure a live analyzer function hover")
         }
         try expect(hover.text.contains("addPoint") && hover.text.contains("Adds two pixel offsets."),
                    "preserve the analyzer's signature and current documentation")
-        try expect(function.filter { $0.kind != .note }.map(\.kind) == [.declaration, .documentation],
-                   "show only the signature and documentation supplied for a function")
+        try expect(function.filter { $0.kind != .note }.map(\.kind) == [.declaration, .documentation, .type],
+                   "append the ZLS Type to the analyzer signature and documentation")
         let field = buffer.range(of: "vertical")
         guard let fieldHover = await lsp.hover(at: field.location + 1, word: field),
               case .structured(let fieldSections) = fieldHover.presentation else { throw Failure("hover a live struct field") }
-        try expect(fieldSections.first { $0.kind == .offset }?.content.attributedText().string == "4 bytes",
-                   "show the field's actual byte offset")
+        let fieldMetadata = fieldSections.filter { $0.kind.followsDivider }.map(\.kind)
+        try expect(fieldMetadata.first == .type && fieldMetadata.contains(.offset) &&
+                   fieldSections.first { $0.kind == .offset }?.content.attributedText().string == "4 bytes",
+                   "place the ZLS Type first and retain the analyzer's field offset")
         try checkAnalyzerHoverFields()
         // Both servers can return the same fenced Zig declaration.
         let shared = "```zig\nconst n: u8 = 7\n```\n```zig\n(u8)\n```"
@@ -106,14 +112,14 @@ extension LanguageServerCheck {
 
         try expect(try await zig.definition(at: offset).first?.range.nsRange(in: editor.string) == declaration,
                    "navigate to the analyzer definition")
-        // The analyzer defers exhaustive references until its initial workspace scan completes.
+        // The analyzer defers exhaustive references until the workspace scan or project loading completes.
         var references: [LSPLocation] = []
         let deadline = ContinuousClock.now + .seconds(15)
         repeat {
             do {
                 references = try await zig.references(at: offset, includeDeclaration: false)
                 break
-            } catch LSPFailure.server(let reason) where reason.contains("still being searched") {
+            } catch LSPFailure.server(let reason) where reason.contains("still being searched") || reason.contains("still loading") {
                 try await Task.sleep(for: .milliseconds(50))
             }
         } while ContinuousClock.now < deadline
@@ -133,6 +139,7 @@ extension LanguageServerCheck {
             editor.syntaxHighlighting?.semanticSpansForCheck.contains { $0.range == call && $0.color == .function } == true
         }
         try expect(try await !zig.formatting(tabSize: 4, insertSpaces: true).isEmpty, "format the unspaced call")
+        try await checkZigCompletionDocumentation(in: document, at: offset)
 
         document.window.makeFirstResponder(editor)
         let typeName = buffer.range(of: "PixelPoint")
@@ -148,10 +155,24 @@ extension LanguageServerCheck {
         }
         try expect(hoverBody(.declaration, in: view)?.string.contains("PixelPoint") == true &&
                    hoverBody(.documentation, in: view)?.string == "A point in screen coordinates." &&
+                   hoverBody(.type, in: view)?.string == "type" &&
                    hoverBody(.size, in: view)?.string == "8 bytes" && hoverBody(.alignment, in: view)?.string == "4 bytes",
-                   "display the live struct's signature, documentation and aligned layout rows")
+                   "display the live struct's merged Type, documentation and layout rows")
         try capture(view)
         editor.cancelOperation(nil)
+
+        let zigGeneration = zig.generation
+        try checkZigCards(in: lsp, zlsAction: "Stop", analyzerAction: "Stop", toggle: .zls)
+        try await wait("stop only ZLS in the workspace's windows") {
+            zls.state == .stopped && peer.languageFeatures.session(for: .zls)?.state == .stopped && zig.supportsHover
+        }
+        guard let analyzerOnly = await lsp.hover(at: offset, word: call),
+              case .structured(let analyzerSections) = analyzerOnly.presentation else {
+            throw Failure("keep the analyzer hover while ZLS is stopped")
+        }
+        try expect(zig.generation == zigGeneration && analyzerSections.filter { $0.kind != .note }.map(\.kind)
+                   == [.declaration, .documentation] && lsp.formattingSession === zig,
+                   "keep the analyzer's process and hover, and use its formatter when ZLS stops")
 
         let value = buffer.range(of: "x + y")
         editor.insertText("x +", replacementRange: value)
@@ -174,12 +195,32 @@ extension LanguageServerCheck {
         let importer = root.appending(path: "caller.zig")
         let caller = """
             const fixture = @import("fixture.zig");
-            pub fn example() i32 { return fixture.addPoint(1, 2); }
+            pub fn example() i32 {
+                const point = fixture.PixelPoint{ .horizontal = 1, .vertical = 2 };
+                return fixture.addPoint(point.horizontal, point.vertical);
+            }
 
             """
         try caller.write(to: importer, atomically: true, encoding: .utf8)
-        try expect(try await app.openFile(importer, in: document) === document, "open the importing source")
-        try await wait("synchronize the importing source") { zig.supportsDefinition }
+        lsp.perform(.start, for: .zls)
+        try await wait("rejoin ZLS to the current source") { zls.supportsHover && zig.supportsHover }
+        try await checkZigFileTransition(to: importer, from: source, text: caller, in: document, app: app, sessions: [zig, zls])
+        let pointName = (caller as NSString).range(of: "point")
+        guard let pointHover = await lsp.hover(at: pointName.location + 1, word: pointName),
+              case .structured(let pointSections) = pointHover.presentation,
+              let linkSection = pointSections.last, linkSection.kind == .references
+        else { throw Failure("place ZLS Links last on the analyzer hover over an imported type") }
+        try expect(pointSections.first { $0.kind.followsDivider }?.kind == .type &&
+                   pointSections.first?.content.attributedText().string.contains("const point:") == true,
+                   "keep the analyzer's declaration and put the ZLS Type first below the divider")
+        let links = linkSection.content.attributedText()
+        let link = (links.string as NSString).range(of: "PixelPoint")
+        try expect(link.location != NSNotFound &&
+                   (links.attribute(.link, at: link.location, effectiveRange: nil) as? URL).map {
+                       FileBuffer.canonicalURL($0).path == source.path
+                   } == true, "retain the live ZLS link to the imported type")
+        try await checkZigImportCompletion(in: document, text: caller)
+
         let imported = (caller as NSString).range(of: "addPoint")
         lsp.followLink(at: imported.location + 1, word: imported)
         try await wait("open the imported definition in the editor") {
@@ -189,10 +230,39 @@ extension LanguageServerCheck {
         let zon = root.appending(path: "options.zon")
         try ".{.width=42}\n".write(to: zon, atomically: true, encoding: .utf8)
         try expect(try await app.openFile(zon, in: document) === document, "open a ZON document")
-        try await wait("route ZON to the selected analyzer") { zig.server == .zigAnalyzer && zig.supportsFormatting }
-        try expect(try await zig.formatting(tabSize: 4, insertSpaces: true).contains { $0.newText.contains(".width = 42") },
-                   "format the ZON struct literal")
-        try Data("{}".utf8).write(to: config, options: .atomic)
+        try await wait("synchronize the ZON document with both Zig servers") { zig.supportsFormatting && zls.supportsFormatting }
+        let zonSymbols = try await zig.documentSymbols()
+        try expect(lsp.documentSymbolSession === zig && zonSymbols.contains { $0.name == "width" },
+                   "show the ZON outline from the analyzer")
+        document.setSaveCleanupEnabled(false)
+        document.toggleFormatOnSave()
+        try expect(await document.save() && editor.string == ".{ .width = 42 }\n", "format ZON on Save while both servers run")
+        document.toggleFormatOnSave()
+
+        try expect(try await app.openFile(importer, in: document) === document, "return to Zig before switching semantic sources")
+        try await checkZigSemanticHandoff(in: document, at: imported, from: zig, to: zls)
+        try await wait("stop only zig-analyzer in both windows") {
+            zig.state == .stopped && peer.languageFeatures.session(for: .zigAnalyzer)?.state == .stopped && zls.supportsHover
+        }
+        let visibleHover = await lsp.hover(at: pointName.location + 1, word: pointName)
+        try expect(visibleHover?.text.contains("fixture.PixelPoint{") == true &&
+                   lsp.renameSession === zls && lsp.highlightingSession === zls,
+                   "fall back to ZLS's own full hover, rename and semantic tokens after stopping the primary")
+        lsp.perform(.start, for: .zigAnalyzer)
+        try await wait("resume zig-analyzer without disturbing ZLS") { zig.supportsHover && zls.supportsHover }
+
+        let other = profile.appending(path: "Other workspace", directoryHint: .isDirectory)
+        try files.createDirectory(at: other, withIntermediateDirectories: true)
+        try text.write(to: other.appending(path: "other.zig"), atomically: true, encoding: .utf8)
+        peer.setFolder(other)
+        try await wait("discover both Zig servers in a separate workspace") {
+            peer.languageFeatures.session(for: .zls)?.state == .ready &&
+                peer.languageFeatures.session(for: .zigAnalyzer)?.state == .ready
+        }
+        lsp.perform(.stop, for: .zls)
+        try await wait("persist only the ZLS stop in the original workspace") {
+            zls.state == .stopped && zig.supportsHover && peer.languageFeatures.session(for: .zls)?.state == .ready
+        }
         keepDefaults = true
     }
 
@@ -274,78 +344,126 @@ extension LanguageServerCheck {
         try expect(ZigAnalyzerHover.sections(in: "Ordinary **Markdown**.") == nil, "preserve ordinary Markdown hovers")
     }
 
-    private static func checkZigChoice(in features: DocumentLanguageFeatures, selected: LanguageServer,
-                                       switchingTo server: LanguageServer? = nil) throws {
-        guard let cards = features.statusPopoverForCheck,
-              let heading: NSButton = statusView("zigServer", in: cards) else { throw Failure("find the Zig card heading") }
+    private static func checkZigCompletionDocumentation(in document: DocumentWindow, at offset: Int) async throws {
+        let editor = document.editor
+        document.window.makeFirstResponder(editor)
+        editor.setCaretSelections([NSRange(location: offset, length: 0)], record: false)
+        editor.complete(nil)
+        defer { editor.cancelOperation(nil) }
+        try await wait("show the selected analyzer completion with ZLS type above its documentation") {
+            guard editor.completionLabelsForCheck.first == "addPoint",
+                  let documentation = editor.completionDocumentationForCheck,
+                  let type = documentation.split(whereSeparator: \.isNewline).first else { return false }
+            return type.hasPrefix("fn (") && type.contains("i32") && documentation.contains("Adds two pixel offsets.") &&
+                editor.completionDocumentationFrameForCheck != nil
+        }
+    }
+
+    private static func checkZigImportCompletion(in document: DocumentWindow, text: String) async throws {
+        let editor = document.editor
+        let path = (text as NSString).range(of: "fixture.zig")
+        document.window.makeFirstResponder(editor)
+        editor.setCaretSelections([NSRange(location: path.location, length: 0)], record: false)
+        editor.complete(nil)
+        defer { editor.cancelOperation(nil) }
+        try await wait("show import completion with module paths and a single wide list") {
+            guard let paths = editor.languageAssistance?.completionPathDetailsForCheck,
+                  let total = editor.completionFrameForCheck, let list = editor.completionListFrameForCheck else { return false }
+            return paths["std"]?.hasPrefix("/") == true &&
+                ["fixture.zig", "./fixture.zig"].contains(paths["fixture.zig"] ?? "") &&
+                editor.completionDocumentationFrameForCheck == nil && abs(total.width - list.width) < 1
+        }
+    }
+
+    private static func checkZigSemanticHandoff(in document: DocumentWindow, at call: NSRange,
+                                                 from analyzer: LanguageServerSession, to zls: LanguageServerSession) async throws {
+        let features = document.languageFeatures
+        guard let highlighting = document.editor.syntaxHighlighting else { throw Failure("find the native Zig highlighting layers") }
+        func colorsCall() -> Bool {
+            highlighting.semanticSpansForCheck.contains { $0.range == call && $0.color == .function }
+        }
+        try await wait("apply analyzer semantic coloring to the importing file") {
+            features.highlightingSession === analyzer && colorsCall() && !highlighting.needsFullSemanticTokensForCheck
+        }
+        let alternate = try await zls.semanticTokens()
+        try expect(alternate?.contains { $0.range == call && $0.color == .function } == true, "warm the alternate Zig semantic source")
+        let title = document.window.title
+        let text = document.editor.string
+        let (held, release) = AsyncStream<Void>.makeStream()
+        var pending = false
+        highlighting.beforeInstallSemanticTokensForCheck = {
+            pending = true
+            for await _ in held { break }
+        }
+        defer {
+            highlighting.beforeInstallSemanticTokensForCheck = nil
+            release.finish()
+        }
+        try checkZigCards(in: features, zlsAction: "Stop", analyzerAction: "Stop", toggle: .zigAnalyzer)
+        try expect(features.highlightingSession === zls && colorsCall(), "keep the displayed colors on the first fallback frame")
+        try await wait("hold the alternate semantic result before it paints") { pending }
+        try expect(document.window.title == title && document.editor.string == text && colorsCall() &&
+                   highlighting.needsFullSemanticTokensForCheck,
+                   "keep the document, title, and analyzer colors paired while waiting for the ZLS result")
+        release.finish()
+        try await wait("paint the first ZLS semantic result without an empty frame") {
+            colorsCall() && !highlighting.needsFullSemanticTokensForCheck
+        }
+    }
+
+    private static func checkZigCards(in features: DocumentLanguageFeatures, zlsAction: String, analyzerAction: String,
+                                      toggle: LanguageServer? = nil) throws {
+        guard let cards = features.statusPopoverForCheck as? NSStackView,
+              let zls: NSView = statusView("card.zls", in: cards),
+              let analyzer: NSView = statusView("card.zig-analyzer", in: cards)
+        else { throw Failure("find separate ZLS and zig-analyzer status cards") }
         let window = NSWindow(contentRect: cards.frame, styleMask: .borderless, backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.alphaValue = 0
         window.ignoresMouseEvents = true
-        window.isMovable = false
         window.contentView = cards
         defer { window.contentView = nil; window.close() }
-        heading.performClick(nil)
         window.layoutIfNeeded()
-        guard let zls: NSButton = statusView("provider.zls", in: cards),
-              let analyzer: NSButton = statusView("provider.zigAnalyzer", in: cards),
-              let back: NSButton = statusView("back", in: cards) else { throw Failure("open both Zig provider choices") }
-        try expect(zls.state == (selected == .zls ? .on : .off) &&
-                   analyzer.state == (selected == .zigAnalyzer ? .on : .off),
-                   "mark only the current provider \(selected.name)")
-        func click(_ point: NSPoint, in button: NSButton, releasingAt end: NSPoint? = nil) throws {
-            let location = button.convert(point, to: nil)
-            guard let hit = cards.hitTest(button.convert(point, to: cards.superview)) else {
-                throw Failure("hit the popover at \(point) in the \(button.title) row")
-            }
-            let press = try hoverMouseEvent(.leftMouseDown, at: location, in: window)
-            let release = button.convert(end ?? point, to: nil)
-            NSApp.postEvent(try hoverMouseEvent(.leftMouseUp, at: release, in: window), atStart: true)
-            if end != nil {
-                NSApp.postEvent(try hoverMouseEvent(.leftMouseDragged, at: release, in: window), atStart: true)
-            }
-            NSApp.postEvent(press, atStart: true)
-            guard let down = NSApp.nextEvent(matching: .leftMouseDown, until: .distantPast, inMode: .default, dequeue: true) else {
-                throw Failure("queue the provider row click")
-            }
-            hit.mouseDown(with: down)
-            if let up = NSApp.nextEvent(matching: .leftMouseUp, until: .distantPast, inMode: .default, dequeue: true) {
-                hit.mouseUp(with: up)
-            }
+        try expect(cards.arrangedSubviews.count == 2 && !zls.frame.intersects(analyzer.frame),
+                   "lay out both Zig cards in the same popover")
+        for (server, card, action) in [(LanguageServer.zls, zls, zlsAction), (.zigAnalyzer, analyzer, analyzerAction)] {
+            guard let button: NSButton = statusView("toggle", in: card),
+                  let restart: NSButton = statusView("restart", in: card)
+            else { throw Failure("find the lifecycle controls on the \(server.name) card") }
+            try expect(button.title == action && button.isEnabled && restart.isEnabled
+                       && button.accessibilityLabel()?.contains(server.name) == true
+                       && restart.accessibilityLabel()?.contains(server.name) == true,
+                       "expose the independent \(action) and Restart actions for \(server.name)")
+            if toggle == server { button.performClick(nil) }
         }
-        let current = selected == .zls ? zls : analyzer
-        let bounds = current.bounds
-        let images = current.subviews.compactMap { $0 as? NSImageView }.sorted { $0.frame.minX < $1.frame.minX }
-        guard let name = current.subviews.first(where: { $0 is NSTextField }), let logo = images.first,
-              let check = images.last, check !== logo, !check.isHidden else { throw Failure("lay out the selected row contents") }
-        func center(_ view: NSView) -> NSPoint { NSPoint(x: view.frame.midX, y: view.frame.midY) }
-        let trailing = NSPoint(x: (name.frame.maxX + check.frame.minX) / 2, y: bounds.midY)
-        let outside = NSPoint(x: bounds.maxX + 2, y: bounds.midY)
-        try click(outside, in: current)
-        try expect(!back.isHiddenOrHasHiddenAncestor && features.session.server == selected,
-                   "clicking beyond the row leaves the Zig provider chooser open")
-        try click(trailing, in: current, releasingAt: outside)
-        try expect(!back.isHiddenOrHasHiddenAncestor && features.session.server == selected,
-                   "releasing outside the provider row cancels the choice")
-        let hits = [("empty trailing space", trailing), ("logo", center(logo)), ("name", center(name)),
-                    ("checkmark", center(check)), ("leading edge", NSPoint(x: bounds.minX + 1, y: bounds.midY)),
-                    ("trailing edge", NSPoint(x: bounds.maxX - 1, y: bounds.midY)),
-                    ("top edge", NSPoint(x: bounds.midX, y: bounds.minY + 1)),
-                    ("bottom edge", NSPoint(x: bounds.midX, y: bounds.maxY - 1))]
-        for (part, point) in hits {
-            try click(point, in: current)
-            try expect(!heading.isHiddenOrHasHiddenAncestor && back.isHiddenOrHasHiddenAncestor &&
-                       features.session.server == selected, "activate the \(selected.name) row at its \(part)")
-            heading.performClick(nil)
+    }
+
+    private static func checkZigFileTransition(to incoming: URL, from outgoing: URL, text: String, in document: DocumentWindow,
+                                               app: Edit, sessions: [LanguageServerSession]) async throws {
+        let title = document.window.title
+        let outgoingText = document.editor.string
+        let revisions = sessions.map(\.revision)
+        let (heldOpen, finishOpen) = AsyncStream<Void>.makeStream()
+        var pending = false
+        document.beforeInstallFileForCheck = { snapshot in
+            guard snapshot.url == incoming else { return }
+            pending = true
+            for await _ in heldOpen { break }
         }
-        if let server {
-            let other = server == .zls ? zls : analyzer
-            try click(NSPoint(x: other.bounds.maxX - 2, y: other.bounds.midY), in: other)
-        } else {
-            back.performClick(nil)
+        let opening = Task { try await app.openFile(incoming, in: document) }
+        defer {
+            document.beforeInstallFileForCheck = nil
+            finishOpen.finish()
+            opening.cancel()
         }
-        let restored: NSButton? = statusView("zigServer", in: cards)
-        try expect(restored != nil && features.session.server == (server ?? selected),
-                   "return to the Zig card with the selected provider")
+        try await wait("hold the incoming Zig source before it is installed") { pending }
+        try expect(document.fileURL == outgoing && document.window.title == title && document.editor.string == outgoingText
+                   && sessions.map(\.revision) == revisions,
+                   "keep visible text and title with both outgoing LSP snapshots while the open is held")
+        finishOpen.finish()
+        try expect(try await opening.value === document, "open the importing Zig file after releasing the hold")
+        try expect(document.fileURL == incoming && document.window.title.hasSuffix(incoming.lastPathComponent)
+                   && document.editor.string == text && zip(sessions.map(\.revision), revisions).allSatisfy { $0.0 != $0.1 },
+                   "install the incoming title, text and both LSP document revisions together on the first frame")
     }
 }

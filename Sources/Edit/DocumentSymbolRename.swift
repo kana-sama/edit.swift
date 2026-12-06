@@ -56,7 +56,7 @@ final class DocumentSymbolRename {
             guard spelling.hasPrefix("@\"") else {
                 return min(namePrefixBytes, spelling.utf16.count)
             }
-            // ZLS can add quotes and escapes to the spelling shown in the draft.
+            // A Zig server can add quotes and escapes to the spelling shown in the draft.
             let body = spelling.utf8.dropFirst(2).dropLast()
             if body.elementsEqual(draft.utf8) { return 2 + caretOffset }
             var spellingPrefixBytes = 0
@@ -99,6 +99,7 @@ final class DocumentSymbolRename {
     private var task: Task<Void, Never>?
     private var target: Target?
     private var operation: UUID?
+    private var provider: (session: LanguageServerSession, generation: Int)?
     private var isCommitting = false
 
     init(document: DocumentWindow, app: Edit) {
@@ -108,7 +109,7 @@ final class DocumentSymbolRename {
 
     var canStart: Bool {
         guard operation == nil, let document, let app, !app.isQuitting,
-              document.languageFeatures.session.supportsRename else { return false }
+              document.languageFeatures.renameSession != nil else { return false }
         let editor = document.editor
         return document.hasEditableTextDocument && document.canReplaceBuffer && editor.isEditable &&
             !editor.hasMarkedText() && editor.conflictEdits.isEmpty && editor.jjInlineDiff?.projectedEditRange == nil
@@ -116,9 +117,8 @@ final class DocumentSymbolRename {
 
     func start(at hit: EditorLanguageInteraction.Hit? = nil) -> Bool {
         if operation != nil { return true }
-        guard canStart, let document, let url = document.fileURL,
+        guard canStart, let document, let url = document.fileURL, let session = document.languageFeatures.renameSession,
               let selection = document.editor.caretSelections.last else { return false }
-        let session = document.languageFeatures.session
         guard let root = session.workspaceRoot else { return false }
         let editor = document.editor
         let source = Source(url: url, root: root, server: session.server, language: document.resolvedSyntaxLanguage,
@@ -128,6 +128,7 @@ final class DocumentSymbolRename {
         let anchor = hit?.word ?? selection
         let id = UUID()
         operation = id
+        provider = (session, source.generation)
         editor.isRenamingSymbol = true
         editor.invalidateLanguageInteraction()
         task = Task { [weak self] in
@@ -190,8 +191,15 @@ final class DocumentSymbolRename {
         return true
     }
 
+    func cancelIfProviderUnavailable() {
+        guard let provider,
+              !provider.session.supportsRename || provider.session.generation != provider.generation else { return }
+        cancel()
+    }
+
     private func finish() {
         operation = nil
+        provider = nil
         task?.cancel()
         task = nil
         target = nil
@@ -200,8 +208,8 @@ final class DocumentSymbolRename {
     }
 
     private func isCurrent(_ id: UUID, source: Source) -> Bool {
-        guard !Task.isCancelled, operation == id, let document, let app, !app.isQuitting else { return false }
-        let session = document.languageFeatures.session
+        guard !Task.isCancelled, operation == id, let document, let app, !app.isQuitting,
+              let session = provider?.session, session.supportsRename else { return false }
         return document.fileURL == source.url && document.hasEditableTextDocument && document.window.attachedSheet == nil &&
             !document.editor.hasMarkedText() && document.editor.conflictEdits.isEmpty &&
             session.server == source.server && session.revision == source.revision && session.generation == source.generation &&
@@ -209,7 +217,7 @@ final class DocumentSymbolRename {
     }
 
     func submit() {
-        guard let target, let id = operation, let document, isCurrent(id, source: target.source),
+        guard let target, let id = operation, let document, let session = provider?.session, isCurrent(id, source: target.source),
               let draft = document.editor.symbolRenameText, let range = document.editor.renameRange else {
             cancel()
             return
@@ -237,7 +245,6 @@ final class DocumentSymbolRename {
             return
         }
         guard editor.lockSymbolRename() else { return }
-        let session = document.languageFeatures.session
         task = Task { [weak self] in
             guard let self else { return }
             defer { if operation == id { finish() } }

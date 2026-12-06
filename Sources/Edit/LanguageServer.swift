@@ -3,8 +3,7 @@ import Foundation
 enum LanguageServer: Sendable {
     case zls, zigAnalyzer, sourceKit, odin, solidity, lean
 
-    static let defaultServers: [Self] = [.zls, .sourceKit, .odin, .solidity, .lean]
-    static let zigServers: [Self] = [.zls, .zigAnalyzer]
+    static let defaultServers: [Self] = [.zigAnalyzer, .zls, .sourceKit, .odin, .solidity, .lean]
 
     var name: String {
         switch self {

@@ -42,29 +42,45 @@ final class DocumentLanguageFeatures: NSObject, NSUserInterfaceValidations {
     private unowned let document: DocumentWindow
     private unowned let app: Edit
     private let sessions: [LanguageServerSession]
-    var workspaceSessions: [LanguageServerSession] { sessions.filter(\.supportsWorkspaceSymbols) }
+    var workspaceSessions: [LanguageServerSession] {
+        let candidates = sessions.filter(\.supportsWorkspaceSymbols)
+        let zig = candidates.first { $0.server.handles(.zig) }
+        return candidates.filter { !$0.server.handles(.zig) || $0 === zig }
+    }
     var highlightingSession: LanguageServerSession? {
         guard !isClosed, document.isHighlightingEnabled(.lsp), document.editor.conflictEdits.isEmpty,
-              sourceURL != nil, sourceURL == document.fileURL, sourceLanguage == document.resolvedSyntaxLanguage,
-              session.supportsSemanticTokens else { return nil }
-        return session
+              sourceURL != nil, sourceURL == document.fileURL,
+              sourceLanguage == document.resolvedSyntaxLanguage else { return nil }
+        return sourceSession(supporting: \.supportsSemanticTokens)
     }
-    var session: LanguageServerSession {
-        sourceSession ?? workspaceSessions.first ?? sessions.first(where: \.isEligible) ?? sessions[0]
+    var renameSession: LanguageServerSession? { sourceSession(supporting: \.supportsRename) }
+    var documentSymbolSession: LanguageServerSession? { sourceSession(supporting: \.supportsDocumentSymbols) }
+    var formattingSession: LanguageServerSession? {
+        if sourceLanguage == .zig, let zls = session(for: .zls), zls.supportsFormatting { return zls }
+        return sourceSession(supporting: \.supportsFormatting)
     }
 
-    private func session(for server: LanguageServer) -> LanguageServerSession? {
+    var session: LanguageServerSession {
+        sourceSessions.first(where: \.isServerReady) ?? sourceSessions.first ??
+            workspaceSessions.first ?? sessions.first(where: \.isEligible) ?? sessions[0]
+    }
+
+    func session(for server: LanguageServer) -> LanguageServerSession? {
         sessions.first { $0.server == server }
     }
-    private func session(forLanguage language: SyntaxLanguage) -> LanguageServerSession? {
-        sessions.first { $0.server.handles(language) }
+
+    private var sourceSessions: [LanguageServerSession] {
+        guard let sourceLanguage else { return [] }
+        return sessions.filter { $0.server.handles(sourceLanguage) }
+    }
+
+    private func sourceSession(supporting capability: KeyPath<LanguageServerSession, Bool>) -> LanguageServerSession? {
+        sourceSessions.first { $0[keyPath: capability] }
     }
 
     private lazy var symbolRename = DocumentSymbolRename(document: document, app: app)
     private lazy var status = LanguageServerStatusPopover(perform: { [weak self] server, command in
         self?.perform(command, for: server)
-    }, selectZigServer: { [weak self] server in
-        self?.selectZigServer(server)
     })
     var statusButton: NSButton { status.button }
 #if EDIT_AGENT_CHECKS
@@ -74,9 +90,9 @@ final class DocumentLanguageFeatures: NSObject, NSUserInterfaceValidations {
 #endif
     private var sourceURL: URL?
     private var sourceLanguage: SyntaxLanguage?
-    private var sourceSession: LanguageServerSession?
     private var sourceFolder: URL?
     private var searchesParentProjects = false
+    private var isUpdatingSessions = false
     private var navigationTask: Task<Void, Never>?
     private var navigationID: UInt64 = 0
     private var referenceTask: Task<Void, Never>?
@@ -117,20 +133,32 @@ final class DocumentLanguageFeatures: NSObject, NSUserInterfaceValidations {
         document.editor.occurrenceHighlighting.semanticWordHighlights = { [weak self] offset in
             await self?.documentHighlights(at: offset) ?? []
         }
-        document.editor.languageAssistance = EditorLanguageAssistance(editor: document.editor) { [weak self] in
-            guard let self, editableSourceURL != nil, document.editor.isEditable,
-                  document.editor.jjInlineDiff?.projectedEditRange == nil else { return nil }
-            let session = session
-            return .init(session: session, revision: session.revision, generation: session.generation,
-                         opening: document.openRequestGeneration)
-        }
+        document.editor.languageAssistance = EditorLanguageAssistance(editor: document.editor, context: { [weak self] operation in
+            guard let self else { return nil }
+            let provider = switch operation {
+            case .completion: sourceSession(supporting: \.supportsCompletion)
+            case .signatureHelp: sourceSession(supporting: \.supportsSignatureHelp)
+            case .formatting: formattingSession
+            }
+            return assistanceContext(for: provider)
+        }, completionMetadata: { [weak self] in
+            guard let self, sourceLanguage == .zig, let zls = session(for: .zls), zls.supportsCompletion else { return nil }
+            return assistanceContext(for: zls)
+        })
+    }
+
+    private func assistanceContext(for session: LanguageServerSession?) -> EditorLanguageAssistance.Context? {
+        guard let session, editableSourceURL != nil, document.editor.isEditable,
+              document.editor.jjInlineDiff?.projectedEditRange == nil else { return nil }
+        return .init(session: session, revision: session.revision, generation: session.generation,
+                     opening: document.openRequestGeneration)
     }
 
     func updateDocument() {
         guard !isClosed, !app.isQuitting else { return }
         let language = document.resolvedSyntaxLanguage
-        let activeSession = session(forLanguage: language)
-        let url = document.hasEditableTextDocument && activeSession != nil ? document.fileURL : nil
+        let url = document.hasEditableTextDocument && sessions.contains(where: { $0.server.handles(language) })
+            ? document.fileURL : nil
         let sourceLanguage = url == nil ? nil : language
         let folder = document.folderURL ?? document.displayedFileURL?.deletingLastPathComponent()
         let inferRoot = document.folderURL == nil
@@ -144,26 +172,33 @@ final class DocumentLanguageFeatures: NSObject, NSUserInterfaceValidations {
         document.editor.languageAssistance?.contextChanged()
         sourceURL = url
         self.sourceLanguage = sourceLanguage
-        sourceSession = url == nil ? nil : activeSession
         sourceFolder = folder
         searchesParentProjects = inferRoot
         cancelLookup()
         document.editor.invalidateLanguageInteraction()
         let text = url == nil ? "" : document.textWithConflictPrefixes
+        // A session can notify synchronously. Route the new document only after every session has it.
+        isUpdatingSessions = true
         for session in sessions {
-            session.setDocument(url: session === activeSession ? url : nil,
-                                language: session === activeSession ? sourceLanguage : nil,
+            let handlesSource = url != nil && session.server.handles(language)
+            session.setDocument(url: handlesSource ? url : nil,
+                                language: handlesSource ? sourceLanguage : nil,
                                 folder: folder, searchesParentProjects: inferRoot, text: text)
         }
+        isUpdatingSessions = false
         document.editor.setDiagnostics([])
         stateChanged()
     }
 
     func documentTextChanged() {
         guard sourceURL != nil, !isClosed else { return }
-        let revision = session.revision
-        session.updateText(document.textWithConflictPrefixes)
-        let changed = session.revision != revision
+        let text = document.textWithConflictPrefixes
+        var changed = false
+        for session in sourceSessions {
+            let revision = session.revision
+            session.updateText(text)
+            changed = changed || session.revision != revision
+        }
         document.editor.finishDiagnosticEdit(revisionChanged: changed)
         if changed {
             document.editor.languageBufferChanged()
@@ -176,7 +211,7 @@ final class DocumentLanguageFeatures: NSObject, NSUserInterfaceValidations {
 
     func documentDidSave(_ url: URL, text: String) {
         guard !isClosed, sourceURL == url else { return }
-        sourceSession?.didSave(url, text: text)
+        for session in sourceSessions { session.didSave(url, text: text) }
     }
 
     func workspaceSymbols(query: String) async throws -> [LSPSymbol] {
@@ -226,14 +261,18 @@ final class DocumentLanguageFeatures: NSObject, NSUserInterfaceValidations {
     }
 
     private func stateChanged() {
+        guard !isUpdatingSessions else { return }
         document.updateLSPHighlighting()
         updateDiagnostics()
-        if sourceURL == nil || session.state != .ready {
-            symbolRename.cancel()
+        symbolRename.cancelIfProviderUnavailable()
+        if sourceSession(supporting: \.isServerReady) == nil {
             document.editor.languageAssistance?.contextChanged()
+        } else {
+            document.editor.languageAssistance?.providerStateChanged()
         }
         if !document.editor.languageInteractionEnabled { cancelLookup() }
-        document.editor.occurrenceHighlighting.setSemanticWordHighlightsEnabled(session.supportsDocumentHighlight)
+        document.editor.occurrenceHighlighting.setSemanticWordSource(
+            sourceSession(supporting: \.supportsDocumentHighlight)?.server)
         updateServerStatus()
         app.languageServerStateDidChange(in: document)
     }
@@ -241,17 +280,25 @@ final class DocumentLanguageFeatures: NSObject, NSUserInterfaceValidations {
     private func updateDiagnostics() {
         let isCurrent = sourceURL != nil && sourceURL == document.fileURL
             && sourceLanguage == document.resolvedSyntaxLanguage && document.editor.conflictEdits.isEmpty
-        if let errors = isCurrent ? session.diagnostics : [] {
-            document.editor.setDiagnostics(errors, leanOutputs: isCurrent ? session.leanInlineOutputs : [])
+        if isCurrent, let provider = sourceSession(supporting: \.isServerReady) {
+            if let errors = provider.diagnostics {
+                document.editor.setDiagnostics(errors, leanOutputs: provider.leanInlineOutputs)
+            }
+        } else {
+            document.editor.setDiagnostics([])
         }
-        document.editor.languageInteractionEnabled = sourceURL != nil && (session.supportsDefinition || session.supportsHover
-            || session.supportsReferences || session.supportsRename || document.editor.hasDiagnosticDecorations)
+        document.editor.languageInteractionEnabled = sourceURL != nil && (sourceSessions.contains {
+            $0.supportsDefinition || $0.supportsHover || $0.supportsReferences || $0.supportsRename
+        } || document.editor.hasDiagnosticDecorations)
         updateWorktreeDiagnostics()
         document.leanInfoview.refresh()
     }
 
     private func updateWorktreeDiagnostics() {
-        let paths = sessions.reduce(into: Set<String>()) { $0.formUnion($1.pathsWithErrors) }
+        let zig = sessions.first { $0.server.handles(.zig) && $0.isServerReady }
+        let paths = sessions.reduce(into: Set<String>()) { paths, session in
+            if !session.server.handles(.zig) || session === zig { paths.formUnion(session.pathsWithErrors) }
+        }
         guard paths != pathsWithErrors else { return }
         pathsWithErrors = paths
         app.worktreeDiagnosticsDidChange()
@@ -266,7 +313,14 @@ final class DocumentLanguageFeatures: NSObject, NSUserInterfaceValidations {
     }
 
     func canPerform(_ command: LanguageServerCommand) -> Bool {
-        canPerform(command, in: session)
+        commandSession(for: command) != nil
+    }
+
+    private func commandSession(for command: LanguageServerCommand) -> LanguageServerSession? {
+        let preferred = session
+        if canPerform(command, in: preferred) { return preferred }
+        guard preferred.server.handles(.zig) else { return nil }
+        return sessions.first { $0.server.handles(.zig) && canPerform(command, in: $0) }
     }
 
     private func canPerform(_ command: LanguageServerCommand, in session: LanguageServerSession) -> Bool {
@@ -278,31 +332,18 @@ final class DocumentLanguageFeatures: NSObject, NSUserInterfaceValidations {
         }
     }
 
-    private func selectZigServer(_ selection: LanguageServer) {
-        guard !isClosed, !app.isQuitting, let zig = session(forLanguage: .zig),
-              zig.isEligible, let workspace = zig.preferenceWorkspace else { return }
-        app.workspaceLanguageServers.selectZigServer(selection, in: workspace)
-        for window in app.documents {
-            let features = window.languageFeatures
-            guard !features.isClosed, let session = features.session(forLanguage: .zig) else { continue }
-            let previous = session.server
-            session.workspacePreferenceDidChange()
-            if session.server != previous, session === features.sourceSession {
-                features.navigationID &+= 1
-                features.cancelLookup()
-            }
-        }
-    }
-
     func perform(_ command: LanguageServerCommand) {
-        perform(command, for: session.server)
+        guard let target = commandSession(for: command) else { return }
+        perform(command, for: target.server)
     }
 
-    private func perform(_ command: LanguageServerCommand, for server: LanguageServer) {
+    func perform(_ command: LanguageServerCommand, for server: LanguageServer) {
         guard let target = session(for: server), canPerform(command, in: target) else { return }
-        if command != .start, target === session {
-            navigationID &+= 1
-            cancelLookup()
+        if command != .start, sourceSessions.contains(where: { $0 === target }) {
+            if target === sourceSession(supporting: \.supportsDefinition) || target === sourceSession(supporting: \.supportsReferences) {
+                navigationID &+= 1
+                cancelLookup()
+            }
             document.editor.invalidateLanguageInteraction()
         }
         switch command {
@@ -326,8 +367,8 @@ final class DocumentLanguageFeatures: NSObject, NSUserInterfaceValidations {
         if let target = (item as? NSMenuItem)?.representedObject as? SymbolMenuTarget {
             guard isCurrent(target.query), query() != nil else { return false }
             switch item.action {
-            case #selector(goToDefinition(_:)): return session.supportsDefinition
-            case #selector(findSymbolReferences(_:)): return session.supportsReferences
+            case #selector(goToDefinition(_:)): return sourceSession(supporting: \.supportsDefinition) != nil
+            case #selector(findSymbolReferences(_:)): return sourceSession(supporting: \.supportsReferences) != nil
             case #selector(renameContextSymbol(_:)): return symbolRename.canStart
             default: return false
             }
@@ -341,10 +382,10 @@ final class DocumentLanguageFeatures: NSObject, NSUserInterfaceValidations {
         guard let query = query() else { return [] }
         let target = SymbolMenuTarget(hit: hit, query: query)
         var items: [NSMenuItem] = []
-        if session.supportsDefinition {
+        if sourceSession(supporting: \.supportsDefinition) != nil {
             items.append(symbolMenuItem("Go to Definition", action: #selector(goToDefinition(_:)), target: target))
         }
-        if session.supportsReferences {
+        if sourceSession(supporting: \.supportsReferences) != nil {
             items.append(symbolMenuItem("Find References", action: #selector(findSymbolReferences(_:)), target: target))
         }
         if symbolRename.canStart {
@@ -385,6 +426,10 @@ final class DocumentLanguageFeatures: NSObject, NSUserInterfaceValidations {
     }
 
     private func query() -> Query? {
+        query(for: session)
+    }
+
+    private func query(for session: LanguageServerSession) -> Query? {
         guard let url = editableSourceURL else { return nil }
         return Query(url: url, text: document.editor.string, server: session.server,
                      generation: session.generation, revision: session.revision,
@@ -392,8 +437,9 @@ final class DocumentLanguageFeatures: NSObject, NSUserInterfaceValidations {
     }
 
     private func isCurrent(_ query: Query) -> Bool {
-        !Task.isCancelled && !isClosed && !app.isQuitting && sourceURL == query.url && session.server == query.server &&
-            session.generation == query.generation && session.revision == query.revision &&
+        guard let provider = session(for: query.server), provider.isServerReady else { return false }
+        return !Task.isCancelled && !isClosed && !app.isQuitting && sourceURL == query.url &&
+            provider.generation == query.generation && provider.revision == query.revision &&
             document.openRequestGeneration == query.openGeneration
     }
 
@@ -404,9 +450,10 @@ final class DocumentLanguageFeatures: NSObject, NSUserInterfaceValidations {
     }
 
     func probe(at offset: Int, word: NSRange) async -> NSRange? {
-        guard session.supportsDefinition, let query = query(),
+        guard let provider = sourceSession(supporting: \.supportsDefinition), let query = query(for: provider),
               let matches = try? await definitionsUnderPointer(at: offset, in: query), isCurrent(query), let first = matches.first,
-              matches.count > 1 || !isCurrentLocation(first, at: offset, word: word, in: query) || session.supportsReferences else { return nil }
+              matches.count > 1 || !isCurrentLocation(first, at: offset, word: word, in: query)
+                || sourceSession(supporting: \.supportsReferences) != nil else { return nil }
         guard let origin = first.originRange?.nsRange(in: query.text) else { return word }
         if query.server == .lean, LeanIdentifier.identifier(in: (query.text as NSString).substring(with: word)) == nil {
             // Lean can give an entire application as the source of a notation link.
@@ -416,7 +463,8 @@ final class DocumentLanguageFeatures: NSObject, NSUserInterfaceValidations {
     }
 
     private func definitionsUnderPointer(at offset: Int, in query: Query) async throws -> [LSPLocation] {
-        let leading = try await session.definition(at: offset)
+        guard let provider = session(for: query.server) else { throw LSPFailure.unavailable }
+        let leading = try await provider.definition(at: offset)
         guard query.server == .lean, isCurrent(query) else { return leading }
         func coversGlyph(_ location: LSPLocation) -> Bool {
             guard let range = location.originRange?.nsRange(in: query.text) else { return false }
@@ -428,12 +476,16 @@ final class DocumentLanguageFeatures: NSObject, NSUserInterfaceValidations {
         // A Lean position is between characters. At the start of a postfix
         // operator, Lean can still answer for the identifier which ends there.
         let trailing = text.rangeOfComposedCharacterSequence(at: offset).upperBound
-        return try await session.definition(at: trailing).filter(coversGlyph)
+        return try await provider.definition(at: trailing).filter(coversGlyph)
     }
 
     func hover(at offset: Int, word: NSRange) async -> EditorLanguageHover? {
-        guard session.supportsHover, let query = query(), let result = try? await session.hover(at: offset),
+        guard let provider = sourceSession(supporting: \.supportsHover), let query = query(for: provider) else { return nil }
+        let zls = provider.server == .zigAnalyzer ? session(for: .zls) : nil
+        async let supplement = supplementalZLSHover(from: zls, at: offset)
+        guard let result = try? await provider.hover(at: offset),
               isCurrent(query) else { return nil }
+        let zlsHover = await supplement
         let range = result.range?.nsRange(in: query.text)
         // OLS sometimes returns the package declaration range for an import hover.
         let anchor = range.flatMap { query.server == .odin && !NSLocationInRange(offset, $0) ? nil : $0 }
@@ -444,13 +496,23 @@ final class DocumentLanguageFeatures: NSObject, NSUserInterfaceValidations {
         }
         guard isCurrent(query) else { return nil }
         return EditorLanguageHover(text: result.content, isMarkdown: result.isMarkdown, range: anchor ?? word,
-                                   server: query.server, solidityDocumentation: documentation)
+                                   server: query.server, solidityDocumentation: documentation, zlsSupplement: zlsHover)
+    }
+
+    private func supplementalZLSHover(from provider: LanguageServerSession?, at offset: Int) async -> ZLSHover? {
+        guard let provider, provider.supportsHover, let query = query(for: provider),
+              let response = try? await provider.hover(at: offset, timeout: 0.45),
+              isCurrent(query), response.isMarkdown else { return nil }
+        if let range = response.range {
+            guard let anchor = range.nsRange(in: query.text), NSLocationInRange(offset, anchor) else { return nil }
+        }
+        return ZLSHover(markdown: response.content)
     }
 
     private func solidityHoverDocumentation(at offset: Int, word: NSRange, query: Query) async -> SolarHover.Documentation? {
         let text = query.text as NSString
         guard word.location >= 0, word.length > 0, word.upperBound <= text.length,
-              let locations = try? await session.definition(at: offset), locations.count == 1,
+              let locations = try? await session(for: query.server)?.definition(at: offset), locations.count == 1,
               let definition = locations.first, definition.url.pathExtension == "sol", isCurrent(query) else { return nil }
         let symbol = text.substring(with: word)
         let localSource = definition.url.standardizedFileURL == query.url.standardizedFileURL ? query.text : nil
@@ -463,19 +525,19 @@ final class DocumentLanguageFeatures: NSObject, NSUserInterfaceValidations {
     }
 
     func documentHighlights(at offset: Int) async -> [NSRange] {
-        guard session.supportsDocumentHighlight, let query = query(),
-              let ranges = try? await session.documentHighlights(at: offset), isCurrent(query) else { return [] }
+        guard let provider = sourceSession(supporting: \.supportsDocumentHighlight), let query = query(for: provider),
+              let ranges = try? await provider.documentHighlights(at: offset), isCurrent(query) else { return [] }
         return ranges
     }
 
     private func followHoverLink(_ location: LSPLocation, from word: NSRange) {
-        guard session.supportsHover, query() != nil else { return }
+        guard sourceSession(supporting: \.supportsHover) != nil, query() != nil else { return }
         let origin = document.navigationLocation(at: NSRange(location: word.location, length: 0))
         navigate(location, source: word, origin: origin)
     }
 
     func followLink(at offset: Int, word: NSRange) {
-        guard session.supportsDefinition, let query = query() else { return }
+        guard let provider = sourceSession(supporting: \.supportsDefinition), let query = query(for: provider) else { return }
         navigateSymbol(.definitionLink, at: offset, word: word, query: query)
     }
 
@@ -492,6 +554,8 @@ final class DocumentLanguageFeatures: NSObject, NSUserInterfaceValidations {
                     try await findReferences(at: offset, word: word, query: query, id: id, navigationOrigin: origin)
                     return
                 }
+                guard isCurrent(query), let provider = sourceSession(supporting: \.supportsDefinition),
+                      let query = self.query(for: provider) else { return }
                 let locations = try await definitionsUnderPointer(at: offset, in: query)
                 guard isCurrent(query) else { return }
                 switch locations.count {
@@ -499,7 +563,7 @@ final class DocumentLanguageFeatures: NSObject, NSUserInterfaceValidations {
                     document.editor.invalidateLanguageInteraction()
                     if command == .definition { document.editor.showLanguageFeedback("No definition found", at: word) }
                 case 1 where command == .definitionLink && isCurrentLocation(locations[0], at: offset, word: word, in: query):
-                    if session.supportsReferences {
+                    if sourceSession(supporting: \.supportsReferences) != nil {
                         try await findReferences(at: offset, word: word, query: query, id: id, navigationOrigin: origin)
                     }
                 case 1:
@@ -516,9 +580,11 @@ final class DocumentLanguageFeatures: NSObject, NSUserInterfaceValidations {
 
     private func findReferences(at offset: Int, word: NSRange, query: Query, id: UInt64,
                                 navigationOrigin: NavigationHistory.Location?) async throws {
-        var locations = try await session.references(at: offset, includeDeclaration: true)
+        guard isCurrent(query), let provider = sourceSession(supporting: \.supportsReferences),
+              let query = self.query(for: provider) else { return }
+        var locations = try await provider.references(at: offset, includeDeclaration: true)
         guard isCurrent(query) else { return }
-        if locations.count == 2, let uses = try? await session.references(at: offset, includeDeclaration: false), uses.count == 1 {
+        if locations.count == 2, let uses = try? await provider.references(at: offset, includeDeclaration: false), uses.count == 1 {
             locations = uses
         }
         guard isCurrent(query) else { return }

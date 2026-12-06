@@ -104,6 +104,7 @@ final class EditorCompletionChoices: NSObject, NSTableViewDataSource, NSTableVie
     private var outlinedSize: NSSize?
     private var naturalListWidth: CGFloat = 230
     private var pending = false
+    private var pathCompletion = false
 
     var frame: NSRect? { panel?.frame }
 
@@ -136,12 +137,21 @@ final class EditorCompletionChoices: NSObject, NSTableViewDataSource, NSTableVie
         surface.addSubview(divider)
     }
 
-    func update(_ items: [Item], selected: Int, pending: Bool) {
+    func update(_ items: [Item], selected: Int, pending: Bool, pathCompletion: Bool) {
         self.pending = pending
-        if panel != nil, self.items == items {
+        if panel != nil, self.pathCompletion == pathCompletion, self.items == items {
             if table.selectedRow != selected { select(selected) }
             return
         }
+        if panel != nil, self.pathCompletion, pathCompletion,
+           self.items.map(\.label) == items.map(\.label) {
+            let changed = IndexSet(items.indices.filter { self.items[$0] != items[$0] })
+            self.items = items
+            table.reloadData(forRowIndexes: changed, columnIndexes: IndexSet(integer: 0))
+            if table.selectedRow != selected { select(selected) }
+            return
+        }
+        self.pathCompletion = pathCompletion
         self.items = items
         let labelFont = NSFont.monospacedSystemFont(ofSize: 12, weight: .medium)
         let detailFont = NSFont.systemFont(ofSize: 11)
@@ -160,7 +170,7 @@ final class EditorCompletionChoices: NSObject, NSTableViewDataSource, NSTableVie
         let gap: CGFloat = 4
         let right = anchor.maxX + gap
         let left = anchor.minX - gap
-        let wantedWidth = naturalListWidth + 320
+        let wantedWidth: CGFloat = pathCompletion ? 720 : naturalListWidth + 320
         let rightSpace = bounds.maxX - right
         let leftSpace = left - bounds.minX
         let below = anchor.minY - gap - bounds.minY
@@ -168,13 +178,14 @@ final class EditorCompletionChoices: NSObject, NSTableViewDataSource, NSTableVie
         let wantedHeight = CGFloat(min(8, max(6, items.count))) * table.rowHeight + 8
         let goesBelow = below >= wantedHeight || below >= above
         let height = min(wantedHeight, goesBelow ? below : above)
-        // Keep the list on the caret's right whenever there is usable room for both columns.
+        // Prefer enough width for paths or both columns before aligning against a screen edge.
+        let minimumSideWidth: CGFloat = pathCompletion ? wantedWidth : min(wantedWidth, 420)
         let width: CGFloat
         let x: CGFloat
-        if rightSpace >= min(wantedWidth, 420) {
+        if rightSpace >= minimumSideWidth {
             width = min(wantedWidth, rightSpace)
             x = right
-        } else if leftSpace >= min(wantedWidth, 420) {
+        } else if leftSpace >= minimumSideWidth {
             width = min(wantedWidth, leftSpace)
             x = left - width
         } else {
@@ -197,17 +208,21 @@ final class EditorCompletionChoices: NSObject, NSTableViewDataSource, NSTableVie
             surface.applyOutline(CGPath(roundedRect: surface.bounds, cornerWidth: 12, cornerHeight: 12, transform: nil))
             outlinedSize = frame.size
         }
-        let listWidth = min(naturalListWidth, floor(width * 0.54))
+        let listWidth = pathCompletion ? width : min(naturalListWidth, floor(width * 0.54))
         let list = NSRect(x: 0, y: 4, width: listWidth, height: height - 8)
         if scroll.frame != list {
             scroll.frame = list
             column.width = listWidth
             if table.selectedRow >= 0 { table.scrollRowToVisible(table.selectedRow) }
         }
-        divider.frame = NSRect(x: listWidth, y: 0, width: 1, height: height)
-        let details = NSRect(x: listWidth + 1, y: 0, width: width - listWidth - 1, height: height)
-        if documentation.frame != details { documentation.frame = details }
-        if documentationWidth != details.width { layoutDocumentation() }
+        divider.isHidden = pathCompletion
+        documentation.isHidden = pathCompletion
+        if !pathCompletion {
+            divider.frame = NSRect(x: listWidth, y: 0, width: 1, height: height)
+            let details = NSRect(x: listWidth + 1, y: 0, width: width - listWidth - 1, height: height)
+            if documentation.frame != details { documentation.frame = details }
+            if documentationWidth != details.width { layoutDocumentation() }
+        }
         if owner.isVisible, panel.parent == nil { owner.addChildWindow(panel, ordered: .above) }
     }
 
@@ -245,7 +260,7 @@ final class EditorCompletionChoices: NSObject, NSTableViewDataSource, NSTableVie
 
 #if EDIT_AGENT_CHECKS
     var documentationForCheck: String? { (documentation.documentView as? NSTextView)?.string }
-    var documentationFrameForCheck: NSRect? { screenFrame(of: documentation) }
+    var documentationFrameForCheck: NSRect? { pathCompletion ? nil : screenFrame(of: documentation) }
     var listFrameForCheck: NSRect? { screenFrame(of: scroll) }
     var listForCheck: NSTableView? { panel == nil ? nil : table }
 
@@ -269,7 +284,7 @@ final class EditorCompletionChoices: NSObject, NSTableViewDataSource, NSTableVie
         let identifier = NSUserInterfaceItemIdentifier("CompletionCandidate")
         let cell = tableView.makeView(withIdentifier: identifier, owner: nil) as? CompletionCell ?? CompletionCell()
         cell.identifier = identifier
-        cell.update(label: item.label, detail: item.detail)
+        cell.update(label: item.label, detail: item.detail, pathCompletion: pathCompletion)
         return cell
     }
 
@@ -293,6 +308,8 @@ private final class CompletionTable: NSTableView {
 private final class CompletionCell: NSTableCellView {
     private let name = NSTextField(labelWithString: "")
     private let detail = NSTextField(labelWithString: "")
+    private lazy var standardDetailWidth = detail.widthAnchor.constraint(lessThanOrEqualTo: widthAnchor, multiplier: 0.47)
+    private lazy var pathDetailWidth = detail.widthAnchor.constraint(lessThanOrEqualTo: widthAnchor, multiplier: 0.77)
 
     init() {
         super.init(frame: .zero)
@@ -311,15 +328,23 @@ private final class CompletionCell: NSTableCellView {
             name.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
             detail.leadingAnchor.constraint(greaterThanOrEqualTo: name.trailingAnchor, constant: 12),
             detail.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
-            detail.widthAnchor.constraint(lessThanOrEqualTo: widthAnchor, multiplier: 0.47)
+            standardDetailWidth
         ])
     }
 
     required init?(coder: NSCoder) { fatalError("Completion cells are created in code.") }
 
-    func update(label: String, detail: String?) {
+    func update(label: String, detail: String?, pathCompletion: Bool) {
+        if pathCompletion {
+            standardDetailWidth.isActive = false
+            pathDetailWidth.isActive = true
+        } else {
+            pathDetailWidth.isActive = false
+            standardDetailWidth.isActive = true
+        }
         name.stringValue = label
         self.detail.stringValue = detail ?? ""
+        self.detail.lineBreakMode = pathCompletion ? .byTruncatingMiddle : .byTruncatingTail
         setAccessibilityLabel([label, detail].compactMap { $0 }.joined(separator: ", "))
         toolTip = [label, detail].compactMap { $0 }.joined(separator: "\n")
     }

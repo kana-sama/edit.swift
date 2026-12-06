@@ -38,6 +38,7 @@ enum LanguageServerRenameCheck {
         for (url, text) in [(source, sourceText), (caller, callerText), (closed, callerText)] {
             try text.write(to: url, atomically: true, encoding: .utf8)
         }
+        app.workspaceLanguageServers.setStopped(true, for: .zigAnalyzer, in: root)
         document.setFolder(root)
         secondary.setFolder(root)
         guard try await app.openFile(source, in: document) != nil,

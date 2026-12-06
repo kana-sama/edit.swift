@@ -41,6 +41,8 @@ enum LanguageServerEditingCheck {
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         let file = root.appending(path: fixture.filename)
         switch fixture.language {
+        case .zig:
+            app.workspaceLanguageServers.setStopped(true, for: .zigAnalyzer, in: root)
         case .odin:
             try #"{"enable_checker":false}"#.write(to: root.appending(path: "ols.json"), atomically: true, encoding: .utf8)
         case .c:
@@ -210,9 +212,10 @@ enum LanguageServerEditingCheck {
                     "format a named Zig buffer on Save As and preserve the source file")
 
         let features = document.languageFeatures
-        try await wait("prepare ZLS for the saved copy") { features.session.supportsFormatting }
-        features.perform(.stop)
-        try await wait("stop ZLS before saving without a formatter") { features.session.state == .stopped }
+        guard let zls = features.session(for: .zls) else { throw Failure(detail: "find the ZLS format session") }
+        try await wait("prepare ZLS for the saved copy") { zls.supportsFormatting }
+        features.perform(.stop, for: .zls)
+        try await wait("stop ZLS before saving without a formatter") { zls.state == .stopped }
         editor.insertText("const offline=1;\n", replacementRange: start)
         let offline = editor.string
         let savedOffline = await document.save()

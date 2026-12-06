@@ -11,5 +11,5 @@ The Language Servers button shows when a server is connecting or reports ongoing
 Run `./script/check --only lsp-progress [screenshot-path]` with Zig and ZLS on `PATH` to check startup and build configuration progress in the native header and popover.
 
 - Start ZLS and verify that the header shows activity and the popover reads **Initializing** until the server connects.
-- Open a Zig file in a project with a `build.zig` file. Verify the ZLS progress title while the build configuration loads and the ready dot when it finishes.
+- Open a Zig file in a project with a `build.zig` file. Verify the progress title in the ZLS card while the build configuration loads. Check that the ZLS card returns to Ready and the header summarizes both Zig servers when the work finishes.
 - When two operations overlap, finishing one keeps the header busy. Stopping or restarting a server clears its previous operations.

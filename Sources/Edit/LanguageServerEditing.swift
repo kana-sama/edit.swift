@@ -47,7 +47,12 @@ struct LSPCompletionList: Decodable, Sendable {
 }
 
 struct LSPCompletionItem: Decodable, Sendable {
+    struct LabelDetails: Decodable, Sendable {
+        let description: String?
+    }
+
     let label: String
+    let labelDetails: LabelDetails?
     let detail: String?
     let documentation: LSPMarkup?
     let kind: Int?
@@ -63,7 +68,7 @@ struct LSPCompletionItem: Decodable, Sendable {
     var wire: Data? = nil
 
     private enum CodingKeys: String, CodingKey {
-        case label, detail, documentation, kind, insertText, textEdit, additionalTextEdits
+        case label, labelDetails, detail, documentation, kind, insertText, textEdit, additionalTextEdits
         case sortText, filterText, insertTextFormat, commitCharacters
     }
 }

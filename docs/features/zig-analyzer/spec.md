@@ -1,21 +1,40 @@
-# Zig language server selection
+# Zig language servers
 
-Open **Language Servers** in the document header and click the Zig provider name or its trailing chevron. The Zig card shows a **Zig language server** picker with **ZLS** and **zig-analyzer**. Mark the selected provider with a checkmark and give it keyboard focus. The other server cards stay in place with their controls available. Choosing a provider returns to the Zig card overview. **Back** or Escape returns to the overview with the current choice intact. Return keyboard focus to the provider name.
+Edit starts **zig-analyzer** and **ZLS** independently for recognized Zig projects. Both receive the editable Zig or ZON document, including unsaved changes. Discover the nearest project for the current document using the [shared rules](../lsp/spec.md#server-discovery-and-session). Resolve both executables from the login-shell PATH or their respective [folder settings](../folder-settings/spec.md) overrides.
 
-The full width of each provider row accepts a click, including its logo, empty space and checkmark. Pressing in the row and releasing outside it cancels the choice.
+Show a **zig-analyzer** card and a **ZLS** card in **Language Servers**. Both cards remain available over any file in a recognized Zig project. Each shows its own state, reported work and Start, Stop and Restart controls. The header summarizes both states. Save explicit stops per server and workspace, retain them across launches and apply them to peer windows. For standalone files the stop belongs to the discovered project root. Each server can start or fail independently.
 
-ZLS is the default. The selected server owns that window's Zig requests, status, progress and Start, Stop and Restart controls. The picker is available over any file in a recognized Zig project, including when the server is stopped or its executable is missing.
+## Request priorities
 
-Edit remembers the choice for the opened folder, including nested projects. For a standalone file the preference belongs to the discovered Zig project root. Other windows on the same workspace adopt the change. Each server retains its own saved Stop state. Changing the selection ends the previous connection and opens the current buffer, including unsaved edits, on the newly selected server if enabled.
+Use the preferred server when it is ready and supports the operation in the current context. Use the other when the preferred server is stopped, starting, unavailable, or lacks that capability. When only one server works, use its own complete results for shared features.
 
-## Protocol and presentation
+| Feature | Preferred server |
+| --- | --- |
+| Definition, references and semantic occurrence highlighting | zig-analyzer |
+| Document symbols, including ZON, and workspace symbols | zig-analyzer |
+| Prepare and apply Rename Symbol | zig-analyzer |
+| Completion list, insertion, completion documentation and signature help | zig-analyzer |
+| Semantic highlighting and deltas | zig-analyzer |
+| Format Document and Format on Save | ZLS |
+| Diagnostics and Worktree error markers | zig-analyzer |
+| Save notifications and workspace file updates for the analyzer | zig-analyzer |
 
-Find the selected executable in the login-shell PATH or use its [folder settings](../folder-settings/spec.md) override. Launch zig-analyzer over standard input and output in the Zig project root. Send the workspace folder and UTF-16 positions. Identify Zig source as `zig` and ZON as `zon`. Synchronize buffer changes, report saves and forward relevant workspace file changes. A missing or failed executable leaves the selected server visible with its status and controls. [Server setup](https://github.com/jinzhongjia/zig-analyzer/blob/v0.5.2/docs/editors.md)
+Query workspace symbols through one eligible Zig server alongside the other applicable languages. Keep both phases of rename with the same server and apply one workspace edit. Use one reply for formatting and one semantic legend and delta stream per source session. During a same-buffer provider handoff, retain the current colors while waiting for the replacement, with a 750 ms limit. Clear colors from the outgoing document when the replacement document and title are installed.
 
-Use Edit's existing capability-gated navigation, references, document highlights, document and workspace symbols, rename, completion, signature help, formatting, diagnostics, semantic tokens and progress.
+Both sessions synchronize the same committed document contents, including unsaved edits. On file switch and Save As, open and close the correct document URI on each session. Cancel or discard responses for an old document, revision or connection. Use UTF-16 positions. zig-analyzer receives language IDs `zig` and `zon`, save notifications and relevant file changes. ZLS 0.17.0 keeps the existing workspace index refresh after a document closes.
 
-Use the [Zig hover layout](../lsp/spec.md#hover) for analyzer declarations. Show the syntax-highlighted signature first and the Markdown documentation directly below it. Below the divider, label each field supplied by the analyzer. Show size, alignment and field offset in bytes, fully qualified names and error sets as Zig code, and inference sources with their clickable locations. Keep an embedded file’s path, size and literal preview together. For builtins and generic instances, keep the inferred result or alternative declaration with its own fields and documentation. Show a configuration setting’s default and example when provided. Preserve plain text and unfamiliar Markdown in the selectable popover.
+## Hover
+
+Use the analyzer's declaration, documentation and metadata as the main hover. Below the divider, put the **Type** row from ZLS first, then the analyzer's metadata, and put ZLS's clickable **Links** last. The analyzer's fields include size, alignment, field offset, full name, error sets and links to inference sources. Preserve the analyzer's data for embedded files, builtins, generic instances and settings. Keep plain text and unfamiliar Markdown selectable.
+
+Request both hovers for the same synchronized snapshot. Accept the supplemental type and links when they match the hover target and are available within the supplemental request's 450 ms budget. Show the preferred hover on its own when the supplement is unavailable. When only ZLS is ready, use its complete [Zig hover](../lsp/spec.md#hover).
+
+## Completion
+
+Take entries, insertion edits and resolved documentation from zig-analyzer. Request ZLS completion data for the same position and use its type information for compatible matching entries. Show the type as the first code block in the selected item's documentation pane. Resolve and apply the item on the connection that produced it. Discard supplemental data superseded by editing, caret movement, a file switch or a server restart.
+
+Inside the string argument of `@import`, show a wider results list with module or file paths on the right, using the appropriate relative or absolute path where it is available. Use paths from ZLS for matching entries and paths available from the insertion source when ZLS is unavailable. Hide the documentation pane there. Use the normal two-column popup for other completion results.
 
 ## Verification
 
-Run `./script/check --only lsp-zig-analyzer` with both servers on PATH. The check exercises the inline provider picker, switching across windows, recovery from a missing executable, editing requests, published diagnostics, the live hover, and restoration after relaunch. An optional PNG path captures a live struct hover with its documentation, size and alignment. Run `./script/check --only lsp` for the existing ZLS interactions.
+Run `./script/check --only lsp-zig-analyzer` with both servers available. Verify independent failure, start and stop, both sessions seeing current unsaved Zig text and the same file switch, ZON symbols, both hover sources, completion metadata, and formatting with ZLS stopped. Check that ZLS takes over the shared modes when zig-analyzer is stopped and that independent workspace settings survive relaunch. Use the focused ZLS, language editing, syntax and diagnostics checks for the corresponding shared features. [Agent testing](../../agent-testing.md)

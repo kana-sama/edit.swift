@@ -45,6 +45,7 @@ enum LSPDiagnosticsCheck {
             """.write(to: root.appending(path: "Package.swift"), atomically: true, encoding: .utf8)
         try #"{"enable_parser_errors":true}"#.write(to: root.appending(path: "ols.json"), atomically: true, encoding: .utf8)
 
+        app.workspaceLanguageServers.setStopped(true, for: .zigAnalyzer, in: root)
         document.setFolder(root)
         try await checkTypingDiagnostics(in: app, document: document, root: root)
         let editor = document.editor
@@ -102,9 +103,10 @@ enum LSPDiagnosticsCheck {
         try require(editor.string == zigText, "restore the errored source with Undo")
         try await wait("repaint the ZLS error after Undo") { !editor.diagnosticRanges.isEmpty }
         let features = document.languageFeatures
-        features.perform(.stop)
+        guard let zls = features.session(for: .zls) else { throw Failure(detail: "find the ZLS diagnostics session") }
+        features.perform(.stop, for: .zls)
         try require(editor.diagnosticRanges.isEmpty, "clear diagnostics as soon as the server is stopped")
-        try await wait("stop ZLS") { features.session.state == .stopped }
+        try await wait("stop ZLS") { zls.state == .stopped }
         // No server publications can replace the synthetic second error while hover is pending.
         editor.languageInteractionEnabled = true
         editor.setDiagnostics([first])
@@ -127,7 +129,7 @@ enum LSPDiagnosticsCheck {
         if let card = editor.languageHoverWindowForCheck { try capture(card, "hover") }
         editor.setDiagnostics([])
         editor.languageInteractionEnabled = false
-        features.perform(.start)
+        features.perform(.start, for: .zls)
         try await wait("receive fresh diagnostics after server start") { !editor.diagnosticRanges.isEmpty }
 
         let title = document.window.title

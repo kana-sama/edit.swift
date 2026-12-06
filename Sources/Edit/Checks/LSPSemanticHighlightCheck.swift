@@ -42,6 +42,7 @@ enum LSPSemanticHighlightCheck {
         try zigText.write(to: zig, atomically: true, encoding: .utf8)
         try swiftText.write(to: swift, atomically: true, encoding: .utf8)
         try "fn marker() -> i32 { 7 }\n".write(to: rust, atomically: true, encoding: .utf8)
+        app.workspaceLanguageServers.setStopped(true, for: .zigAnalyzer, in: root)
         swiftWindow.setFolder(root)
         otherWindow.setFolder(otherRoot)
         try require(try await app.openFile(swift, in: swiftWindow) === swiftWindow, "open Swift")
@@ -236,6 +237,7 @@ enum LSPSemanticHighlightCheck {
         let source = "pub const Stable = struct {};\ntest \"typing\" {\n"
             + String(repeating: "    return error.Other;\n", count: 4) + "    return erro;\n}\n"
         try source.write(to: file, atomically: true, encoding: .utf8)
+        app.workspaceLanguageServers.setStopped(true, for: .zigAnalyzer, in: folder)
         document.setFolder(folder)
         let window = document.window
         window.appearance = NSAppearance(named: .darkAqua)

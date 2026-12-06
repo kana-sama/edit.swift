@@ -112,8 +112,8 @@ Edit discovers and runs [Zig tests from CodeLens](features/test-codelens/spec.md
 - [x] Discover Zig projects and launch the ZLS executable from PATH. [Edit specification](features/lsp/spec.md#server-discovery-and-session)
 - [x] Render ZLS hover declarations, inferred types and clickable links to local type definitions. [Edit specification](features/lsp/spec.md#hover)
 - [x] Rename Zig identifiers that require quoting or escapes. [Edit specification](features/lsp-rename/spec.md)
+- [x] Use ZLS types in the selected completion item's documentation and show module paths alongside file and directory results inside `@import`. [Edit specification](features/zig-analyzer/spec.md#completion) · [ZLS completion implementation][zls-completion]
 - [ ] Offer Zig completion snippets, editable argument placeholders and signature details in completion labels. [ZLS configuration][zls-config]
-- [ ] Offer file and directory completions inside Zig import paths. [ZLS completion implementation][zls-completion]
 - [ ] Show Zig build-on-save diagnostics, including support for a project’s `check` build step and custom build arguments. [ZLS build-on-save guide][zls-build]
 - [ ] Surface Zig quick fixes, Organize Imports and Fix All, including the `force_autofix` save hook. [ZLS code actions][zls-actions] · [ZLS configuration][zls-config]
 - [ ] Expose Zig-specific hint options for inferred types, struct and union fields, parameter names and builtins. [ZLS configuration][zls-config]
@@ -158,7 +158,7 @@ Method names above use the audited toolchain’s spelling. Newer releases add th
 
 ## zig-analyzer
 
-The [Zig server selector](features/zig-analyzer/spec.md) connects Edit to zig-analyzer. The shared client supports definitions, references, document highlights, document and workspace symbols, prepare/rename, completion and resolve, signature help, and formatting. Recognized hovers use the Zig layout for declarations, documentation and analyzer fields such as size, alignment, offset, error sets and linked inference sources. Diagnostics use published errors, and semantic highlighting uses the advertised range, full and delta methods. [Server capabilities](https://github.com/jinzhongjia/zig-analyzer/blob/v0.5.2/src/server/Server.zig)
+The [Zig integration](features/zig-analyzer/spec.md) runs zig-analyzer and ZLS independently. Each shared feature has a preferred provider and uses the other when its preferred provider is unavailable. The shared client supports definitions, references, document highlights, document and workspace symbols, prepare/rename, completion and resolve, signature help, and formatting. Combined hovers put analyzer documentation and layout alongside ZLS Type and Links. ZLS also supplements matching analyzer completion items with types or import paths. Diagnostics use published errors, and semantic highlighting uses the advertised range, full and delta methods. [Server capabilities](https://github.com/jinzhongjia/zig-analyzer/blob/v0.5.2/src/server/Server.zig)
 
 ## Solar
 

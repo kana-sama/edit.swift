@@ -37,14 +37,14 @@ final class ControlPanel: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSTab
 
         let folder: URL?
         let openGeneration: UInt64
-        let session: Session
+        let session: Session?
         let workspaceSessions: [Session]
 
         @MainActor init(_ document: DocumentWindow) {
             let features = document.languageFeatures
             folder = document.folderURL
             openGeneration = document.openRequestGeneration
-            session = Session(features.session)
+            session = features.documentSymbolSession.map(Session.init)
             workspaceSessions = features.workspaceSessions.map(Session.init)
         }
     }
@@ -131,8 +131,11 @@ final class ControlPanel: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSTab
 
     func languageServerStateDidChange(in document: DocumentWindow) {
         guard self.document === document, mode.isSymbolMode else { return }
-        let contextChanged = navigationContext != NavigationContext(document)
-        if contextChanged { apply([], selected: nil, emptyMessage: nil) }
+        let context = NavigationContext(document)
+        guard navigationContext != context else { return }
+        if navigationContext?.openGeneration != context.openGeneration || navigationContext?.folder != context.folder {
+            apply([], selected: nil, emptyMessage: nil)
+        }
         search(preserving: selectedID)
     }
 
@@ -811,12 +814,12 @@ final class ControlPanel: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSTab
         let workspace = mode == .workspaceSymbols
         let isLine = !workspace && ControlNavigation.lineQuery(query)
         let features = document.languageFeatures
-        let session = features.session
+        let session = features.documentSymbolSession
         if isLine, !document.hasTextDocument {
             apply([], selected: nil, error: "No text document is open")
             return
         }
-        if !isLine, workspace ? features.workspaceSessions.isEmpty : !session.supportsDocumentSymbols {
+        if !isLine, workspace ? features.workspaceSessions.isEmpty : session == nil {
             let unavailable = workspace ? "Workspace symbols require an active language server"
                 : (query.isEmpty && document.hasTextDocument ? "Enter a line number" : "Document symbols require an active language server")
             apply([], selected: nil, error: message ?? unavailable)
@@ -830,7 +833,7 @@ final class ControlPanel: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSTab
         let lineText = isLine ? document.editor.string : nil
         let cachedSymbols = documentSymbols.flatMap { $0.context == context ? $0.symbols : nil }
         let alternate = alternateCharacters(for: query)
-        let folder = context.folder ?? session.workspaceRoot
+        let folder = context.folder ?? features.session.workspaceRoot
         pending = true
         request = Task { [weak self, weak document] in
             do {
@@ -849,8 +852,10 @@ final class ControlPanel: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSTab
                     }
                 } else if let cachedSymbols {
                     symbols = cachedSymbols
-                } else {
+                } else if let session {
                     symbols = try await session.documentSymbols()
+                } else {
+                    return
                 }
 
                 try Task.checkCancellation()
