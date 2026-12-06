@@ -268,6 +268,133 @@ enum WorkspaceFindCheck {
             rows(in: table).count == 2 && fieldValue("Highlight.m", in: window) && document.canPerformFind(.replaceAll)
         }
         try capture(window, "metadata")
+        try await checkProgressiveResults(in: app, root: root.appending(path: "Streaming"))
+    }
+
+    private static func checkProgressiveResults(in app: Edit, root: URL) async throws {
+        let branch2 = root.appending(path: "Folder2", directoryHint: .isDirectory)
+        let branch10 = root.appending(path: "Folder10", directoryHint: .isDirectory)
+        for directory in [branch2, branch10] {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        }
+        let first = branch2.appending(path: "Entry2.txt")
+        for file in [root.appending(path: "00.txt"), branch10.appending(path: "Other.txt"),
+                     branch2.appending(path: "Entry10.txt"), first] {
+            try "needle marker\n".write(to: file, atomically: true, encoding: .utf8)
+        }
+
+        let document = app.makeDocument()
+        defer { document.window.close() }
+        _ = try await app.openFile(root, in: document)
+        document.performFind(.findWorkspace)
+        let window = document.window
+        let finder = try require(window.firstResponder as? FindFieldTextView, "focus the streaming query")
+        let table = try require(descendant(in: window.contentView, of: WorkspaceFindTable.self), "find the streaming table")
+        func heading(at row: Int) -> SidebarResultGroupHeader? {
+            table.view(atColumn: 0, row: row, makeIfNecessary: true) as? SidebarResultGroupHeader
+        }
+        func headings() -> [String] {
+            (0..<table.numberOfRows).compactMap { row in
+                heading(at: row)?.subviews.compactMap { ($0 as? NSTextField)?.stringValue }.first
+            }
+        }
+
+        let (flatGate, finishFlat) = AsyncStream<Void>.makeStream()
+        defer { finishFlat.finish() }
+        document.afterFindingWorkspaceFileForCheck = { file in
+            guard file.lastPathComponent == "Entry2.txt" else { return }
+            for await _ in flatGate { break }
+        }
+        set("needle", in: finder)
+        try await waitFor("show the first file before the scan can continue") {
+            !table.isHiddenOrHasHiddenAncestor && table.numberOfRows == 2 && headings() == ["Entry2.txt"]
+        }
+        document.performFind(.replace)
+        try expect(!document.canPerformFind(.replaceAll), "disable workspace replacement while results are still arriving")
+        document.performFind(.next)
+        let firstPath = FileBuffer.canonicalURL(first).path
+        try await waitFor("open a match from the partial list") {
+            document.fileURL?.path == firstPath && !document.isBusy
+        }
+        try expect(table.selectedRow == 1 && window.title.contains("Entry2.txt"),
+                   "the partial result opens with its title and selected row")
+        let originalRow = table.rect(ofRow: 1)
+        finishFlat.finish()
+        try await waitFor("append the remaining results in Worktree order") {
+            document.canPerformFind(.replaceAll) && headings() == ["Entry2.txt", "Entry10.txt", "Other.txt", "00.txt"]
+        }
+        try expect(table.selectedRow == 1 && table.rect(ofRow: 1) == originalRow && document.fileURL?.path == firstPath,
+                   "appending files preserves the selected match and its row position")
+
+        table.selectRowIndexes(IndexSet(integer: 3), byExtendingSelection: false)
+        try await waitFor("open a match in the second result group") {
+            document.fileURL?.lastPathComponent == "Entry10.txt" && !document.isBusy
+        }
+        let (refreshGate, finishRefresh) = AsyncStream<Void>.makeStream()
+        defer { finishRefresh.finish() }
+        document.afterFindingWorkspaceFileForCheck = { file in
+            guard file.lastPathComponent == "Entry2.txt" else { return }
+            for await _ in refreshGate { break }
+        }
+        document.editor.insertText("unsaved\n", replacementRange: NSRange(location: document.editor.string.utf16.count, length: 0))
+        try await waitFor("hold the results refreshed after editing the open buffer") {
+            headings() == ["Entry2.txt"] && table.selectedRow == -1
+        }
+        finishRefresh.finish()
+        try await waitFor("restore the selected result when its refreshed file is appended") {
+            headings() == ["Entry2.txt", "Entry10.txt", "Other.txt", "00.txt"] && table.selectedRow == 3
+        }
+
+        let options = try require(window.toolbar?.items.compactMap { $0 as? SidebarMenuItem }.first?.options?.menu,
+                                  "find the streaming tree toggle")
+        options.performActionForItem(at: options.indexOfItem(withTitle: "Tree Mode"))
+        let (firstTreeFile, finishFirstTreeFile) = AsyncStream<Void>.makeStream()
+        let (secondTreeFile, finishSecondTreeFile) = AsyncStream<Void>.makeStream()
+        defer {
+            finishFirstTreeFile.finish()
+            finishSecondTreeFile.finish()
+        }
+        document.afterFindingWorkspaceFileForCheck = { file in
+            if file.lastPathComponent == "Entry2.txt" {
+                for await _ in firstTreeFile { break }
+            } else if file.lastPathComponent == "Entry10.txt" {
+                for await _ in secondTreeFile { break }
+            }
+        }
+        set("marker", in: finder)
+        try await waitFor("show the first folder and file before the tree scan completes") {
+            headings() == ["Folder2", "Entry2.txt"] && heading(at: 0)?.detailText == "1"
+        }
+        try expect(table.onClickGroup?(0) == true && table.numberOfRows == 1,
+                   "collapse a folder while its search is still running")
+        finishFirstTreeFile.finish()
+        try await waitFor("grow the existing collapsed folder count while traversal is still held") {
+            headings() == ["Folder2"] && heading(at: 0)?.detailText == "2"
+        }
+        finishSecondTreeFile.finish()
+        try await waitFor("append the next branch and root file") {
+            document.canPerformFind(.replaceAll) && headings() == ["Folder2", "Folder10", "Other.txt", "00.txt"] &&
+                heading(at: 0)?.detailText == "2"
+        }
+        try expect(table.selectedRow == 0, "keep the collapsed folder selected as more results arrive")
+
+        let (staleGate, finishStale) = AsyncStream<Void>.makeStream()
+        defer { finishStale.finish() }
+        document.afterFindingWorkspaceFileForCheck = { file in
+            guard file.lastPathComponent == "Entry2.txt" else { return }
+            for await _ in staleGate { break }
+        }
+        set("needle", in: finder)
+        try await waitFor("hold a superseded search after its first partial result") {
+            headings() == ["Folder2"] && heading(at: 0)?.detailText == "1"
+        }
+        document.performFind(.find)
+        set("missing", in: finder)
+        finishStale.finish()
+        document.performFind(.findWorkspace)
+        try await waitFor("discard remaining results from the superseded query") {
+            table.numberOfRows == 0 && fieldValue("No results", in: window)
+        }
     }
 
     private static func checkFields(in document: DocumentWindow, finder: FindFieldTextView, include: FindFieldTextView,

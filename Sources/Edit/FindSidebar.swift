@@ -532,8 +532,8 @@ final class FindSidebar: NSObject, NSTableViewDataSource, NSTableViewDelegate {
 
     private func resetMatches(after delay: Duration = .zero) {
         resetBufferMatches()
-        if searchesWorkspace { workspace.invalidate(resetDismissals: true, after: delay) }
-        else { requestSearch() }
+        workspace.invalidate(resetDismissals: true, after: delay)
+        if !searchesWorkspace { requestSearch() }
     }
 
     private func resetBufferMatches() {

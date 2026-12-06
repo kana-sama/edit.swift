@@ -72,9 +72,14 @@ enum WorktreeDirectory {
             ))
         }
         return entries.sorted { lhs, rhs in
-            if lhs.isDirectory != rhs.isDirectory { return lhs.isDirectory }
-            return lhs.url.lastPathComponent.localizedStandardCompare(rhs.url.lastPathComponent) == .orderedAscending
+            sortsBefore((lhs.url.lastPathComponent, lhs.isDirectory), (rhs.url.lastPathComponent, rhs.isDirectory))
         }
+    }
+
+    static func sortsBefore(_ lhs: (name: String, isDirectory: Bool), _ rhs: (name: String, isDirectory: Bool)) -> Bool {
+        if lhs.isDirectory != rhs.isDirectory { return lhs.isDirectory }
+        let comparison = lhs.name.localizedStandardCompare(rhs.name)
+        return comparison == .orderedSame ? lhs.name < rhs.name : comparison == .orderedAscending
     }
 
     private static func relativePath(_ directory: URL, in root: URL) -> Substring? {

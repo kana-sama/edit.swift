@@ -173,8 +173,13 @@ enum WorkspaceFindSearch {
     }
 
     enum Outcome: Sendable {
-        case matches([File], limited: Bool)
+        case complete(limited: Bool)
         case invalid(String)
+    }
+
+    private struct Entry {
+        let url: URL
+        let isDirectory: Bool
     }
 
     struct Repository: Sendable {
@@ -198,52 +203,42 @@ enum WorkspaceFindSearch {
     }
 
     static func run(root: URL, query: String, options: FindOptions, filters: WorkspaceFindFilters,
-                    repository: Repository?, openText: [String: String]) -> Outcome {
+                    repository: Repository?, openText: [String: String],
+                    publish: @Sendable (File) async -> Void) async -> Outcome {
         guard let include = try? WorkspaceFindGlob(filters.include) else { return .invalid("Invalid Include pattern") }
         guard let exclude = try? WorkspaceFindGlob(filters.exclude) else { return .invalid("Invalid Exclude pattern") }
-        guard !query.isEmpty else { return .matches([], limited: false) }
+        guard !query.isEmpty else { return .complete(limited: false) }
         guard let matcher = FindSearch.Matcher(query, options: options) else { return .invalid("Invalid regex") }
 
-        let keys: Set<URLResourceKey> = [.isSymbolicLinkKey, .isDirectoryKey, .isRegularFileKey]
-        guard let paths = FileManager.default.enumerator(at: root, includingPropertiesForKeys: Array(keys)) else {
+        guard let children = try? entries(in: root) else {
             return .invalid("Could not read workspace")
         }
         let rootPath = root.path
         let prefix = rootPath.hasSuffix("/") ? rootPath : rootPath + "/"
         let respectIgnore = filters.respectsIgnoreFiles && repository != nil
-        var rules: [String: [FolderIgnoreRules]] = [:]
-        if respectIgnore, let repository {
-            rules[rootPath] = (repository.ancestors + [root]).compactMap { FolderIgnoreRules.read(in: $0) }
-        }
+        let rootRules = respectIgnore ? ((repository?.ancestors ?? []) + [root]).compactMap { FolderIgnoreRules.read(in: $0) } : []
+        var pending = children.reversed().map { (entry: $0, rules: rootRules) }
         let matchLimit = 5_000
         let snapshotLimit = 32 * 1024 * 1024
         var matchCount = 0
         var snapshotBytes = 0
-        var files: [File] = []
         var limited = false
-        for case let url as URL in paths {
-            if Task.isCancelled { break }
+        while !Task.isCancelled, let (entry, inherited) = pending.popLast() {
+            let url = entry.url
             let path = url.path
-            guard path.hasPrefix(prefix), let values = try? url.resourceValues(forKeys: keys) else {
-                if url.hasDirectoryPath { paths.skipDescendants() }
-                continue
-            }
+            guard path.hasPrefix(prefix) else { continue }
             let relative = String(path.dropFirst(prefix.count))
-            let directory = values.isDirectory == true
-            let inherited = rules[url.deletingLastPathComponent().path] ?? []
-            let ignored = inherited.reversed().lazy.compactMap { $0.ignores(url, isDirectory: directory) }.first == true
-            if metadata.contains(url.lastPathComponent) || values.isSymbolicLink == true || ignored || exclude.matches(relative) {
-                // Calling skipDescendants on a file can skip a later directory's children.
-                if directory { paths.skipDescendants() }
+            let ignored = inherited.reversed().lazy.compactMap { $0.ignores(url, isDirectory: entry.isDirectory) }.first == true
+            guard !ignored, !exclude.matches(relative) else { continue }
+            if entry.isDirectory {
+                guard let children = try? entries(in: url) else { continue }
+                var rules = inherited
+                if respectIgnore, let local = FolderIgnoreRules.read(in: url) { rules.append(local) }
+                // The stack keeps each directory's subtree contiguous in both result layouts.
+                pending.append(contentsOf: children.reversed().map { ($0, rules) })
                 continue
             }
-            if directory {
-                if respectIgnore {
-                    rules[path] = inherited + [FolderIgnoreRules.read(in: url)].compactMap { $0 }
-                }
-                continue
-            }
-            guard values.isRegularFile == true, (include.isEmpty || include.matches(relative)),
+            guard include.isEmpty || include.matches(relative),
                   let disk = try? FileBuffer.read(url), disk.url.path.hasPrefix(prefix), disk.identity != nil else { continue }
             let text = openText[disk.url.path] ?? disk.text
             guard !text.utf8.contains(0) else { continue }
@@ -251,17 +246,35 @@ enum WorkspaceFindSearch {
             guard !hits.isEmpty else { continue }
             let available = matchLimit - matchCount
             snapshotBytes += disk.text.utf8.count + (openText[disk.url.path]?.utf8.count ?? 0)
-            if snapshotBytes > snapshotLimit, !files.isEmpty {
+            if snapshotBytes > snapshotLimit, matchCount > 0 {
                 limited = true
                 break
             }
-            if available > 0 { files.append(File(disk: disk, text: text, hits: Array(hits.prefix(available)))) }
+            if available > 0, !Task.isCancelled {
+                await publish(File(disk: disk, text: text, hits: Array(hits.prefix(available))))
+            }
             matchCount += min(available, hits.count)
             if hits.count > available || snapshotBytes > snapshotLimit {
                 limited = true
                 break
             }
         }
-        return .matches(files.sorted { $0.url.path < $1.url.path }, limited: limited)
+        return .complete(limited: limited)
+    }
+
+    private static func entries(in directory: URL) throws -> [Entry] {
+        let keys: Set<URLResourceKey> = [.isSymbolicLinkKey, .isDirectoryKey, .isRegularFileKey]
+        let children = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: Array(keys))
+        var entries: [Entry] = []
+        entries.reserveCapacity(children.count)
+        for url in children {
+            try Task.checkCancellation()
+            guard !metadata.contains(url.lastPathComponent), let values = try? url.resourceValues(forKeys: keys),
+                  values.isSymbolicLink != true, values.isDirectory == true || values.isRegularFile == true else { continue }
+            entries.append(Entry(url: url, isDirectory: values.isDirectory == true))
+        }
+        return entries.sorted { lhs, rhs in
+            WorktreeDirectory.sortsBefore((lhs.url.lastPathComponent, lhs.isDirectory), (rhs.url.lastPathComponent, rhs.isDirectory))
+        }
     }
 }

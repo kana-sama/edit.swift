@@ -68,6 +68,8 @@ final class WorkspaceFindSidebar: NSObject, NSTableViewDataSource, NSTableViewDe
     private var operationError: String?
     private var search: Task<Void, Never>?
     private var settle: Task<Void, Never>?
+    private var publication: Task<Void, Never>?
+    private var pendingFiles: [WorkspaceFindSearch.File] = []
     private var repositoryLookup: Task<Void, Never>?
     private var fileEvents: FileSystemEvents?
     private var opening: Task<Void, Never>?
@@ -92,6 +94,7 @@ final class WorkspaceFindSidebar: NSObject, NSTableViewDataSource, NSTableViewDe
     deinit {
         search?.cancel()
         settle?.cancel()
+        publication?.cancel()
         repositoryLookup?.cancel()
         opening?.cancel()
     }
@@ -277,13 +280,21 @@ final class WorkspaceFindSidebar: NSObject, NSTableViewDataSource, NSTableViewDe
         search = nil
         settle?.cancel()
         settle = nil
+        cancelPublication()
         pendingFocus = nil
         queuedStep = nil
+    }
+
+    private func cancelPublication() {
+        publication?.cancel()
+        publication = nil
+        pendingFiles.removeAll(keepingCapacity: true)
     }
 
     private func requestSearch(after delay: Duration = .zero) {
         guard let root else { return }
         search?.cancel()
+        cancelPublication()
         suspendNavigation()
         dirty = false
         valid = false
@@ -300,7 +311,7 @@ final class WorkspaceFindSidebar: NSObject, NSTableViewDataSource, NSTableViewDe
         let filters = self.filters
         if terms.query.isEmpty {
             cancelSearch()
-            publish(.matches([], limited: false))
+            finishSearch(.complete(limited: false))
             return
         }
         if fileEvents == nil {
@@ -335,20 +346,19 @@ final class WorkspaceFindSidebar: NSObject, NSTableViewDataSource, NSTableViewDe
             if delay > .zero {
                 do { try await Task.sleep(for: delay) } catch { return }
             }
-            let worker = Task.detached(priority: .userInitiated) {
-                WorkspaceFindSearch.run(root: root, query: terms.query, options: terms.options, filters: filters,
-                                        repository: WorkspaceFindSearch.Repository.containing(root), openText: snapshots)
+            let worker = Task.detached(priority: .userInitiated) { [weak self] in
+                await WorkspaceFindSearch.run(root: root, query: terms.query, options: terms.options, filters: filters,
+                                              repository: WorkspaceFindSearch.Repository.containing(root), openText: snapshots) { [weak self] file in
+                    await self?.receive(file)
+                }
             }
             let outcome = await withTaskCancellationHandler { await worker.value } onCancel: { worker.cancel() }
             guard let self, !Task.isCancelled else { return }
             #if EDIT_AGENT_CHECKS
-            await document.beforePublishingWorkspaceFindForCheck?()
+            if !valid { await document.beforePublishingWorkspaceFindForCheck?() }
             guard !Task.isCancelled else { return }
             #endif
-            search = nil
-            settle?.cancel()
-            settle = nil
-            publish(outcome)
+            finishSearch(outcome)
         }
     }
 
@@ -360,22 +370,89 @@ final class WorkspaceFindSidebar: NSObject, NSTableViewDataSource, NSTableViewDe
         }
     }
 
-    private func publish(_ outcome: WorkspaceFindSearch.Outcome) {
-        switch outcome {
-        case .matches(let files, let limited):
-            self.files = files
-            filesByPath = Dictionary(uniqueKeysWithValues: files.map { ($0.url.path, $0) })
-            self.limited = limited
+    private func receive(_ file: WorkspaceFindSearch.File) async {
+        guard !Task.isCancelled else { return }
+        if !valid {
+            #if EDIT_AGENT_CHECKS
+            await document.beforePublishingWorkspaceFindForCheck?()
+            guard !Task.isCancelled else { return }
+            #endif
+            settle?.cancel()
+            settle = nil
+            files = [file]
+            filesByPath = [file.url.path: file]
+            limited = false
             valid = true
+            scroll.isHidden = false
+            rebuildRows()
+            applyPendingNavigation()
+            refreshDecorations()
+        } else {
+            enqueue(file)
+        }
+        #if EDIT_AGENT_CHECKS
+        await document.afterFindingWorkspaceFileForCheck?(file.url)
+        #endif
+    }
+
+    private func enqueue(_ file: WorkspaceFindSearch.File) {
+        pendingFiles.append(file)
+        // A main-actor timer can publish this batch even while the worker is reading a slow file.
+        guard publication == nil else { return }
+        publication = Task { [weak self] in
+            do { try await Task.sleep(for: .milliseconds(50)) } catch { return }
+            guard let self, !Task.isCancelled else { return }
+            publication = nil
+            publishPendingFiles()
+            applyPendingNavigation()
+            refreshDecorations()
+        }
+    }
+
+    private func publishPendingFiles() {
+        guard !pendingFiles.isEmpty else { return }
+        files.append(contentsOf: pendingFiles)
+        for file in pendingFiles { filesByPath[file.url.path] = file }
+        pendingFiles.removeAll(keepingCapacity: true)
+        rebuildRows(appending: true)
+    }
+
+    private func finishSearch(_ outcome: WorkspaceFindSearch.Outcome) {
+        search = nil
+        settle?.cancel()
+        settle = nil
+        publication?.cancel()
+        publication = nil
+        switch outcome {
+        case .complete(let limited):
+            self.limited = limited
+            if valid {
+                publishPendingFiles()
+                table.reloadData(forRowIndexes: IndexSet(integersIn: rows.indices), columnIndexes: IndexSet(integer: 0))
+                table.refreshHover()
+                updateResultStatus()
+                availabilityChanged()
+            } else {
+                files = []
+                filesByPath = [:]
+                valid = true
+                rebuildRows()
+            }
         case .invalid(let message):
             files = []
             filesByPath = [:]
             limited = false
             queryError = message
+            rebuildRows()
         }
-        rebuildRows()
         scroll.isHidden = false
-        if let responder = pendingFocus, responder === document.window.firstResponder {
+        applyPendingNavigation()
+        pendingFocus = nil
+        refreshDecorations()
+    }
+
+    private func applyPendingNavigation() {
+        if !matches.isEmpty, let responder = pendingFocus, responder === document.window.firstResponder {
             pendingFocus = nil
             focusFirstResult()
         }
@@ -383,7 +460,6 @@ final class WorkspaceFindSidebar: NSObject, NSTableViewDataSource, NSTableViewDe
             queuedStep = nil
             move(by: step)
         }
-        refreshDecorations()
     }
 
     func treeModeChanged() { rebuildRows() }
@@ -393,28 +469,48 @@ final class WorkspaceFindSidebar: NSObject, NSTableViewDataSource, NSTableViewDe
         return file.hits.filter { !dismissed.ranges.contains($0.range) }
     }
 
-    private func rebuildRows() {
+    private func rebuildRows(appending: Bool = false) {
         let groups = files.compactMap { file -> (URL, [Match])? in
             let hits = retained(file).map { Match(file: file.url, range: $0.range) }
             return hits.isEmpty ? nil : (file.url, hits)
         }
         matches = groups.flatMap(\.1)
-        rows = Row.layout(groups, root: document.sidebar.searchTreeMode ? root : nil, collapsed: collapsed)
+        let updatedRows = Row.layout(groups, root: document.sidebar.searchTreeMode ? root : nil, collapsed: collapsed)
         editingRows = true
-        table.reloadData()
-        if let selected, let row = tableRow(for: selected) { table.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false) }
-        else { table.deselectAll(nil) }
+        if appending {
+            let previousRows = rows
+            rows = updatedRows
+            let newRows = IndexSet(integersIn: previousRows.count..<rows.count)
+            if !newRows.isEmpty { table.insertRows(at: newRows, withAnimation: []) }
+            // A depth-first scan only appends rows. Existing folder badges can grow in place.
+            for (index, pair) in zip(previousRows, rows).enumerated() {
+                guard case .folder(_, let oldCount, _) = pair.0, case .folder(_, let count, _) = pair.1,
+                      oldCount != count, let header = table.view(atColumn: 0, row: index, makeIfNecessary: false) as? SidebarResultGroupHeader else { continue }
+                header.updateCount(count, accessibilityLabel: count == 1 ? "1 match" : "\(count) matches")
+            }
+        } else {
+            rows = updatedRows
+            table.reloadData()
+        }
+        if (!appending || table.selectedRow < 0), let selected, let row = tableRow(for: selected) {
+            table.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
+        } else if !appending {
+            table.deselectAll(nil)
+        }
         editingRows = false
         table.refreshHover()
+        updateResultStatus()
+        availabilityChanged()
+    }
+
+    private func updateResultStatus() {
         let message: String?
         if let operationError { message = operationError }
         else if let queryError { message = queryError }
         else if limited { message = "Result limit reached" }
-        else if !valid && groups.isEmpty && !document.findSettings.query.isEmpty { message = "Searching…" }
-        else if valid && groups.isEmpty && !document.findSettings.query.isEmpty { message = "No results" }
+        else if matches.isEmpty && !document.findSettings.query.isEmpty { message = valid && search == nil ? "No results" : "Searching…" }
         else { message = nil }
         updateStatus(message)
-        availabilityChanged()
     }
 
     private func updateStatus(_ message: String?) {
@@ -451,7 +547,7 @@ final class WorkspaceFindSidebar: NSObject, NSTableViewDataSource, NSTableViewDe
     func canPerform(_ action: FindCommand) -> Bool {
         switch action {
         case .next, .previous: return queryError == nil && !running && !document.findSettings.query.isEmpty
-        case .replaceAll: return visible && valid && !running && !limited && document.findSettings.showsReplacement && !matches.isEmpty
+        case .replaceAll: return visible && canReplaceMatch && !limited && !matches.isEmpty
         case .replaceSelected: return visible && selected != nil && canReplaceMatch
         case .dismissSelected: return visible && valid && selected != nil && !running
         case .clearSelection: return visible && selected != nil
@@ -459,7 +555,7 @@ final class WorkspaceFindSidebar: NSObject, NSTableViewDataSource, NSTableViewDe
         }
     }
 
-    private var canReplaceMatch: Bool { valid && !running && document.findSettings.showsReplacement }
+    private var canReplaceMatch: Bool { valid && search == nil && !running && document.findSettings.showsReplacement }
 
     func perform(_ action: FindCommand) {
         switch action {
@@ -480,11 +576,10 @@ final class WorkspaceFindSidebar: NSObject, NSTableViewDataSource, NSTableViewDe
 
     func focusFirstResult() {
         guard visible else { return }
-        guard valid else {
+        guard valid, let first = matches.first else {
             if search != nil { pendingFocus = document.window.firstResponder }
             return
         }
-        guard let first = matches.first else { return }
         document.window.makeFirstResponder(table)
         reveal(first, focusEditor: false)
     }
@@ -496,9 +591,14 @@ final class WorkspaceFindSidebar: NSObject, NSTableViewDataSource, NSTableViewDe
             if search != nil { queuedStep = step }
             return
         }
-        guard !matches.isEmpty else { return }
         let start = selected.flatMap { matches.firstIndex(of: $0) } ?? (step > 0 ? -1 : 0)
-        let match = matches[(start + step + matches.count) % matches.count]
+        let destination = start + step
+        if search != nil && !matches.indices.contains(destination) {
+            queuedStep = step
+            return
+        }
+        guard !matches.isEmpty else { return }
+        let match = matches[(destination + matches.count) % matches.count]
         reveal(match, focusEditor: !visible, previewReplace: visible)
     }
 
@@ -622,6 +722,7 @@ final class WorkspaceFindSidebar: NSObject, NSTableViewDataSource, NSTableViewDe
         let decorations = document.resultDecorations
         // Keep the current buffer's matching highlights until the workspace snapshot arrives.
         if visible && !valid && (search != nil || dirty) { return }
+        if visible, search != nil, let url = document.fileURL, filesByPath[url.path] == nil { return }
         guard let url = document.fileURL, let file = filesByPath[url.path],
               valid, !document.isShowingMarkdownPreview else {
             decorations.update(snapshot: "", ranges: [], selected: nil, preview: nil)
@@ -806,7 +907,7 @@ final class WorkspaceFindSidebar: NSObject, NSTableViewDataSource, NSTableViewDe
             cell.configure(text: SidebarResults.excerpt(of: file.text as NSString, match: match.range),
                            replacementAvailable: document.findSettings.showsReplacement, acceptsActions: valid && !running,
                            selected: table.selectedRow == row,
-                           apply: { [weak self] in self?.replace([match]) },
+                           apply: canReplaceMatch ? { [weak self] in self?.replace([match]) } : nil,
                            dismiss: { [weak self] in self?.dismiss(match) })
             table.configureHover(for: cell, row: row)
             return cell

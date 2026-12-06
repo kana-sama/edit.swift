@@ -571,7 +571,7 @@ final class SidebarActionResultCell: SidebarResultExcerptCell, SidebarResultHove
 
     private func updateActions() {
         let showDismiss = acceptsActions && (hover || selected)
-        let showApply = showDismiss && replacementAvailable
+        let showApply = showDismiss && replacementAvailable && onApply != nil
         dismissButton.isHidden = !showDismiss
         applyButton.isHidden = !showApply
     }
