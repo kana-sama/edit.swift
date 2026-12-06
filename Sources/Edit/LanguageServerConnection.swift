@@ -999,7 +999,7 @@ final class LanguageServerConnection: @unchecked Sendable {
             guard let errors = report.errors(for: document, index: index) else { return }
             let messages = server == .lean ? report.diagnostics.compactMap(LeanMessage.init) : []
             let outputs = messages.compactMap { LeanInlineOutput($0, in: index) }
-            diagnosticUpdates.yield(.init(path: path, hasErrors: !errors.isEmpty,
+            diagnosticUpdates.yield(.init(path: path, hasErrors: errors.contains { $0.severity == .error },
                                           documentErrors: .init(revision: document.revision, errors: errors,
                                                                 leanMessages: messages, leanOutputs: outputs)))
         } else {

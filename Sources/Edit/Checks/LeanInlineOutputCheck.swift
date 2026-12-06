@@ -55,7 +55,7 @@ enum LeanInlineOutputCheck {
         let gap = ("0000" as NSString).size(withAttributes: [.font: editor.font ?? EditorTextView.defaultFont]).width
         let area = NSRect(x: row.maxX + gap, y: row.minY, width: gap, height: row.height)
         let hover = editor.diagnosticHover(at: NSPoint(x: area.minX + 2, y: row.midY))
-        guard hover?.isInformation == true, hover?.messages == ["5"],
+        guard hover?.entries == [DiagnosticEntry(text: "5", severity: .information)],
               try LSPDiagnosticsCheck.hasPixels(in: [area], document: document, matching: {
                   $0.blueComponent > $0.redComponent + 0.25 && $0.greenComponent > $0.redComponent + 0.15
               }) else { throw Failure(detail: "draw the blue value beside its source and expose its full text") }

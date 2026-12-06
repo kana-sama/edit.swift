@@ -16,7 +16,7 @@ Edit ranks comparable [workspace symbol matches](features/lsp-symbol-navigation/
 
 Edit uses full [semantic token results](features/lsp-highlighting/spec.md) for scrolling and a concurrent visible-range preview for large Zig files with a range provider. It also supports range-only providers and deltas. Every server’s `variable` tokens use the parameter color.
 
-Edit [underlines published errors and shows their messages after the affected lines](features/lsp-diagnostics/spec.md). While the server checks an edit, these marks briefly follow the surviving text.
+Edit [underlines published errors and warnings and shows their messages after the affected lines](features/lsp-diagnostics/spec.md). While the server checks an edit, these marks briefly follow the surviving text.
 The [Worktree marks files and collapsed folders with published errors](features/lsp-worktree-diagnostics/spec.md).
 
 [Completion, signature help, and formatting](features/lsp-editing/spec.md) use shared commands gated by each server’s capabilities.
@@ -165,7 +165,7 @@ The [Zig integration](features/zig-analyzer/spec.md) runs zig-analyzer and ZLS i
 - [x] Discover Foundry projects and launch `forge lsp --stdio`. Respect project profiles and remappings when opening source and dependency files. [Edit specification](features/solidity-lsp/spec.md)
 - [x] Run `textDocument/definition`, `textDocument/references`, `textDocument/hover`, `textDocument/documentHighlight`, `textDocument/documentSymbol`, `workspace/symbol`, `textDocument/prepareRename`, and `textDocument/rename`.
 - [x] Render NatSpec descriptions above labeled parameter and return sections in the [Solidity hover](features/solidity-lsp/spec.md#natspec-hover).
-- [x] Display `textDocument/publishDiagnostics` errors and send `textDocument/didSave` and `workspace/didChangeWatchedFiles`.
+- [x] Display `textDocument/publishDiagnostics` errors and warnings and send `textDocument/didSave` and `workspace/didChangeWatchedFiles`.
 - [x] Display `textDocument/completion` results and accept edits, using `completionItem/resolve` when supported.
 - [x] Recover values from a visible local enum when an unfinished member access prevents Solar from returning completion results. [Shared completion behavior](features/lsp-editing/spec.md#completion)
 - [x] Show `textDocument/signatureHelp` with the active parameter and apply `textDocument/formatting` as an undoable document edit.
@@ -178,7 +178,7 @@ Solar 0.3.1 in Forge 1.10.1 offers push diagnostics and negotiates pull diagnost
 
 - [x] Start `lake serve --` in a Lake project and `lean --server` for standalone sources. Both commands use the project directory so Elan can select its toolchain. [VS Code client](https://github.com/leanprover/vscode-lean4/blob/master/vscode-lean4/src/leanclient.ts)
 - [x] Display tactic goals, the expected type and file messages in the [Lean Infoview](features/lean/spec.md). The client calls `Lean.Widget.getInteractiveGoals` and `Lean.Widget.getInteractiveTermGoal` at the current UTF-16 position after synchronizing unsaved edits. The same published messages supply the inline command results. [Lean protocol](https://github.com/leanprover/lean4/blob/v4.36.0/src/Lean/Data/Lsp/Extra.lean)
-- [x] Use shared hover, navigation, references, occurrence highlighting, symbol lists, rename, completion, signature help, semantic highlighting, and error diagnostics according to the server's capabilities. References, workspace symbols and rename depend on Lean’s background index.
+- [x] Use shared hover, navigation, references, occurrence highlighting, symbol lists, rename, completion, signature help, semantic highlighting, and error and warning diagnostics according to the server's capabilities. References, workspace symbols and rename depend on Lean’s background index.
 
 Edit requests full semantic tokens and handles Lean’s refresh requests as elaboration advances. The server also offers range requests. Edit sends `textDocument/didSave` and forwards watched changes to Lean source files. Lean’s `textDocument/documentColor` handler always returns an empty list. [Lean protocol overview][lean-protocol]
 

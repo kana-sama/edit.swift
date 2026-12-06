@@ -1,5 +1,9 @@
 import Foundation
 
+enum DiagnosticSeverity: Int, Sendable {
+    case error = 1, warning, information
+}
+
 struct LSPPublishedDiagnostics: Decodable {
     struct Diagnostic: Decodable {
         let range: LSPRange
@@ -7,13 +11,20 @@ struct LSPPublishedDiagnostics: Decodable {
         let message: String?
         var fullRange: LSPRange? = nil
         var isSilent: Bool? = nil
-        var isError: Bool { isSilent != true && (severity == nil || severity == 1) }
+        var editorSeverity: DiagnosticSeverity? {
+            guard isSilent != true else { return nil }
+            switch severity {
+            case nil, 1: return .error
+            case 2: return .warning
+            default: return nil
+            }
+        }
     }
 
     let url: URL
     let version: Int?
     let diagnostics: [Diagnostic]
-    var hasErrors: Bool { diagnostics.contains(where: \.isError) }
+    var hasErrors: Bool { diagnostics.contains { $0.editorSeverity == .error } }
 
     private enum CodingKeys: String, CodingKey { case uri, version, diagnostics }
 
@@ -30,11 +41,12 @@ struct LSPPublishedDiagnostics: Decodable {
                 || FileBuffer.canonicalURL(url) == FileBuffer.canonicalURL(documentURL) else { return nil }
         var seen: Set<LSPError> = []
         let errors: [LSPError] = diagnostics.compactMap { diagnostic in
-            guard diagnostic.isError,
+            guard let severity = diagnostic.editorSeverity,
                   let range = index.nsRange(diagnostic.range),
                   let lineEnd = index.lineContentEnd(at: diagnostic.range.start.line) else { return nil }
             let displayRange = index.diagnosticDisplayRange(range, on: diagnostic.range.start.line)
-            let error = LSPError(range: range, lineEnd: lineEnd, message: diagnostic.message ?? "", displayRange: displayRange)
+            let error = LSPError(range: range, lineEnd: lineEnd, message: diagnostic.message ?? "",
+                                 displayRange: displayRange, severity: severity)
             return seen.insert(error).inserted ? error : nil
         }
         return errors.sorted { $0.range.location < $1.range.location }
@@ -46,10 +58,13 @@ struct LSPError: Hashable, Sendable {
     let displayRange: NSRange
     let lineEnd: Int
     let message: String
+    let severity: DiagnosticSeverity
 
-    init(range: NSRange, lineEnd: Int, message: String, displayRange: NSRange? = nil) {
+    init(range: NSRange, lineEnd: Int, message: String, displayRange: NSRange? = nil,
+         severity: DiagnosticSeverity = .error) {
         self.range = range
         self.displayRange = displayRange ?? range
+        self.severity = severity
         self.lineEnd = lineEnd
         self.message = message
     }
@@ -96,7 +111,7 @@ struct LSPError: Hashable, Sendable {
             let line = LineEditing.line(at: anchor, in: text)
             let mapped = NSRange(location: anchor, length: 0)
             let word = EditorWordBoundary.plainText.wordRange(containing: anchor, within: line.start..<line.contentEnd, in: text)
-            return LSPError(range: mapped, lineEnd: line.contentEnd, message: message, displayRange: word ?? mapped)
+            return LSPError(range: mapped, lineEnd: line.contentEnd, message: message, displayRange: word ?? mapped, severity: severity)
         }
         let line = LineEditing.line(at: start, in: text)
         let bounds = line.start..<line.contentEnd
@@ -105,7 +120,7 @@ struct LSPError: Hashable, Sendable {
             end = min(word.upperBound, end + appendedLength)
         }
         let mapped = NSRange(location: start, length: end - start)
-        return LSPError(range: mapped, lineEnd: line.contentEnd, message: message)
+        return LSPError(range: mapped, lineEnd: line.contentEnd, message: message, severity: severity)
     }
 }
 

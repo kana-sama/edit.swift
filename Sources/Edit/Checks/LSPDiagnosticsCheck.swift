@@ -124,9 +124,32 @@ enum LSPDiagnosticsCheck {
         try movePointer(to: lensPoint, in: document)
         try await wait("show both full errors when hovering the diagnostic lens") {
             guard let view = editor.languageHoverWindowForCheck?.contentView else { return false }
-            return hoverRows(in: view) == [first.message, detail] && errorIconCount(in: view) == 2
+            return hoverRows(in: view) == [first.message, detail] && iconCount(in: view, color: .systemRed) == 2
         }
         if let card = editor.languageHoverWindowForCheck { try capture(card, "hover") }
+        let warning = LSPError(range: first.range, lineEnd: end, message: "unused local constant",
+                               displayRange: first.displayRange, severity: .warning)
+        editor.setDiagnostics([warning])
+        func isAmber(_ color: NSColor) -> Bool {
+            color.redComponent > color.greenComponent + 0.06 && color.greenComponent > color.blueComponent + 0.17
+        }
+        try require(try hasPixels(in: underlines, document: document, matching: isAmber)
+                    && hasPixels(in: [messageArea], document: document, matching: isAmber)
+                    && editor.diagnosticHover(at: codePoint)?.entries.first?.severity == .warning,
+                    "paint the warning underline and message and expose the warning on hover")
+        try capture(document.window, "warning")
+        editor.setDiagnostics([warning, first])
+        try require(try hasRedPixels(in: [messageArea], document: document)
+                    && editor.diagnosticHover(at: codePoint)?.entries.first?.severity == .error,
+                    "give an error priority over a warning at the same position")
+        try movePointer(to: codePoint, in: document)
+        try movePointer(to: lensPoint, in: document)
+        try await wait("show distinct error and warning icons in the same hover") {
+            guard let view = editor.languageHoverWindowForCheck?.contentView else { return false }
+            return hoverRows(in: view) == [first.message, warning.message]
+                && iconCount(in: view, color: .systemRed) == 1 && iconCount(in: view, color: .systemYellow) == 1
+        }
+        if let card = editor.languageHoverWindowForCheck { try capture(card, "mixed-hover") }
         editor.setDiagnostics([])
         editor.languageInteractionEnabled = false
         features.perform(.start, for: .zls)
@@ -184,7 +207,7 @@ enum LSPDiagnosticsCheck {
         try source.write(to: file, atomically: true, encoding: .utf8)
         try require(try await app.openFile(file, in: document) === document, "open the typing fixture")
         let editor = document.editor
-        let session = document.languageFeatures.session
+        guard let session = document.languageFeatures.session(for: .zls) else { throw Failure(detail: "find the ZLS typing session") }
         let title = document.window.title
         let unused = "unused local constant"
         let missingSemicolon = "expected ';' after statement"
@@ -209,7 +232,7 @@ enum LSPDiagnosticsCheck {
             try require(try hasRedPixels(in: [area], document: document) && hasRedPixels(in: [underline], document: document)
                         && hasPixels(in: [tint], document: document, matching: isLineTint) && document.window.title == title,
                         "paint '\(message)' with its document title on the first frame (pending \(pending))")
-            try require(pending ? hover == nil : hover?.messages.contains(message) == true,
+            try require(pending ? hover == nil : hover?.entries.map(\.text).contains(message) == true,
                         "offer a hover only for a confirmed '\(message)'")
         }
 
@@ -361,8 +384,8 @@ enum LSPDiagnosticsCheck {
         let gap = ("0000" as NSString).size(withAttributes: [.font: editor.font ?? EditorTextView.defaultFont]).width
         let lastGlyphPoint = NSPoint(x: lastGlyph.midX, y: lastGlyph.midY)
         let punctuation = NSPoint(x: secondPoint.minX + 2, y: secondPoint.midY)
-        try require(editor.diagnosticHover(at: lastGlyphPoint)?.messages == [nested.message]
-                    && editor.diagnosticHover(at: punctuation)?.messages == [expected.message],
+        try require(editor.diagnosticHover(at: lastGlyphPoint)?.entries.map(\.text) == [nested.message]
+                    && editor.diagnosticHover(at: punctuation)?.entries.map(\.text) == [expected.message],
                     "hit distinct diagnostics on the same line, including the last letter of the expanded token")
         try require(editor.diagnosticHover(at: NSPoint(x: value.midX, y: value.midY)) == nil
                     && editor.diagnosticHover(at: NSPoint(x: row.maxX + gap / 2, y: row.midY)) == nil,
@@ -382,7 +405,7 @@ enum LSPDiagnosticsCheck {
         let lensX = row.maxX + gap
         let entry = NSPoint(x: lensX + 8, y: row.midY)
         let pointer = NSPoint(x: lensX + 180, y: row.midY)
-        try require(editor.diagnosticHover(at: pointer)?.messages == errors.map(\.message),
+        try require(editor.diagnosticHover(at: pointer)?.entries.map(\.text) == errors.map(\.message),
                     "reach the middle of the lens at the scrolled position")
         try movePointer(to: entry, in: document)
         try movePointer(to: pointer, in: document)
@@ -428,7 +451,9 @@ enum LSPDiagnosticsCheck {
         func decode(_ uri: URL, _ version: Int?, _ items: [String]) throws -> [LSPError]? {
             try publication(uri, version, items).errors(for: document, index: index)
         }
-        let errors = try decode(url, 7, [warning, error, error, second, invalid])
+        let information = warning.replacingOccurrences(of: "severity\":2", with: "severity\":3")
+        let hint = warning.replacingOccurrences(of: "severity\":2", with: "severity\":4")
+        let errors = try decode(url, 7, [error, error, second, invalid, information, hint])
         try require(errors?.map(\.message) == ["First error", "Second error"]
                     && errors?.allSatisfy { $0.range == NSRange(location: 3, length: 3) && $0.lineEnd == 6 } == true,
                     "filter invalid reports, deduplicate repeated messages and keep distinct errors at the same location")
@@ -436,6 +461,10 @@ enum LSPDiagnosticsCheck {
                     "ignore both stale versions and other documents")
         try require(try decode(url, nil, [error])?.count == 1 && decode(url, 7, []) == [],
                     "accept unversioned reports and an empty replacement")
+        let warnings = try decode(url, 7, [warning, warning])
+        try require(warnings?.count == 1 && warnings?.first?.severity == .warning
+                    && warnings?.first?.displayRange == (text as NSString).range(of: "other"),
+                    "preserve the warning severity and deduplicate its range")
         let background = url.appendingPathExtension("other")
         try require(try publication(background, nil, [warning, error]).hasErrors
                     && !publication(background, nil, [warning]).hasErrors
@@ -453,14 +482,14 @@ enum LSPDiagnosticsCheck {
         let word = (text as NSString).range(of: "bad")
         let firstLetter = NSRange(location: word.location, length: 1)
         let marker = LSPError(range: NSRange(location: word.location, length: 0), lineEnd: word.upperBound,
-                              message: "Error", displayRange: word)
+                              message: "Warning", displayRange: word, severity: .warning)
         let edits = [EditorTextChange(range: NSRange(location: 0, length: 0), delta: 2),
                      EditorTextChange(range: firstLetter, delta: -1)]
         let result = "🧩🧩 ad\r\nother" as NSString
         let remaining = result.range(of: "ad")
         let pending = marker.remapped(after: edits, in: result)
         try require(pending?.range == NSRange(location: remaining.location, length: 0)
-                    && pending?.displayRange == remaining && pending?.lineEnd == remaining.upperBound,
+                    && pending?.displayRange == remaining && pending?.lineEnd == remaining.upperBound && pending?.severity == .warning,
                     "keep a point diagnostic on its surviving word across two UTF-16 edits")
         let endMarker = LSPError(range: lineEnd, lineEnd: lineEnd.location, message: "Error")
         try require(endMarker.remapped(after: [.init(range: lineEnd, delta: 2)], in: "🧩 bad\r\n\r\nother") == endMarker,
@@ -476,9 +505,9 @@ enum LSPDiagnosticsCheck {
         return view.subviews.flatMap(hoverRows(in:))
     }
 
-    private static func errorIconCount(in view: NSView) -> Int {
-        if let icon = view as? NSImageView, icon.image != nil, icon.contentTintColor == .systemRed { return 1 }
-        return view.subviews.reduce(0) { $0 + errorIconCount(in: $1) }
+    private static func iconCount(in view: NSView, color: NSColor) -> Int {
+        if let icon = view as? NSImageView, icon.image != nil, icon.contentTintColor == color { return 1 }
+        return view.subviews.reduce(0) { $0 + iconCount(in: $1, color: color) }
     }
 
     private static func checkEndOfLineLenses(capture: (NSWindow, String?) throws -> Void) async throws {
@@ -513,7 +542,7 @@ enum LSPDiagnosticsCheck {
         let columnWidth = gap / 4
         try checkAlignedGlyphs(in: editor, row: row, columnWidth: columnWidth,
                                sourceX: row.minX + 6 * columnWidth, lensX: row.maxX + gap)
-        try require(editor.diagnosticHover(at: firstGlyph)?.messages == [message],
+        try require(editor.diagnosticHover(at: firstGlyph)?.entries.map(\.text) == [message],
                     "show the diagnostic on a last line with no trailing newline")
 
         editor.string = source + "\n"
@@ -532,7 +561,7 @@ enum LSPDiagnosticsCheck {
         guard let edge = tests.trailingEdge(on: row) else { throw Failure(detail: "keep the test action while scrolling horizontally") }
         let lastGlyph = NSPoint(x: edge + gap + width - 3, y: row.midY)
         try capture(window, "test-row")
-        try require(editor.visibleRect.contains(lastGlyph) && editor.diagnosticHover(at: lastGlyph)?.messages == [message],
+        try require(editor.visibleRect.contains(lastGlyph) && editor.diagnosticHover(at: lastGlyph)?.entries.map(\.text) == [message],
                     "scroll to the last glyph of a diagnostic after Run test (last glyph \(lastGlyph), viewport \(editor.visibleRect))")
 
         tests.reset()
@@ -545,7 +574,7 @@ enum LSPDiagnosticsCheck {
         layout()
         guard let last = editor.laidOutLineBounds(at: wrapped.utf16.count - 1),
               let first = editor.laidOutLineBounds(at: 0) else { throw Failure(detail: "lay out wrapped EOF") }
-        try require(last.minY >= first.maxY && editor.diagnosticHover(at: NSPoint(x: last.maxX + gap + 3, y: last.midY))?.messages == [message],
+        try require(last.minY >= first.maxY && editor.diagnosticHover(at: NSPoint(x: last.maxX + gap + 3, y: last.midY))?.entries.map(\.text) == [message],
                     "attach the diagnostic to the final soft-wrapped row")
         try checkAlignedGlyphs(in: editor, row: last, columnWidth: columnWidth, sourceX: last.minX, lensX: last.maxX + gap)
 
@@ -558,7 +587,7 @@ enum LSPDiagnosticsCheck {
             try require(text.isEmpty || caret.minY >= (editor.laidOutLineBounds(at: 0)?.maxY ?? .infinity),
                         "place the empty final line below the previous source line")
             let point = NSPoint(x: caret.maxX + gap + 3, y: caret.midY)
-            try require(editor.diagnosticHover(at: point)?.messages == ["Expected declaration"],
+            try require(editor.diagnosticHover(at: point)?.entries.map(\.text) == ["Expected declaration"],
                         "show a point diagnostic on an empty final line (EOF \(eof), caret \(caret))")
         }
     }
@@ -687,7 +716,7 @@ enum LSPDiagnosticsCheck {
         try require(!scroll.hasHorizontalScroller && abs(editor.frame.width - wrappedWidth) < 1,
                     "keep word wrap within the viewport (editor \(editor.frame.width), expected \(wrappedWidth), scroller \(scroll.hasHorizontalScroller))")
         try require(editor.laidOutLineBounds(at: lineEnd)?.height == row.height
-                    && editor.diagnosticHover(at: NSPoint(x: row.maxX + 36, y: row.midY))?.messages.last?.hasSuffix("END") == true,
+                    && editor.diagnosticHover(at: NSPoint(x: row.maxX + 36, y: row.midY))?.entries.map(\.text).last?.hasSuffix("END") == true,
                     "keep the message on one row and reveal its full text on hover in word wrap")
 
         editor.setWordWrap(false)

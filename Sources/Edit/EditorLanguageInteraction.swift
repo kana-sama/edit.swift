@@ -393,7 +393,7 @@ final class EditorLanguageInteraction: NSObject {
             diagnosticHoverX = nil
             closePopover(restoreFocus: true)
             let hint = input.map { EditorHoverContent(leanInputs: $0.inputs) }
-            show(.diagnostics(diagnostic.messages, isInformation: diagnostic.isInformation, leanInput: hint),
+            show(.diagnostics(diagnostic.entries, leanInput: hint),
                  at: diagnostic.anchor, pointerX: x)
             if popover != nil { popoverTarget = key }
         }

@@ -47,7 +47,7 @@ enum EditorHoverPresentation: Sendable {
 
     case markdown(EditorHoverContent)
     case structured([Section])
-    case diagnostics([String], isInformation: Bool, leanInput: EditorHoverContent?)
+    case diagnostics([DiagnosticEntry], leanInput: EditorHoverContent?)
 
     var maximumWidth: CGFloat {
         switch self {
@@ -141,9 +141,8 @@ struct EditorHoverLayout {
             guard let contents = HoverSectionsView(sections, maximumWidth: maximumWidth, fixedWidth: fixedWidth) else { return nil }
             view = contents
             textViews = contents.textViews
-        case .diagnostics(let messages, let isInformation, let leanInput):
-            guard let contents = DiagnosticHoverRows(messages: messages, isInformation: isInformation, leanInput: leanInput,
-                                                     maximumWidth: maximumWidth) else { return nil }
+        case .diagnostics(let entries, let leanInput):
+            guard let contents = DiagnosticHoverRows(entries: entries, leanInput: leanInput, maximumWidth: maximumWidth) else { return nil }
             view = contents
             textViews = contents.textViews
         }
@@ -156,13 +155,13 @@ private final class DiagnosticHoverRows: NSView {
 
     override var isFlipped: Bool { true }
 
-    init?(messages: [String], isInformation: Bool, leanInput: EditorHoverContent?, maximumWidth: CGFloat) {
+    init?(entries: [DiagnosticEntry], leanInput: EditorHoverContent?, maximumWidth: CGFloat) {
         let inset: CGFloat = 12
         let rowPadding: CGFloat = 8
         let iconSize: CGFloat = 14
         let textLeading = inset + iconSize + 9
         let spaceForText = maximumWidth - textLeading - inset
-        guard spaceForText > 0, !messages.isEmpty else { return nil }
+        guard spaceForText > 0, !entries.isEmpty else { return nil }
 
         let font = NSFont.systemFont(ofSize: 13)
         let paragraph = NSMutableParagraphStyle()
@@ -171,8 +170,8 @@ private final class DiagnosticHoverRows: NSView {
         let attributes: [NSAttributedString.Key: Any] = [
             .font: font, .foregroundColor: NSColor.labelColor, .paragraphStyle: paragraph
         ]
-        let rows = messages.map { message in
-            HoverTextView(width: spaceForText, text: NSAttributedString(string: message, attributes: attributes), inset: .zero)
+        let rows = entries.map { entry in
+            HoverTextView(width: spaceForText, text: NSAttributedString(string: entry.text, attributes: attributes), inset: .zero)
         }
         let hint = leanInput.flatMap {
             HoverSectionsView([.init(kind: .backslash, content: $0)], maximumWidth: maximumWidth)
@@ -183,8 +182,6 @@ private final class DiagnosticHoverRows: NSView {
         textViews = rows + (hint?.textViews ?? [])
         super.init(frame: .zero)
 
-        let icon = NSImage(systemSymbolName: isInformation ? "info.circle" : "xmark.circle", accessibilityDescription: nil)?
-            .withSymbolConfiguration(.init(pointSize: iconSize, weight: .medium))
         var top: CGFloat = 0
         for (index, text) in rows.enumerated() {
             if index > 0 {
@@ -198,12 +195,18 @@ private final class DiagnosticHoverRows: NSView {
             let bodyTop = top + rowPadding
             let symbol = NSImageView(frame: NSRect(x: inset, y: bodyTop + baseline - font.capHeight / 2 - iconSize / 2,
                                                    width: iconSize, height: iconSize))
-            symbol.image = icon
-            symbol.contentTintColor = isInformation ? .systemBlue : .systemRed
+            let (icon, color, label): (String, NSColor, String) = switch entries[index].severity {
+            case .error: ("xmark.circle", .systemRed, "Error")
+            case .warning: ("exclamationmark.triangle", .systemYellow, "Warning")
+            case .information: ("info.circle", .systemBlue, "Information")
+            }
+            symbol.image = NSImage(systemSymbolName: icon, accessibilityDescription: nil)?
+                .withSymbolConfiguration(.init(pointSize: iconSize, weight: .medium))
+            symbol.contentTintColor = color
             symbol.setAccessibilityElement(false)
             addSubview(symbol)
 
-            text.setAccessibilityLabel(isInformation ? "Information" : "Error")
+            text.setAccessibilityLabel(label)
             text.frame = NSRect(x: textLeading, y: bodyTop, width: textWidth, height: size.height)
             addSubview(text)
             top = max(symbol.frame.maxY, text.frame.maxY) + rowPadding

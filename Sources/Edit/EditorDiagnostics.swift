@@ -1,10 +1,14 @@
 import AppKit
 import CoreText
 
+struct DiagnosticEntry: Equatable {
+    let text: String
+    let severity: DiagnosticSeverity
+}
+
 struct EditorDiagnosticHover: Equatable {
     let anchor: NSRect
-    let messages: [String]
-    var isInformation = false
+    let entries: [DiagnosticEntry]
 }
 
 extension EditorTextView {
@@ -22,19 +26,22 @@ extension EditorTextView {
         func textLine(_ text: String) -> CTLine {
             CTLineCreateWithAttributedString(NSAttributedString(string: text, attributes: attributes))
         }
-        func makeMessage(_ messages: [String], isInformation: Bool) -> DiagnosticMessage? {
-            guard let first = messages.first else { return nil }
-            let summary = first.split(whereSeparator: \.isWhitespace).joined(separator: " ")
-            let suffix = messages.count > 1 ? "  +\(messages.count - 1)" : ""
-            return DiagnosticMessage(messages: messages, isInformation: isInformation,
+        func makeMessage(_ entries: [DiagnosticEntry]) -> DiagnosticMessage? {
+            guard let first = entries.first else { return nil }
+            let summary = first.text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+            let suffix = entries.count > 1 ? "  +\(entries.count - 1)" : ""
+            return DiagnosticMessage(entries: entries,
                                      line: textLine(summary + suffix), truncation: textLine("…" + suffix))
         }
         diagnosticMessagesByLineEnd = Dictionary(grouping: diagnostics, by: \.lineEnd).compactMapValues {
-            makeMessage(diagnosticMessages($0), isInformation: false)
+            let entries = $0.filter { $0.message.contains { !$0.isWhitespace } }
+                .sorted { $0.severity.rawValue < $1.severity.rawValue }
+                .map { DiagnosticEntry(text: $0.message, severity: $0.severity) }
+            return makeMessage(entries)
         }
         for (end, outputs) in Dictionary(grouping: leanInlineOutputs, by: { $0.sourceLine.upperBound })
             where diagnosticMessagesByLineEnd[end] == nil {
-            diagnosticMessagesByLineEnd[end] = makeMessage(outputs.map(\.message), isInformation: true)
+            diagnosticMessagesByLineEnd[end] = makeMessage(outputs.map { DiagnosticEntry(text: $0.message, severity: .information) })
         }
         updateDiagnosticWidth()
     }
@@ -71,8 +78,8 @@ extension EditorTextView {
     }
 
     struct DiagnosticMessage {
-        let messages: [String]
-        let isInformation: Bool
+        let entries: [DiagnosticEntry]
+        var severity: DiagnosticSeverity { entries[0].severity }
         let line: CTLine
         let truncation: CTLine
     }
@@ -139,43 +146,50 @@ extension EditorTextView {
         return NSRect(x: x, y: row.bounds.minY, width: width, height: row.bounds.height)
     }
 
-    private func diagnosticMessages(_ errors: [LSPError]) -> [String] {
-        errors.map(\.message).filter { $0.contains { !$0.isWhitespace } }
-    }
-
     func diagnosticHover(at point: NSPoint) -> EditorDiagnosticHover? {
         guard !diagnosticsArePending, visibleRect.contains(point), let visible = diagnosticViewport else { return nil }
         for row in diagnosticRows(in: visible) where row.bounds.minY <= point.y && point.y < row.bounds.maxY {
             let lens = messageFrame(for: row).intersection(visibleRect)
             if lens.contains(point) {
-                return EditorDiagnosticHover(anchor: lens, messages: row.message.messages, isInformation: row.message.isInformation)
+                return EditorDiagnosticHover(anchor: lens, entries: row.message.entries)
             }
         }
 
-        // A narrower underline identifies the more specific error when ranges overlap.
+        // Prefer the more specific underline, breaking ties in favor of errors.
         var match: (error: LSPError, anchor: NSRect)?
         for error in diagnostics {
             let range = error.displayRange
             guard range.location <= visible.upperBound, range.upperBound >= visible.location,
-                  range.length < (match?.error.displayRange.length ?? Int.max),
+                  range.length < (match?.error.displayRange.length ?? Int.max)
+                    || (range.length == match?.error.displayRange.length && match?.error.severity == .warning && error.severity == .error),
                   error.message.contains(where: { !$0.isWhitespace }),
                   let rect = diagnosticRects(for: [range], in: visible).first(where: { $0.contains(point) }) else { continue }
             match = (error, rect)
         }
         guard let match else { return nil }
-        return EditorDiagnosticHover(anchor: match.anchor.intersection(visibleRect), messages: [match.error.message])
+        let entry = DiagnosticEntry(text: match.error.message, severity: match.error.severity)
+        return EditorDiagnosticHover(anchor: match.anchor.intersection(visibleRect), entries: [entry])
     }
 
     private var usesDarkDiagnosticColors: Bool {
         effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
     }
 
+    private var warningColor: NSColor {
+        usesDarkDiagnosticColors ? .systemYellow : NSColor(srgbRed: 0.55, green: 0.36, blue: 0, alpha: 1)
+    }
+
     func drawDiagnosticBackground(in clip: NSRect) {
         guard let visible = diagnosticViewport, !clip.isEmpty else { return }
         let error = NSColor(srgbRed: 228 / 255, green: 84 / 255, blue: 84 / 255, alpha: (usesDarkDiagnosticColors ? 27 : 32) / 255)
+        let warning = NSColor.systemYellow.withAlphaComponent(0.12)
         let information = NSColor(srgbRed: 0, green: 183 / 255, blue: 228 / 255, alpha: 32 / 255)
         for row in diagnosticRows(in: visible) where row.bounds.minY < clip.maxY && row.bounds.maxY > clip.minY {
-            (row.message.isInformation ? information : error).setFill()
+            switch row.message.severity {
+            case .error: error.setFill()
+            case .warning: warning.setFill()
+            case .information: information.setFill()
+            }
             let band = NSRect(x: clip.minX, y: row.bounds.minY, width: clip.width, height: row.bounds.height)
             band.intersection(clip).fill()
         }
@@ -207,7 +221,11 @@ extension EditorTextView {
             context.scaleBy(x: 1, y: -1)
             context.textMatrix = .identity
             context.textPosition = .zero
-            context.setFillColor((row.message.isInformation ? information : error).cgColor)
+            switch row.message.severity {
+            case .error: context.setFillColor(error.cgColor)
+            case .warning: context.setFillColor(warningColor.cgColor)
+            case .information: context.setFillColor(information.cgColor)
+            }
             CTLineDraw(displayed, context)
             context.restoreGState()
         }
@@ -218,8 +236,15 @@ extension EditorTextView {
         let clip = dirtyRect.intersection(bounds)
         guard !clip.isEmpty else { return }
         drawDiagnosticMessages(in: clip, visible: visible)
-        let rects = diagnosticRects(for: diagnosticRanges, in: visible)
-        NSColor.systemRed.setStroke()
+        drawUnderlines(.warning, in: clip, visible: visible)
+        drawUnderlines(.error, in: clip, visible: visible)
+    }
+
+    private func drawUnderlines(_ severity: DiagnosticSeverity, in clip: NSRect, visible: NSRange) {
+        let ranges = diagnostics.compactMap { $0.severity == severity ? $0.displayRange : nil }
+        guard !ranges.isEmpty else { return }
+        let rects = diagnosticRects(for: ranges, in: visible)
+        (severity == .warning ? warningColor : NSColor.systemRed).setStroke()
         let path = NSBezierPath()
         path.lineWidth = 1
         path.lineJoinStyle = .round
