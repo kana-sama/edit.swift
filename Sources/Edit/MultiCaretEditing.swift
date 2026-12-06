@@ -144,21 +144,22 @@ enum MultiCaretEditing {
         return edits.sorted { $0.range.location < $1.range.location }
     }
 
-    static func mapped(_ selections: [NSRange], after replacements: [Replacement]) -> [NSRange] {
-        func offset(for location: Int) -> Int {
-            var delta = 0
-            for replacement in replacements {
-                if replacement.range.location > location { break }
-                if NSMaxRange(replacement.range) >= location {
-                    return replacement.result(at: delta).upperBound
-                }
-                delta += replacement.text.utf16.count - replacement.range.length
+    static func mappedOffset(_ location: Int, after replacements: [Replacement]) -> Int {
+        var delta = 0
+        for replacement in replacements {
+            if replacement.range.location > location { break }
+            if NSMaxRange(replacement.range) >= location {
+                return replacement.result(at: delta).upperBound
             }
-            return location + delta
+            delta += replacement.lengthChange
         }
-        return selections.map { range in
-            let start = offset(for: range.location)
-            return NSRange(location: start, length: offset(for: NSMaxRange(range)) - start)
+        return location + delta
+    }
+
+    static func mapped(_ selections: [NSRange], after replacements: [Replacement]) -> [NSRange] {
+        selections.map { range in
+            let start = mappedOffset(range.location, after: replacements)
+            return NSRange(location: start, length: mappedOffset(range.upperBound, after: replacements) - start)
         }
     }
 

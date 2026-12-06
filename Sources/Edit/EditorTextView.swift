@@ -1274,6 +1274,10 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
             }
         }
 
+        restoreViewport(position)
+    }
+
+    func restoreViewport(_ position: EditorPosition) {
         guard let scroll = enclosingScrollView,
               position.horizontalOffset.isFinite, position.verticalOffset.isFinite else { return }
         let viewport = textLayoutManager?.textViewportLayoutController

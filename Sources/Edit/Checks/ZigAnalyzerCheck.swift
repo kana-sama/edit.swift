@@ -88,6 +88,7 @@ extension LanguageServerCheck {
                    && lsp.highlightingSession === zig && lsp.formattingSession === zls,
                    "prefer zig-analyzer for symbols, rename and semantic tokens, and ZLS for formatting")
         try checkZigCards(in: lsp, zlsAction: "Stop", analyzerAction: "Stop")
+        try await checkZigFormattingViewport(in: app, profile: profile)
 
         guard let hover = await lsp.hover(at: offset, word: call), case .structured(let function) = hover.presentation else {
             throw Failure("structure a live analyzer function hover")
@@ -538,6 +539,66 @@ extension LanguageServerCheck {
                 ["fixture.zig", "./fixture.zig"].contains(paths["fixture.zig"] ?? "") &&
                 editor.completionDocumentationFrameForCheck == nil && abs(total.width - list.width) < 1
         }
+    }
+
+    private static func checkZigFormattingViewport(in app: Edit, profile: URL) async throws {
+        let root = profile.appending(path: "Zig formatting", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let document = app.makeDocument()
+        defer { document.window.close() }
+        document.setFolder(root)
+        let features = document.languageFeatures
+        let editor = document.editor
+        guard let zls = features.session(for: .zls), let analyzer = features.session(for: .zigAnalyzer),
+              let scroll = editor.enclosingScrollView else { throw Failure("find the Zig formatter and editor viewport") }
+        let short = "fn f(x: u32) void {\n const y = 42;\n}"
+        let padded = short + "\n" + (0..<180).map { "// Row \($0)\n" }.joined()
+        document.toggleFormatOnSave()
+
+        for (name, source) in [("unused.zig", short), ("format-scroll.zig", padded)] {
+            let file = root.appending(path: name)
+            try source.write(to: file, atomically: true, encoding: .utf8)
+            try expect(try await app.openFile(file, in: document) === document, "open the formatting fixture")
+            try await wait("load live zig-analyzer colors alongside the ZLS formatter") {
+                features.formattingSession === zls && features.highlightingSession === analyzer
+                    && editor.syntaxHighlighting?.usesLSPForCheck == true
+            }
+            document.setSaveCleanupEnabled(false)
+            document.window.layoutIfNeeded()
+            let caret = NSRange(location: (source as NSString).length, length: 0)
+            editor.revealNavigationSelection(caret)
+            editor.setCaretSelections([caret], record: false)
+            scroll.scrollToVisibleContentOrigin(.zero)
+            editor.textLayoutManager?.textViewportLayoutController.layoutViewport()
+            let position = editor.capturePosition()
+            let (held, release) = AsyncStream<Void>.makeStream()
+            var pending = false
+            editor.beforeApplyLanguageFormattingForCheck = {
+                pending = true
+                for await _ in held { break }
+            }
+            let title = document.window.title
+            let saving = Task { await document.save() }
+            defer {
+                editor.beforeApplyLanguageFormattingForCheck = nil
+                release.finish()
+                saving.cancel()
+            }
+            try await wait("hold the ZLS result with analyzer colors displayed") { pending }
+            try expect(editor.string == source && document.window.title == title && editor.capturePosition() == position,
+                       "keep the buffer, window title and viewport while Save waits")
+            release.finish()
+            let expected = source.replacingOccurrences(of: "\n const", with: "\n    const") + (source.hasSuffix("\n") ? "" : "\n")
+            try expect(try await saving.value && editor.string == expected && String(contentsOf: file, encoding: .utf8) == expected,
+                       "save the complete formatted buffer even with unused declarations")
+            let saved = editor.capturePosition()
+            try expect(saved.selections == [NSRange(location: (expected as NSString).length, length: 0)] &&
+                       abs(saved.verticalOffset - position.verticalOffset) < 1 &&
+                       editor.laidOutLineBounds(at: 0)?.intersects(scroll.documentVisibleRect) == true &&
+                       document.window.title == title,
+                       "map the caret without scrolling away or hiding the formatted text (\(position.verticalOffset) → \(saved.verticalOffset))")
+        }
+        print("ZLS formatted both Zig fixtures and preserved their viewports with zig-analyzer running.")
     }
 
     private static func checkZigSemanticHandoff(in document: DocumentWindow, at call: NSRange,
