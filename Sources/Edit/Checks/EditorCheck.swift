@@ -8,6 +8,7 @@ enum EditorCheck {
         try expect(!window.isVisible && !NSApplication.shared.isActive, "quiet test window")
         try expect(window.firstResponder === editor && editor.string.isEmpty, "focused, empty editor")
         try expect(editor.textLayoutManager != nil, "TextKit 2 editor")
+        try checkCenteredText(in: document)
         try checkDoubleClick(in: document)
 
         guard let undo = editor.undoManager else { throw Failure("window undo manager") }
@@ -992,6 +993,42 @@ enum EditorCheck {
         undo.undo()
         try expect(editor.string == "keep\r\n\t[]\r\nprotected\r\n()" && editor.caretSelections == [range(8), range(23)],
                    "Undo restores both focused pairs and their carets")
+    }
+
+    private static func checkCenteredText(in document: DocumentWindow) throws {
+        let (window, editor) = (document.window, document.editor)
+        let appearance = window.appearance
+        window.appearance = NSAppearance(named: .darkAqua)
+        defer {
+            editor.resetTextSize(nil)
+            editor.string = ""
+            window.appearance = appearance
+        }
+
+        let sample = "try A.expectOutput(solve1, null);"
+        editor.string = "{\n\(sample)\n}"
+        let selection = (editor.string as NSString).range(of: sample)
+        editor.setSelectedRange(selection)
+        for height in [CGFloat(18), 20] {
+            if height > 18 { editor.increaseTextSize(nil) }
+            window.layoutIfNeeded()
+            editor.textLayoutManager?.textViewportLayoutController.layoutViewport()
+            guard let row = editor.laidOutLineBounds(at: selection.location) else { throw Failure("lay out the selected code row") }
+            try expect(row.height == height, "keep the native row height at \(height) points")
+            let rect = NSRect(x: row.minX, y: row.minY, width: ceil(row.width), height: row.height)
+            guard let bitmap = editor.bitmapImageRepForCachingDisplay(in: rect) else { throw Failure("capture the selected code row") }
+            editor.cacheDisplay(in: rect, to: bitmap)
+            let inkRows = (0..<bitmap.pixelsHigh).filter { y in
+                (0..<bitmap.pixelsWide).contains { x in
+                    guard let pixel = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB) else { return false }
+                    return pixel.redComponent > 0.6 && pixel.greenComponent > 0.6
+                }
+            }
+            guard let top = inkRows.first, let bottom = inkRows.last else { throw Failure("find the glyphs in the selected row") }
+            let pixelsPerPoint = CGFloat(bitmap.pixelsHigh) / height
+            let marginDifference = abs(CGFloat(top - (bitmap.pixelsHigh - bottom - 1))) / pixelsPerPoint
+            try expect(marginDifference <= 3, "center the selected code with balanced margins (difference \(marginDifference) points)")
+        }
     }
 
     private static func checkDoubleClick(in document: DocumentWindow) throws {

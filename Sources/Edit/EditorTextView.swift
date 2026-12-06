@@ -55,6 +55,7 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
     private static let defaultFontSize: CGFloat = 12
     static let defaultFont = MonospaceFont.regular.at(defaultFontSize)
     private var fontSize = EditorTextView.defaultFontSize
+    private(set) var textBaselineOffset: CGFloat = 0
     private(set) var wrapsWords = false
     private let currentLineHighlight = CurrentLineHighlight()
     private var lineRefreshPending = false
@@ -1390,6 +1391,10 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
 
         let paragraph = NSMutableParagraphStyle()
         let lineHeight = (fontSize * 1.5).rounded()
+        // TextKit puts the extra height from minimumLineHeight above the glyphs.
+        // Move half of it below the glyphs while keeping the native row geometry.
+        let naturalHeight = font.ascender.rounded() - font.descender.rounded()
+        textBaselineOffset = (max(0, lineHeight - naturalHeight) / 2).rounded()
         paragraph.minimumLineHeight = lineHeight
         paragraph.maximumLineHeight = lineHeight
         paragraph.tabStops = []
@@ -1399,9 +1404,10 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
         rebuildDiagnosticMessages()
         let range = NSRange(location: 0, length: textStorage?.length ?? 0)
         if range.length > 0 {
-            textStorage?.addAttribute(.paragraphStyle, value: paragraph, range: range)
+            textStorage?.addAttributes([.paragraphStyle: paragraph, .baselineOffset: textBaselineOffset], range: range)
         }
-        typingAttributes = [.font: font, .foregroundColor: NSColor.textColor, .paragraphStyle: paragraph]
+        typingAttributes = [.font: font, .foregroundColor: NSColor.textColor,
+                            .paragraphStyle: paragraph, .baselineOffset: textBaselineOffset]
         if range.length > 0 {
             // Rebuild the visible fragments after changing both the font and paragraph metrics.
             textLayoutManager?.textViewportLayoutController.layoutViewport()
@@ -1499,7 +1505,8 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
         let frame = fragment.layoutFragmentFrame
         let bounds = line.typographicBounds.offsetBy(dx: frame.minX + textContainerOrigin.x,
                                                     dy: frame.minY + textContainerOrigin.y)
-        return (bounds, bounds.minY + line.glyphOrigin.y)
+        // glyphOrigin gives the line baseline before TextKit applies the glyphs' offset.
+        return (bounds, bounds.minY + line.glyphOrigin.y - textBaselineOffset)
     }
 
     func lineBounds(at offset: Int) -> NSRect? {

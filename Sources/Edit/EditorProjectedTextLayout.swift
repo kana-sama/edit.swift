@@ -58,12 +58,14 @@ final class EditorProjectedTextLayout {
     struct Style: Equatable {
         let font: NSFont
         let paragraph: NSParagraphStyle
+        let baselineOffset: CGFloat
         let padding: CGFloat
         let wrapWidth: CGFloat?
 
         @MainActor init(editor: EditorTextView, wrapsToEditor: Bool = false) {
             font = editor.font ?? EditorTextView.defaultFont
             paragraph = editor.defaultParagraphStyle ?? .default
+            baselineOffset = editor.textBaselineOffset
             padding = editor.textContainer?.lineFragmentPadding ?? 0
             wrapWidth = wrapsToEditor && editor.wrapsWords ? editor.textContainer?.size.width : nil
         }
@@ -100,7 +102,8 @@ final class EditorProjectedTextLayout {
         manager.textSelectionNavigation = EditorWordNavigation(dataSource: manager)
         content.performEditingTransaction {
             content.textStorage?.setAttributedString(NSAttributedString(string: text, attributes: [
-                .font: style.font, .paragraphStyle: style.paragraph, .foregroundColor: NSColor.textColor,
+                .font: style.font, .paragraphStyle: style.paragraph, .baselineOffset: style.baselineOffset,
+                .foregroundColor: NSColor.textColor,
             ]))
         }
     }
