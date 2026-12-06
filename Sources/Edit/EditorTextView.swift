@@ -1070,11 +1070,16 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
     }
 
     override func scrollRangeToVisible(_ range: NSRange) {
+        // AppKit also calls this while replacing text. Keep the reveal in its current layout pass.
         super.scrollRangeToVisible(range)
         revealInExposedArea(range)
+    }
+
+    func revealRangeWithLayout(_ range: NSRange) {
+        scrollRangeToVisible(range)
+        // Decorations need laid-out fragments even if AppKit left the viewport range empty.
         if !layingOutViewport, let viewport = textLayoutManager?.textViewportLayoutController,
            viewport.viewportRange?.isEmpty == true {
-            // AppKit can leave this range collapsed after revealing text already on screen.
             viewport.layoutViewport()
         }
     }
@@ -1351,7 +1356,12 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
     fileprivate func restoreWrappedRow(_ row: EditorPosition.TopLine, in scroll: NSScrollView) {
         textLayoutManager?.textViewportLayoutController.layoutViewport()
         guard let line = layoutLine(at: row.textOffset) else { return }
-        scrollToTextTop(line.minY + row.offsetIntoLine, horizontalOrigin: 0, in: scroll)
+        let top = line.minY + row.offsetIntoLine
+        scrollToTextTop(top, horizontalOrigin: 0, in: scroll)
+        // Revealing the reflowed row can change its estimated vertical position.
+        if let settled = lineBounds(at: row.textOffset), abs(settled.minY - line.minY) > 0.5 {
+            scrollToTextTop(settled.minY + row.offsetIntoLine, horizontalOrigin: 0, in: scroll)
+        }
     }
 
     private struct ZoomAnchor {

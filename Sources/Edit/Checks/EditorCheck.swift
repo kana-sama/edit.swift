@@ -586,6 +586,31 @@ enum EditorCheck {
             await Task.yield()
         }
         try expect(editor.selectedRange() == destination && editor.string == source, "scrolling preserves selection and text")
+
+        let sourceText = source as NSString
+        guard let undo = editor.undoManager else { throw Failure("window undo manager") }
+        // Shrink the document past the old viewport, including the empty-buffer case.
+        for start in [starts[940], 0] {
+            let selection = NSRange(location: start, length: sourceText.length - start)
+            document.navigate(to: destination, from: nil)
+            window.displayIfNeeded()
+            editor.setSelectedRange(selection)
+            undo.beginUndoGrouping()
+            editor.deleteBackward(nil)
+            editor.breakUndoCoalescing()
+            undo.endUndoGrouping()
+            window.displayIfNeeded()
+            let caret = NSRange(location: start, length: 0)
+            try expect(editor.string == sourceText.substring(to: start) && editor.selectedRange() == caret,
+                       "Backspace deletes the selection and collapses it to the first character")
+            let caretRect = editor.firstRect(forCharacterRange: caret, actualRange: nil)
+            let visible = window.convertToScreen(scroll.convert(scroll.bounds, to: nil))
+            try expect(caretRect.height > 0 && caretRect.intersects(visible),
+                       "the caret is visible on the first frame after deleting from a scrolled document")
+            undo.undo()
+            window.displayIfNeeded()
+            try expect(editor.string == source, "undo deletion in a long scrolled document")
+        }
     }
 
     static func checkScrolledZoom(in document: DocumentWindow) async throws {

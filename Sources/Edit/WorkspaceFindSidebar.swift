@@ -713,7 +713,7 @@ final class WorkspaceFindSidebar: NSObject, NSTableViewDataSource, NSTableViewDe
             document.window.makeFirstResponder(editor)
             editor.setCaretSelections([NSRange(location: NSMaxRange(destination.match.range), length: 0)])
         }
-        editor.scrollRangeToVisible(destination.match.range)
+        editor.revealRangeWithLayout(destination.match.range)
     }
 
     func refreshDecorations() {

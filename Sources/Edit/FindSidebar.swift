@@ -712,7 +712,7 @@ final class FindSidebar: NSObject, NSTableViewDataSource, NSTableViewDelegate {
         if previous != index { updateRowSelection(index) }
         if reveal, let index {
             results.scrollRowToVisible(index)
-            if !document.isShowingMarkdownPreview { document.editor.scrollRangeToVisible(matches[index].range) }
+            if !document.isShowingMarkdownPreview { document.editor.revealRangeWithLayout(matches[index].range) }
         }
         refreshDecorations()
     }
@@ -743,7 +743,7 @@ final class FindSidebar: NSObject, NSTableViewDataSource, NSTableViewDelegate {
         let editor = document.editor
         guard document.window.makeFirstResponder(editor) else { return }
         editor.setCaretSelections([caret])
-        editor.scrollRangeToVisible(caret)
+        editor.revealRangeWithLayout(caret)
     }
 
     private func activateResult() {

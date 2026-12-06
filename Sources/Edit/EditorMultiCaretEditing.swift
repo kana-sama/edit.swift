@@ -503,7 +503,13 @@ extension EditorTextView {
         didChangeText()
         multiCaret.isApplying = false
         breakUndoCoalescing()
-        if revealSelection, let primary = caretSelections.last { scrollRangeToVisible(primary) }
+        if revealSelection, let primary = caretSelections.last {
+            if conflictEditsAfter != nil {
+                revealRangeWithLayout(primary)
+            } else {
+                scrollRangeToVisible(primary)
+            }
+        }
 
         let ownsUndoGroup = (previousFocus != nil || manager?.groupsByEvent == false) && manager?.groupingLevel == 0 &&
             manager?.isUndoing == false && manager?.isRedoing == false
