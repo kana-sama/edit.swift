@@ -350,12 +350,15 @@ extension LanguageServerCheck {
         editor.setCaretSelections([NSRange(location: offset, length: 0)], record: false)
         editor.complete(nil)
         defer { editor.cancelOperation(nil) }
-        try await wait("show the selected analyzer completion with ZLS type above its documentation") {
+        try await wait("show the analyzer completion type in its list row and above its documentation") {
             guard editor.completionLabelsForCheck.first == "addPoint",
+                  let table = editor.completionListForCheck,
+                  let cell = table.view(atColumn: 0, row: 0, makeIfNecessary: true),
                   let documentation = editor.completionDocumentationForCheck,
                   let type = documentation.split(whereSeparator: \.isNewline).first else { return false }
+            let rowHasType = cell.subviews.contains { ($0 as? NSTextField)?.stringValue == String(type) }
             return type.hasPrefix("fn (") && type.contains("i32") && documentation.contains("Adds two pixel offsets.") &&
-                editor.completionDocumentationFrameForCheck != nil
+                rowHasType && editor.completionDocumentationFrameForCheck != nil
         }
     }
 

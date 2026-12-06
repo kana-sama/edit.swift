@@ -28,9 +28,11 @@ final class EditorLanguageAssistance {
         var resolved: LSPCompletionItem?
 
         var rows: [EditorCompletionChoices.Item] {
-            guard let path else { return items.map(\.row) }
             return items.map { candidate in
                 guard case .server(let item) = candidate else { return candidate.row }
+                guard let path else {
+                    return .init(label: item.label, detail: type(for: item) ?? item.detail)
+                }
                 let label: String
                 let detail: String?
                 switch item.kind {
@@ -47,6 +49,19 @@ final class EditorLanguageAssistance {
                 }
                 return .init(label: label, detail: detail)
             }
+        }
+
+        func type(for item: LSPCompletionItem, resolvedDetail: String? = nil) -> String? {
+            let server = context.session.server
+            guard server.handles(.zig), EditorLanguageAssistance.hasZigType(item) else { return nil }
+            func usable(_ value: String?) -> String? {
+                guard let value = value?.trimmingCharacters(in: .whitespacesAndNewlines),
+                      !value.isEmpty, value != item.label else { return nil }
+                return value
+            }
+            let supplementary = metadata(for: item)
+            return usable(supplementary?.detail) ?? usable(supplementary?.labelDetails?.description)
+                ?? usable(resolvedDetail) ?? usable(item.detail) ?? (server == .zls ? usable(item.labelDetails?.description) : nil)
         }
 
         func metadata(for item: LSPCompletionItem) -> LSPCompletionItem? {
@@ -386,9 +401,8 @@ final class EditorLanguageAssistance {
                   var current = completion, current.context == state, current.caret == caret else { return }
             current.supplemental = Dictionary(grouping: supplement.items, by: \.label)
             completion = current
-            if path != nil {
-                choices.update(current.rows, selected: current.selected, pending: false, pathCompletion: true)
-            } else if case .server(let item) = current.items[current.selected], Self.hasZigType(item),
+            choices.update(current.rows, selected: current.selected, pending: false, pathCompletion: path != nil)
+            if path == nil, case .server(let item) = current.items[current.selected], Self.hasZigType(item),
                       let details = current.metadata(for: item), details.detail != nil || details.labelDetails?.description != nil {
                 showCompletionDocumentation()
             }
@@ -518,20 +532,7 @@ final class EditorLanguageAssistance {
             let resolved = completion.resolved
             let doc = resolved?.documentation ?? item.documentation
             let detail = resolved?.detail ?? item.detail
-            let server = completion.context.session.server
-            let leadingType: String?
-            if server.handles(.zig), Self.hasZigType(item) {
-                func usable(_ value: String?) -> String? {
-                    guard let value = value?.trimmingCharacters(in: .whitespacesAndNewlines),
-                          !value.isEmpty, value != item.label else { return nil }
-                    return value
-                }
-                let supplementary = completion.metadata(for: item)
-                leadingType = usable(supplementary?.detail) ?? usable(supplementary?.labelDetails?.description)
-                    ?? usable(detail) ?? (server == .zls ? usable(item.labelDetails?.description) : nil)
-            } else {
-                leadingType = nil
-            }
+            let leadingType = completion.type(for: item, resolvedDetail: resolved?.detail)
             let content: EditorHoverContent?
             if let doc, !doc.value.isEmpty {
                 content = EditorHoverContent(text: doc.value, isMarkdown: doc.isMarkdown, preservesSoftBreaks: true)
@@ -544,7 +545,7 @@ final class EditorLanguageAssistance {
         }
     }
 
-    private static func hasZigType(_ item: LSPCompletionItem) -> Bool {
+    private nonisolated static func hasZigType(_ item: LSPCompletionItem) -> Bool {
         // CompletionItemKind for methods, functions, constructors, fields, variables, classes,
         // properties, enums and their members, constants, structs, and type parameters.
         guard let kind = item.kind else { return false }

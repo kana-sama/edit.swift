@@ -112,7 +112,7 @@ Edit discovers and runs [Zig tests from CodeLens](features/test-codelens/spec.md
 - [x] Discover Zig projects and launch the ZLS executable from PATH. [Edit specification](features/lsp/spec.md#server-discovery-and-session)
 - [x] Render ZLS hover declarations, inferred types and clickable links to local type definitions. [Edit specification](features/lsp/spec.md#hover)
 - [x] Rename Zig identifiers that require quoting or escapes. [Edit specification](features/lsp-rename/spec.md)
-- [x] Use ZLS types in the selected completion item's documentation and show module paths alongside file and directory results inside `@import`. [Edit specification](features/zig-analyzer/spec.md#completion) · [ZLS completion implementation][zls-completion]
+- [x] Show ZLS types in the Zig completion list and the selected item's documentation. Show module paths alongside file and directory results inside `@import`. [Edit specification](features/zig-analyzer/spec.md#completion) · [ZLS completion implementation][zls-completion]
 - [ ] Offer Zig completion snippets, editable argument placeholders and signature details in completion labels. [ZLS configuration][zls-config]
 - [ ] Show Zig build-on-save diagnostics, including support for a project’s `check` build step and custom build arguments. [ZLS build-on-save guide][zls-build]
 - [ ] Surface Zig quick fixes, Organize Imports and Fix All, including the `force_autofix` save hook. [ZLS code actions][zls-actions] · [ZLS configuration][zls-config]

@@ -31,7 +31,7 @@ Request both hovers for the same synchronized snapshot. Accept the supplemental 
 
 ## Completion
 
-Take entries, insertion edits and resolved documentation from zig-analyzer. Request ZLS completion data for the same position and use its type information for compatible matching entries. Show the type as the first code block in the selected item's documentation pane. Resolve and apply the item on the connection that produced it. Discard supplemental data superseded by editing, caret movement, a file switch or a server restart.
+Take entries, insertion edits and resolved documentation from zig-analyzer. Request ZLS completion data for the same position and use its type information for compatible matching entries. Show types next to their names in the left list and as the first code block in the selected item's documentation pane. Update the visible rows in place when the types arrive. Resolve and apply the item on the connection that produced it. Discard supplemental data superseded by editing, caret movement, a file switch or a server restart.
 
 Inside the string argument of `@import`, show a wider results list with module or file paths on the right, using the appropriate relative or absolute path where it is available. Use paths from ZLS for matching entries and paths available from the insertion source when ZLS is unavailable. Hide the documentation pane there. Use the normal two-column popup for other completion results.
 

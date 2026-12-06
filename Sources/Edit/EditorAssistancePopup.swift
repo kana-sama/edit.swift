@@ -143,7 +143,7 @@ final class EditorCompletionChoices: NSObject, NSTableViewDataSource, NSTableVie
             if table.selectedRow != selected { select(selected) }
             return
         }
-        if panel != nil, self.pathCompletion, pathCompletion,
+        if panel != nil, self.pathCompletion == pathCompletion,
            self.items.map(\.label) == items.map(\.label) {
             let changed = IndexSet(items.indices.filter { self.items[$0] != items[$0] })
             self.items = items
