@@ -6,11 +6,12 @@ struct EditorLanguageHover: Sendable {
     let range: NSRange?
     let server: LanguageServer
     let solidityDocumentation: SolarHover.Documentation?
-    let zlsSupplement: ZLSHover?
+    var zlsSupplement: ZLSHover? = nil
+    var reservesZLSRow = false
 
     var presentation: EditorHoverPresentation {
         EditorHoverPresentation(text: text, isMarkdown: isMarkdown, server: server, solidityDocumentation: solidityDocumentation,
-                                zlsSupplement: zlsSupplement)
+                                zlsSupplement: zlsSupplement, reservesZLSRow: reservesZLSRow)
     }
 }
 
@@ -508,6 +509,8 @@ struct EditorHoverPlacement {
 final class EditorHoverPopover {
     private let panel: HoverPanel
     private let content: HoverSurface
+    private let screenFrame: NSRect
+    private let pointerX: CGFloat?
     let anchor: NSRect
 
     var window: NSWindow { panel }
@@ -528,6 +531,8 @@ final class EditorHoverPopover {
         else { return nil }
 
         self.anchor = anchor
+        self.screenFrame = screenFrame
+        self.pointerX = pointerX
 #if EDIT_AGENT_CHECKS
         pointerScreenXForCheck = placement.frame.minX + placement.shape.pointerX
 #endif
@@ -549,6 +554,19 @@ final class EditorHoverPopover {
         if owner.isVisible { owner.addChildWindow(panel, ordered: .above) }
     }
 
+    func update(_ presentation: EditorHoverPresentation) {
+        let frame = panel.frame
+        guard let layout = EditorHoverLayout(presentation, maximumWidth: frame.width, fixedWidth: true),
+              let placement = EditorHoverPlacement(
+                  anchor: anchor,
+                  contentSize: NSSize(width: frame.width, height: max(layout.view.frame.height, frame.height - AnchoredPopoverShape.pointerHeight)),
+                  screen: screenFrame, pointerX: pointerX, prefersAbove: frame.minY > anchor.maxY, allowFlipping: false)
+        else { return }
+        if placement.frame != frame { panel.setFrame(placement.frame, display: false) }
+        content.update(placement: placement, layout: layout)
+        if placement.frame != frame { panel.invalidateShadow() }
+    }
+
     func close(restoreFocus: Bool) {
         let owner = panel.parent
         let wasKey = panel.isKeyWindow
@@ -568,7 +586,8 @@ private final class HoverSurface: AnchoredPopoverSurface, NSTextViewDelegate {
     private let onEnter: () -> Void
     private let onExit: () -> Void
     private var area: NSTrackingArea?
-    private let textViews: [HoverTextView]
+    private let scroll = NSScrollView()
+    private var textViews: [HoverTextView] = []
 
     var selecting: Bool { textViews.contains(where: \.selecting) }
 
@@ -577,23 +596,39 @@ private final class HoverSurface: AnchoredPopoverSurface, NSTextViewDelegate {
         self.onNavigate = onNavigate
         self.onEnter = onEnter
         self.onExit = onExit
-        textViews = layout.textViews
         super.init(frame: NSRect(origin: .zero, size: placement.frame.size))
         identifier = .init("EditorLanguageHover")
-        applyOutline(placement.shape)
-
-        for text in textViews { text.delegate = self }
-
-        let scroll = NSScrollView(frame: placement.shape.contentFrame)
         scroll.drawsBackground = false
-        scroll.hasVerticalScroller = layout.view.frame.height > scroll.frame.height
         scroll.scrollerStyle = .overlay
         scroll.autohidesScrollers = true
-        scroll.documentView = layout.view
         addSubview(scroll)
+        update(placement: placement, layout: layout)
     }
 
     required init?(coder: NSCoder) { fatalError("Language hover surfaces are created in code.") }
+
+    func update(placement: EditorHoverPlacement, layout: EditorHoverLayout) {
+        let origin = scroll.contentView.bounds.origin
+        let focused = window?.firstResponder as? HoverTextView
+        let selection = focused?.selectedRanges
+        let replacement = focused.flatMap { old in
+            layout.textViews.first { $0.identifier == old.identifier && $0.string == old.string }
+        }
+        textViews = layout.textViews
+        for text in textViews { text.delegate = self }
+        if scroll.frame != placement.shape.contentFrame {
+            setFrameSize(placement.frame.size)
+            applyOutline(placement.shape)
+            scroll.frame = placement.shape.contentFrame
+        }
+        scroll.hasVerticalScroller = layout.view.frame.height > scroll.frame.height
+        scroll.documentView = layout.view
+        if let replacement, let selection, window?.makeFirstResponder(replacement) == true {
+            replacement.selectedRanges = selection
+        }
+        scroll.contentView.scroll(to: origin)
+        scroll.reflectScrolledClipView(scroll.contentView)
+    }
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()

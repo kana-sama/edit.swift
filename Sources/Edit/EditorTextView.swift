@@ -98,7 +98,7 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
     private var didTypeForLanguageAssistance = false
     private var languageTrackingArea: NSTrackingArea?
     var languageProbe: ((Int, NSRange) async -> NSRange?)?
-    var languageHover: ((Int, NSRange) async -> EditorLanguageHover?)?
+    var languageHover: ((Int, NSRange, @escaping @MainActor (EditorLanguageHover) async -> Void) async -> EditorLanguageHover?)?
     var languageFollowLink: ((Int, NSRange) -> Void)?
     var languageFollowHoverLink: ((LSPLocation, NSRange) -> Void)?
     var onRenameSymbol: (() -> Bool)?

@@ -42,6 +42,7 @@ enum EditorHoverPresentation: Sendable {
 
         let kind: Kind
         let content: EditorHoverContent
+        var isPlaceholder = false
     }
 
     case markdown(EditorHoverContent)
@@ -57,7 +58,7 @@ enum EditorHoverPresentation: Sendable {
     }
 
     init(text: String, isMarkdown: Bool, server: LanguageServer? = nil, solidityDocumentation: SolarHover.Documentation? = nil,
-         zlsSupplement: ZLSHover? = nil) {
+         zlsSupplement: ZLSHover? = nil, reservesZLSRow: Bool = false) {
         if isMarkdown, server == .solidity {
             let content = EditorHoverContent(text: SolarHover.markdownWithoutCommentMargins(text), isMarkdown: true)
             let sections = content.natSpecSections(source: solidityDocumentation)
@@ -76,7 +77,10 @@ enum EditorHoverPresentation: Sendable {
         }
         if server == .zigAnalyzer {
             let analyzer = isMarkdown ? ZigAnalyzerHover.sections(in: text) : nil
-            let type = zlsSupplement.flatMap(Self.zlsType)
+            var type = zlsSupplement.flatMap(Self.zlsType)
+            if type == nil, reservesZLSRow {
+                type = Section(kind: .type, content: EditorHoverContent(code: ["u8"], language: .zig), isPlaceholder: true)
+            }
             let links = zlsSupplement.flatMap(Self.zlsLinks)
             if analyzer != nil || type != nil || links != nil {
                 var sections = analyzer ?? [Section(kind: .documentation, content: EditorHoverContent(text: text, isMarkdown: isMarkdown))]
@@ -120,7 +124,7 @@ struct EditorHoverLayout {
     let view: NSView
     let textViews: [HoverTextView]
 
-    init?(_ presentation: EditorHoverPresentation, maximumWidth: CGFloat) {
+    init?(_ presentation: EditorHoverPresentation, maximumWidth: CGFloat, fixedWidth: Bool = false) {
         switch presentation {
         case .markdown(let content):
             let inset = NSSize(width: 12, height: 10)
@@ -134,7 +138,7 @@ struct EditorHoverLayout {
             view = text
             textViews = [text]
         case .structured(let sections):
-            guard let contents = HoverSectionsView(sections, maximumWidth: maximumWidth) else { return nil }
+            guard let contents = HoverSectionsView(sections, maximumWidth: maximumWidth, fixedWidth: fixedWidth) else { return nil }
             view = contents
             textViews = contents.textViews
         case .diagnostics(let messages, let isInformation, let leanInput):
@@ -230,7 +234,7 @@ private final class HoverSectionsView: NSView {
 
     override var isFlipped: Bool { true }
 
-    init?(_ sections: [EditorHoverPresentation.Section], maximumWidth: CGFloat) {
+    init?(_ sections: [EditorHoverPresentation.Section], maximumWidth: CGFloat, fixedWidth: Bool = false) {
         let inset: CGFloat = 12
         let rowSpacing: CGFloat = 8
         let fieldGroupSpacing: CGFloat = 16
@@ -284,8 +288,8 @@ private final class HoverSectionsView: NSView {
             guard availableWidth > 0, let size = row.body.measure(at: availableWidth) else { return nil }
             preferredWidth = max(preferredWidth, insets.leading + max(104, size.width) + insets.trailing)
         }
-        let width = min(maximumWidth, preferredWidth)
-        textViews = rows.map { $0.body }
+        let width = fixedWidth ? maximumWidth : min(maximumWidth, preferredWidth)
+        textViews = zip(sections, rows).compactMap { section, row in section.isPlaceholder ? nil : row.body }
         super.init(frame: .zero)
 
         var top = inset
@@ -316,12 +320,13 @@ private final class HoverSectionsView: NSView {
                 labelFrame = NSRect(x: inset, y: baseline - labelBaseline, width: labelWidth, height: labelHeight)
                 bodyTop = baseline - bodyBaseline
             }
-            row.label.frame = row.label.frame(forAlignmentRect: labelFrame)
-            addSubview(row.label)
-
             let bodyFrame = NSRect(x: bodyLeading, y: bodyTop, width: bodyWidth, height: size.height)
             let paddedBody = bodyFrame.insetBy(dx: -padding.width, dy: -padding.height)
-            if row.isCode {
+            if !sections[index].isPlaceholder {
+                row.label.frame = row.label.frame(forAlignmentRect: labelFrame)
+                addSubview(row.label)
+            }
+            if row.isCode && !sections[index].isPlaceholder {
                 let background = NSBox(frame: paddedBody)
                 background.boxType = .custom
                 background.titlePosition = .noTitle
@@ -341,8 +346,10 @@ private final class HoverSectionsView: NSView {
                 rail.setAccessibilityElement(false)
                 addSubview(rail)
             }
-            row.body.frame = bodyFrame
-            addSubview(row.body)
+            if !sections[index].isPlaceholder {
+                row.body.frame = bodyFrame
+                addSubview(row.body)
+            }
             top = max(labelFrame.maxY, paddedBody.maxY)
             if index < rows.count - 1 {
                 top += kind == .parameters && sections[index + 1].kind == .returns ? fieldGroupSpacing : rowSpacing

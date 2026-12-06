@@ -99,6 +99,9 @@ final class DocumentLanguageFeatures: NSObject, NSUserInterfaceValidations {
     private var referenceID: UInt64 = 0
     private var isClosed = false
     private(set) var pathsWithErrors: Set<String> = []
+#if EDIT_AGENT_CHECKS
+    var beforeApplyZLSHoverForCheck: (() async -> Void)?
+#endif
 
     init(document: DocumentWindow, app: Edit) {
         self.document = document
@@ -120,9 +123,9 @@ final class DocumentLanguageFeatures: NSObject, NSUserInterfaceValidations {
             }
         }
         document.editor.languageProbe = { [weak self] offset, word in await self?.probe(at: offset, word: word) }
-        document.editor.languageHover = { [weak self] offset, word in
+        document.editor.languageHover = { [weak self] offset, word, showPrimary in
             guard let self, document.editor.languageAssistance?.isPresenting != true else { return nil }
-            return await hover(at: offset, word: word)
+            return await hover(at: offset, word: word, showPrimary: showPrimary)
         }
         document.editor.languageFollowLink = { [weak self] offset, word in self?.followLink(at: offset, word: word) }
         document.editor.languageFollowHoverLink = { [weak self] location, word in self?.followHoverLink(location, from: word) }
@@ -484,13 +487,14 @@ final class DocumentLanguageFeatures: NSObject, NSUserInterfaceValidations {
         return try await provider.definition(at: trailing).filter(coversGlyph)
     }
 
-    func hover(at offset: Int, word: NSRange) async -> EditorLanguageHover? {
+    func hover(at offset: Int, word: NSRange,
+               showPrimary: (@MainActor (EditorLanguageHover) async -> Void)? = nil) async -> EditorLanguageHover? {
         guard let provider = sourceSession(supporting: \.supportsHover), let query = query(for: provider) else { return nil }
-        let zls = provider.server == .zigAnalyzer ? session(for: .zls) : nil
-        async let supplement = supplementalZLSHover(from: zls, at: offset)
+        let zls = provider.server == .zigAnalyzer ? session(for: .zls).flatMap { $0.supportsHover ? $0 : nil } : nil
+        let zlsQuery = zls.flatMap { self.query(for: $0) }
+        async let supplement = supplementalZLSHover(from: zls, query: zlsQuery, at: offset)
         guard let result = try? await provider.hover(at: offset),
               isCurrent(query) else { return nil }
-        let zlsHover = await supplement
         let range = result.range?.nsRange(in: query.text)
         // OLS sometimes returns the package declaration range for an import hover.
         let anchor = range.flatMap { query.server == .odin && !NSLocationInRange(offset, $0) ? nil : $0 }
@@ -500,14 +504,31 @@ final class DocumentLanguageFeatures: NSObject, NSUserInterfaceValidations {
             nil as SolarHover.Documentation?
         }
         guard isCurrent(query) else { return nil }
-        return EditorLanguageHover(text: result.content, isMarkdown: result.isMarkdown, range: anchor ?? word,
-                                   server: query.server, solidityDocumentation: documentation, zlsSupplement: zlsHover)
+        var hover = EditorLanguageHover(text: result.content, isMarkdown: result.isMarkdown, range: anchor ?? word,
+                                        server: query.server, solidityDocumentation: documentation)
+        let hasPreview = zlsQuery.map(isCurrent) == true && showPrimary != nil
+        if hasPreview {
+            hover.reservesZLSRow = true
+            await showPrimary?(hover)
+            hover.reservesZLSRow = false
+        }
+        let zlsHover = await supplement
+        guard isCurrent(query) else { return nil }
+        if let zlsHover, let zlsQuery, isCurrent(zlsQuery), !zlsHover.types.isEmpty || !zlsHover.references.isEmpty {
+            hover.zlsSupplement = zlsHover
+        } else if hasPreview {
+            return nil
+        }
+        return hover
     }
 
-    private func supplementalZLSHover(from provider: LanguageServerSession?, at offset: Int) async -> ZLSHover? {
-        guard let provider, provider.supportsHover, let query = query(for: provider),
-              let response = try? await provider.hover(at: offset, timeout: 0.45),
+    private func supplementalZLSHover(from provider: LanguageServerSession?, query: Query?, at offset: Int) async -> ZLSHover? {
+        guard let provider, let query, let response = try? await provider.hover(at: offset),
               isCurrent(query), response.isMarkdown else { return nil }
+#if EDIT_AGENT_CHECKS
+        await beforeApplyZLSHoverForCheck?()
+#endif
+        guard isCurrent(query) else { return nil }
         if let range = response.range {
             guard let anchor = range.nsRange(in: query.text), NSLocationInRange(offset, anchor) else { return nil }
         }

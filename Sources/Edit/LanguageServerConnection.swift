@@ -411,8 +411,8 @@ final class LanguageServerConnection: @unchecked Sendable {
         return fileLocations(locations)
     }
 
-    func hover(at offset: Int, in snapshot: LSPDocument, timeout: TimeInterval) async throws -> LSPHover? {
-        let response = try await request(.hover(offset), document: snapshot, timeout: timeout)
+    func hover(at offset: Int, in snapshot: LSPDocument) async throws -> LSPHover? {
+        let response = try await request(.hover(offset), document: snapshot)
         let hover = try JSONDecoder().decode(Reply<LSPHover>.self, from: response).result
         return hover.flatMap { $0.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0 }
     }

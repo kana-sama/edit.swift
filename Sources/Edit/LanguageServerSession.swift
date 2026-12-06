@@ -276,11 +276,11 @@ final class LanguageServerSession {
         return result
     }
 
-    func hover(at offset: Int, timeout: TimeInterval = 5) async throws -> LSPHover? {
+    func hover(at offset: Int) async throws -> LSPHover? {
         guard supportsHover, let connection else { throw LSPFailure.unavailable }
         let snapshot = document
         let generation = generation
-        let result = try await connection.hover(at: offset, in: snapshot, timeout: timeout)
+        let result = try await connection.hover(at: offset, in: snapshot)
         try validate(revision: snapshot.revision, generation: generation)
         return result
     }

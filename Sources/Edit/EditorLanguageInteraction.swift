@@ -112,7 +112,7 @@ final class EditorLanguageInteraction: NSObject {
     func pointerExited() {
         cancelProbe()
         setLink(nil)
-        cancelHoverRequest()
+        if hoverTarget != popoverTarget { cancelHoverRequest() }
         scheduleDeparture()
     }
 
@@ -340,27 +340,42 @@ final class EditorLanguageInteraction: NSObject {
         guard beginHover(key) else { return }
         hoverTask = Task { [weak self] in
             do { try await Task.sleep(for: Self.hoverDelay) } catch { return }
-            let reply = await request?(target.offset, target.word)
-            guard !Task.isCancelled else { return }
-            let response = reply.flatMap { $0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0 }
-            guard input != nil || response != nil else {
-                self?.hoverTask = nil
-                return
+            let reply = await request?(target.offset, target.word) { [weak self] primary in
+                await self?.displaySymbolHover(primary, input: input, key: key, anchor: anchor, word: target.word)
             }
-            let parse = Task.detached(priority: .userInitiated) { () -> EditorHoverPresentation? in
-                if let input {
-                    let documentation = response.map { EditorHoverContent(text: $0.text, isMarkdown: $0.isMarkdown) }
-                    return .structured(EditorHoverContent.leanHoverSections(inputs: input.inputs, documentation: documentation))
-                }
-                return response?.presentation
-            }
-            let content = await withTaskCancellationHandler { await parse.value } onCancel: { parse.cancel() }
-            guard !Task.isCancelled, let self, hoverTarget == key, let content else { return }
+            guard !Task.isCancelled, let self, hoverTarget == key else { return }
+            await displaySymbolHover(reply, input: input, key: key, anchor: anchor, word: target.word)
+            guard !Task.isCancelled, hoverTarget == key else { return }
             hoverTask = nil
-            closePopover(restoreFocus: true)
-            show(content, at: input?.range ?? response?.range ?? target.word, fallback: anchor)
-            if popover != nil { popoverTarget = key }
         }
+    }
+
+    private func displaySymbolHover(_ reply: EditorLanguageHover?, input: LeanInputHint?, key: HoverTarget,
+                                    anchor: NSRange, word: NSRange) async {
+        guard !Task.isCancelled, hoverTarget == key else { return }
+        let response = reply.flatMap { $0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0 }
+        guard input != nil || response != nil else { return }
+        let parse = Task.detached(priority: .userInitiated) { () -> EditorHoverPresentation? in
+            if let input {
+                let documentation = response.map { EditorHoverContent(text: $0.text, isMarkdown: $0.isMarkdown) }
+                return .structured(EditorHoverContent.leanHoverSections(inputs: input.inputs, documentation: documentation))
+            }
+            return response?.presentation
+        }
+        let content = await withTaskCancellationHandler { await parse.value } onCancel: { parse.cancel() }
+        guard !Task.isCancelled, hoverTarget == key, let content else { return }
+
+        if popoverTarget == key, let popover {
+            while popover.isSelecting {
+                do { try await Task.sleep(for: .milliseconds(30)) } catch { return }
+                guard hoverTarget == key, self.popover === popover else { return }
+            }
+            popover.update(content)
+            return
+        }
+        closePopover(restoreFocus: true)
+        show(content, at: input?.range ?? response?.range ?? word, fallback: anchor)
+        if popover != nil { popoverTarget = key }
     }
 
     private func updateDiagnosticHover(_ diagnostic: EditorDiagnosticHover, pointerX: CGFloat, input: LeanInputHint?) {
@@ -386,7 +401,7 @@ final class EditorLanguageInteraction: NSObject {
 
     private func beginHover(_ target: HoverTarget) -> Bool {
         if popoverTarget == target {
-            cancelHoverRequest()
+            if hoverTarget != target { cancelHoverRequest() }
             dismissTask?.cancel()
             dismissTask = nil
             return false
@@ -422,7 +437,7 @@ final class EditorLanguageInteraction: NSObject {
     private func pointerEnteredPopover() {
         cancelProbe()
         setLink(nil)
-        cancelHoverRequest()
+        if hoverTarget != popoverTarget { cancelHoverRequest() }
         dismissTask?.cancel()
         dismissTask = nil
     }
@@ -435,6 +450,7 @@ final class EditorLanguageInteraction: NSObject {
             dismissTask = nil
             let point = NSEvent.mouseLocation
             guard !popover.anchor.contains(point), !popover.frame.contains(point), !popover.isSelecting else { return }
+            if hoverTarget == popoverTarget { cancelHoverRequest() }
             closePopover(restoreFocus: true)
         }
     }

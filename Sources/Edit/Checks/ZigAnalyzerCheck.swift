@@ -141,25 +141,7 @@ extension LanguageServerCheck {
         try expect(try await !zig.formatting(tabSize: 4, insertSpaces: true).isEmpty, "format the unspaced call")
         try await checkZigCompletionDocumentation(in: document, at: offset)
 
-        document.window.makeFirstResponder(editor)
-        let typeName = buffer.range(of: "PixelPoint")
-        editor.scrollRangeToVisible(typeName)
-        document.window.layoutIfNeeded()
-        if let layout = editor.textLayoutManager { layout.ensureLayout(for: layout.documentRange) }
-        guard let rect = editor.highlightRects(for: [typeName]).first else { throw Failure("lay out the hover target") }
-        let point = editor.convert(NSPoint(x: rect.midX, y: rect.midY), to: nil)
-        editor.mouseMoved(with: try hoverMouseEvent(.mouseMoved, at: point, in: document.window))
-        try await wait("display the analyzer hover over the struct") { editor.languageHoverWindowForCheck != nil }
-        guard let panel = editor.languageHoverWindowForCheck, !panel.isVisible, let view = panel.contentView else {
-            throw Failure("capture the isolated native hover")
-        }
-        try expect(hoverBody(.declaration, in: view)?.string.contains("PixelPoint") == true &&
-                   hoverBody(.documentation, in: view)?.string == "A point in screen coordinates." &&
-                   hoverBody(.type, in: view)?.string == "type" &&
-                   hoverBody(.size, in: view)?.string == "8 bytes" && hoverBody(.alignment, in: view)?.string == "4 bytes",
-                   "display the live struct's merged Type, documentation and layout rows")
-        try capture(view)
-        editor.cancelOperation(nil)
+        try await checkProgressiveZigHover(in: document, type: buffer.range(of: "PixelPoint"), capture: capture)
 
         let zigGeneration = zig.generation
         try checkZigCards(in: lsp, zlsAction: "Stop", analyzerAction: "Stop", toggle: .zls)
@@ -346,6 +328,62 @@ extension LanguageServerCheck {
         try expect(ZigAnalyzerHover.sections(in: "Ordinary **Markdown**.") == nil, "preserve ordinary Markdown hovers")
     }
 
+    private static func checkProgressiveZigHover(in document: DocumentWindow, type: NSRange,
+                                                capture: (NSView) throws -> Void) async throws {
+        let editor = document.editor
+        let features = document.languageFeatures
+        let (held, release) = AsyncStream<Void>.makeStream()
+        var pending = false
+        features.beforeApplyZLSHoverForCheck = {
+            pending = true
+            for await _ in held { break }
+        }
+        defer {
+            features.beforeApplyZLSHoverForCheck = nil
+            release.finish()
+            editor.cancelOperation(nil)
+        }
+
+        document.window.makeFirstResponder(editor)
+        editor.scrollRangeToVisible(type)
+        document.window.layoutIfNeeded()
+        if let layout = editor.textLayoutManager { layout.ensureLayout(for: layout.documentRange) }
+        guard let rect = editor.highlightRects(for: [type]).first else { throw Failure("lay out the hover target") }
+        let point = editor.convert(NSPoint(x: rect.midX, y: rect.midY), to: nil)
+        let move = try hoverMouseEvent(.mouseMoved, at: point, in: document.window)
+        editor.mouseMoved(with: move)
+        try await wait("show the analyzer hover while the ZLS supplement is held") {
+            pending && editor.languageHoverWindowForCheck != nil
+        }
+        guard let panel = editor.languageHoverWindowForCheck, !panel.isVisible, let view = panel.contentView,
+              let declaration = hoverBody(.declaration, in: view), declaration.string.contains("PixelPoint") else {
+            throw Failure("display the primary declaration in the isolated hover")
+        }
+        let frame = panel.frame
+        let title = document.window.title
+        let source = editor.string
+        let selection = (declaration.string as NSString).range(of: "PixelPoint")
+        try expect(panel.makeFirstResponder(declaration), "select the declaration while the supplement is pending")
+        declaration.setSelectedRange(selection)
+        try expect(hoverBody(.type, in: view) == nil &&
+                   hoverBody(.documentation, in: view)?.string == "A point in screen coordinates." &&
+                   hoverBody(.size, in: view)?.string == "8 bytes" && hoverBody(.alignment, in: view)?.string == "4 bytes",
+                   "show the analyzer description and layout during the reserved Type row")
+        editor.mouseMoved(with: move)
+        try await Task.sleep(for: .milliseconds(520))
+        release.finish()
+        try await wait("fill the reserved row when ZLS finishes later") {
+            hoverBody(.type, in: view)?.string == "type"
+        }
+        let updatedDeclaration = hoverBody(.declaration, in: view)
+        try expect(editor.languageHoverWindowForCheck === panel && panel.frame == frame &&
+                   document.window.title == title && editor.string == source &&
+                   panel.firstResponder === updatedDeclaration && updatedDeclaration?.selectedRange() == selection,
+                   "apply a one-line Type without moving the hover or losing its selection")
+        updatedDeclaration?.setSelectedRange(NSRange(location: 0, length: 0))
+        try capture(view)
+    }
+
     private static func checkZigCompletionDocumentation(in document: DocumentWindow, at offset: Int) async throws {
         let editor = document.editor
         document.window.makeFirstResponder(editor)
@@ -454,6 +492,12 @@ extension LanguageServerCheck {
         features.perform(.stop, for: .zls)
         try await wait("keep analyzer completion available with ZLS stopped") { zls.state == .stopped && analyzer.supportsCompletion }
         try await checkSelectedType("show analyzer-resolved type in the selected row and first code block", fromZLS: false)
+        complete(at: buffer.range(of: "\"std\"").location + 1)
+        try await wait("show the analyzer's named module with an empty path when it supplies only a name") {
+            editor.completionLabelsForCheck.contains("std") &&
+                editor.languageAssistance?.completionPathDetailsForCheck["std"] == nil
+        }
+        editor.cancelOperation(nil)
 
         features.perform(.start, for: .zls)
         features.perform(.stop, for: .zigAnalyzer)
