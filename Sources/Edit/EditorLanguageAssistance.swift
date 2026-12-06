@@ -132,7 +132,7 @@ final class EditorLanguageAssistance {
     private let context: (Context.Operation) -> Context?
     private let completionMetadata: () -> Context?
     private var completion: Completion?
-    private var completionNotice: (context: Context, view: NSView)?
+    private var completionNotice: Context?
     private var signature: Signature?
     private var completionTask: Task<Void, Never>?
     private var signatureTask: Task<Void, Never>?
@@ -149,7 +149,6 @@ final class EditorLanguageAssistance {
     private var trackedCaret: Int?
     private var lastBufferEdit: ContinuousClock.Instant?
     private lazy var choices = EditorCompletionChoices { [weak self] row in self?.accept(row) }
-    private lazy var completionNoticePopup = EditorAssistancePopup(prefersAbove: false)
     private lazy var signaturePopup = EditorAssistancePopup(prefersAbove: true)
     private static let staleInterval: Duration = .milliseconds(300)
     private static let returnDelay: Duration = .milliseconds(200)
@@ -237,7 +236,7 @@ final class EditorLanguageAssistance {
     }
 
     func providerStateChanged() {
-        if let state = completion?.context ?? completionNotice?.context,
+        if let state = completion?.context ?? completionNotice,
            !hasSameProvider(state, for: .completion) { closeCompletion() }
         if let signatureContext, !hasSameProvider(signatureContext, for: .signatureHelp) { closeSignature() }
     }
@@ -291,26 +290,21 @@ final class EditorLanguageAssistance {
               let owner = editor.window, let anchor = Self.anchor(for: caret, in: editor) else {
             if isPresenting {
                 choices.close()
-                completionNoticePopup.close()
                 returnReadyAt = nil
                 signaturePopup.close()
             }
             return
         }
-        if completion != nil {
+        if completion != nil || completionNotice != nil {
             let wasVisible = choices.frame != nil
             choices.show(anchor, in: owner, appearance: editor.effectiveAppearance)
-            if !wasVisible, choices.frame != nil, completionIsAutomatic {
+            if completion != nil, !wasVisible, choices.frame != nil, completionIsAutomatic {
                 returnReadyAt = .now + Self.returnDelay
             }
         }
-        if let completionNotice {
-            completionNoticePopup.show(completionNotice.view, anchoredAt: anchor, in: owner,
-                                       appearance: editor.effectiveAppearance)
-        }
         if signature != nil, let signatureView {
             signaturePopup.show(signatureView, anchoredAt: anchor, in: owner, appearance: editor.effectiveAppearance,
-                                avoiding: choices.frame ?? completionNoticePopup.frame)
+                                avoiding: choices.frame)
         }
     }
 
@@ -429,25 +423,20 @@ final class EditorLanguageAssistance {
     }
 
     private func showErrorUnionNotice(in source: NSString, at caret: Int, context: Context, editor: EditorTextView) async {
-        guard let receiver = Self.memberReceiver(before: caret, in: source),
-              editor.syntaxHighlighting?.isInCommentOrString(at: receiver.location) != true else { return }
-        let name = source.substring(with: receiver)
-        guard name.wholeMatch(of: /[A-Za-z_][A-Za-z0-9_]*/) != nil,
-              let hover = try? await context.session.hover(at: receiver.location), hover.isMarkdown else { return }
-
-        let type: String?
-        switch context.session.server {
-        case .zigAnalyzer:
-            type = ZigAnalyzerHover.bindingType(in: hover.content, named: name)
-        case .zls:
-            let parsed = ZLSHover(markdown: hover.content)
-            type = if let parsed, parsed.types.count == 1, !parsed.hasMoreTypes { parsed.types.first } else { nil }
-        default:
-            return
+        let end = Self.skipZigSpace(before: caret - 1, in: source)
+        guard end > 0, editor.syntaxHighlighting?.isInCommentOrString(at: end - 1) != true else { return }
+        let code: String
+        if source.character(at: end - 1) == 41 {
+            guard let name = Self.zigCallee(beforeClosing: end - 1, in: source, editor: editor),
+                  let reply = try? await context.session.signatureHelp(at: end - 1),
+                  let signature = reply.signatures.first, reply.signatures.count == 1,
+                  Self.returnsZigErrorUnion(signature.label, named: name) else { return }
+            code = signature.label
+        } else {
+            guard let receiver = Self.memberReceiver(before: caret, in: source),
+                  let binding = await Self.zigErrorUnionBinding(receiver, in: source, session: context.session) else { return }
+            code = binding
         }
-        // Both servers render resolved error sets as error{…} or anyerror.
-        // Only the outer type of the receiver can block access to its members.
-        guard let type, type.prefixMatch(of: /(?:error\{[^}]*\}|anyerror)?!\s*\S/) != nil else { return }
 #if EDIT_AGENT_CHECKS
         if let beforeApplyCompletionNoticeForCheck { await beforeApplyCompletionNoticeForCheck() }
 #endif
@@ -455,9 +444,66 @@ final class EditorLanguageAssistance {
         let documentation = EditorHoverContent(
             text: "Handle the error with `try`, `catch`, or `if` before accessing members.", isMarkdown: true
         )
-        completionNotice = (context, Self.assistanceView(label: "\(name): \(type)", documentation: documentation))
+        completionNotice = context
+        choices.showNotice(EditorHoverContent(completionType: code, documentation: documentation))
         editor.invalidateLanguageInteraction()
         viewportChanged()
+    }
+
+    private static func zigErrorUnionBinding(_ receiver: NSRange, in source: NSString,
+                                            session: LanguageServerSession) async -> String? {
+        let name = source.substring(with: receiver)
+        guard name.wholeMatch(of: /[A-Za-z_][A-Za-z0-9_]*/) != nil,
+              let hover = try? await session.hover(at: receiver.location), hover.isMarkdown else { return nil }
+        let type: String?
+        switch session.server {
+        case .zigAnalyzer:
+            type = ZigAnalyzerHover.bindingType(in: hover.content, named: name)
+        case .zls:
+            let parsed = ZLSHover(markdown: hover.content)
+            type = if let parsed, parsed.types.count == 1, !parsed.hasMoreTypes { parsed.types.first } else { nil }
+        default:
+            return nil
+        }
+        guard let type, type.prefixMatch(of: /(?:error\{[^}]*\}|anyerror)?!\s*\S/) != nil else { return nil }
+        return "\(name): \(type)"
+    }
+
+    private static func zigCallee(beforeClosing closing: Int, in source: NSString, editor: EditorTextView) -> String? {
+        // Skip nested arguments and ignore delimiters inside comments and literals.
+        let delimiters = CharacterSet(charactersIn: "()")
+        var end = closing
+        var depth = 1
+        while end > 0 {
+            let delimiter = source.rangeOfCharacter(from: delimiters, options: .backwards, range: NSRange(0..<end))
+            guard delimiter.location != NSNotFound else { return nil }
+            end = delimiter.location
+            if editor.syntaxHighlighting?.isInCommentOrString(at: end) == true { continue }
+            depth += source.character(at: end) == 41 ? 1 : -1
+            if depth == 0 {
+                let name = prefix(in: source, endingAt: skipZigSpace(before: end, in: source))
+                return name.length > 0 ? source.substring(with: name) : nil
+            }
+        }
+        return nil
+    }
+
+    private static func skipZigSpace(before offset: Int, in source: NSString) -> Int {
+        var end = offset
+        while end > 0, [9, 10, 13, 32].contains(source.character(at: end - 1)) { end -= 1 }
+        return end
+    }
+
+    private static func returnsZigErrorUnion(_ signature: String, named name: String) -> Bool {
+        guard let head = signature.prefixMatch(of: /fn\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(/),
+              head.1 == name else { return false }
+        let opening = signature[..<head.range.upperBound].utf16.count - 1
+        let brackets = BracketMatching(text: signature, language: .zig, ignoredRanges: nil)
+        guard let parameters = brackets.pair(at: opening), parameters.opening.location == opening else { return false }
+        let type = (signature as NSString).substring(from: parameters.closing.upperBound)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        // The signature can name the error set, for example Error![]T.
+        return type.prefixMatch(of: /(?:error\{[^}]*\}|[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*)?\s*!\s*\S/) != nil
     }
 
     private static func requestMetadata(_ state: Context?, at caret: Int, trigger: String?) async -> LSPCompletionList? {
@@ -536,12 +582,7 @@ final class EditorLanguageAssistance {
             let signature = Signature(label: entry.label, parameter: parameter,
                                       documentation: value?.documentation ?? entry.documentation)
             self.signature = signature
-            signatureView = Self.assistanceView(
-                label: signature.label, parameter: signature.parameter,
-                documentation: signature.documentation.flatMap {
-                    $0.value.isEmpty ? nil : EditorHoverContent(text: $0.value, isMarkdown: $0.isMarkdown)
-                }
-            )
+            signatureView = Self.signatureView(for: signature)
             editor?.invalidateLanguageInteraction()
             viewportChanged()
         }
@@ -739,7 +780,6 @@ final class EditorLanguageAssistance {
         completionExpiry = nil
         completion = nil
         completionNotice = nil
-        completionNoticePopup.close()
         returnReadyAt = nil
         documentationTask?.cancel()
         documentationTask = nil
@@ -935,11 +975,10 @@ final class EditorLanguageAssistance {
         return anchor.isEmpty ? nil : anchor
     }
 
-    private static func assistanceView(label title: String, parameter: NSRange? = nil,
-                                       documentation: EditorHoverContent?) -> NSView {
+    private static func signatureView(for signature: Signature) -> NSView {
         let font = MonospaceFont.regular.at(12)
-        let label = NSMutableAttributedString(string: title, attributes: [.font: font, .foregroundColor: NSColor.labelColor])
-        if let parameter {
+        let label = NSMutableAttributedString(string: signature.label, attributes: [.font: font, .foregroundColor: NSColor.labelColor])
+        if let parameter = signature.parameter {
             label.addAttributes([.font: MonospaceFont.bold.at(12),
                                  .underlineStyle: NSUnderlineStyle.single.rawValue], range: parameter)
         }
@@ -947,12 +986,13 @@ final class EditorLanguageAssistance {
         let textWidth = width - 24
         let code = NSTextField(wrappingLabelWithString: "")
         code.attributedStringValue = label
-        code.setAccessibilityLabel(title)
+        code.setAccessibilityLabel(signature.label)
         let height = code.cell?.cellSize(forBounds: NSRect(x: 0, y: 0, width: textWidth, height: 140)).height ?? 18
         var contentsHeight = height + 18
         let view = NSView(frame: NSRect(x: 0, y: 0, width: width, height: contentsHeight))
-        if let documentation {
-            let attributed = documentation.attributedText(maximumWidth: textWidth)
+        if let documentation = signature.documentation, !documentation.value.isEmpty {
+            let attributed = EditorHoverContent(text: documentation.value, isMarkdown: documentation.isMarkdown)
+                .attributedText(maximumWidth: textWidth)
             let text = NSTextField(wrappingLabelWithString: "")
             text.attributedStringValue = attributed
             text.maximumNumberOfLines = 4
@@ -1058,10 +1098,8 @@ final class EditorLanguageAssistance {
 #if EDIT_AGENT_CHECKS
     var completionRequestForCheck: Task<Void, Never>? { completionTask }
     var beforeApplyCompletionNoticeForCheck: (() async -> Void)?
-    var completionNoticeFrameForCheck: NSRect? { completionNoticePopup.frame }
-    var completionNoticeTextForCheck: [String] {
-        completionNotice?.view.subviews.compactMap { ($0 as? NSTextField)?.stringValue } ?? []
-    }
+    var completionNoticeFrameForCheck: NSRect? { completionNotice == nil ? nil : choices.frame }
+    var completionNoticeHasSyntaxColorsForCheck: Bool { choices.documentationHasSyntaxColorsForCheck }
     var completionLabelsForCheck: [String] { completion?.items.map(\.label) ?? [] }
     var completionPathDetailsForCheck: [String: String] {
         guard let completion, completion.path != nil else { return [:] }

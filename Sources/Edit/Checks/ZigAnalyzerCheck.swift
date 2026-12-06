@@ -36,6 +36,7 @@ extension LanguageServerCheck {
             pub fn allocate(allocator: std.mem.Allocator) !void {
                 const result = allocator.create(u8);
                 _ = result;
+                _ = std.testing.allocator.alloc(u8, 10);
             }
 
             """
@@ -581,6 +582,7 @@ extension LanguageServerCheck {
         try expect(receiver.location != NSNotFound, "find the allocation result")
         let caret = receiver.upperBound - 1
         let empty = NSRange(location: caret, length: 0)
+        var editLocation = caret
         func press(_ character: String, keyCode: UInt16) throws {
             guard let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
                                               windowNumber: document.window.windowNumber, context: nil,
@@ -590,9 +592,10 @@ extension LanguageServerCheck {
             }
             editor.keyDown(with: event)
         }
-        func typeDot() throws {
+        func typeDot(at offset: Int? = nil) throws {
+            editLocation = offset ?? caret
             document.window.makeFirstResponder(editor)
-            editor.setCaretSelections([empty], record: false)
+            editor.setCaretSelections([NSRange(location: editLocation, length: 0)], record: false)
             try press(".", keyCode: 47)
         }
         func deleteDot() {
@@ -605,7 +608,7 @@ extension LanguageServerCheck {
             heldReply?.resume()
             assistance.dismiss()
             let inserted = editor.string.utf16.count - original.utf16.count
-            if inserted > 0 { editor.insertText("", replacementRange: NSRange(location: caret, length: inserted)) }
+            if inserted > 0 { editor.insertText("", replacementRange: NSRange(location: editLocation, length: inserted)) }
         }
         assistance.beforeApplyCompletionNoticeForCheck = {
             await withCheckedContinuation { heldReply = $0 }
@@ -625,11 +628,21 @@ extension LanguageServerCheck {
         try typeDot()
         try await wait("show the \(server.name) error union notice after typing a dot") {
             assistance.completionNoticeFrameForCheck != nil &&
-                assistance.completionNoticeTextForCheck.contains("result: error{OutOfMemory}!*u8") &&
-                assistance.completionNoticeTextForCheck.contains { $0.contains("Handle the error") }
+                editor.completionDocumentationForCheck?.contains("result: error{OutOfMemory}!*u8") == true &&
+                editor.completionDocumentationForCheck?.contains("Handle the error") == true
         }
-        try expect(editor.completionLabelsForCheck.isEmpty && document.window.firstResponder === editor,
-                   "show an informational popup and leave focus in the editor")
+        guard let frame = editor.completionFrameForCheck, let anchor = editor.completionCaretFrameForCheck,
+              let screen = document.window.screen else { throw Failure("measure the completion notice at the caret") }
+        let rightSpace = screen.visibleFrame.maxX - 8 - anchor.maxX - 4
+        try expect(editor.completionLabelsForCheck.isEmpty && editor.completionListForCheck == nil &&
+                   editor.completionDocumentationFrameForCheck == frame &&
+                   assistance.completionNoticeHasSyntaxColorsForCheck && document.window.firstResponder === editor,
+                   "use the full completion panel for the colored notice and retain editor focus")
+        if rightSpace >= 550 {
+            let expectedX = anchor.maxX + 4
+            try expect(abs(frame.width - 550) <= 1 && abs(frame.minX - expectedX) <= 1,
+                       "use the regular completion width and anchor (panel \(frame), expected x \(expectedX))")
+        }
         try press("\u{1B}", keyCode: 53)
         try expect(assistance.completionNoticeFrameForCheck == nil, "dismiss the notice with Escape")
 
@@ -639,6 +652,18 @@ extension LanguageServerCheck {
         try press("\r", keyCode: 36)
         try expect(editor.string.contains("result.\n") && assistance.completionNoticeFrameForCheck == nil,
                    "insert a newline and dismiss the notice on Return")
+        let added = editor.string.utf16.count - original.utf16.count
+        editor.insertText("", replacementRange: NSRange(location: caret, length: added))
+
+        let call = (original as NSString).range(of: "std.testing.allocator.alloc(u8, 10)")
+        try expect(call.location != NSNotFound, "find the direct allocation call")
+        try typeDot(at: call.upperBound)
+        try await wait("show the \(server.name) error union notice for a direct call") {
+            assistance.completionNoticeFrameForCheck != nil &&
+                editor.completionDocumentationForCheck?.contains("fn alloc(") == true &&
+                editor.completionDocumentationForCheck?.contains("![]T") == true &&
+                assistance.completionNoticeHasSyntaxColorsForCheck
+        }
     }
 
     private static func checkZigImportCompletion(in document: DocumentWindow, text: String) async throws {

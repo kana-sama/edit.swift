@@ -85,6 +85,7 @@ final class EditorAssistancePopup {
 
 @MainActor
 final class EditorCompletionChoices: NSObject, NSTableViewDataSource, NSTableViewDelegate {
+    private static let minimumListWidth: CGFloat = 230
     private static let minimumPathWidth: CGFloat = 720
 
     struct Item: Equatable {
@@ -104,10 +105,11 @@ final class EditorCompletionChoices: NSObject, NSTableViewDataSource, NSTableVie
     private var documentationContent: EditorHoverContent?
     private var documentationWidth: CGFloat?
     private var outlinedSize: NSSize?
-    private var naturalListWidth: CGFloat = 230
+    private var naturalListWidth = EditorCompletionChoices.minimumListWidth
     private var naturalPathWidth = EditorCompletionChoices.minimumPathWidth
     private var pending = false
     private var pathCompletion = false
+    private var showsNotice = false
 
     var frame: NSRect? { panel?.frame }
 
@@ -141,6 +143,7 @@ final class EditorCompletionChoices: NSObject, NSTableViewDataSource, NSTableVie
     }
 
     func update(_ items: [Item], selected: Int, pending: Bool, pathCompletion: Bool) {
+        showsNotice = false
         self.pending = pending
         if panel != nil, self.pathCompletion == pathCompletion, self.items == items {
             if table.selectedRow != selected { select(selected) }
@@ -171,9 +174,15 @@ final class EditorCompletionChoices: NSObject, NSTableViewDataSource, NSTableVie
             (item.label as NSString).size(withAttributes: [.font: labelFont]).width +
                 ((item.detail ?? "") as NSString).size(withAttributes: [.font: detailFont]).width
         }.max() ?? 0
-        naturalListWidth = min(330, max(230, ceil(naturalWidth) + 42))
+        naturalListWidth = min(330, max(Self.minimumListWidth, ceil(naturalWidth) + 42))
         table.reloadData()
         select(selected)
+    }
+
+    func showNotice(_ content: EditorHoverContent) {
+        showsNotice = true
+        pathCompletion = false
+        showDocumentation(content)
     }
 
     func show(_ anchor: NSRect, in owner: NSWindow, appearance: NSAppearance) {
@@ -182,12 +191,12 @@ final class EditorCompletionChoices: NSObject, NSTableViewDataSource, NSTableVie
         let gap: CGFloat = 4
         let right = anchor.maxX + gap
         let left = anchor.minX - gap
-        let wantedWidth = pathCompletion ? naturalPathWidth : naturalListWidth + 320
+        let wantedWidth = pathCompletion ? naturalPathWidth : (showsNotice ? Self.minimumListWidth : naturalListWidth) + 320
         let rightSpace = bounds.maxX - right
         let leftSpace = left - bounds.minX
         let below = anchor.minY - gap - bounds.minY
         let above = bounds.maxY - anchor.maxY - gap
-        let wantedHeight = CGFloat(min(8, max(6, items.count))) * table.rowHeight + 8
+        let wantedHeight = CGFloat(min(8, max(6, showsNotice ? 0 : items.count))) * table.rowHeight + 8
         let goesBelow = below >= wantedHeight || below >= above
         let height = min(wantedHeight, goesBelow ? below : above)
         // Prefer enough width for paths or both columns before aligning against a screen edge.
@@ -227,11 +236,13 @@ final class EditorCompletionChoices: NSObject, NSTableViewDataSource, NSTableVie
             column.width = listWidth
             if table.selectedRow >= 0 { table.scrollRowToVisible(table.selectedRow) }
         }
-        divider.isHidden = pathCompletion
+        scroll.isHidden = showsNotice
+        divider.isHidden = pathCompletion || showsNotice
         documentation.isHidden = pathCompletion
         if !pathCompletion {
             divider.frame = NSRect(x: listWidth, y: 0, width: 1, height: height)
-            let details = NSRect(x: listWidth + 1, y: 0, width: width - listWidth - 1, height: height)
+            let detailX: CGFloat = showsNotice ? 0 : listWidth + 1
+            let details = NSRect(x: detailX, y: 0, width: width - detailX, height: height)
             if documentation.frame != details { documentation.frame = details }
             if documentationWidth != details.width { layoutDocumentation() }
         }
@@ -276,9 +287,20 @@ final class EditorCompletionChoices: NSObject, NSTableViewDataSource, NSTableVie
         guard let text = (documentation.documentView as? NSTextView)?.textStorage, text.length > 0 else { return false }
         return text.attribute(HoverTextView.codeKey, at: 0, effectiveRange: nil) != nil
     }
+    var documentationHasSyntaxColorsForCheck: Bool {
+        guard let text = (documentation.documentView as? NSTextView)?.textStorage else { return false }
+        var found = false
+        text.enumerateAttributes(in: NSRange(0..<text.length)) { attributes, _, stop in
+            guard attributes[HoverTextView.codeKey] != nil, let color = attributes[.foregroundColor] as? NSColor,
+                  color != .labelColor else { return }
+            found = true
+            stop.pointee = true
+        }
+        return found
+    }
     var documentationFrameForCheck: NSRect? { pathCompletion ? nil : screenFrame(of: documentation) }
-    var listFrameForCheck: NSRect? { screenFrame(of: scroll) }
-    var listForCheck: NSTableView? { panel == nil ? nil : table }
+    var listFrameForCheck: NSRect? { showsNotice ? nil : screenFrame(of: scroll) }
+    var listForCheck: NSTableView? { panel == nil || showsNotice ? nil : table }
 
     private func screenFrame(of child: NSView) -> NSRect? {
         panel?.convertToScreen(surface.convert(child.frame, to: nil))
