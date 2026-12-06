@@ -132,6 +132,7 @@ final class EditorLanguageAssistance {
     private let context: (Context.Operation) -> Context?
     private let completionMetadata: () -> Context?
     private var completion: Completion?
+    private var completionNotice: (context: Context, view: NSView)?
     private var signature: Signature?
     private var completionTask: Task<Void, Never>?
     private var signatureTask: Task<Void, Never>?
@@ -148,6 +149,7 @@ final class EditorLanguageAssistance {
     private var trackedCaret: Int?
     private var lastBufferEdit: ContinuousClock.Instant?
     private lazy var choices = EditorCompletionChoices { [weak self] row in self?.accept(row) }
+    private lazy var completionNoticePopup = EditorAssistancePopup(prefersAbove: false)
     private lazy var signaturePopup = EditorAssistancePopup(prefersAbove: true)
     private static let staleInterval: Duration = .milliseconds(300)
     private static let returnDelay: Duration = .milliseconds(200)
@@ -161,7 +163,7 @@ final class EditorLanguageAssistance {
         self.completionMetadata = completionMetadata
     }
 
-    var isPresenting: Bool { completion != nil || signature != nil }
+    var isPresenting: Bool { completion != nil || completionNotice != nil || signature != nil }
     var isTrackingInput: Bool { isPresenting || completionTask != nil || signatureTask != nil }
     var canComplete: Bool { caret != nil && offersCompletion }
     var canShowSignature: Bool { caret != nil && offersSignatureHelp }
@@ -235,7 +237,8 @@ final class EditorLanguageAssistance {
     }
 
     func providerStateChanged() {
-        if let completion, !hasSameProvider(completion.context, for: .completion) { closeCompletion() }
+        if let state = completion?.context ?? completionNotice?.context,
+           !hasSameProvider(state, for: .completion) { closeCompletion() }
         if let signatureContext, !hasSameProvider(signatureContext, for: .signatureHelp) { closeSignature() }
     }
 
@@ -288,6 +291,7 @@ final class EditorLanguageAssistance {
               let owner = editor.window, let anchor = Self.anchor(for: caret, in: editor) else {
             if isPresenting {
                 choices.close()
+                completionNoticePopup.close()
                 returnReadyAt = nil
                 signaturePopup.close()
             }
@@ -300,9 +304,13 @@ final class EditorLanguageAssistance {
                 returnReadyAt = .now + Self.returnDelay
             }
         }
+        if let completionNotice {
+            completionNoticePopup.show(completionNotice.view, anchoredAt: anchor, in: owner,
+                                       appearance: editor.effectiveAppearance)
+        }
         if signature != nil, let signatureView {
             signaturePopup.show(signatureView, anchoredAt: anchor, in: owner, appearance: editor.effectiveAppearance,
-                                avoiding: completion == nil ? nil : choices.frame)
+                                avoiding: choices.frame ?? completionNoticePopup.frame)
         }
     }
 
@@ -388,6 +396,10 @@ final class EditorLanguageAssistance {
             guard !items.isEmpty else {
                 completionStart = nil
                 clearCompletion()
+                if trigger == ".", path == nil, result?.items.isEmpty == true, result?.isIncomplete == false,
+                   let editor, editor.syntaxLanguage == .zig {
+                    await showErrorUnionNotice(in: text, at: caret, context: state, editor: editor)
+                }
                 return
             }
             let selected = items.firstIndex { $0.row == previousRow } ?? 0
@@ -414,6 +426,38 @@ final class EditorLanguageAssistance {
                 showCompletionDocumentation()
             }
         }
+    }
+
+    private func showErrorUnionNotice(in source: NSString, at caret: Int, context: Context, editor: EditorTextView) async {
+        guard let receiver = Self.memberReceiver(before: caret, in: source),
+              editor.syntaxHighlighting?.isInCommentOrString(at: receiver.location) != true else { return }
+        let name = source.substring(with: receiver)
+        guard name.wholeMatch(of: /[A-Za-z_][A-Za-z0-9_]*/) != nil,
+              let hover = try? await context.session.hover(at: receiver.location), hover.isMarkdown else { return }
+
+        let type: String?
+        switch context.session.server {
+        case .zigAnalyzer:
+            type = ZigAnalyzerHover.bindingType(in: hover.content, named: name)
+        case .zls:
+            let parsed = ZLSHover(markdown: hover.content)
+            type = if let parsed, parsed.types.count == 1, !parsed.hasMoreTypes { parsed.types.first } else { nil }
+        default:
+            return
+        }
+        // Both servers render resolved error sets as error{…} or anyerror.
+        // Only the outer type of the receiver can block access to its members.
+        guard let type, type.prefixMatch(of: /(?:error\{[^}]*\}|anyerror)?!\s*\S/) != nil else { return }
+#if EDIT_AGENT_CHECKS
+        if let beforeApplyCompletionNoticeForCheck { await beforeApplyCompletionNoticeForCheck() }
+#endif
+        guard !Task.isCancelled, isCurrent(context, for: .completion, caret: caret) else { return }
+        let documentation = EditorHoverContent(
+            text: "Handle the error with `try`, `catch`, or `if` before accessing members.", isMarkdown: true
+        )
+        completionNotice = (context, Self.assistanceView(label: "\(name): \(type)", documentation: documentation))
+        editor.invalidateLanguageInteraction()
+        viewportChanged()
     }
 
     private static func requestMetadata(_ state: Context?, at caret: Int, trigger: String?) async -> LSPCompletionList? {
@@ -492,7 +536,12 @@ final class EditorLanguageAssistance {
             let signature = Signature(label: entry.label, parameter: parameter,
                                       documentation: value?.documentation ?? entry.documentation)
             self.signature = signature
-            signatureView = Self.signatureView(for: signature)
+            signatureView = Self.assistanceView(
+                label: signature.label, parameter: signature.parameter,
+                documentation: signature.documentation.flatMap {
+                    $0.value.isEmpty ? nil : EditorHoverContent(text: $0.value, isMarkdown: $0.isMarkdown)
+                }
+            )
             editor?.invalidateLanguageInteraction()
             viewportChanged()
         }
@@ -689,6 +738,8 @@ final class EditorLanguageAssistance {
         completionExpiry?.cancel()
         completionExpiry = nil
         completion = nil
+        completionNotice = nil
+        completionNoticePopup.close()
         returnReadyAt = nil
         documentationTask?.cancel()
         documentationTask = nil
@@ -884,10 +935,11 @@ final class EditorLanguageAssistance {
         return anchor.isEmpty ? nil : anchor
     }
 
-    private static func signatureView(for signature: Signature) -> NSView {
+    private static func assistanceView(label title: String, parameter: NSRange? = nil,
+                                       documentation: EditorHoverContent?) -> NSView {
         let font = MonospaceFont.regular.at(12)
-        let label = NSMutableAttributedString(string: signature.label, attributes: [.font: font, .foregroundColor: NSColor.labelColor])
-        if let parameter = signature.parameter {
+        let label = NSMutableAttributedString(string: title, attributes: [.font: font, .foregroundColor: NSColor.labelColor])
+        if let parameter {
             label.addAttributes([.font: MonospaceFont.bold.at(12),
                                  .underlineStyle: NSUnderlineStyle.single.rawValue], range: parameter)
         }
@@ -895,13 +947,12 @@ final class EditorLanguageAssistance {
         let textWidth = width - 24
         let code = NSTextField(wrappingLabelWithString: "")
         code.attributedStringValue = label
-        code.setAccessibilityLabel(signature.label)
+        code.setAccessibilityLabel(title)
         let height = code.cell?.cellSize(forBounds: NSRect(x: 0, y: 0, width: textWidth, height: 140)).height ?? 18
         var contentsHeight = height + 18
         let view = NSView(frame: NSRect(x: 0, y: 0, width: width, height: contentsHeight))
-        if let documentation = signature.documentation, !documentation.value.isEmpty {
-            let attributed = EditorHoverContent(text: documentation.value, isMarkdown: documentation.isMarkdown)
-                .attributedText(maximumWidth: textWidth)
+        if let documentation {
+            let attributed = documentation.attributedText(maximumWidth: textWidth)
             let text = NSTextField(wrappingLabelWithString: "")
             text.attributedStringValue = attributed
             text.maximumNumberOfLines = 4
@@ -1005,6 +1056,12 @@ final class EditorLanguageAssistance {
     }
 
 #if EDIT_AGENT_CHECKS
+    var completionRequestForCheck: Task<Void, Never>? { completionTask }
+    var beforeApplyCompletionNoticeForCheck: (() async -> Void)?
+    var completionNoticeFrameForCheck: NSRect? { completionNoticePopup.frame }
+    var completionNoticeTextForCheck: [String] {
+        completionNotice?.view.subviews.compactMap { ($0 as? NSTextField)?.stringValue } ?? []
+    }
     var completionLabelsForCheck: [String] { completion?.items.map(\.label) ?? [] }
     var completionPathDetailsForCheck: [String: String] {
         guard let completion, completion.path != nil else { return [:] }

@@ -18,6 +18,8 @@ extension LanguageServerCheck {
         var keepDefaults = false
         defer { if !keepDefaults { defaults.removePersistentDomain(forName: suite) } }
         let text = """
+            const std = @import("std");
+
             /// A point in screen coordinates.
             pub const PixelPoint = extern struct {
                 horizontal: i32,
@@ -30,6 +32,10 @@ extension LanguageServerCheck {
             }
             pub fn example() i32 {
                 return addPoint(2,3);
+            }
+            pub fn allocate(allocator: std.mem.Allocator) !void {
+                const result = allocator.create(u8);
+                _ = result;
             }
 
             """
@@ -80,6 +86,7 @@ extension LanguageServerCheck {
                    && lsp.documentSymbolSession === zls && lsp.renameSession === zls && lsp.highlightingSession === zls,
                    "use ZLS routes and its unsaved text while zig-analyzer is unavailable")
         try expect(try String(contentsOf: source, encoding: .utf8) == text, "keep the fixture edit unsaved")
+        try await checkErrorUnionCompletion(in: document, server: .zls)
 
         let zlsGeneration = zls.generation
         try Data("{}".utf8).write(to: config, options: .atomic)
@@ -159,6 +166,7 @@ extension LanguageServerCheck {
                    "keep the analyzer's process and hover, and use its formatter when ZLS stops")
 
         let value = buffer.range(of: "x + y")
+        try await checkErrorUnionCompletion(in: document, server: .zigAnalyzer)
         editor.insertText("x +", replacementRange: value)
         try await wait("publish an error for the edited buffer") { !(zig.diagnostics ?? []).isEmpty }
         editor.insertText("x + y", replacementRange: NSRange(location: value.location, length: 3))
@@ -563,6 +571,74 @@ extension LanguageServerCheck {
             try await Task.sleep(for: .milliseconds(100))
         } while ContinuousClock.now < deadline
         throw Failure("refresh the closed import after an external edit with only ZLS running")
+    }
+
+    private static func checkErrorUnionCompletion(in document: DocumentWindow, server: LanguageServer) async throws {
+        let editor = document.editor
+        guard let assistance = editor.languageAssistance else { throw Failure("find language assistance") }
+        let original = editor.string
+        let receiver = (original as NSString).range(of: "_ = result;")
+        try expect(receiver.location != NSNotFound, "find the allocation result")
+        let caret = receiver.upperBound - 1
+        let empty = NSRange(location: caret, length: 0)
+        func press(_ character: String, keyCode: UInt16) throws {
+            guard let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+                                              windowNumber: document.window.windowNumber, context: nil,
+                                              characters: character, charactersIgnoringModifiers: character,
+                                              isARepeat: false, keyCode: keyCode) else {
+                throw Failure("create a key event for the completion notice")
+            }
+            editor.keyDown(with: event)
+        }
+        func typeDot() throws {
+            document.window.makeFirstResponder(editor)
+            editor.setCaretSelections([empty], record: false)
+            try press(".", keyCode: 47)
+        }
+        func deleteDot() {
+            editor.insertText("", replacementRange: NSRange(location: caret, length: 1))
+        }
+
+        var heldReply: CheckedContinuation<Void, Never>?
+        defer {
+            assistance.beforeApplyCompletionNoticeForCheck = nil
+            heldReply?.resume()
+            assistance.dismiss()
+            let inserted = editor.string.utf16.count - original.utf16.count
+            if inserted > 0 { editor.insertText("", replacementRange: NSRange(location: caret, length: inserted)) }
+        }
+        assistance.beforeApplyCompletionNoticeForCheck = {
+            await withCheckedContinuation { heldReply = $0 }
+        }
+        try typeDot()
+        try await wait("receive the error union hover from \(server.name)") { heldReply != nil }
+        try expect(assistance.completionNoticeFrameForCheck == nil, "keep the popup closed until the hover is applied")
+        let pendingRequest = assistance.completionRequestForCheck
+        editor.setCaretSelections([empty], record: false)
+        heldReply?.resume()
+        heldReply = nil
+        assistance.beforeApplyCompletionNoticeForCheck = nil
+        await pendingRequest?.value
+        try expect(assistance.completionNoticeFrameForCheck == nil, "discard a hover superseded by moving the caret")
+
+        deleteDot()
+        try typeDot()
+        try await wait("show the \(server.name) error union notice after typing a dot") {
+            assistance.completionNoticeFrameForCheck != nil &&
+                assistance.completionNoticeTextForCheck.contains("result: error{OutOfMemory}!*u8") &&
+                assistance.completionNoticeTextForCheck.contains { $0.contains("Handle the error") }
+        }
+        try expect(editor.completionLabelsForCheck.isEmpty && document.window.firstResponder === editor,
+                   "show an informational popup and leave focus in the editor")
+        try press("\u{1B}", keyCode: 53)
+        try expect(assistance.completionNoticeFrameForCheck == nil, "dismiss the notice with Escape")
+
+        deleteDot()
+        try typeDot()
+        try await wait("show the notice again before Return") { assistance.completionNoticeFrameForCheck != nil }
+        try press("\r", keyCode: 36)
+        try expect(editor.string.contains("result.\n") && assistance.completionNoticeFrameForCheck == nil,
+                   "insert a newline and dismiss the notice on Return")
     }
 
     private static func checkZigImportCompletion(in document: DocumentWindow, text: String) async throws {

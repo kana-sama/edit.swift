@@ -61,6 +61,18 @@ enum ZigAnalyzerHover {
         return sections
     }
 
+    static func bindingType(in markdown: String, named name: String) -> String? {
+        guard let opening = markdown.range(of: "```zig\n", options: .anchored),
+              let closing = markdown[opening.upperBound...].range(of: "\n```") else { return nil }
+        let declaration = markdown[opening.upperBound..<closing.lowerBound]
+        for prefix in ["\(name): ", "const \(name): ", "var \(name): "] where declaration.hasPrefix(prefix) {
+            let typeAndValue = declaration.dropFirst(prefix.count)
+            let end = typeAndValue.range(of: " = ")?.lowerBound ?? typeAndValue.endIndex
+            return typeAndValue[..<end].trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return nil
+    }
+
     private static func readFields(from parts: inout Parts) -> [Section] {
         var fields: [Section] = []
         while let part = parts.first {
