@@ -509,6 +509,69 @@ enum WorktreeCheck {
         try await waitFor("redo renames the folder while leaving newer editor focus alone") {
             row(named: "MovedSources", in: tree) != nil && window.firstResponder === document.editor
         }
+
+        let original = directory.appending(path: "MovedSources/Nested/Renamed.swift")
+        let moved = directory.appending(path: "MovedSources/Nested/q/Renamed.swift")
+        let external = directory.deletingLastPathComponent().appending(path: "Renamed.swift")
+        let files = FileManager.default
+
+        func rowForFile(_ url: URL) -> Int? {
+            let parent = url.deletingLastPathComponent()
+            let parentLabel = WorktreeFileOperations.contains(parent, in: directory) ? parent.lastPathComponent :
+                (WorktreeFileOperations.path(parent) as NSString).abbreviatingWithTildeInPath
+            return (0..<tree.numberOfRows).first { row in
+                guard cell(at: row, in: tree)?.textField?.stringValue == url.lastPathComponent,
+                      let item = tree.item(atRow: row), let parent = tree.parent(forItem: item) else {
+                    return false
+                }
+                return cell(at: tree.row(forItem: parent), in: tree)?.textField?.stringValue == parentLabel
+            }
+        }
+
+        func selected(_ url: URL) -> Bool {
+            window.firstResponder === tree &&
+                window.representedURL.map(WorktreeFileOperations.path) == WorktreeFileOperations.path(url) &&
+                rowForFile(url) == tree.selectedRow
+        }
+
+        func submit(_ name: String, from source: URL) async throws {
+            try await waitFor("the file row is ready to rename to \(name)") {
+                guard let row = rowForFile(source) else { return false }
+                return worktree.menu(at: row)?.item(withTitle: "Rename…")?.isEnabled == true
+            }
+            let row = try require(rowForFile(source), "visible file to move through Rename")
+            tree.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
+            window.makeFirstResponder(tree)
+            try press("\r", code: 36, in: tree)
+            try expect((window.firstResponder as? NSTextView)?.isFieldEditor == true,
+                       "Return starts editing the name before submitting \(name)")
+            try replaceName(with: name, in: window)
+            try pressNameKey(36, characters: "\r", in: window)
+        }
+
+        try await submit("q/Renamed.swift", from: original)
+        try expect(window.representedURL.map(WorktreeFileOperations.path) == WorktreeFileOperations.path(original) &&
+                   document.editor.string == "unsaved", "the pending move keeps the current document and title")
+        try await waitFor("move into a new subfolder and reveal the file there") { selected(moved) }
+        try expect(files.fileExists(atPath: moved.path) && !files.fileExists(atPath: original.path) &&
+                   document.editor.string == "unsaved", "moving into a new folder keeps the open buffer")
+
+        try await submit("../Renamed.swift", from: moved)
+        try await waitFor("move the file up to its original folder") { selected(original) }
+        try expect(files.fileExists(atPath: original.path) && !files.fileExists(atPath: moved.path),
+                   "parent traversal moves the file one level up")
+        try performHistoryAction(in: tree, redo: false, title: "Undo Rename")
+        try await waitFor("undo the upward move to its full source path") { selected(moved) }
+        try performHistoryAction(in: tree, redo: true, title: "Redo Rename")
+        try await waitFor("redo the upward move to its full destination path") { selected(original) }
+
+        try await submit("../../../Renamed.swift", from: original)
+        try await waitFor("move above the opened worktree and keep the external file selected") { selected(external) }
+        try expect(files.fileExists(atPath: external.path) && !files.fileExists(atPath: original.path),
+                   "an explicit parent path can move a file outside the open folder")
+        try performHistoryAction(in: tree, redo: false, title: "Undo Rename")
+        try await waitFor("undo the external move back into the worktree") { selected(original) }
+        try expect(document.editor.string == "unsaved", "moving between folders and replaying history preserves unsaved text")
     }
 
     private static func checkStaleRenameHistory(in app: Edit, under temporary: URL) async throws {

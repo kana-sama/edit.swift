@@ -172,7 +172,8 @@ final class WorktreeActions {
                 try WorktreeFileOperations.create(name, in: parent, root: root, isDirectory: directory)
             }.value
         case .rename(let item):
-            guard let (move, identity) = try await rename(item, to: name, within: root) else {
+            let destination = try WorktreeFileOperations.renameDestination(name, beside: item)
+            guard let (move, identity) = try await rename(item, to: destination, within: root) else {
                 return item
             }
             recordUndo(.rename(from: HistoryItem(move.destination, identity: identity), to: move.source), in: root)
@@ -241,23 +242,28 @@ final class WorktreeActions {
     }
 
     private func rename(
-        _ item: URL, to name: String, within root: URL, expected: HistoryItem? = nil
+        _ item: URL, to destination: URL, within root: URL, expected: HistoryItem? = nil
     ) async throws -> (transfer: WorktreeFileOperations.Transfer, identity: FileIdentity)? {
-        let destination = item.deletingLastPathComponent().appending(path: name)
-        return try await app.performWorktreeMutation(affecting: [item, destination]) {
+        let replaying = expected != nil
+        let prepared = try await Task.detached(priority: .userInitiated) {
+            try WorktreeFileOperations.prepareRename(item, to: destination, within: root, replaying: replaying)
+        }.value.transfer
+        return try await app.performWorktreeMutation(affecting: [prepared.source, prepared.destination]) {
             let identity = expected?.identity
-            let result = try await Task.detached(priority: .userInitiated) {
-                try WorktreeFileOperations.rename(item, to: name, within: root, expected: identity)
+            let movedIdentity = try await Task.detached(priority: .userInitiated) {
+                let rename = try WorktreeFileOperations.prepareRename(item, to: destination, within: root, replaying: replaying)
+                return try WorktreeFileOperations.rename(rename, matching: prepared, expected: identity)
             }.value
-            if let result { retarget(result.transfer, revealInWorktree: expected == nil) }
-            return result
+            guard let movedIdentity else { return nil }
+            retarget(prepared, revealInWorktree: !replaying)
+            return (prepared, movedIdentity)
         }
     }
 
     private func execute(_ change: FileChange, within root: URL) async throws -> ChangeResult {
         switch change {
         case .rename(let item, let destination):
-            let completed = try await rename(item.url, to: destination.lastPathComponent, within: root, expected: item)
+            let completed = try await rename(item.url, to: destination, within: root, expected: item)
             return ChangeResult(
                 inverse: completed.map {
                     .rename(from: HistoryItem($0.transfer.destination, identity: $0.identity), to: $0.transfer.source)

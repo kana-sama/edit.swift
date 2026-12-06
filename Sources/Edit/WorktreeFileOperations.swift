@@ -2,9 +2,14 @@ import Darwin
 import Foundation
 
 enum WorktreeFileOperations {
-    struct Transfer: Sendable {
+    struct Transfer: Equatable, Sendable {
         let source: URL
         let destination: URL
+    }
+
+    struct Rename: Sendable {
+        let transfer: Transfer
+        fileprivate let missingParents: [URL]
     }
 
     struct TransferResult: Sendable {
@@ -51,31 +56,74 @@ enum WorktreeFileOperations {
             }
             return target
         } catch {
-            for created in createdParents.reversed() {
-                // Keep a directory if another process added content after it was created.
-                _ = created.withUnsafeFileSystemRepresentation { path in
-                    path.map { rmdir($0) } ?? -1
-                }
-            }
+            removeEmptyDirectories(createdParents)
             throw error
         }
     }
 
-    static func rename(_ item: URL, to name: String, within root: URL, expected: FileIdentity? = nil)
-        throws -> (transfer: Transfer, identity: FileIdentity)? {
-        guard contains(item, in: root), item.standardizedFileURL.path != root.standardizedFileURL.path else {
-            throw outside(item)
+    static func renameDestination(_ name: String, beside item: URL) throws -> URL {
+        let components = try nameComponents(name, allowingDirectoryNavigation: true)
+        var parent = item.deletingLastPathComponent()
+        for component in components.dropLast() {
+            switch component {
+            case "..":
+                if path(parent) != "/" { parent.deleteLastPathComponent() }
+            case ".": break
+            default: parent.append(path: component, directoryHint: .isDirectory)
+            }
         }
-        let components = try nameComponents(name)
-        guard components.count == 1 else { throw WorktreeError.invalidName }
-        let parent = try writableDirectory(item.deletingLastPathComponent(), within: root)
-        let source = parent.appending(path: item.lastPathComponent)
-        let destination = parent.appending(path: name)
-        guard source.path != destination.path else { return nil }
+        return parent.appending(path: components[components.count - 1], directoryHint: .notDirectory)
+    }
 
-        let identity = try itemIdentity(at: source, expected: expected)
-        try moveExclusively(from: source, to: destination)
-        return (Transfer(source: source, destination: destination), identity)
+    static func prepareRename(_ item: URL, to destination: URL, within root: URL, replaying: Bool) throws -> Rename {
+        guard replaying || canTrash(item, within: root) else { throw outside(item) }
+        guard path(destination) != path(root) else { throw conflict(at: destination) }
+        let sourceParent = try writableDirectory(item.deletingLastPathComponent(),
+                                                 within: contains(item, in: root) ? root : nil)
+        let source = sourceParent.appending(path: item.lastPathComponent, directoryHint: .notDirectory)
+
+        // A typed ".." can leave the worktree. A directory link within it still has to resolve within it.
+        let boundary = contains(destination, in: root) ? root : nil
+        let stop = boundary.map(path) ?? "/"
+        var parent = destination.deletingLastPathComponent()
+        var missingNames: [String] = []
+        while path(parent) != stop, try itemStatus(at: parent) == nil {
+            missingNames.append(parent.lastPathComponent)
+            parent.deleteLastPathComponent()
+        }
+        var resolvedParent = try writableDirectory(parent, within: boundary)
+        var missingParents: [URL] = []
+        for name in missingNames.reversed() {
+            resolvedParent.append(path: name, directoryHint: .isDirectory)
+            missingParents.append(resolvedParent)
+        }
+        let target = resolvedParent.appending(path: destination.lastPathComponent, directoryHint: .notDirectory)
+        // History stores resolved paths. A new directory link at either endpoint can change where they lead.
+        if replaying {
+            guard path(source) == path(item) else { throw WorktreeError.itemChanged(item) }
+            guard path(target) == path(destination) else { throw WorktreeError.itemChanged(destination) }
+        }
+        return Rename(transfer: Transfer(source: source, destination: target), missingParents: missingParents)
+    }
+
+    static func rename(_ rename: Rename, matching prepared: Transfer, expected: FileIdentity?) throws -> FileIdentity? {
+        let move = rename.transfer
+        guard move == prepared else { throw WorktreeError.itemChanged(move.destination) }
+        guard path(move.source) != path(move.destination) else { return nil }
+        guard !contains(move.destination, in: move.source) else { throw WorktreeError.recursiveTransfer }
+        let identity = try itemIdentity(at: move.source, expected: expected)
+        var createdParents: [URL] = []
+        do {
+            for parent in rename.missingParents {
+                try makeDirectory(at: parent)
+                createdParents.append(parent)
+            }
+            try moveExclusively(from: move.source, to: move.destination)
+            return identity
+        } catch {
+            removeEmptyDirectories(createdParents)
+            throw error
+        }
     }
 
     static func canTrash(_ item: URL, within root: URL) -> Bool {
@@ -193,20 +241,24 @@ enum WorktreeFileOperations {
         return false
     }
 
-    private static func nameComponents(_ path: String) throws -> [String] {
+    private static func nameComponents(_ path: String, allowingDirectoryNavigation: Bool = false) throws -> [String] {
         let components = path.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
-        guard !components.isEmpty, !path.utf8.contains(0),
-              components.allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." }) else {
+        guard let last = components.last, last != ".", last != "..", !path.utf8.contains(0),
+              components.allSatisfy({ !$0.isEmpty && (allowingDirectoryNavigation || ($0 != "." && $0 != "..")) }) else {
             throw WorktreeError.invalidName
         }
         return components
     }
 
-    private static func writableDirectory(_ directory: URL, within root: URL) throws -> URL {
-        guard directory.isFileURL, root.isFileURL, contains(directory, in: root) else { throw outside(directory) }
+    private static func writableDirectory(_ directory: URL, within root: URL?) throws -> URL {
+        guard directory.isFileURL else { throw outside(directory) }
         let resolved = directory.resolvingSymlinksInPath().standardizedFileURL
-        let boundary = root.resolvingSymlinksInPath().standardizedFileURL
-        guard contains(resolved, in: boundary) else { throw outside(directory) }
+        if let root {
+            let boundary = root.resolvingSymlinksInPath().standardizedFileURL
+            guard root.isFileURL, contains(directory, in: root), contains(resolved, in: boundary) else {
+                throw outside(directory)
+            }
+        }
         guard let status = try itemStatus(at: resolved), (status.st_mode & S_IFMT) == S_IFDIR else {
             throw CocoaError(.fileNoSuchFile, userInfo: [NSFilePathErrorKey: resolved.path])
         }
@@ -232,6 +284,15 @@ enum WorktreeFileOperations {
         guard result == 0 else {
             if result == EEXIST { throw conflict(at: url) }
             throw pathError(result, path: url.path)
+        }
+    }
+
+    private static func removeEmptyDirectories(_ directories: [URL]) {
+        for directory in directories.reversed() {
+            // Keep a directory if another process added content after it was created.
+            _ = directory.withUnsafeFileSystemRepresentation { path in
+                path.map { rmdir($0) } ?? -1
+            }
         }
     }
 
