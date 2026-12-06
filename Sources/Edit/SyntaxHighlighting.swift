@@ -391,11 +391,17 @@ final class SyntaxHighlighting: NSObject, @MainActor NSTextContentStorageDelegat
         let changed = NSIntersectionRange(range, NSRange(location: 0, length: backing.length))
         guard changed.length > 0 else { return }
         let isVisible = visibleRange().map { NSIntersectionRange($0, changed).length > 0 } ?? false
-        // Layout invalidation alone reuses cached paragraphs. Notify the content storage
-        // directly so it regenerates them without editing the backing text storage.
+        // Regenerate the cached display paragraphs without changing the source.
+        // Finish the attributes-only transaction before TextKit can combine its
+        // range with the next character edit and move the caret to its end.
         content.processEditing(for: backing, edited: .editedAttributes, range: changed,
                                changeInLength: 0, invalidatedRange: changed)
-        if isVisible { manager.textViewportLayoutController.layoutViewport() }
+        guard !content.hasEditingTransaction else { return }
+        content.synchronizeTextLayoutManagers(nil)
+        if isVisible {
+            // AppKit lays out the view and installs the replacement fragment surfaces together.
+            editor.invalidatePresentationLayout()
+        }
     }
 
     func refreshEditedKeywordLayout() {

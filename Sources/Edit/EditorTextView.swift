@@ -60,6 +60,8 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
     private let currentLineHighlight = CurrentLineHighlight()
     private var lineRefreshPending = false
     private var layingOutViewport = false
+    private var preservingScrollOnLayout = false
+    private var pendingTextReveal: NSRange?
     let multiCaret = MultiCaretState()
     private weak var observedWindow: NSWindow?
     private var multiCaretComposition: MultiCaretComposition?
@@ -1071,9 +1073,65 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
     }
 
     override func scrollRangeToVisible(_ range: NSRange) {
-        // AppKit also calls this while replacing text. Keep the reveal in its current layout pass.
+        if textLayoutManager?.textContentManager?.hasEditingTransaction == true {
+            // AppKit can ask to reveal the caret before layout knows the coordinates of the edited rows.
+            let alreadyPending = pendingTextReveal != nil
+            pendingTextReveal = range
+            if !alreadyPending {
+                Task { @MainActor [weak self] in
+                    guard let self, let range = pendingTextReveal else { return }
+                    pendingTextReveal = nil
+                    let length = textStorage?.length ?? 0
+                    guard range.location >= 0, range.location <= length,
+                          range.length >= 0, range.length <= length - range.location else { return }
+                    revealAfterTextEdit(range)
+                }
+            }
+            return
+        }
+        pendingTextReveal = nil
         super.scrollRangeToVisible(range)
         revealInExposedArea(range)
+    }
+
+    private func revealAfterTextEdit(_ range: NSRange) {
+        if let scroll = enclosingScrollView {
+            // Lay out the edited viewport at its current origin before deciding whether to scroll.
+            layoutViewportPreservingScroll()
+            let vertical = textViewport(in: scroll)
+            let visible = scroll.documentVisibleRect
+            let insets = scroll.contentInsets
+            if range.length == 0, let line = laidOutLineBounds(at: range.location),
+               vertical.contains(line.minY), vertical.contains(line.maxY),
+               line.minX >= visible.minX + insets.left, line.maxX <= visible.maxX - insets.right {
+                return
+            }
+        }
+        scrollRangeToVisible(range)
+    }
+
+    func layoutViewportPreservingScroll() {
+        guard let viewport = textLayoutManager?.textViewportLayoutController else { return }
+        if let scroll = enclosingScrollView as? EditorScrollView {
+            scroll.preserveViewport { viewport.layoutViewport() }
+        } else {
+            viewport.layoutViewport()
+        }
+    }
+
+    func invalidatePresentationLayout() {
+        preservingScrollOnLayout = true
+        needsLayout = true
+    }
+
+    override func layout() {
+        let preserveScroll = preservingScrollOnLayout
+        preservingScrollOnLayout = false
+        if preserveScroll, let scroll = enclosingScrollView as? EditorScrollView {
+            scroll.preserveViewport { super.layout() }
+        } else {
+            super.layout()
+        }
     }
 
     func revealRangeWithLayout(_ range: NSRange) {

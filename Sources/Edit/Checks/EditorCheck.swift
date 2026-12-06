@@ -588,6 +588,19 @@ enum EditorCheck {
         }
         try expect(editor.selectedRange() == destination && editor.string == source, "scrolling preserves selection and text")
 
+        guard let content = manager.textContentManager else { throw Failure("find the native editing transaction") }
+        let nextLine = NSRange(location: starts[1_200], length: 0)
+        let originBeforeReveal = scroll.contentView.bounds.origin
+        content.performEditingTransaction {
+            editor.scrollRangeToVisible(nextLine)
+        }
+        try expect(scroll.contentView.bounds.origin == originBeforeReveal,
+                   "keep the viewport in place during a native editing transaction")
+        try await Task.sleep(for: .milliseconds(20))
+        try expect(scroll.contentView.bounds.minY > originBeforeReveal.y &&
+                   editor.laidOutLineBounds(at: nextLine.location)?.intersects(scroll.documentVisibleRect) == true,
+                   "reveal the offscreen row after the native transaction ends")
+
         let sourceText = source as NSString
         guard let undo = editor.undoManager else { throw Failure("window undo manager") }
         // Shrink the document past the old viewport, including the empty-buffer case.
@@ -801,7 +814,7 @@ enum EditorCheck {
         try await checkFrame(active: nil, at: 0)
     }
 
-    private static func liveViewportBitmap(in clip: NSClipView) throws -> NSBitmapImageRep {
+    static func liveViewportBitmap(in clip: NSClipView) throws -> NSBitmapImageRep {
         let bounds = clip.bounds
         guard let layer = clip.layer,
               let bitmap = NSBitmapImageRep(

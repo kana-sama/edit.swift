@@ -722,7 +722,7 @@ extension LanguageServerCheck {
         let prefix = (0..<21).map { index in
             "test \"case \(index)\" {\n    const input = \(index);\n    _ = input;\n}\n\n"
         }.joined()
-        let source = prefix + "fn sample() void {\n    const marker = 42;\n}\n\n"
+        let source = prefix + "fn sample() void {\n    const marker = 42;\n}\n\nconst afterEdit = 123;\n"
             + (0..<26).map { "// Line \($0) after the edit\n" }.joined()
         try source.write(to: file, atomically: true, encoding: .utf8)
         try expect(try await app.openFile(file, in: document) === document, "open a format fixture with the caret deep in the buffer")
@@ -730,7 +730,17 @@ extension LanguageServerCheck {
         document.window.layoutIfNeeded()
         let editor = document.editor
         let scroll = document.scrollView
+        let window = document.window
+        window.appearance = NSAppearance(named: .darkAqua)
+        window.alphaValue = 0
+        window.ignoresMouseEvents = true
+        window.setFrameOrigin(NSPoint(x: -10_000, y: -10_000))
+        window.orderBack(nil)
+        defer { window.orderOut(nil) }
+        document.focusContent()
+        try expect(window.isVisible && !NSApp.isActive, "prepare a quiet live viewport for the Zig Save check")
         let caret = NSRange(location: (source as NSString).range(of: "const marker = 42;").upperBound, length: 0)
+        let lowerLine = (source as NSString).range(of: "const afterEdit = 123;").location
         try await wait("apply analyzer semantic colors alongside the ZLS formatter") {
             document.languageFeatures.highlightingSession?.server == .zigAnalyzer &&
                 document.languageFeatures.formattingSession?.server == .zls &&
@@ -738,20 +748,50 @@ extension LanguageServerCheck {
         }
         editor.revealNavigationSelection(caret)
         guard let row = editor.laidOutLineBounds(at: caret.location) else { throw Failure("find the formatting row") }
-        for distance in [8, 9, 10, 11] {
+        func painted(at y: Int) throws -> Bool {
+            let bitmap = try EditorCheck.liveViewportBitmap(in: scroll.contentView)
+            guard let pixels = bitmap.bitmapData, y >= 0, y + 15 <= bitmap.pixelsHigh else { return false }
+            return (y..<y + 15).contains { row in
+                (12..<90).contains { column in
+                    let index = row * bitmap.bytesPerRow + 4 * column
+                    return max(pixels[index], pixels[index + 1], pixels[index + 2]) > 135
+                }
+            }
+        }
+
+        for (distance, interval) in [(9, 15), (12, 67), (15, 100), (17, 120)] {
             scroll.scrollToVisibleContentOrigin(NSPoint(x: 0, y: row.minY - CGFloat(distance) * row.height))
             editor.textLayoutManager?.textViewportLayoutController.layoutViewport()
             editor.setCaretSelections([caret], record: false)
-            editor.insertText(" ", replacementRange: caret)
-            try await Task.sleep(for: .milliseconds(120))
+            window.displayIfNeeded()
+            try await Task.sleep(for: .milliseconds(25))
             let origin = scroll.visibleContentOrigin
             let line = editor.laidOutLineBounds(at: caret.location)
             try expect(origin.y > 1_000 && line?.intersects(scroll.documentVisibleRect) == true,
                        "start with the caret visible in a scrolled Zig buffer")
-            try expect(await document.save() && editor.string == source && editor.selectedRange() == caret,
-                       "remove only the new trailing space and keep the caret before the newline")
-            try expect(scroll.visibleContentOrigin == origin && editor.laidOutLineBounds(at: caret.location)?.minY == line?.minY,
-                       "keep the scrolled viewport and caret row in the first frame after Save")
+            guard let lower = editor.laidOutLineBounds(at: lowerLine) else { throw Failure("lay out the text below the caret") }
+            let lowerY = Int(lower.minY - scroll.contentView.bounds.minY)
+            try expect(try painted(at: lowerY), "paint the line below the caret before typing")
+            for key in 1...10 {
+                guard let space = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+                                                   timestamp: ProcessInfo.processInfo.systemUptime,
+                                                   windowNumber: window.windowNumber, context: nil,
+                                                   characters: " ", charactersIgnoringModifiers: " ", isARepeat: false,
+                                                   keyCode: 49) else { throw Failure("create a native Space key event") }
+                editor.keyDown(with: space)
+                try await Task.sleep(for: .milliseconds(interval))
+                try expect(scroll.visibleContentOrigin == origin, "keep the viewport at the same position after a native Space")
+                try expect(editor.selectedRange() == NSRange(location: caret.location + key, length: 0),
+                           "advance the caret by exactly one space after each native key event")
+            }
+            for _ in 0..<2 {
+                try expect(await document.save() && editor.string == source && editor.selectedRange() == caret,
+                           "save the complete formatted file and keep the caret before the newline")
+                try await Task.sleep(for: .milliseconds(25))
+                try expect(scroll.visibleContentOrigin == origin && editor.laidOutLineBounds(at: caret.location)?.minY == line?.minY,
+                           "keep the scrolled viewport and caret row in the first frame after Save")
+                try expect(try painted(at: lowerY), "draw the text below the caret in the first formatted frame")
+            }
         }
     }
 
