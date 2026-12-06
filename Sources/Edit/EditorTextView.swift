@@ -1278,7 +1278,7 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
         restoreViewport(position)
     }
 
-    func restoreViewport(_ position: EditorPosition) {
+    private func restoreViewport(_ position: EditorPosition) {
         guard let scroll = enclosingScrollView,
               position.horizontalOffset.isFinite, position.verticalOffset.isFinite else { return }
         let viewport = textLayoutManager?.textViewportLayoutController
@@ -1297,6 +1297,28 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
         if abs(textViewport(in: scroll).lowerBound - settledTop) > 0.5 ||
             abs(scroll.visibleContentOrigin.x - position.horizontalOffset) > 0.5 {
             scrollToTextTop(settledTop, horizontalOrigin: position.horizontalOffset, in: scroll)
+        }
+    }
+
+    func applyLanguageFormatting(_ edits: [EditorTextEdit]) {
+        guard let first = edits.first else { return }
+        let position = capturePosition()
+        let mapped = position.mappingOffsets { MultiCaretEditing.mappedOffset($0, after: edits) }
+        func apply() -> Bool {
+            guard applyMultiEdits(edits, selections: mapped.selections, revealSelection: false) else { return false }
+            undoManager?.setActionName("Format Document")
+            return true
+        }
+
+        let changesTextAboveViewport = position.topLine.map { first.range.location < $0.textOffset } ?? false
+        if !changesTextAboveViewport, let scroll = enclosingScrollView as? EditorScrollView {
+            // The rows above the viewport are intact. Lay out the edit at the existing scroll
+            // origin, since TextKit's first paragraph coordinates can be provisional.
+            scroll.preserveViewport {
+                if apply() { textLayoutManager?.textViewportLayoutController.layoutViewport() }
+            }
+        } else if apply() {
+            restoreViewport(mapped)
         }
     }
 

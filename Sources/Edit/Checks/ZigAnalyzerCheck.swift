@@ -626,7 +626,45 @@ extension LanguageServerCheck {
                        document.window.title == title,
                        "map the caret without scrolling away or hiding the formatted text (\(position.verticalOffset) → \(saved.verticalOffset))")
         }
-        print("ZLS formatted both Zig fixtures and preserved their viewports with zig-analyzer running.")
+        try await checkTrailingSpaceFormatting(in: document, app: app, root: root)
+    }
+
+    private static func checkTrailingSpaceFormatting(in document: DocumentWindow, app: Edit, root: URL) async throws {
+        let file = root.appending(path: "trailing-space.zig")
+        let prefix = (0..<21).map { index in
+            "test \"case \(index)\" {\n    const input = \(index);\n    _ = input;\n}\n\n"
+        }.joined()
+        let source = prefix + "fn sample() void {\n    const marker = 42;\n}\n\n"
+            + (0..<26).map { "// Line \($0) after the edit\n" }.joined()
+        try source.write(to: file, atomically: true, encoding: .utf8)
+        try expect(try await app.openFile(file, in: document) === document, "open a format fixture with the caret deep in the buffer")
+        document.setSaveCleanupEnabled(false)
+        document.window.layoutIfNeeded()
+        let editor = document.editor
+        let scroll = document.scrollView
+        let caret = NSRange(location: (source as NSString).range(of: "const marker = 42;").upperBound, length: 0)
+        try await wait("apply analyzer semantic colors alongside the ZLS formatter") {
+            document.languageFeatures.highlightingSession?.server == .zigAnalyzer &&
+                document.languageFeatures.formattingSession?.server == .zls &&
+                editor.syntaxHighlighting?.needsFullSemanticTokensForCheck == false
+        }
+        editor.revealNavigationSelection(caret)
+        guard let row = editor.laidOutLineBounds(at: caret.location) else { throw Failure("find the formatting row") }
+        for distance in [8, 9, 10, 11] {
+            scroll.scrollToVisibleContentOrigin(NSPoint(x: 0, y: row.minY - CGFloat(distance) * row.height))
+            editor.textLayoutManager?.textViewportLayoutController.layoutViewport()
+            editor.setCaretSelections([caret], record: false)
+            editor.insertText(" ", replacementRange: caret)
+            try await Task.sleep(for: .milliseconds(120))
+            let origin = scroll.visibleContentOrigin
+            let line = editor.laidOutLineBounds(at: caret.location)
+            try expect(origin.y > 1_000 && line?.intersects(scroll.documentVisibleRect) == true,
+                       "start with the caret visible in a scrolled Zig buffer")
+            try expect(await document.save() && editor.string == source && editor.selectedRange() == caret,
+                       "remove only the new trailing space and keep the caret before the newline")
+            try expect(scroll.visibleContentOrigin == origin && editor.laidOutLineBounds(at: caret.location)?.minY == line?.minY,
+                       "keep the scrolled viewport and caret row in the first frame after Save")
+        }
     }
 
     private static func checkZigSemanticHandoff(in document: DocumentWindow, at call: NSRange,

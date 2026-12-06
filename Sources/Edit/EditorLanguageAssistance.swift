@@ -659,12 +659,7 @@ final class EditorLanguageAssistance {
 #endif
                 guard !Task.isCancelled, context(.formatting) == state, canFormat,
                       editor.string.utf8.elementsEqual(text.utf8) else { return }
-                guard !edits.isEmpty else { return }
-                let position = editor.capturePosition().mappingOffsets { MultiCaretEditing.mappedOffset($0, after: edits) }
-                if editor.applyMultiEdits(edits, selections: position.selections, revealSelection: false) {
-                    editor.undoManager?.setActionName("Format Document")
-                    editor.restoreViewport(position)
-                }
+                editor.applyLanguageFormatting(edits)
             } catch is CancellationError {
                 return
             } catch {
