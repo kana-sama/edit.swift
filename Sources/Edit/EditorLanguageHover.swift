@@ -7,11 +7,11 @@ struct EditorLanguageHover: Sendable {
     let server: LanguageServer
     let solidityDocumentation: SolarHover.Documentation?
     var zlsSupplement: ZLSHover? = nil
-    var reservesZLSRow = false
+    var awaitsZLSSupplement = false
 
     var presentation: EditorHoverPresentation {
         EditorHoverPresentation(text: text, isMarkdown: isMarkdown, server: server, solidityDocumentation: solidityDocumentation,
-                                zlsSupplement: zlsSupplement, reservesZLSRow: reservesZLSRow)
+                                zlsSupplement: zlsSupplement, awaitsZLSSupplement: awaitsZLSSupplement)
     }
 }
 
@@ -562,7 +562,7 @@ final class EditorHoverPopover {
         guard let layout = EditorHoverLayout(presentation, maximumWidth: frame.width, fixedWidth: true),
               let placement = EditorHoverPlacement(
                   anchor: anchor,
-                  contentSize: NSSize(width: frame.width, height: max(layout.view.frame.height, frame.height - AnchoredPopoverShape.pointerHeight)),
+                  contentSize: NSSize(width: frame.width, height: layout.view.frame.height),
                   screen: screenFrame, pointerX: pointerX, prefersAbove: frame.minY > anchor.maxY, allowFlipping: false)
         else { return }
         if placement.frame != frame { panel.setFrame(placement.frame, display: false) }

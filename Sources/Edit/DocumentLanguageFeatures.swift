@@ -506,18 +506,15 @@ final class DocumentLanguageFeatures: NSObject, NSUserInterfaceValidations {
         guard isCurrent(query) else { return nil }
         var hover = EditorLanguageHover(text: result.content, isMarkdown: result.isMarkdown, range: anchor ?? word,
                                         server: query.server, solidityDocumentation: documentation)
-        let hasPreview = zlsQuery.map(isCurrent) == true && showPrimary != nil
-        if hasPreview {
-            hover.reservesZLSRow = true
-            await showPrimary?(hover)
-            hover.reservesZLSRow = false
+        if let showPrimary, zlsQuery.map(isCurrent) == true {
+            hover.awaitsZLSSupplement = true
+            await showPrimary(hover)
+            hover.awaitsZLSSupplement = false
         }
         let zlsHover = await supplement
         guard isCurrent(query) else { return nil }
         if let zlsHover, let zlsQuery, isCurrent(zlsQuery), !zlsHover.types.isEmpty || !zlsHover.references.isEmpty {
             hover.zlsSupplement = zlsHover
-        } else if hasPreview {
-            return nil
         }
         return hover
     }

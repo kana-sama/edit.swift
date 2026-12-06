@@ -58,7 +58,7 @@ enum EditorHoverPresentation: Sendable {
     }
 
     init(text: String, isMarkdown: Bool, server: LanguageServer? = nil, solidityDocumentation: SolarHover.Documentation? = nil,
-         zlsSupplement: ZLSHover? = nil, reservesZLSRow: Bool = false) {
+         zlsSupplement: ZLSHover? = nil, awaitsZLSSupplement: Bool = false) {
         if isMarkdown, server == .solidity {
             let content = EditorHoverContent(text: SolarHover.markdownWithoutCommentMargins(text), isMarkdown: true)
             let sections = content.natSpecSections(source: solidityDocumentation)
@@ -78,10 +78,11 @@ enum EditorHoverPresentation: Sendable {
         if server == .zigAnalyzer {
             let analyzer = isMarkdown ? ZigAnalyzerHover.sections(in: text) : nil
             var type = zlsSupplement.flatMap(Self.zlsType)
-            if type == nil, reservesZLSRow {
-                type = Section(kind: .type, content: EditorHoverContent(code: ["u8"], language: .zig), isPlaceholder: true)
+            var links = zlsSupplement.flatMap(Self.zlsLinks)
+            if awaitsZLSSupplement {
+                type = Section(kind: .type, content: EditorHoverContent(code: [" "], language: .zig), isPlaceholder: true)
+                links = Section(kind: .references, content: EditorHoverContent(text: " ", isMarkdown: false), isPlaceholder: true)
             }
-            let links = zlsSupplement.flatMap(Self.zlsLinks)
             if analyzer != nil || type != nil || links != nil {
                 var sections = analyzer ?? [Section(kind: .documentation, content: EditorHoverContent(text: text, isMarkdown: isMarkdown))]
                 if let type {
@@ -325,11 +326,9 @@ private final class HoverSectionsView: NSView {
             }
             let bodyFrame = NSRect(x: bodyLeading, y: bodyTop, width: bodyWidth, height: size.height)
             let paddedBody = bodyFrame.insetBy(dx: -padding.width, dy: -padding.height)
-            if !sections[index].isPlaceholder {
-                row.label.frame = row.label.frame(forAlignmentRect: labelFrame)
-                addSubview(row.label)
-            }
-            if row.isCode && !sections[index].isPlaceholder {
+            row.label.frame = row.label.frame(forAlignmentRect: labelFrame)
+            addSubview(row.label)
+            if row.isCode {
                 let background = NSBox(frame: paddedBody)
                 background.boxType = .custom
                 background.titlePosition = .noTitle
@@ -349,7 +348,21 @@ private final class HoverSectionsView: NSView {
                 rail.setAccessibilityElement(false)
                 addSubview(rail)
             }
-            if !sections[index].isPlaceholder {
+            if sections[index].isPlaceholder {
+                let height: CGFloat = 8
+                let width = min(bodyWidth, row.isCode ? 64 : 92)
+                let skeleton = NSBox(frame: NSRect(x: bodyLeading, y: floor(bodyFrame.midY - height / 2),
+                                                   width: width, height: height))
+                skeleton.identifier = .init("EditorLanguageHover.\(kind.rawValue).skeleton")
+                skeleton.boxType = .custom
+                skeleton.titlePosition = .noTitle
+                skeleton.borderWidth = 0
+                skeleton.cornerRadius = height / 2
+                skeleton.fillColor = .labelColor.withAlphaComponent(0.16)
+                skeleton.setAccessibilityElement(false)
+                row.label.setAccessibilityHelp("Waiting for ZLS")
+                addSubview(skeleton)
+            } else {
                 row.body.frame = bodyFrame
                 addSubview(row.body)
             }

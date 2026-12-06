@@ -2,7 +2,7 @@ import AppKit
 
 extension LanguageServerCheck {
     static func checkZigAnalyzer(in app: Edit, replacing initial: DocumentWindow,
-                                 capture: (NSView) throws -> Void) async throws {
+                                 capture: (NSView, String?) throws -> Void) async throws {
         let files = FileManager.default
         guard let profilePath = ProcessInfo.processInfo.environment["TMPDIR"], !profilePath.isEmpty else {
             throw Failure("locate the disposable launch profile")
@@ -330,7 +330,7 @@ extension LanguageServerCheck {
     }
 
     private static func checkProgressiveZigHover(in document: DocumentWindow, type: NSRange,
-                                                capture: (NSView) throws -> Void) async throws {
+                                                capture: (NSView, String?) throws -> Void) async throws {
         let editor = document.editor
         let features = document.languageFeatures
         let (held, release) = AsyncStream<Void>.makeStream()
@@ -364,12 +364,34 @@ extension LanguageServerCheck {
         let title = document.window.title
         let source = editor.string
         let selection = (declaration.string as NSString).range(of: "PixelPoint")
+        let loadingColumns = try [EditorHoverPresentation.Section.Kind.type, .references].map { kind in
+            let prefix = "EditorLanguageHover.\(kind.rawValue)"
+            guard let label = descend(view, matching: { $0.identifier?.rawValue == "\(prefix).label" }) as? NSTextField,
+                  !label.isHidden, label.stringValue == kind.rawValue,
+                  let skeleton = descend(view, matching: { $0.identifier?.rawValue == "\(prefix).skeleton" }) as? NSBox,
+                  !skeleton.isHidden, !skeleton.bounds.isEmpty, skeleton.fillColor.alphaComponent > 0,
+                  hoverBody(kind, in: view) == nil else {
+                throw Failure("show the \(kind.rawValue) label and a visible skeleton while ZLS is pending")
+            }
+            let labelFrame = label.convert(label.bounds, to: view)
+            let skeletonFrame = skeleton.convert(skeleton.bounds, to: view)
+            try expect(labelFrame.maxX < skeletonFrame.minX && (labelFrame.minY...labelFrame.maxY).contains(skeletonFrame.midY),
+                       "align the \(kind.rawValue) skeleton to the right of its label")
+            if kind == .type {
+                try expect(skeleton.superview?.subviews.prefix(while: { $0 !== skeleton }).contains { view in
+                    guard let background = view as? NSBox else { return false }
+                    return background.fillColor == HoverTextView.codeBackground && background.frame.contains(skeleton.frame)
+                } == true, "draw the Type skeleton inside the normal code block background")
+            }
+            return skeletonFrame.minX
+        }
+        try expect(loadingColumns[0] == loadingColumns[1], "align the Type and Links skeletons in one content column")
+        try expect(hoverBody(.documentation, in: view)?.string == "A point in screen coordinates." &&
+                   hoverBody(.size, in: view)?.string == "8 bytes" && hoverBody(.alignment, in: view)?.string == "4 bytes",
+                   "show the analyzer description and layout while ZLS is pending")
+        try capture(view, "pending")
         try expect(panel.makeFirstResponder(declaration), "select the declaration while the supplement is pending")
         declaration.setSelectedRange(selection)
-        try expect(hoverBody(.type, in: view) == nil &&
-                   hoverBody(.documentation, in: view)?.string == "A point in screen coordinates." &&
-                   hoverBody(.size, in: view)?.string == "8 bytes" && hoverBody(.alignment, in: view)?.string == "4 bytes",
-                   "show the analyzer description and layout during the reserved Type row")
         editor.mouseMoved(with: move)
         try await Task.sleep(for: .milliseconds(520))
         release.finish()
@@ -377,12 +399,18 @@ extension LanguageServerCheck {
             hoverBody(.type, in: view)?.string == "type"
         }
         let updatedDeclaration = hoverBody(.declaration, in: view)
-        try expect(editor.languageHoverWindowForCheck === panel && panel.frame == frame &&
+        let settledFrame = panel.frame
+        try expect(editor.languageHoverWindowForCheck === panel && settledFrame.minX == frame.minX &&
+                   settledFrame.width == frame.width && settledFrame.height < frame.height &&
+                   (settledFrame.minY == frame.minY || settledFrame.maxY == frame.maxY) &&
                    document.window.title == title && editor.string == source &&
                    panel.firstResponder === updatedDeclaration && updatedDeclaration?.selectedRange() == selection,
-                   "apply a one-line Type without moving the hover or losing its selection")
+                   "fit the one-line Type while keeping the card anchored and preserving its selection")
+        try expect(descend(view, matching: { $0.identifier?.rawValue.hasSuffix(".skeleton") == true }) == nil &&
+                   descend(view, matching: { $0.identifier?.rawValue == "EditorLanguageHover.Links.label" }) == nil,
+                   "clear both skeletons and remove the Links row when ZLS supplies only Type")
         updatedDeclaration?.setSelectedRange(NSRange(location: 0, length: 0))
-        try capture(view)
+        try capture(view, nil)
     }
 
     private static func checkZigCompletionDocumentation(in document: DocumentWindow, at offset: Int) async throws {
