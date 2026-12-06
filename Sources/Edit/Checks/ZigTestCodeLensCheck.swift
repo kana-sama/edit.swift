@@ -264,9 +264,23 @@ enum ZigTestCodeLensCheck {
             try std.testing.expectEqual(42, value.answer);
         }
         test "project import neighbor" { return error.WholeSuiteRan; }
+        pub const Vector = struct {
+            fn projectedOnto() u32 { return value.answer; }
+            test projectedOnto {
+                try std.testing.expectEqual(42, projectedOnto());
+            }
+        };
         """.write(to: file, atomically: true, encoding: .utf8)
         try await runProjectCase(project: project, file: file, name: "project import", in: app, document: document)
         try expect(!output(in: document.window).contains("WholeSuiteRan"), "leave the project test's neighbor unexecuted")
+        try await wait("show both Run test actions inside Vector") {
+            isPositioned("projectedOnto", keyword: "fn projectedOnto", in: document.editor) &&
+                isPositioned("projectedOnto", keyword: "test projectedOnto", in: document.editor)
+        }
+        let nested = try await runProjectTest(named: "projectedOnto", in: document)
+        try expect(nested.contains("project.t.Vector.decltest.projectedOnto\nPassed") &&
+                   nested.contains("Zig exited with status 0.") && compileLine(in: nested)?.contains("cached") == true,
+                   "run the nested declaration test from the same cached project binary\n\(nested)")
 
         let makers = makerBinaries()
         try expect(!makers.isEmpty, "find Zig's cached Maker binary")
@@ -290,11 +304,18 @@ enum ZigTestCodeLensCheck {
         print("Zig CodeLens switch and return in \(elapsed): \(compileLine(in: switched) ?? "missing compile summary") → \(compileLine(in: returned) ?? "missing compile summary")")
 
         let loose = project.appending(path: "Loose test.zig")
-        try "test \"loose\" {}\n".write(to: loose, atomically: true, encoding: .utf8)
+        try """
+        test "loose" { return error.RootTestRan; }
+        pub const Outer = struct {
+            pub const @"Inner scope" = struct {
+                test "loose" {}
+            };
+        };
+        """.write(to: loose, atomically: true, encoding: .utf8)
         try expect(try await app.openFile(loose, in: document) === document, "open a Zig file outside the project's test artifacts")
-        let fallback = try await runProjectTest(named: "loose", in: document)
-        try expect(fallback.contains("Loose test.test.loose") && fallback.contains("Passed") &&
-                   fallback.contains("Zig exited with status 0."),
+        let fallback = try await runProjectTest(named: "loose", keyword: "test \"loose\" {}", in: document)
+        try expect(fallback.contains("Loose test.Outer.Inner scope.test.loose\nPassed") &&
+                   !fallback.contains("RootTestRan") && fallback.contains("Zig exited with status 0."),
                    "pass the selection to a loose file inside a project\n\(fallback)")
         try expect(makerBinaries() == makers, "use one Maker across selections and source files")
         try expect(try await app.openFile(file, in: document) === document, "return to the test artifact")
@@ -427,17 +448,21 @@ enum ZigTestCodeLensCheck {
         return binaries
     }
 
-    private static func runProjectTest(named name: String, in document: DocumentWindow) async throws -> String {
+    private static func runProjectTest(named name: String, keyword: String? = nil, in document: DocumentWindow) async throws -> String {
         let completion = "Zig exited with status "
         let previous = output(in: document.window).components(separatedBy: completion).count
         let editor = document.editor
-        if button(name, in: editor) == nil {
-            let range = (editor.string as NSString).range(of: "\"\(name)\"")
+        func action() -> NSButton? {
+            if let keyword { return positionedButton(name, keyword: keyword, in: editor) }
+            return button(name, in: editor)
+        }
+        if action() == nil {
+            let range = (editor.string as NSString).range(of: keyword ?? "\"\(name)\"")
             if range.location != NSNotFound { editor.scrollRangeToVisible(range) }
             editor.textLayoutManager?.textViewportLayoutController.layoutViewport()
         }
-        try await wait("discover \(name) in \(document.window.title)") { button(name, in: editor) != nil }
-        try require(button(name, in: editor), "find the project test button").performClick(nil)
+        try await wait("discover \(name) in \(document.window.title)") { action() != nil }
+        try require(action(), "find the project test button").performClick(nil)
         try await waitForOutput("finish the project test", in: document.window, seconds: 120) { text in
             let parts = text.components(separatedBy: completion)
             return parts.count == previous + 1 && parts.last?.contains(".") == true

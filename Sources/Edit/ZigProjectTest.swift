@@ -27,7 +27,7 @@ struct ZigProjectTest: Sendable {
         [library.path, configuration(runner: URL(filePath: "/runner.zig"), step: "edit-selected-test")]
     }
 
-    func arguments(runner: URL, generated: URL, staging: URL?) throws -> [String] {
+    func arguments(runner: URL, containers: URL, generated: URL, staging: URL?) throws -> [String] {
         let overlay = generated.appending(path: "zig-lib", directoryHint: .isDirectory)
         let step = "edit-selected-test-\(generated.lastPathComponent.prefix(16))"
         if let staging {
@@ -39,7 +39,8 @@ struct ZigProjectTest: Sendable {
             try configuration(runner: runner, step: step)
                 .write(to: compiler.appending(path: "configurer.zig"), atomically: true, encoding: .utf8)
         }
-        return ["build", "--zig-lib=\(overlay.path)", step, "-Dedit-codelens-test-file=\(relativeFile)", "--summary", "all"]
+        return ["build", "--zig-lib=\(overlay.path)", step, "-Dedit-codelens-test-file=\(relativeFile)",
+                "-Dedit-codelens-test-containers=\(containers.path)", "--summary", "all"]
     }
 
     private func configuration(runner: URL, step: String) -> String {
@@ -106,6 +107,7 @@ struct ZigProjectTest: Sendable {
 
         fn editSelectTest(builder: *std.Build) !void {
             const relative = builder.option([]const u8, "edit-codelens-test-file", "Root file of the Edit test") orelse return;
+            const containers = builder.option([]const u8, "edit-codelens-test-containers", "Containers with Edit tests") orelse return error.MissingTestContainers;
             const cwd = try std.process.currentPathAlloc(builder.graph.io, builder.allocator);
             const absolute = try std.Io.Dir.path.join(builder.allocator, &.{ cwd, relative });
             var visited = std.AutoHashMap(*Step, void).init(builder.allocator);
@@ -118,6 +120,10 @@ struct ZigProjectTest: Sendable {
             if (selected) |run| {
                 const artifact = run.producer.?;
                 if (artifact.test_runner != null or run.stdio != .zig_test) return error.CustomProjectTestRunner;
+                artifact.root_module.addImport("__edit_test_source", artifact.root_module);
+                artifact.root_module.addImport("__edit_test_containers", builder.createModule(.{
+                    .root_source_file = .{ .cwd_relative = containers },
+                }));
                 artifact.test_runner = .{ .path = .{ .cwd_relative = \(runner) }, .mode = .simple };
                 run.stdio = .inherit;
                 run.has_side_effects = true;
@@ -127,7 +133,10 @@ struct ZigProjectTest: Sendable {
                 step.dependOn(&run.step);
             } else {
                 const run = builder.addSystemCommand(&.{
-                    builder.graph.zig_exe, "test", absolute, "--test-runner", \(runner), "--test-cmd-bin", "--test-cmd",
+                    builder.graph.zig_exe, "test", "--dep", "__edit_test_source=root", "--dep", "__edit_test_containers",
+                    try std.fmt.allocPrint(builder.allocator, "-Mroot={s}", .{absolute}),
+                    try std.fmt.allocPrint(builder.allocator, "-M__edit_test_containers={s}", .{containers}),
+                    "--test-runner", \(runner), "--test-cmd-bin", "--test-cmd",
                 });
                 run.addPassthruArgs();
                 run.stdio = .inherit;

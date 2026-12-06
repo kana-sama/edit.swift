@@ -2,11 +2,11 @@
 
 In an editable Zig file, show **Run test** to the right of the code on the visual row containing the declaration's `test` keyword. Align the gray label with the code's baseline. For a multiline header, anchor the button to the keyword even when the name and opening brace are below it. Keep the button outside text layout so it leaves line heights, wrapping, and the gutter geometry intact. The action moves with its row during scrolling and zooming. When a wrapped row fills the available width, use **Run test** in that row's context menu. The button's tooltip and VoiceOver label include the test name.
 
-For a top-level `test qwe {}`, also show **Run test** on the visual row containing the name of the matching top-level function or binding in the same file. Both actions run the same test. If the declaration and test keyword share a visual row, show one action there. String-named tests such as `test "qwe" {}` have their action on the test row.
+For `test qwe {}`, also show **Run test** on the visual row containing the name of the matching function or binding in the same scope. Both actions run the same test. If the declaration and test keyword share a visual row, show one action there. String-named tests such as `test "qwe" {}` have their action on the test row.
 
 ## Discovery
 
-Use the current buffer's incremental Zig syntax tree to identify top-level named tests, doctests, and unnamed blocks. This works with ZLS stopped and with syntax colors switched off. Match declarations by their syntax nodes to skip test-like text in comments and literals. Preserve the anchors of existing declarations as edits move them, and validate the clicked target against the current tree before running. Clear the previous file's actions as the next document is installed. [Asynchronous updates](../../design.md#asynchronous-updates)
+Use the current buffer's incremental Zig syntax tree to identify named tests, doctests, and unnamed blocks at file scope and in named containers such as `const Vector = struct { ... };`. This works with ZLS stopped and with syntax colors switched off. Match declarations by their syntax nodes to skip test-like text in comments and literals. Preserve the anchors of existing declarations as edits move them, and validate the clicked target against the current tree before running. Clear the previous file's actions as the next document is installed. [Asynchronous updates](../../design.md#asynchronous-updates)
 
 The Zig extension for VS Code 0.6.17 identifies tests by regular expression in a throttled document scan. The syntax tree gives Edit the actual keyword position for a declaration, including Unicode text before it, multiline headers, and valid declarations before a syntax error. [VS Code Zig test discovery][vscode-zig-tests]
 
@@ -16,7 +16,7 @@ Save the current file using the normal save flow. Start Zig only after the save 
 
 With Zig 0.17, use the project's `zig build` configuration when its `test` step runs a host test artifact rooted at the current file. Reuse the artifact's modules and generated dependencies, and run the selected test through an isolated build step. The project's build script stays on disk as written. A loose file, or a file outside the project test artifact, uses `zig test` with the file as the root module. Custom test runners and multiple matching host test artifacts require the project's own invocation.
 
-Select the test by its full compiler name in the test runner. Zig's `--test-filter` matches substrings and unnamed blocks are included even when that filter is present. Keep other tests outside the run. [Zig test declarations][zig-tests]
+Select the test by its full compiler name, including the enclosing container names, in the test runner. Zig's `--test-filter` matches substrings and unnamed blocks are included even when that filter is present. Keep other tests outside the run. The runner references public containers with tests so Zig analyzes them even when the source has no other reference to the container. Private containers must already be reached by the source during test compilation. [Zig test declarations][zig-tests]
 
 Pass the full test name to the runner at launch. All tests in the same artifact reuse one compiled test binary. Tests in a project share the generated runner, Zig library overlay, and Edit's local and global Zig caches for the selected toolchain. Switching test files reuses Maker and selects the corresponding artifact in the build configuration. Zig validates each binary against its current inputs. Each click executes the selected test, and the build summary reports whether Zig reused the binary.
 
@@ -33,6 +33,8 @@ Run `./script/check --only zig-test [screenshot-path]` with Zig on PATH. Verify 
 Use the header button with a pending edit to the test file. Check that it saves and repeats the selected test in the same frame. Switch to a plain text document and rerun again. Check that the last test runs and the plain text document stays open.
 
 Verify both action rows for declaration tests with the matching function before the test and a binding after it. Check the declaration row's context menu, a test and declaration on one row, and the removal of the extra action when the test name becomes a string. Edit the function and run its test from the function row to verify the save and exact selection.
+
+Run an otherwise unreferenced struct's declaration test in a project and verify that it reuses the top-level test's binary. Run a nested test in a loose file within the project and check that the top-level test with the same name is skipped.
 
 [vscode-zig-tests]: https://github.com/ziglang/vscode-zig/blob/master/src/zigTestRunnerProvider.ts#L65-L88
 [zig-tests]: https://ziglang.org/documentation/0.17.1/#Zig-Test

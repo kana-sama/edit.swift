@@ -39,14 +39,16 @@ typedef EditSyntaxTreeQueryFunction *EditSyntaxTreeQuery;
 typedef void EditSyntaxTreeReleaseFunction(void * _Nonnull tree);
 typedef EditSyntaxTreeReleaseFunction *EditSyntaxTreeRelease;
 
-typedef void (*EditZigTestCapture)(void * _Null_unspecified context, uint32_t start, uint32_t headerEnd,
+typedef void (*EditZigTestCapture)(void * _Null_unspecified context, uint32_t scope, uint32_t start, uint32_t headerEnd,
                                    uint32_t nameStart, uint32_t nameEnd, bool isIdentifier);
-typedef void (*EditZigDefinitionCapture)(void * _Null_unspecified context, uint32_t nameStart, uint32_t nameEnd);
+typedef void (*EditZigDefinitionCapture)(void * _Null_unspecified context, uint32_t scope, uint32_t nameStart, uint32_t nameEnd);
+typedef void (*EditZigScopeCapture)(void * _Null_unspecified context, uint32_t scope, uint32_t parent,
+                                    uint32_t nameStart, uint32_t nameEnd, bool isPublic);
 typedef bool EditZigTestsFunction(const void * _Nonnull tree, EditZigTestCapture _Nonnull test,
-                                  EditZigDefinitionCapture _Nonnull definition,
+                                  EditZigDefinitionCapture _Nonnull definition, EditZigScopeCapture _Nonnull scope,
                                   EditSyntaxCancelled _Nonnull cancelled, void * _Null_unspecified context);
 typedef EditZigTestsFunction *EditZigTests;
-extern EditZigTestsFunction edit_zig_tests_v2;
+extern EditZigTestsFunction edit_zig_tests_v3;
 
 typedef bool EditMarkdownTableFunction(const uint16_t * _Nonnull units, uint32_t count, uint32_t caret,
                                        EditSyntaxCapture _Nonnull row, void * _Null_unspecified context);

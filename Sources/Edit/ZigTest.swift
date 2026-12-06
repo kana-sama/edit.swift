@@ -3,13 +3,32 @@ import Foundation
 struct ZigTestDeclaration: Equatable, Sendable {
     struct Captures {
         struct Test {
+            let scope: UInt32
             let header: Range<Int>
             let name: Range<Int>
             let isIdentifier: Bool
         }
 
+        struct Definition {
+            let scope: UInt32
+            let name: Range<Int>
+        }
+
+        struct Scope {
+            let id: UInt32
+            let parent: UInt32
+            let name: Range<Int>
+            let isPublic: Bool
+        }
+
         var tests: [Test] = []
-        var definitions: [Range<Int>] = []
+        var definitions: [Definition] = []
+        var scopes: [Scope] = []
+    }
+
+    private struct Namespace: Equatable, Sendable {
+        var names: [String] = []
+        var isPublic = true
     }
 
     var header: NSRange
@@ -17,6 +36,17 @@ struct ZigTestDeclaration: Equatable, Sendable {
     let name: String
     let namePrefix: String
     let nameLiteral: String
+    private let namespace: Namespace
+
+    var publicContainer: [String]? {
+        namespace.isPublic && !namespace.names.isEmpty ? namespace.names : nil
+    }
+
+    func compilerName(in file: URL) -> String {
+        let base = Self.quoted(file.deletingPathExtension().lastPathComponent).dropLast()
+        let scopes = namespace.names.map { "." + $0.dropFirst().dropLast() }.joined()
+        return base + scopes + namePrefix + nameLiteral.dropFirst()
+    }
 
     var anchors: [Int] {
         if let definition { return [header.location, definition.location] }
@@ -30,26 +60,39 @@ struct ZigTestDeclaration: Equatable, Sendable {
             return token
         }
 
-        let definitions = Dictionary(grouping: captures.definitions, by: identifier)
-        var anonymous = 0
+        let definitions = Dictionary(grouping: captures.definitions, by: \.scope).mapValues {
+            Dictionary(grouping: $0.map(\.name), by: identifier)
+        }
+        var namespaces: [UInt32: Namespace] = [0: Namespace()]
+        for scope in captures.scopes {
+            guard var namespace = namespaces[scope.parent] else { continue }
+            let token = String(decoding: units[scope.name], as: UTF16.self)
+            namespace.names.append(token.hasPrefix("@\"") ? String(token.dropFirst()) : quoted(token))
+            namespace.isPublic = namespace.isPublic && scope.isPublic
+            namespaces[scope.id] = namespace
+        }
+        var anonymous: [UInt32: Int] = [:]
         return captures.tests.compactMap { capture in
+            guard let namespace = namespaces[capture.scope] else { return nil }
             let header = NSRange(capture.header)
             guard !capture.name.isEmpty else {
-                let ordinal = anonymous
-                anonymous += 1
-                return Self(header: header, name: "Unnamed test", namePrefix: ".test_", nameLiteral: quoted(String(ordinal)))
+                let ordinal = anonymous[capture.scope, default: 0]
+                anonymous[capture.scope] = ordinal + 1
+                return Self(header: header, name: "Unnamed test", namePrefix: ".test_", nameLiteral: quoted(String(ordinal)),
+                            namespace: namespace)
             }
             let token = String(decoding: units[capture.name], as: UTF16.self)
             let literal = capture.isIdentifier && token.hasPrefix("@\"") ? String(token.dropFirst()) : token
             let prefix = capture.isIdentifier ? ".decltest." : ".test."
-            let matches = capture.isIdentifier ? definitions[identifier(capture.name)] : nil
+            let matches = capture.isIdentifier ? definitions[capture.scope]?[identifier(capture.name)] : nil
             let definition = matches?.count == 1 ? matches?.first.map { NSRange($0) } : nil
             if literal.first == "\"", literal.last == "\"", literal.count >= 2 {
                 return Self(header: header, definition: definition, name: String(literal.dropFirst().dropLast()),
-                            namePrefix: prefix, nameLiteral: literal)
+                            namePrefix: prefix, nameLiteral: literal, namespace: namespace)
             }
             guard capture.isIdentifier else { return nil }
-            return Self(header: header, definition: definition, name: token, namePrefix: prefix, nameLiteral: quoted(token))
+            return Self(header: header, definition: definition, name: token, namePrefix: prefix, nameLiteral: quoted(token),
+                        namespace: namespace)
         }
     }
 
@@ -91,18 +134,17 @@ final class ZigTestInvocation: Sendable {
         let root = FileBuffer.canonicalURL(discoveredRoot)
         let project = await ZigProjectTest.find(executable: executable, environment: environment, directory: root,
                                                 file: target.file)
+        let containerSource = Self.containerSource(for: target.file)
         try Task.checkCancellation()
         return try ZigTestInvocation(target: target, directory: root, executable: executable,
-                                     environment: environment, project: project, cacheRoot: cacheRoot)
+                                     environment: environment, project: project, containerSource: containerSource, cacheRoot: cacheRoot)
     }
 
     private init(target: ZigTestTarget, directory: URL, executable: URL,
-                 environment: [String: String], project: ZigProjectTest?, cacheRoot: URL) throws {
+                 environment: [String: String], project: ZigProjectTest?, containerSource: String, cacheRoot: URL) throws {
         let file = target.file
-        let test = target.test
-        let prefix = ZigTestDeclaration.quoted(file.deletingPathExtension().lastPathComponent + test.namePrefix)
         // Pass the full name as a Zig string literal, preserving escapes in the declaration.
-        let selection = Self.selectionFlag + prefix.dropLast() + test.nameLiteral.dropFirst()
+        let selection = Self.selectionFlag + target.test.compilerName(in: file)
         let inputs = [Self.runner] + (project?.cacheInputs ?? [])
         let (cache, arguments) = try ZigTestCache.prepare(in: cacheRoot, project: directory, executable: executable,
                                                           inputs: inputs) { generated, staging in
@@ -110,10 +152,13 @@ final class ZigTestInvocation: Sendable {
             if let staging {
                 try Self.runner.write(to: staging.appending(path: "runner.zig"), atomically: true, encoding: .utf8)
             }
+            let containers = try ZigTestCache.containerSource(containerSource, beside: generated)
             if let project {
-                return try project.arguments(runner: runner, generated: generated, staging: staging) + ["--", selection]
+                return try project.arguments(runner: runner, containers: containers, generated: generated, staging: staging)
+                    + ["--", selection]
             }
-            return ["test", file.path, "--test-runner", runner.path, "--test-cmd-bin", "--test-cmd", selection]
+            return ["test", "--dep", "__edit_test_source=root", "--dep", "__edit_test_containers", "-Mroot=\(file.path)",
+                    "-M__edit_test_containers=\(containers.path)", "--test-runner", runner.path, "--test-cmd-bin", "--test-cmd", selection]
         }
         self.target = target
         self.cache = cache
@@ -123,6 +168,15 @@ final class ZigTestInvocation: Sendable {
             _, cachePath in cachePath
         }
         self.directory = directory
+    }
+
+    private static func containerSource(for file: URL) -> String {
+        // Use the saved source so warm runs share one binary across its tests, including reruns from another file.
+        let source = try? String(contentsOf: file, encoding: .utf8)
+        let tests = source.flatMap { SyntaxEngine.Tree(source: $0, language: .zig, previous: nil)?.zigTests() } ?? []
+        let paths = Set(tests.compactMap(\.publicContainer)).sorted { $0.lexicographicallyPrecedes($1) }
+        let entries = paths.map { "&.{\($0.joined(separator: ", "))}" }.joined(separator: ", ")
+        return "pub const paths: []const []const []const u8 = &.{\(entries)};\n"
     }
 
     var displayCommand: String {
@@ -159,6 +213,14 @@ final class ZigTestInvocation: Sendable {
         var logged_error = std.atomic.Value(bool).init(false);
         pub const std_options: std.Options = .{ .logFn = log };
         pub const main = if (@hasDecl(std.testing, "io_instance")) mainWithEnvironment else mainLegacy;
+
+        comptime {
+            // Zig discovers tests in a container only after analyzing that container.
+            for (@import("__edit_test_containers").paths) |path| {
+                var container = @import("__edit_test_source");
+                for (path) |name| container = @field(container, name);
+            }
+        }
 
         fn mainWithEnvironment(init: std.process.Init.Minimal) !void {
             var args = std.process.Args.Iterator.init(init.args);

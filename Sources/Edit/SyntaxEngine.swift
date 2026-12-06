@@ -170,7 +170,7 @@ enum SyntaxEngine {
     }()
 
     private static let readZigTests: EditZigTests? = {
-        guard let library, let entry = dlsym(library, "edit_zig_tests_v2") else { return nil }
+        guard let library, let entry = dlsym(library, "edit_zig_tests_v3") else { return nil }
         return unsafeBitCast(entry, to: EditZigTests.self)
     }()
 
@@ -263,14 +263,18 @@ enum SyntaxEngine {
             guard language == .zig, let readZigTests else { return nil }
             var captures = ZigTestDeclaration.Captures()
             let found = withUnsafeMutablePointer(to: &captures) { output in
-                readZigTests(UnsafeRawPointer(tree), { context, start, headerEnd, nameStart, nameEnd, isIdentifier in
+                readZigTests(UnsafeRawPointer(tree), { context, scope, start, headerEnd, nameStart, nameEnd, isIdentifier in
                     context?.assumingMemoryBound(to: ZigTestDeclaration.Captures.self).pointee.tests.append(.init(
-                        header: Int(start)..<Int(headerEnd), name: Int(nameStart)..<Int(nameEnd), isIdentifier: isIdentifier
+                        scope: scope, header: Int(start)..<Int(headerEnd), name: Int(nameStart)..<Int(nameEnd), isIdentifier: isIdentifier
                     ))
-                }, { context, nameStart, nameEnd in
-                    context?.assumingMemoryBound(to: ZigTestDeclaration.Captures.self).pointee.definitions.append(
-                        Int(nameStart)..<Int(nameEnd)
-                    )
+                }, { context, scope, nameStart, nameEnd in
+                    context?.assumingMemoryBound(to: ZigTestDeclaration.Captures.self).pointee.definitions.append(.init(
+                        scope: scope, name: Int(nameStart)..<Int(nameEnd)
+                    ))
+                }, { context, scope, parent, nameStart, nameEnd, isPublic in
+                    context?.assumingMemoryBound(to: ZigTestDeclaration.Captures.self).pointee.scopes.append(.init(
+                        id: scope, parent: parent, name: Int(nameStart)..<Int(nameEnd), isPublic: isPublic
+                    ))
                 }, { _ in Task.isCancelled }, output)
             }
             return found ? ZigTestDeclaration.read(captures, from: units) : nil

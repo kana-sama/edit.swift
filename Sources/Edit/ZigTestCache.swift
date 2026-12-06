@@ -76,6 +76,15 @@ final class ZigTestCache: Sendable {
         }
     }
 
+    // Called from prepare's arguments closure while the cache root lock serializes writers.
+    static func containerSource(_ content: String, beside generated: URL) throws -> URL {
+        let file = generated.deletingLastPathComponent().appending(path: "containers-\(key([content])).zig")
+        if !FileManager.default.fileExists(atPath: file.path) {
+            try content.write(to: file, atomically: true, encoding: .utf8)
+        }
+        return file
+    }
+
     static func prune(in root: URL, now: Date = .now, maximumBytes: Int64 = byteLimit,
                       maximumGroups: Int = groupLimit) throws {
         try withRootLock(in: root) {
