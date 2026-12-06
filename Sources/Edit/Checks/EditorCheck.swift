@@ -261,8 +261,8 @@ enum EditorCheck {
         setBuffer(sample, at: selection.location, length: selection.length)
         let secondLine = (sample as NSString).range(of: "\n").location + 1
         func checkTypography(size: CGFloat, lineHeight: CGFloat) throws {
-            try expect(editor.font?.fontName == "Menlo-Regular" && editor.font?.pointSize == size,
-                       "use Menlo Regular at \(size) points")
+            try expect(editor.font?.fontName == "MonaspaceNeon-Regular" && editor.font?.pointSize == size,
+                       "use Monaspace Neon Regular at \(size) points")
             editor.textLayoutManager?.textViewportLayoutController.layoutViewport()
             let lineOrigins = [0, secondLine, secondLine + 1].map { location in
                 editor.firstRect(forCharacterRange: NSRange(location: location, length: 0), actualRange: nil).minY
@@ -373,7 +373,10 @@ enum EditorCheck {
         document.performFind(.toggleSidebar)
         document.togglePanel(.right)
         document.focusContent()
-        showLine(columns: 72)
+        window.layoutIfNeeded()
+        let cellWidth = ("W" as NSString).size(withAttributes: [.font: editor.font ?? EditorTextView.defaultFont]).width
+        let usableWidth = scroll.safeAreaRect.width - 2 * editor.textContainerOrigin.x - 12
+        showLine(columns: max(1, Int(usableWidth / cellWidth)))
         try expect(scroll.contentInsets.left > 200 && scroll.contentInsets.right > 200 &&
                    scroll.horizontalScroller?.isEnabled == false, "start with a line that fits between the two panels")
         // Exercise TextKit's width update after a gesture that started when the line fit.

@@ -402,8 +402,11 @@ struct EditorHoverContent: Sendable {
                 result.append(NSAttributedString(string: text, attributes: attributes))
             }
             for span in block.codeSpans where start + span.end <= result.length {
-                result.addAttribute(.foregroundColor, value: span.color.nativeColor,
-                                    range: NSRange(location: start + span.start, length: span.end - span.start))
+                let range = NSRange(location: start + span.start, length: span.end - span.start)
+                result.addAttribute(.foregroundColor, value: span.color.nativeColor, range: range)
+                if span.isKeyword {
+                    result.addAttribute(.font, value: MonospaceFont.bold.at(baseFont.pointSize), range: range)
+                }
             }
             if let fieldName, let natSpecLayout {
                 let prefix = NSRange(location: start, length: fieldName.utf16.count + 2)

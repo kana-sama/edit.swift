@@ -3,6 +3,19 @@ import WebKit
 
 @MainActor
 final class MarkdownPreviewView: NSView, WKNavigationDelegate, NSSearchFieldDelegate {
+    private static let codeFontsCSS = [
+        (MonospaceFont.regular, 400, "normal"),
+        (.bold, 700, "normal"),
+        (.italic, 400, "italic"),
+        (.boldItalic, 700, "italic"),
+    ].compactMap { face, weight, style -> String? in
+        guard let url = face.fileURL, let data = try? Data(contentsOf: url) else { return nil }
+        return """
+            @font-face { font-family: "Monaspace Neon"; font-weight: \(weight); font-style: \(style);
+                src: url("data:font/otf;base64,\(data.base64EncodedString())") format("opentype"); }
+            """
+    }.joined(separator: "\n")
+
     private final class Bridge: NSObject, WKScriptMessageHandler {
         weak var view: MarkdownPreviewView?
         func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
@@ -67,7 +80,9 @@ final class MarkdownPreviewView: NSView, WKNavigationDelegate, NSSearchFieldDele
             let (dark, light) = token.appearanceRGB
             return ".syntax-\(token) { color: light-dark(\(String(format: "#%06x", light)), \(String(format: "#%06x", dark))); }"
         }.joined(separator: "\n")
-        let html = (try? MarkdownAssets.text("preview.html").replacingOccurrences(of: "/* Code colors */", with: css))
+        let html = (try? MarkdownAssets.text("preview.html")
+            .replacingOccurrences(of: "/* Code fonts */", with: Self.codeFontsCSS)
+            .replacingOccurrences(of: "/* Code colors */", with: css))
             ?? "<p>Markdown Preview is unavailable.</p>"
         webView.loadHTMLString(html, baseURL: nil)
     }

@@ -171,9 +171,9 @@ final class SourceControlDescriptionPopover: NSObject, NSPopoverDelegate, @MainA
 
         let title = NSTextField(labelWithString: "Change Description")
         title.font = .systemFont(ofSize: 14, weight: .semibold)
-        identity.font = .monospacedSystemFont(ofSize: 11, weight: .regular)
+        identity.font = MonospaceFont.regular.at(11)
         identity.textColor = .secondaryLabelColor
-        counter.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
+        counter.font = MonospaceFont.regular.at(11)
         notice.font = .systemFont(ofSize: 11)
         notice.textColor = .systemOrange
         notice.isHidden = true

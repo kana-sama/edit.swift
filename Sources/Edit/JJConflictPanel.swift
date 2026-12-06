@@ -60,7 +60,7 @@ final class JJConflictPanel: NSView {
         configureNavigation(previous, symbol: "chevron.up", name: "Previous Conflict", identifier: "JujutsuPreviousConflict", offset: -1)
         configureNavigation(next, symbol: "chevron.down", name: "Next Conflict", identifier: "JujutsuNextConflict", offset: 1)
         status.identifier = .init("JujutsuConflictCount")
-        status.font = .monospacedDigitSystemFont(ofSize: 11, weight: .semibold)
+        status.font = MonospaceFont.semibold.at(11)
         status.textColor = .secondaryLabelColor
         status.alignment = .center
         navigation.addSubview(status)

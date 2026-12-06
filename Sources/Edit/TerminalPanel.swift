@@ -1752,7 +1752,7 @@ final class TerminalPane: NSView, LocalProcessTerminalViewDelegate {
     }
 
     private func setFontSize(_ size: CGFloat) {
-        terminal.font = NSFont(name: "Menlo-Regular", size: size) ?? .monospacedSystemFont(ofSize: size, weight: .regular)
+        terminal.font = MonospaceFont.regular.at(size)
         layoutTerminal()
     }
 

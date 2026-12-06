@@ -55,7 +55,7 @@ final class SourceControlRevisionIdentity: NSView {
         horizontalInset = showsBadge ? 6 : 0
         super.init(frame: .zero)
         setAccessibilityElement(true)
-        changeID.font = .monospacedSystemFont(ofSize: 11, weight: .medium)
+        changeID.font = MonospaceFont.medium.at(11)
         changeID.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
         author.font = .systemFont(ofSize: 11)
         author.setContentCompressionResistancePriority(.init(rawValue: 260), for: .horizontal)

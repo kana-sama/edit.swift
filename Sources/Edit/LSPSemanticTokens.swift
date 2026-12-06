@@ -76,6 +76,7 @@ struct LSPSemanticTokens: Sendable {
     func spans(in index: LSPTextIndex, legend: LSPSemanticTokenOptions.Legend, language: SyntaxLanguage?) throws -> [SyntaxSpan] {
         guard data.count.isMultiple(of: 5) else { throw LSPFailure.invalidMessage }
         let colors = legend.tokenTypes.map(Self.color)
+        let keywords = legend.tokenTypes.map { ["keyword", "keywordLiteral", "modifier", "leanSorryLike"].contains($0) }
         var spans: [SyntaxSpan] = []
         spans.reserveCapacity(data.count / 5)
         var line = 0
@@ -102,7 +103,7 @@ struct LSPSemanticTokens: Sendable {
                 default: break
                 }
             }
-            spans.append(SyntaxSpan(start: range.location, end: range.upperBound, color: color))
+            spans.append(SyntaxSpan(start: range.location, end: range.upperBound, color: color, isKeyword: keywords[type]))
             lastEnd = range.upperBound
         }
         return spans

@@ -22,6 +22,8 @@ Present the new document, title, header status, and restored scroll position tog
 
 Use system appearance, semantic colors, text styles, control metrics, and SF Symbols for interface chrome. Respect platform preferences for contrast and reduced transparency. Keep persistent controls focused on actions the owner needs.
 
+Use bundled Monaspace Neon for monospaced text, including the editor, terminal, code in Markdown previews and hover cards, and monospaced labels. [Monaspace v1.400](https://github.com/githubnext/monaspace/releases/tag/v1.400)
+
 Place context-wide status controls at the trailing edge of the relevant header. Show a control when its context has a matching service or action. Use an icon and a compact status cue for the closed control. Give the icon an accessible name and tooltip. Put per-item names and actions together in the popover, with the identity leading and the actions trailing.
 
 ## Anchored hover cards

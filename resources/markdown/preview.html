@@ -26,7 +26,9 @@
         .note { --alert: light-dark(#135dae, #65a9ff); } .tip { --alert: light-dark(#19733c, #63c681); }
         .important { --alert: light-dark(#7739b3, #c298fb); } .warning { --alert: light-dark(#7e5400, #ebbd56); }
         .caution { --alert: light-dark(#a62524, #fb8581); }
-        code, kbd, samp, pre { font-family: ui-monospace, Menlo, monospace; }
+        /* Code fonts */
+        code, kbd, samp, pre { font-family: "Monaspace Neon", ui-monospace, monospace; }
+        .syntax-keyword-bold { font-weight: 700; }
         code, kbd { background: var(--code); border-radius: .28em; padding: .12em .35em; font-size: .9em; }
         pre { background: var(--code); overflow: auto; border-radius: 7px; padding: .85em 1em; }
         pre code { background: none; padding: 0; }
@@ -154,6 +156,11 @@
                 if (window.EditDiagrams) {
                     const diagrams = window.EditDiagrams.render(article);
                     if (staged) await diagrams;
+                }
+                if (article.querySelector('code, kbd, samp, pre')) {
+                    article.getBoundingClientRect();
+                    await document.fonts.ready;
+                    if (revision !== token) return null;
                 }
                 centerNestedTables();
                 scrollToSource(state.sourceOffset, state.offsetIntoBlock);

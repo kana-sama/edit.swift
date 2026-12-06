@@ -109,7 +109,7 @@ final class SourceControlRevisionBanner: NSView {
         label.textColor = .secondaryLabelColor
         label.allowsExpansionToolTips = false
         label.setAccessibilityElement(false)
-        change.font = .monospacedSystemFont(ofSize: 11, weight: .medium)
+        change.font = MonospaceFont.medium.at(11)
         change.allowsExpansionToolTips = false
         change.setAccessibilityElement(false)
 

@@ -111,7 +111,7 @@ struct PanelSpacePreview {
                 NSGraphicsContext.current?.imageInterpolation = .none
                 preview.draw(in: box, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
             } else {
-                let font = NSFont.monospacedSystemFont(ofSize: 8, weight: .regular)
+                let font = MonospaceFont.regular.at(8)
                 paragraph.alignment = .left
                 let attributes: [NSAttributedString.Key: Any] = [
                     .font: font, .foregroundColor: NSColor.secondaryLabelColor, .paragraphStyle: paragraph,

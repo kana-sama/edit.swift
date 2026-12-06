@@ -138,7 +138,7 @@ final class SourceControlOperationPopover: NSObject, NSPopoverDelegate {
         if preview.fileEffects.isEmpty { paths.addArrangedSubview(label("No on-disk content changes", secondary: true)) }
         for file in preview.fileEffects {
             let path = label(file.path)
-            path.font = .monospacedSystemFont(ofSize: 11, weight: .regular)
+            path.font = MonospaceFont.regular.at(11)
             path.lineBreakMode = .byCharWrapping
             let status = label(file.label, secondary: true)
             status.lineBreakMode = .byCharWrapping
@@ -272,7 +272,7 @@ final class SourceControlOperationPopover: NSObject, NSPopoverDelegate {
         directionControl.target = self
         directionControl.action = #selector(changeDirection(_:))
         directionControl.setAccessibilityLabel("Operation Direction")
-        command.font = .monospacedSystemFont(ofSize: 11, weight: .regular)
+        command.font = MonospaceFont.regular.at(11)
         command.textColor = .secondaryLabelColor
         applyButton.bezelStyle = .rounded
         applyButton.target = self

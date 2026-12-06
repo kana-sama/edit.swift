@@ -355,7 +355,7 @@ final class ControlPanel: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSTab
     private static func markerImage(_ marker: String) -> NSImage {
         NSImage(size: NSSize(width: 18, height: 18), flipped: true) { rect in
             let attributes: [NSAttributedString.Key: Any] = [
-                .font: NSFont.monospacedSystemFont(ofSize: 16, weight: .semibold),
+                .font: MonospaceFont.semibold.at(16),
                 .foregroundColor: NSColor.secondaryLabelColor,
             ]
             let label = NSAttributedString(string: marker, attributes: attributes)

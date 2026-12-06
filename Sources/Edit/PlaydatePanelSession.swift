@@ -85,7 +85,7 @@ final class PlaydatePanelSession {
         let following = consoles.map(\.followsOutput)
         log.beginEditing()
         log.append(NSAttributedString(string: text.hasSuffix("\n") ? text : text + "\n", attributes: [
-            .font: NSFont.monospacedSystemFont(ofSize: NSFont.smallSystemFontSize, weight: .regular),
+            .font: MonospaceFont.regular.at(NSFont.smallSystemFontSize),
             .foregroundColor: NSColor.textColor,
         ]))
         if log.length > 131_072 {

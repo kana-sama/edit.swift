@@ -57,6 +57,7 @@ struct SyntaxSpan: Sendable {
     let start: Int
     let end: Int
     let color: SyntaxColor
+    var isKeyword = false
     var provisional = false
     var embeddedLanguage: SyntaxLanguage? = nil
 
@@ -79,10 +80,15 @@ struct SyntaxAnalysis: Sendable {
 
 enum SyntaxEngine {
     private final class Captures {
+        private struct Style {
+            let color: SyntaxColor
+            let isKeyword: Bool
+        }
+
         var values: [SyntaxSpan] = []
         var excluded: [NSRange] = []
         var languages: [BracketSyntax.EmbeddedLanguage] = []
-        private var colors: [UnsafePointer<CChar>: SyntaxColor?] = [:]
+        private var styles: [UnsafePointer<CChar>: Style?] = [:]
         private var grammarStack: [SyntaxLanguage?] = []
         private let deadline: ContinuousClock.Instant?
 
@@ -93,15 +99,23 @@ enum SyntaxEngine {
         var cancelled: Bool { Task.isCancelled || deadline.map { ContinuousClock.now >= $0 } == true }
 
         func append(start: UInt32, end: UInt32, name: UnsafePointer<CChar>) {
-            let color: SyntaxColor?
-            if let cached = colors[name] {
-                color = cached
+            let style: Style?
+            if let cached = styles[name] {
+                style = cached
             } else {
-                color = SyntaxColor(capture: String(cString: name))
-                colors.updateValue(color, forKey: name)
+                let capture = String(cString: name)
+                style = SyntaxColor(capture: capture).map {
+                    let category = capture.split(separator: ".").first
+                    let isKeyword = (category == "keyword" || category == "conditional" || category == "repeat"
+                        || category == "exception" || category == "include" || category == "directive")
+                        && !capture.hasSuffix(".label") && !capture.hasSuffix(".ternary")
+                    return Style(color: $0, isKeyword: isKeyword)
+                }
+                styles.updateValue(style, forKey: name)
             }
-            if let color {
-                values.append(SyntaxSpan(start: Int(start), end: Int(end), color: color, embeddedLanguage: grammarStack.last ?? nil))
+            if let style {
+                values.append(SyntaxSpan(start: Int(start), end: Int(end), color: style.color,
+                                         isKeyword: style.isKeyword, embeddedLanguage: grammarStack.last ?? nil))
             }
         }
 
@@ -476,15 +490,18 @@ enum SyntaxEngine {
                 let token = input[winner]
                 // The editable tree keeps a boundary between adjacent literals. Nested
                 // captures of the same color, such as a string escape, can still coalesce.
-                if let last = spans.last, last.end == at, last.color == token.color,
+                if let last = spans.last, last.end == at, last.color == token.color, last.isKeyword == token.isKeyword,
                    last.embeddedLanguage == token.embeddedLanguage,
                    !keepTokenBoundaries || active.contains(where: {
-                       input[$0].start < at && input[$0].color == token.color && input[$0].embeddedLanguage == token.embeddedLanguage
+                       input[$0].start < at && input[$0].color == token.color && input[$0].isKeyword == token.isKeyword
+                           && input[$0].embeddedLanguage == token.embeddedLanguage
                    }) {
                     spans[spans.count - 1] = SyntaxSpan(start: last.start, end: end, color: token.color,
+                                                        isKeyword: token.isKeyword,
                                                         embeddedLanguage: token.embeddedLanguage)
                 } else {
-                    spans.append(SyntaxSpan(start: at, end: end, color: token.color, embeddedLanguage: token.embeddedLanguage))
+                    spans.append(SyntaxSpan(start: at, end: end, color: token.color,
+                                            isKeyword: token.isKeyword, embeddedLanguage: token.embeddedLanguage))
                 }
             }
             at = end

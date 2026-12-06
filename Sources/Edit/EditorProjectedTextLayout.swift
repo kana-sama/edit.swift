@@ -95,6 +95,7 @@ final class EditorProjectedTextLayout {
         let container = NSTextContainer(size: NSSize(width: style.wrapWidth ?? unbounded, height: unbounded))
         container.lineFragmentPadding = style.padding
         manager.textContainer = container
+        manager.usesFontLeading = false
         content.addTextLayoutManager(manager)
         manager.textSelectionNavigation = EditorWordNavigation(dataSource: manager)
         content.performEditingTransaction {

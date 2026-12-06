@@ -114,6 +114,18 @@ enum MarkdownCheck {
         guard try await preview.evaluateForCheck("document.querySelectorAll('a[data-footnote-ref]').length === 2 && !!document.querySelector('[data-load-image]') && !!document.querySelector('.syntax-function')") as? Bool == true else {
             throw Failure("The preview is missing footnotes, the image control, or code colors.")
         }
+        guard try await preview.evaluateForCheck("""
+            (() => {
+                const keyword = document.querySelector('pre .syntax-keyword-bold');
+                const identifier = document.querySelector('pre .syntax-function');
+                return keyword?.textContent === 'func' && getComputedStyle(keyword).fontWeight === '700' &&
+                    getComputedStyle(identifier).fontWeight === '400' &&
+                    [...document.fonts].filter(font => font.status === 'loaded' && font.style === 'normal' &&
+                        font.family.replaceAll('"', '') === 'Monaspace Neon').length === 2;
+            })()
+            """) as? Bool == true else {
+            throw Failure("Markdown did not load bundled Monaspace Neon for code and bold keywords.")
+        }
         document.performFind(.find)
         guard let find = document.window.firstResponder as? NSTextView, let undo = find.undoManager,
               undo !== text.undoManager else {

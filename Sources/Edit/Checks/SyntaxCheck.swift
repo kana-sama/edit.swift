@@ -40,8 +40,11 @@ enum SyntaxCheck {
         }
         let token = (input as NSString).range(of: "main")
         try await waitForColor(at: token, in: manager)
+        try checkKeywordWeight(in: editor, manager: manager, keyword: "fn", identifier: "main", bold: true)
         try await checkScrolling(document: document, manager: manager)
+        editor.string = input
         document.setSyntaxLanguage(.plainText)
+        try checkKeywordWeight(in: editor, manager: manager, keyword: "fn", identifier: "main", bold: false)
         var coloredAfterReset = false
         manager.enumerateRenderingAttributes(from: manager.documentRange.location, reverse: false) { _, attributes, _ in
             coloredAfterReset = coloredAfterReset || attributes[.foregroundColor] is NSColor
@@ -53,6 +56,26 @@ enum SyntaxCheck {
         document.restoreDraft(record, text: input)
         guard document.resolvedSyntaxLanguage == .plainText, document.manualSyntaxLanguage == .plainText else {
             throw Failure("Session restoration lost the manual Plain Text mode.")
+        }
+    }
+
+    private static func checkKeywordWeight(in editor: EditorTextView, manager: NSTextLayoutManager,
+                                           keyword: String, identifier: String, bold: Bool) throws {
+        manager.ensureLayout(for: manager.documentRange)
+        let start = manager.documentRange.location
+        guard let fragment = manager.textLayoutFragment(for: start), let line = fragment.textLineFragments.first else {
+            throw Failure("Could not lay out the keyword fixture.")
+        }
+        let text = line.attributedString
+        let keywordOffset = (text.string as NSString).range(of: keyword).location
+        let identifierOffset = (text.string as NSString).range(of: identifier).location
+        guard keywordOffset != NSNotFound, identifierOffset != NSNotFound,
+              (text.attribute(.font, at: keywordOffset, effectiveRange: nil) as? NSFont)?.fontName ==
+                  (bold ? "MonaspaceNeon-Bold" : "MonaspaceNeon-Regular"),
+              (text.attribute(.font, at: identifierOffset, effectiveRange: nil) as? NSFont)?.fontName == "MonaspaceNeon-Regular",
+              (editor.textStorage?.attribute(.font, at: keywordOffset, effectiveRange: nil) as? NSFont)?.fontName ==
+                  "MonaspaceNeon-Regular" else {
+            throw Failure("Expected the keyword weight to change in the layout while the identifier and backing text stay regular.")
         }
     }
 
@@ -481,7 +504,10 @@ enum SyntaxCheck {
         let scale = CGFloat(bitmap.pixelsWide) / bounds.width
         for (index, (left, right)) in zip(columns, columns.dropFirst()).enumerated() {
             let x = Int(((left.minX - bounds.minX) * scale).rounded())..<Int(((right.minX - bounds.minX) * scale).rounded())
-            let y = Int(((left.minY - bounds.minY) * scale).rounded())..<Int(((left.maxY - bounds.minY) * scale).rounded())
+            // Descenders on the previous line can touch the top edge of this cell.
+            let top = Int(((left.minY - bounds.minY + 0.5) * scale).rounded(.up))
+            let bottom = Int(((left.maxY - bounds.minY) * scale).rounded())
+            let y = top..<bottom
             var colors = Set<SyntaxColor>()
             for row in y where (0..<bitmap.pixelsHigh).contains(row) {
                 for column in x where (0..<bitmap.pixelsWide).contains(column) {

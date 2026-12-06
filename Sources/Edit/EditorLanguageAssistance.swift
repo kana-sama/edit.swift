@@ -886,10 +886,10 @@ final class EditorLanguageAssistance {
     }
 
     private static func signatureView(for signature: Signature) -> NSView {
-        let font = NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)
+        let font = MonospaceFont.regular.at(12)
         let label = NSMutableAttributedString(string: signature.label, attributes: [.font: font, .foregroundColor: NSColor.labelColor])
         if let parameter = signature.parameter {
-            label.addAttributes([.font: NSFont.monospacedSystemFont(ofSize: 12, weight: .bold),
+            label.addAttributes([.font: MonospaceFont.bold.at(12),
                                  .underlineStyle: NSUnderlineStyle.single.rawValue], range: parameter)
         }
         let width = min(520, max(210, ceil(label.size().width) + 24))

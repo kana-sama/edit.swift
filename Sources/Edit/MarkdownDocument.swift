@@ -81,7 +81,8 @@ struct MarkdownDocument: Decodable, Sendable {
             for span in analysis.spans {
                 if span.start > start { html += Self.escape(source.substring(with: NSRange(location: start, length: span.start - start))) }
                 let token = source.substring(with: NSRange(location: span.start, length: span.end - span.start))
-                html += "<span class=\"syntax-\(span.color)\">\(Self.escape(token))</span>"
+                let weight = span.isKeyword ? " syntax-keyword-bold" : ""
+                html += "<span class=\"syntax-\(span.color)\(weight)\">\(Self.escape(token))</span>"
                 start = span.end
             }
             return html + Self.escape(source.substring(from: start))

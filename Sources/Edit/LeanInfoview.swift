@@ -269,7 +269,7 @@ final class LeanInfoviewView: NSScrollView, NSMenuItemValidation {
         }
         for (index, goal) in goals.enumerated() {
             let size = max(6, pointSize - (options.emphasizeFirstGoal && index > 0 ? 2 : 0))
-            let font = NSFont.monospacedSystemFont(ofSize: size, weight: .regular)
+            let font = MonospaceFont.regular.at(size)
             let output = NSMutableAttributedString()
             func append(_ string: String, _ color: NSColor = .labelColor) {
                 output.append(NSAttributedString(string: string, attributes: [.font: font, .foregroundColor: color]))
@@ -343,7 +343,7 @@ final class LeanInfoviewView: NSScrollView, NSMenuItemValidation {
 
     private func addText(_ id: String, text: String, depth: Int, gap: CGFloat, subdued: Bool = false, color: NSColor = .labelColor) {
         let row = contents.row(id, depth: depth, gap: gap, kind: .text)
-        let font: NSFont = subdued ? .systemFont(ofSize: pointSize) : .monospacedSystemFont(ofSize: pointSize, weight: .regular)
+        let font: NSFont = subdued ? .systemFont(ofSize: pointSize) : MonospaceFont.regular.at(pointSize)
         row.showText(NSAttributedString(string: text, attributes: [.font: font, .foregroundColor: subdued ? .secondaryLabelColor : color]))
     }
 

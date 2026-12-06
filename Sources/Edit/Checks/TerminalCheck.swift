@@ -123,6 +123,12 @@ enum TerminalCheck {
         try expect(document.handleTerminalKey(increase) && below.font.pointSize == 13 && right.font.pointSize == 12,
                    "zoom the focused pane only")
         try expect(document.handleTerminalKey(reset) && below.font.pointSize == 12, "reset terminal zoom")
+        try expect(below.font.fontName == "MonaspaceNeon-Regular" &&
+                   NSFontManager.shared.convert(below.font, toHaveTrait: .boldFontMask).fontName == "MonaspaceNeon-Bold" &&
+                   NSFontManager.shared.convert(below.font, toHaveTrait: .italicFontMask).fontName == "MonaspaceNeon-Italic" &&
+                   NSFontManager.shared.convert(below.font, toHaveTrait: [.boldFontMask, .italicFontMask]).fontName ==
+                        "MonaspaceNeon-BoldItalic",
+                   "use the bundled family for terminal text and ANSI font styles")
         let context = try contextMenu(for: below)
         try expect(context.item(withTitle: "Copy")?.target === below && context.item(withTitle: "Paste")?.target === below,
                    "route clipboard actions to the clicked terminal")
@@ -695,7 +701,7 @@ enum TerminalCheck {
                 let ink = text.attribute(.foregroundColor, at: offset, effectiveRange: nil) as? NSColor
                 let font = text.attribute(.font, at: offset, effectiveRange: nil) as? NSFont
                 try expect(ink?.usingColorSpace(.sRGB) == color.usingColorSpace(.sRGB)
-                           && font == .monospacedSystemFont(ofSize: report.pointSize, weight: .regular),
+                           && font?.fontName == "MonaspaceNeon-Regular" && font?.pointSize == report.pointSize,
                            "retain the goal color and monospaced font for \(token)")
             }
         }

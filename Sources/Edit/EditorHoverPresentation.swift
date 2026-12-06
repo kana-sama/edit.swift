@@ -243,7 +243,7 @@ private final class HoverSectionsView: NSView {
         let codePadding = HoverTextView.codeInset
         let textWidth = maximumWidth - 2 * inset
         let sideLabelFont = NSFont.systemFont(ofSize: NSFont.smallSystemFontSize, weight: .medium)
-        let fieldFont = NSFont.monospacedSystemFont(ofSize: 10.5, weight: .regular)
+        let fieldFont = MonospaceFont.regular.at(10.5)
         let fieldWidth = ceil(sections.lazy.filter { $0.kind.showsHeading }
             .map { $0.content.natSpecNameWidth(using: fieldFont) }.max() ?? 0)
         let fieldColumn = fieldWidth + 8

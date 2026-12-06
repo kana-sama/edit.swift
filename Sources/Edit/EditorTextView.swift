@@ -53,7 +53,7 @@ private struct NativeKeyInput {
 final class EditorTextView: NSTextView, NSTextViewDelegate {
     static let linePasteType = NSPasteboard.PasteboardType("dev.edit-swift.whole-line")
     private static let defaultFontSize: CGFloat = 12
-    static let defaultFont = codeFont(ofSize: defaultFontSize)
+    static let defaultFont = MonospaceFont.regular.at(defaultFontSize)
     private var fontSize = EditorTextView.defaultFontSize
     private(set) var wrapsWords = false
     private let currentLineHighlight = CurrentLineHighlight()
@@ -150,10 +150,6 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
     override var shouldDrawInsertionPoint: Bool { hasBufferFocus && super.shouldDrawInsertionPoint }
 
 
-    private static func codeFont(ofSize size: CGFloat) -> NSFont {
-        NSFont(name: "Menlo-Regular", size: size) ?? .monospacedSystemFont(ofSize: size, weight: .regular)
-    }
-
     static func scrollingEditor(in frame: NSRect) -> (NSScrollView, EditorTextView) {
         let scrollView = EditorScrollView(frame: frame)
         scrollView.contentView = EditorClipView(frame: scrollView.contentView.frame)
@@ -166,6 +162,8 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
 
         let editor = EditorTextView(usingTextLayoutManager: true)
         if let layout = editor.textLayoutManager {
+            // Use the line height set by the editor without adding the font's own line gap.
+            layout.usesFontLeading = false
             layout.textSelectionNavigation = EditorWordNavigation(dataSource: layout)
         }
         editor.frame = NSRect(origin: .zero, size: scrollView.contentSize)
@@ -1074,6 +1072,11 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
     override func scrollRangeToVisible(_ range: NSRange) {
         super.scrollRangeToVisible(range)
         revealInExposedArea(range)
+        if !layingOutViewport, let viewport = textLayoutManager?.textViewportLayoutController,
+           viewport.viewportRange?.isEmpty == true {
+            // AppKit can leave this range collapsed after revealing text already on screen.
+            viewport.layoutViewport()
+        }
     }
 
     func revealNavigationSelection(_ range: NSRange) {
@@ -1368,7 +1371,7 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
         let newSize = min(max(size, 6), 72)
         let anchor = preservingViewport && (newSize != fontSize || tabWidthChanged) ? zoomAnchor() : nil
         fontSize = newSize
-        let font = fontSize == Self.defaultFontSize ? Self.defaultFont : Self.codeFont(ofSize: fontSize)
+        let font = fontSize == Self.defaultFontSize ? Self.defaultFont : MonospaceFont.regular.at(fontSize)
         self.font = font
 
         let paragraph = NSMutableParagraphStyle()
@@ -1683,6 +1686,7 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
     }
 
     func textDidChange(_ notification: Notification) {
+        syntaxHighlighting?.refreshEditedKeywordLayout()
         syntaxHighlighting?.refreshEditedRenderingColors()
         if renameDraft != nil {
             textLayoutManager?.textViewportLayoutController.layoutViewport()

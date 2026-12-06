@@ -146,7 +146,7 @@ final class EditorCompletionChoices: NSObject, NSTableViewDataSource, NSTableVie
             if table.selectedRow != selected { select(selected) }
             return
         }
-        let labelFont = NSFont.monospacedSystemFont(ofSize: 12, weight: .medium)
+        let labelFont = MonospaceFont.medium.at(12)
         let detailFont = NSFont.systemFont(ofSize: 11)
         if pathCompletion {
             naturalPathWidth = items.reduce(Self.minimumPathWidth) { width, item in
@@ -331,7 +331,7 @@ private final class CompletionCell: NSTableCellView {
 
     init() {
         super.init(frame: .zero)
-        name.font = .monospacedSystemFont(ofSize: 12, weight: .medium)
+        name.font = MonospaceFont.medium.at(12)
         detail.font = .systemFont(ofSize: 11)
         detail.textColor = .secondaryLabelColor
         detail.alignment = .right

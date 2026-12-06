@@ -331,7 +331,7 @@ private final class SourceControlGraphCell: NSTableCellView {
         bookmarkName.lineBreakMode = .byTruncatingMiddle
         bookmarkName.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
         bookmarkName.setContentHuggingPriority(.defaultHigh, for: .horizontal)
-        bookmarkCount.font = .monospacedDigitSystemFont(ofSize: 10, weight: .medium)
+        bookmarkCount.font = MonospaceFont.medium.at(10)
 
         statusIcons.spacing = 3
         statusIcons.alignment = .centerY
