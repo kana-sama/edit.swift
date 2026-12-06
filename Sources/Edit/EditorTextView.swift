@@ -1394,7 +1394,7 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
         // TextKit puts the extra height from minimumLineHeight above the glyphs.
         // Move half of it below the glyphs while keeping the native row geometry.
         let naturalHeight = font.ascender.rounded() - font.descender.rounded()
-        textBaselineOffset = (max(0, lineHeight - naturalHeight) / 2).rounded()
+        textBaselineOffset = max(0, lineHeight - naturalHeight) / 2
         paragraph.minimumLineHeight = lineHeight
         paragraph.maximumLineHeight = lineHeight
         paragraph.tabStops = []

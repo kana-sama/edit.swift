@@ -1005,18 +1005,27 @@ enum EditorCheck {
             window.appearance = appearance
         }
 
-        let sample = "try A.expectOutput(solve1, null);"
+        let sample = "var w = std.Io.Writer.fixed(&a);"
         editor.string = "{\n\(sample)\n}"
-        let selection = (editor.string as NSString).range(of: sample)
+        let source = editor.string as NSString
+        let selection = source.range(of: sample)
+        let letter = source.range(of: "I")
         editor.setSelectedRange(selection)
         for height in [CGFloat(18), 20] {
             if height > 18 { editor.increaseTextSize(nil) }
             window.layoutIfNeeded()
             editor.textLayoutManager?.textViewportLayoutController.layoutViewport()
-            guard let row = editor.laidOutLineBounds(at: selection.location) else { throw Failure("lay out the selected code row") }
+            guard let row = editor.laidOutLineBounds(at: selection.location),
+                  let glyph = editor.highlightRects(for: [letter]).first?.integral else { throw Failure("lay out the selected letter I") }
             try expect(row.height == height, "keep the native row height at \(height) points")
-            let rect = NSRect(x: row.minX, y: row.minY, width: ceil(row.width), height: row.height)
-            guard let bitmap = editor.bitmapImageRepForCachingDisplay(in: rect) else { throw Failure("capture the selected code row") }
+            let rect = NSRect(x: glyph.minX, y: row.minY, width: glyph.width, height: row.height)
+            guard let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(rect.width) * 2,
+                                                pixelsHigh: Int(rect.height) * 2, bitsPerSample: 8,
+                                                samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+                                                colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0) else {
+                throw Failure("capture the selected letter at Retina scale")
+            }
+            bitmap.size = rect.size
             editor.cacheDisplay(in: rect, to: bitmap)
             let inkRows = (0..<bitmap.pixelsHigh).filter { y in
                 (0..<bitmap.pixelsWide).contains { x in
@@ -1024,10 +1033,10 @@ enum EditorCheck {
                     return pixel.redComponent > 0.6 && pixel.greenComponent > 0.6
                 }
             }
-            guard let top = inkRows.first, let bottom = inkRows.last else { throw Failure("find the glyphs in the selected row") }
-            let pixelsPerPoint = CGFloat(bitmap.pixelsHigh) / height
-            let marginDifference = abs(CGFloat(top - (bitmap.pixelsHigh - bottom - 1))) / pixelsPerPoint
-            try expect(marginDifference <= 3, "center the selected code with balanced margins (difference \(marginDifference) points)")
+            guard let top = inkRows.first, let last = inkRows.last else { throw Failure("find the selected letter in the bitmap") }
+            let bottom = bitmap.pixelsHigh - last - 1
+            let tolerance = height == 18 ? 0 : 2
+            try expect(abs(top - bottom) <= tolerance, "center the selected letter I at row height \(height) (\(top)/\(bottom) px)")
         }
     }
 
