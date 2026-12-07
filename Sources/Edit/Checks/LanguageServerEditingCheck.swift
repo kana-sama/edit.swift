@@ -527,8 +527,8 @@ enum LanguageServerEditingCheck {
         editor.textLayoutManager?.textViewportLayoutController.layoutViewport()
     }
 
-    private static func key(_ code: UInt16, _ character: String, in document: DocumentWindow,
-                            modifiers: NSEvent.ModifierFlags = []) throws {
+    static func key(_ code: UInt16, _ character: String, in document: DocumentWindow,
+                    modifiers: NSEvent.ModifierFlags = []) throws {
         guard let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: modifiers, timestamp: 0,
                                           windowNumber: document.window.windowNumber, context: nil, characters: character,
                                           charactersIgnoringModifiers: character, isARepeat: false, keyCode: code) else {

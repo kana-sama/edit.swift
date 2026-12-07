@@ -145,6 +145,7 @@ enum OdinLSPCheck {
 
         try await checkImportDefinitions(in: document)
         try await checkTreeSitterBase(in: app, document: document, root: root)
+        try await checkPostfixCompletion(in: app, document: document, root: root)
         lsp.perform(.stop)
         try await wait("stop OLS") { session.state == .stopped }
         try require(app.workspaceLanguageServers.isStopped(.odin, in: root)
@@ -159,6 +160,65 @@ enum OdinLSPCheck {
                     "respect the project's semantic token setting and clear the stopped preference")
         try require(!document.window.isVisible && document.window.alphaValue == 0 && !NSApp.isActive,
                     "keep the isolated OLS check hidden")
+    }
+
+    private static func checkPostfixCompletion(in app: Edit, document: DocumentWindow, root: URL) async throws {
+        let file = root.appending(path: "Postfix.odin")
+        let source = """
+            package postfix
+            Number :: union {int, f64}
+            parse :: proc(input: bool) {
+                input := "abc"
+                entries: map[string]int
+                values: [dynamic]int
+                number: Number
+
+            }
+            """
+        try source.write(to: file, atomically: true, encoding: .utf8)
+        try require(try await app.openFile(file, in: document) === document, "open the Odin postfix fixture")
+        let editor = document.editor
+        let session = document.languageFeatures.session
+        document.focusContent()
+        try await wait("start postfix completion", session: session) { session.supportsCompletion }
+        let line = (source as NSString).range(of: "\n}").location
+        func check(_ expression: String, typing prefix: [(UInt16, String)] = [], choose label: String,
+                   before: String, after: String) async throws {
+            let initial = "    " + expression
+            editor.insertText(initial, replacementRange: NSRange(location: line, length: 0))
+            editor.setCaretSelections([NSRange(location: line + initial.utf16.count, length: 0)], record: false)
+            try LanguageServerEditingCheck.key(47, ".", in: document)
+            for (code, letter) in prefix {
+                try LanguageServerEditingCheck.key(code, letter, in: document)
+            }
+            try await wait("offer \(label) for \(expression).\(prefix)", session: session) {
+                guard let table = editor.completionListForCheck, table.selectedRow >= 0 else { return false }
+                return editor.completionLabelsForCheck.contains(label) && editor.completionFrameForCheck != nil
+                    && table.delegate?.tableView?(table, shouldSelectRow: table.selectedRow) == true
+            }
+            let typed = editor.string
+            let caret = editor.selectedRange()
+            guard let row = editor.completionLabelsForCheck.firstIndex(of: label) else {
+                throw Failure(detail: "find the \(label) completion")
+            }
+            for _ in 0..<row { try LanguageServerEditingCheck.key(125, "\u{F701}", in: document) }
+            try LanguageServerEditingCheck.key(48, "\t", in: document)
+            let expected = (source as NSString).replacingCharacters(in: NSRange(location: line, length: 0),
+                                                                   with: "    " + before + after)
+            try require(editor.string == expected && editor.selectedRange() == NSRange(location: line + 4 + before.utf16.count, length: 0),
+                        "expand \(expression).\(label) and place the caret (got \(editor.string.debugDescription), \(editor.selectedRange()))")
+            editor.undoManager?.undo()
+            try require(editor.string == typed && editor.selectedRange() == caret,
+                        "undo \(expression).\(label) in one step (got \(editor.string.debugDescription), \(editor.selectedRange()))")
+            editor.insertText("", replacementRange: NSRange(line..<caret.location))
+            try require(editor.string == source, "restore the Odin fixture")
+        }
+        try await check("input", choose: "for", before: "for i in input {\n        ", after: "\n    }")
+        try await check("entries", typing: [(3, "f"), (31, "o")], choose: "for",
+                        before: "for k, v in entries {\n        ", after: "\n    }")
+        try await check("number", choose: "switch", before: "switch v in number {\n        ", after: "\n    }")
+        try await check("values", choose: "append", before: "append(&values, ", after: ")")
+        try await check("input", choose: "len", before: "len(input)", after: "")
     }
 
     private static func checkImportDefinitions(in document: DocumentWindow) async throws {

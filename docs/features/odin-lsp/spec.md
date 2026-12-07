@@ -8,6 +8,8 @@ Use the shared server card for OLS status and its Start, Stop and Restart action
 
 Use the existing **Go to Definition**, **Find All References**, **Hover**, occurrence highlighting, document and workspace symbols, and **Rename Symbol** actions when OLS advertises the relevant capability. Send Odin buffers as `odin` and synchronize unsaved edits before requests. Use UTF-16 positions and preserve reserved characters in OLS file locations during navigation and rename. Forward changes to Odin files in the project so OLS can refresh its index.
 
+Use [completion](../lsp-editing/spec.md#completion) for OLS postfix operations. Choosing `for` after `input.` or `input.fo` replaces the expression, dot and typed prefix with the loop supplied by OLS. Keep the line's indentation, use the document's indent unit and line endings, and place the caret inside the block. Use the default binding names for map iteration. Apply the same behavior to `switch` blocks and put the caret at the missing argument in calls such as `append`. Undo restores the original expression and caret in one step.
+
 After a save or autosave writes the current revision, send `textDocument/didSave` with the text when requested by OLS. Display [diagnostics](../lsp-diagnostics/spec.md) from both the parser and the compiler. OLS controls when to run the compiler through its project settings. By default it checks the saved package on save.
 
 Ask OLS for semantic tokens by default and respect a workspace `ols.json` setting of `"enable_semantic_tokens": false`. Full-file semantic tokens augment [Tree-sitter highlighting](../odin/spec.md) through the existing LSP Highlighting toggle.
@@ -17,6 +19,8 @@ Show an OLS signature in the same selectable code block as a Zig declaration, wi
 ## Acceptance
 
 Run `./script/check --only lsp-odin` with OLS on PATH. The hidden native fixture checks package hovers opened by pointer events over the `core:fmt` and `base:runtime` imports. It verifies the signature, inline code, indented examples, authored line breaks, aligned naming values, table columns, and scrolling. It also covers a nested workspace, a path with reserved characters, an emoji before the queried identifier, semantic paint, and the source and destination frames of cross-file navigation. With both highlighting layers enabled, type in a procedure and undo the edit. Check that `core:` keeps its string color and `fmt` its namespace color in the first frame and as the layers refresh in either order. Command-click either part of the import and verify that the package files are selectable. Choose `fmt.odin` and verify its title, contents and caret position. The fixture checks rename in the open buffer and a closed file, indexing a subsequent external change, and reloading the project settings on restart.
+
+In the same OLS check, choose postfix completions with the keyboard for a string, a map and a dynamic array. Verify the resulting source, caret and Undo with both an empty and a partially typed prefix.
 
 Run `./script/check --only lsp-diagnostics` with Odin and OLS on PATH. Save a procedure with two local declarations of `input` in the same scope. Verify that the second declaration is underlined and that saving the correction clears the error.
 

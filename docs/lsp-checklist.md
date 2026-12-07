@@ -153,6 +153,7 @@ Method names above use the audited toolchain’s spelling. Newer releases add th
 
 ## OLS
 
+- [x] Expand OLS postfix completions for loops, switches and calls, including the caret position and indentation. [Edit specification](features/odin-lsp/spec.md)
 - [x] Discover Odin projects from ols.json and launch the OLS executable on PATH. [Edit specification](features/odin-lsp/spec.md)
 - [x] Display full-document semantic tokens when OLS enables them. [Edit specification](features/odin-lsp/spec.md)
 - [x] Show inlay hints from OLS when advertised. [Edit specification](features/lsp-inlay-hints/spec.md) · [OLS configuration][ols-config]

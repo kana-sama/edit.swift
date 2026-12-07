@@ -676,11 +676,24 @@ final class EditorLanguageAssistance {
     private func insert(_ item: LSPCompletionItem, from completion: Completion, in editor: EditorTextView) throws {
         let text = editor.string
         let index = LSPTextIndex(text)
+        let additional = try Self.edits(item.additionalTextEdits ?? [], in: index)
         let edit: EditorTextEdit
         if let serverEdit = item.textEdit {
             let editRange = completion.path == nil ? serverEdit.insertRange : serverEdit.replaceRange
-            guard let range = index.nsRange(editRange, clampingColumns: false),
-                  range.location <= completion.caret, completion.caret <= range.upperBound else {
+            guard let range = index.nsRange(editRange, clampingColumns: false) else { throw LSPFailure.invalidMessage }
+            // OLS deletes the receiver and dot, then inserts at the dot's end even after a typed prefix.
+            if completion.context.session.server == .odin, range.length == 0, range.location == completion.range.location,
+               additional.count == 1, let removal = additional.first, removal.text.isEmpty,
+               removal.range.upperBound == range.location, removal.range.length > 1,
+               (text as NSString).character(at: range.location - 1) == 46 {
+                let target = NSRange(removal.range.location..<completion.caret)
+                let insertion = try Self.odinPostfix(serverEdit.newText, snippet: item.insertTextFormat == 2,
+                                                     at: target.location, in: editor)
+                editor.applyMultiEdits([EditorTextEdit(range: target, text: insertion.text)],
+                                       selections: [insertion.selection], actionName: "Complete")
+                return
+            }
+            guard range.location <= completion.caret, completion.caret <= range.upperBound else {
                 throw LSPFailure.invalidMessage
             }
             edit = EditorTextEdit(range: range, text: Self.insertion(serverEdit.newText, for: item, language: editor.syntaxLanguage))
@@ -690,11 +703,40 @@ final class EditorLanguageAssistance {
         }
         // Without the snippet capability, a snippet would appear as source code.
         guard item.insertTextFormat != 2 else { throw LSPFailure.invalidMessage }
-        let additional = try Self.edits(item.additionalTextEdits ?? [], in: index)
         let edits = try Self.orderedEdits(additional + [edit])
         let preceding = additional.lazy.filter { $0.range.location < edit.range.location }.reduce(0) { $0 + $1.lengthChange }
         let end = edit.range.location + preceding + edit.text.utf16.count
         Self.apply(edits, selections: [NSRange(location: end, length: 0)], named: "Complete", in: editor)
+    }
+
+    // OLS emits postfix snippets even when the client requests plain text. Expand only its
+    // block and call templates. The receiver is verbatim Odin and can itself contain '$'.
+    private static func odinPostfix(_ template: String, snippet: Bool, at start: Int,
+                                    in editor: EditorTextView) throws -> (text: String, selection: NSRange) {
+        var before = template
+        var after = ""
+        if snippet {
+            if let block = template.range(of: #"\{\n\t\$0[ \t]*\n\}\z"#, options: .regularExpression) {
+                before = String(template[...block.lowerBound])
+                if let separator = before.range(of: " in ") {
+                    let bindings = before[..<separator.lowerBound].replacingOccurrences(
+                        of: #"\$\{[0-9]+:(\w+)\}"#, with: "$1", options: .regularExpression)
+                    before = bindings + before[separator.lowerBound...]
+                }
+                let source = editor.string as NSString
+                let line = LineEditing.line(at: start, in: source)
+                let indent = source.substring(with: NSRange(line.start..<LineEditing.indentationEnd(in: line, text: source)))
+                let settings = editor.indentationSettings
+                before += editor.preferredLineEnding + indent + settings.whitespace(to: settings.width)
+                after = editor.preferredLineEnding + indent + "}"
+            } else if template.hasSuffix("$0)") {
+                before = String(template.dropLast(3))
+                after = ")"
+            } else {
+                throw LSPFailure.invalidMessage
+            }
+        }
+        return (before + after, NSRange(location: start + before.utf16.count, length: 0))
     }
 
     private static func insertion(_ text: String, for item: LSPCompletionItem, language: SyntaxLanguage) -> String {
