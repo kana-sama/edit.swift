@@ -138,7 +138,7 @@ final class EditorInlayHints {
 
         func opacity(for row: NSRect) -> CGFloat {
             if caretRows.contains(row.minY) { return 1 }
-            let minimum: CGFloat = 0.12
+            let minimum: CGFloat = 0.05
             guard let pointerY else { return minimum }
             let distance = max(0, row.minY - pointerY, pointerY - row.maxY)
             let t = max(0, 1 - distance / (4 * row.height))
@@ -193,7 +193,7 @@ final class EditorInlayHints {
             if rows.last?.bounds.minY != row.bounds.minY {
                 let lens = editor.testCodeLens?.trailingEdge(on: row.bounds) ?? 0
                 let message = messages[row.bounds.minY] ?? 0
-                let start = max(row.bounds.maxX, lens, message) + 16
+                let start = max(row.bounds.maxX, lens, message) + 32
                 rows.append(Row(bounds: row.bounds, baseline: row.baseline, start: start, hints: []))
             }
             rows[rows.count - 1].hints.append(hint)

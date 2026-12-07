@@ -110,10 +110,10 @@ extension LanguageServerCheck {
         guard let nestedRow = editor.laidOutLineBounds(at: callOffset),
               let followingRow = editor.laidOutLineBounds(at: following), let followingFrame = firstFrame(following)
         else { throw Failure("locate the rows on both sides of a wide call") }
-        try expect(x.minX == y.minX && y.minX == z.minX && abs(y.minX - nestedRow.maxX - 16) < 1,
+        try expect(x.minX == y.minX && y.minX == z.minX && abs(y.minX - nestedRow.maxX - 32) < 1,
                    "align consecutive hints a short distance after the longest similar line")
-        try expect(abs(longFrame.minX - longRow.maxX - 16) < 1 && abs(followingFrame.minX - followingRow.maxX - 16) < 1
-                   && abs(frame.minX - row.maxX - 16) < 1 && followingFrame.minX < x.minX,
+        try expect(abs(longFrame.minX - longRow.maxX - 32) < 1 && abs(followingFrame.minX - followingRow.maxX - 32) < 1
+                   && abs(frame.minX - row.maxX - 32) < 1 && followingFrame.minX < x.minX,
                    "break alignment at wide calls and gaps instead of shifting the shorter rows")
         let binding = (source as NSString).range(of: "long_name_for_the_right_column_alignment_check").location
         let wide = frames(binding)
@@ -159,7 +159,7 @@ extension LanguageServerCheck {
             editor.inlayHints.visibleForCheck.filter { $0.frame.minY == frame.minY }.map(\.opacity)
         }
         let resting = opacities(y)
-        try expect(resting.count == 2 && resting.allSatisfy { $0 > 0 && $0 < 0.2 },
+        try expect(resting == [0.05, 0.05],
                    "leave a faint trace of both labels without the pointer")
         try movePointer(NSPoint(x: row.minX, y: y.minY - 2 * y.height))
         let halfway = opacities(y)
@@ -243,7 +243,7 @@ extension LanguageServerCheck {
         guard let bindingRow = editor.laidOutLineBounds(at: binding), let limited = firstFrame(binding) else {
             throw Failure("locate the wide type in the narrower buffer")
         }
-        try expect(abs(limited.minX - bindingRow.maxX - 16) < 1 && limited.width < wide[0].width
+        try expect(abs(limited.minX - bindingRow.maxX - 32) < 1 && limited.width < wide[0].width
                    && firstFrame(clickedHint)?.minX == x.minX,
                    "truncate the long label at the edge without moving the adjacent short group")
         document.window.setContentSize(NSSize(width: 460, height: 470))
