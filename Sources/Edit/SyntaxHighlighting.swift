@@ -330,7 +330,7 @@ final class SyntaxHighlighting: NSObject, @MainActor NSTextContentStorageDelegat
     private func displayTree(_ spans: [SyntaxSpan], in range: NSRange? = nil) {
         updateLayers(in: range) {
             treeSpansAreStale = false
-            if semanticSpansAreStale { discardOverriddenColors(in: &semanticSpans, with: spans) }
+            if semanticSpansAreStale { discardOverriddenColors(in: &semanticSpans, replacing: treeSpans, with: spans) }
             treeSpans = spans
         }
     }
@@ -338,15 +338,23 @@ final class SyntaxHighlighting: NSObject, @MainActor NSTextContentStorageDelegat
     private func displaySemantic(_ spans: [SyntaxSpan], in range: NSRange? = nil) {
         updateLayers(in: range) {
             semanticSpansAreStale = false
-            if treeSpansAreStale { discardOverriddenColors(in: &treeSpans, with: spans) }
+            if treeSpansAreStale { discardOverriddenColors(in: &treeSpans, replacing: semanticSpans, with: spans) }
             semanticSpans = spans
         }
     }
 
-    private func discardOverriddenColors(in cached: inout [SyntaxSpan], with fresh: [SyntaxSpan]) {
+    private func discardOverriddenColors(in cached: inout [SyntaxSpan], replacing previous: [SyntaxSpan], with fresh: [SyntaxSpan]) {
         cached.removeAll { token in
             spans(overlapping: token.range, from: fresh).contains { current in
-                token.provisional || (token.color != current.color && token.range != current.range)
+                if token.provisional { return true }
+                guard token.color != current.color, token.range != current.range else { return false }
+                // A semantic name can sit inside a string, e.g. fmt in "core:fmt".
+                // Keep that nesting only if the returning layer still has the same token.
+                let (outer, inner) = token.range.length > current.range.length ? (token, current) : (current, token)
+                guard outer.color == .string, outer.start <= inner.start, inner.end <= outer.end else { return true }
+                return !spans(overlapping: current.range, from: previous).contains {
+                    !$0.provisional && $0.range == current.range && $0.color == current.color
+                }
             }
         }
     }

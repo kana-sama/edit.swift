@@ -87,6 +87,7 @@ final class DocumentLanguageFeatures: NSObject, NSUserInterfaceValidations {
     var statusPopoverForCheck: NSView? { status.contentForCheck }
     var statusIndicatorForCheck: LanguageServerStatusPopover.Indicator? { status.indicator }
     var serversStoppedForCheck: Bool { sessions.allSatisfy { $0.state == .stopped } }
+    var definitionMenuForCheck: NSMenu?
 #endif
     private var sourceURL: URL?
     private var sourceLanguage: SyntaxLanguage?
@@ -442,6 +443,9 @@ final class DocumentLanguageFeatures: NSObject, NSUserInterfaceValidations {
     }
 
     func validateUserInterfaceItem(_ item: any NSValidatedUserInterfaceItem) -> Bool {
+        if let choice = (item as? NSMenuItem)?.representedObject as? DefinitionChoice {
+            return item.action == #selector(openDefinition(_:)) && isCurrent(choice.query) && editableSourceURL != nil
+        }
         if let target = (item as? NSMenuItem)?.representedObject as? SymbolMenuTarget {
             guard isCurrent(target.query), query() != nil else { return false }
             switch item.action {
@@ -663,7 +667,7 @@ final class DocumentLanguageFeatures: NSObject, NSUserInterfaceValidations {
                     navigationTask = nil
                     await open(locations[0], id: id, source: word, navigationOrigin: origin)
                 default:
-                    chooseDefinition(locations, at: word, navigationOrigin: origin)
+                    chooseDefinition(locations, at: word, query: query, navigationOrigin: origin)
                 }
             } catch {
                 if isCurrent(query) { document.editor.showLanguageFeedback(command.failureMessage, at: word) }
@@ -814,26 +818,34 @@ final class DocumentLanguageFeatures: NSObject, NSUserInterfaceValidations {
     private struct DefinitionChoice {
         let location: LSPLocation
         let origin: NavigationHistory.Location?
+        let query: Query
     }
 
-    private func chooseDefinition(_ locations: [LSPLocation], at word: NSRange, navigationOrigin: NavigationHistory.Location?) {
-        guard !app.isAgentCheck, let window = document.editor.window else { return }
+    private func chooseDefinition(_ locations: [LSPLocation], at word: NSRange, query: Query,
+                                  navigationOrigin: NavigationHistory.Location?) {
+        guard let window = document.editor.window else { return }
         let menu = NSMenu(title: "Peek Definition")
         for location in locations {
             let title = "\(location.url.lastPathComponent):\(location.range.start.line + 1):\(location.range.start.character + 1)"
             let item = NSMenuItem(title: title, action: #selector(openDefinition(_:)), keyEquivalent: "")
             item.toolTip = location.url.path
             item.target = self
-            item.representedObject = DefinitionChoice(location: location, origin: navigationOrigin)
+            item.representedObject = DefinitionChoice(location: location, origin: navigationOrigin, query: query)
             menu.addItem(item)
         }
+#if EDIT_AGENT_CHECKS
+        if app.isAgentCheck {
+            definitionMenuForCheck = menu
+            return
+        }
+#endif
         let screen = document.editor.firstRect(forCharacterRange: word, actualRange: nil)
         let point = document.editor.convert(window.convertPoint(fromScreen: NSPoint(x: screen.minX, y: screen.minY)), from: nil)
         menu.popUp(positioning: nil, at: point, in: document.editor)
     }
 
     @objc private func openDefinition(_ item: NSMenuItem) {
-        guard let choice = item.representedObject as? DefinitionChoice else { return }
+        guard validateUserInterfaceItem(item), let choice = item.representedObject as? DefinitionChoice else { return }
         navigate(choice.location, source: nil, origin: choice.origin)
     }
 

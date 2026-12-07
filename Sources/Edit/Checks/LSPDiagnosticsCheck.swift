@@ -191,6 +191,29 @@ enum LSPDiagnosticsCheck {
         try await wait("receive the OLS parser diagnostics") {
             editor.diagnosticRanges.contains { $0.location == odinError.location }
         }
+        let redeclared = """
+            package main
+            parse :: proc(input: bool) {
+                input := input
+                input := input
+            }
+            main :: proc() { parse(true) }
+
+            """
+        editor.insertText(redeclared, replacementRange: NSRange(location: 0, length: editor.string.utf16.count))
+        try require(await document.save(formatIfEnabled: false), "save the Odin redeclaration")
+        let duplicate = (redeclared as NSString).range(of: "input :=", options: .backwards)
+        try await wait("underline the second declaration from the OLS compiler check") {
+            features.session.diagnostics?.contains {
+                $0.message.contains("Redeclaration of 'input'") && $0.range.location == duplicate.location
+                    && editor.diagnosticRanges.contains($0.displayRange)
+            } == true
+        }
+        editor.insertText("// ", replacementRange: NSRange(location: duplicate.location, length: 0))
+        try require(await document.save(formatIfEnabled: false), "save the corrected Odin source")
+        try await wait("clear the compiler error on the next OLS report") {
+            features.session.diagnostics == [] && editor.diagnosticRanges.isEmpty
+        }
         document.setFolder(cRoot)
         try require(try await app.openFile(c, in: document) === document, "open C fixture")
         let cError = (cText as NSString).range(of: "missing_name")

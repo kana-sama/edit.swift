@@ -44,7 +44,7 @@ The [Format on Save switch](features/format-on-save/spec.md) runs document forma
 | [`textDocument/prepareRename`][lsp-preparerename]                            | ✅     | ✅            | ✅         | ✅     | ✅     | ✅      |
 | [`textDocument/rename`][lsp-rename]                                          | ✅     | ✅            | ✅         | ✅     | ✅     | ✅      |
 | [`textDocument/publishDiagnostics`][lsp-publishdiagnostics]                  | ✅     | ✅            | ✅         | ✅     | ✅     | ✅      |
-| [`textDocument/didSave`][lsp-didsave]                                        | ✅     | ✅            |           |       | ✅     | ✅      |
+| [`textDocument/didSave`][lsp-didsave]                                        | ✅     | ✅            |           | ✅     | ✅     | ✅      |
 | [`window/workDoneProgress/create`][lsp-win-workdoneprogress-create]          | ✅     | ✅            | ✅         | ❌     | ✅     | ❌      |
 | [`$/progress`][lsp-progress]                                                 | ✅     | ✅            | ✅         | ❌     | ✅     | ❌      |
 | [`workspace/didChangeWorkspaceFolders`][lsp-ws-didchangeworkspacefolders]    | ✅     |              |           | ❌     |       | ❌      |
@@ -156,7 +156,8 @@ Method names above use the audited toolchain’s spelling. Newer releases add th
 - [x] Discover Odin projects from ols.json and launch the OLS executable on PATH. [Edit specification](features/odin-lsp/spec.md)
 - [x] Display full-document semantic tokens when OLS enables them. [Edit specification](features/odin-lsp/spec.md)
 - [x] Show inlay hints from OLS when advertised. [Edit specification](features/lsp-inlay-hints/spec.md) · [OLS configuration][ols-config]
-- [ ] Surface Odin compiler diagnostics and checker profiles. [OLS configuration][ols-config]
+- [x] Send `textDocument/didSave` with the saved text when requested and show Odin compiler diagnostics from OLS. [Edit specification](features/odin-lsp/spec.md)
+- [ ] Expose checker profiles. [OLS configuration][ols-config]
 
 ## zig-analyzer
 

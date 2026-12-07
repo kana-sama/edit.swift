@@ -30,7 +30,7 @@ In Lean, probe notation next to an identifier as its own link. If Lean resolves 
 
 - A single definition elsewhere opens directly. Use the normal file-opening and save flow for a destination in another file. Place the caret at the start of the returned selection range and reveal the line if it is outside the viewport.
 - A sole definition at the clicked location invokes **Find All References** if the server advertises it.
-- Several distinct definitions offer a source-anchored **Peek Definition** choice, following VS Code. Open the selected destination using the same file-opening and caret rules.
+- Several distinct definitions offer a source-anchored **Peek Definition** choice, following VS Code. Keep each choice enabled while the originating document revision and server session are current. Open the selected destination using the same file-opening and caret rules.
 - An empty response keeps the editor at the source and clears the link. A failed explicit navigation can show feedback without moving the caret.
 
 Ignore pending lookups when their server session, source document, buffer version, or relevant pointer position changes. A delayed reply must not decorate a different symbol or open a file after the user has moved on to another document.

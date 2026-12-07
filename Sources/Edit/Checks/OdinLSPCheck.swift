@@ -57,6 +57,7 @@ enum OdinLSPCheck {
         let editor = document.editor
         try await checkImportHover("core:fmt", in: document, capture: captureHover)
         try await checkImportHover("base:runtime", in: document, capture: captureHover)
+        try await checkImportColor(in: document)
 
         let use = (text as NSString).range(of: "double_value")
         let declarationName = (declaration as NSString).range(of: "double_value")
@@ -142,6 +143,7 @@ enum OdinLSPCheck {
             await lsp.hover(at: renamedUse.location + 1, word: renamedUse)?.text.contains("Updated on disk.") == true
         }
 
+        try await checkImportDefinitions(in: document)
         try await checkTreeSitterBase(in: app, document: document, root: root)
         lsp.perform(.stop)
         try await wait("stop OLS") { session.state == .stopped }
@@ -157,6 +159,100 @@ enum OdinLSPCheck {
                     "respect the project's semantic token setting and clear the stopped preference")
         try require(!document.window.isVisible && document.window.alphaValue == 0 && !NSApp.isActive,
                     "keep the isolated OLS check hidden")
+    }
+
+    private static func checkImportDefinitions(in document: DocumentWindow) async throws {
+        let lsp = document.languageFeatures
+        let editor = document.editor
+        let source = editor.string as NSString
+        let title = document.window.title
+        let (pending, release) = AsyncStream<Void>.makeStream()
+        var destination: FileBuffer?
+        document.beforeInstallFileForCheck = { file in
+            destination = file
+            for await _ in pending { break }
+        }
+        defer {
+            release.finish()
+            document.beforeInstallFileForCheck = nil
+            lsp.definitionMenuForCheck = nil
+        }
+        for part in ["core", "fmt"] {
+            let word = source.range(of: part)
+            lsp.definitionMenuForCheck = nil
+            lsp.followLink(at: word.location + 1, word: word)
+            try await wait("offer the package files for \(part)") { lsp.definitionMenuForCheck != nil }
+            guard let menu = lsp.definitionMenuForCheck else { throw Failure(detail: "build the definition menu") }
+            menu.update()
+            let index = menu.indexOfItem(withTitle: "fmt.odin:1:1")
+            try require(menu.items.count > 1 && index >= 0 && menu.items.allSatisfy(\.isEnabled),
+                        "enable every package file for \(part)")
+            if part == "fmt" { menu.performActionForItem(at: index) }
+        }
+        try await wait("stage the selected fmt.odin file") { destination != nil }
+        try require(document.window.title == title && editor.string == source as String, "keep the caller until fmt.odin is ready")
+        release.finish()
+        try await wait("open the chosen package file") { document.fileURL == destination?.url }
+        try require(document.window.title.hasSuffix("fmt.odin") && editor.string == destination?.text
+                    && editor.selectedRange().location == 0, "open fmt.odin at the package position with its own title")
+        lsp.definitionMenuForCheck?.update()
+        try require(lsp.definitionMenuForCheck?.items.allSatisfy { !$0.isEnabled } == true,
+                    "disable choices after leaving their source")
+    }
+
+    private static func checkImportColor(in document: DocumentWindow) async throws {
+        let editor = document.editor
+        guard let highlighting = editor.syntaxHighlighting else { throw Failure(detail: "attach Odin highlighting") }
+        let original = editor.string
+        let source = original as NSString
+        let name = source.range(of: "fmt")
+        let prefix = source.range(of: "core:")
+        try await wait("color the imported package with OLS") {
+            highlighting.semanticSpansForCheck.contains { $0.range == name && $0.color == .type }
+                && highlighting.syntaxCoveredRangeForCheck != nil
+        }
+        func checkColors() throws {
+            try SyntaxCheck.requireGlyphColors(in: name, document: document, expected: .type)
+            try SyntaxCheck.requireGlyphColors(in: prefix, document: document, expected: .string)
+        }
+        try checkColors()
+        let (pending, release) = AsyncStream<Void>.makeStream()
+        highlighting.beforeInstallSemanticTokensForCheck = {
+            for await _ in pending { break }
+        }
+        defer {
+            release.finish()
+            highlighting.beforeInstallSemanticTokensForCheck = nil
+        }
+        let edit = source.range(of: "result")
+        editor.insertText("s", replacementRange: NSRange(location: edit.upperBound, length: 0))
+        try checkColors()
+        try await wait("install Tree-sitter colors with the OLS reply held") {
+            highlighting.syntaxCoveredRangeForCheck != nil
+        }
+        try checkColors()
+        release.finish()
+        try await wait("install the fresh OLS colors") { !highlighting.needsFullSemanticTokensForCheck }
+        try checkColors()
+
+        let (treePending, releaseTree) = AsyncStream<Void>.makeStream()
+        highlighting.expireForegroundParseForCheck = true
+        highlighting.beforeInstallTreeTokensForCheck = {
+            for await _ in treePending { break }
+        }
+        defer {
+            releaseTree.finish()
+            highlighting.beforeInstallTreeTokensForCheck = nil
+            highlighting.expireForegroundParseForCheck = false
+        }
+        editor.undoManager?.undo()
+        try require(editor.string == original, "undo the typing fixture")
+        try checkColors()
+        try await wait("install OLS colors while Tree-sitter is held") { !highlighting.needsFullSemanticTokensForCheck }
+        try checkColors()
+        releaseTree.finish()
+        try await wait("install the fresh import string") { highlighting.syntaxCoveredRangeForCheck != nil }
+        try checkColors()
     }
 
     private static func checkTreeSitterBase(in app: Edit, document: DocumentWindow, root: URL) async throws {
