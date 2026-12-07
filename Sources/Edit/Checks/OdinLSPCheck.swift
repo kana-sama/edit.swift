@@ -23,6 +23,9 @@ enum OdinLSPCheck {
             import "core:text/scanner"
             main :: proc() {
                 label := "🦜"; result := double_value(2)
+                child_loc := 213
+                second_loc := 7
+                _ = child_loc+second_loc
                 fmt.println(label)
                 _ = result
             }
@@ -71,6 +74,7 @@ enum OdinLSPCheck {
         try await checkEditingImportPath(in: document)
         try await checkTypingCompoundLiteral("AbsLoc", expireForegroundParse: true, in: document)
         try await checkTypingCompoundLiteral("Точка", expireForegroundParse: false, in: document)
+        try await checkEditingLocalName(in: document)
 
         let use = (text as NSString).range(of: "double_value")
         let declarationName = (declaration as NSString).range(of: "double_value")
@@ -449,6 +453,111 @@ enum OdinLSPCheck {
         try checkType("on the first frame after deleting the braces")
         try await wait("recolor the restored bare type") { !highlighting.needsFullSemanticTokensForCheck }
         try checkType("after removing the braces")
+        editor.breakUndoCoalescing()
+    }
+
+    private static func checkEditingLocalName(in document: DocumentWindow) async throws {
+        let editor = document.editor
+        guard let highlighting = editor.syntaxHighlighting else { throw Failure(detail: "attach Odin highlighting") }
+        let source = editor.string as NSString
+        let name = source.range(of: "child_loc")
+        try await wait("color the local binding before editing") {
+            highlighting.semanticSpansForCheck.contains { $0.range == name && $0.color == .property }
+                && highlighting.syntaxCoveredRangeForCheck != nil
+        }
+        try SyntaxCheck.requireGlyphColors(in: name, document: document, expected: .property)
+        let (pending, release) = AsyncStream<Void>.makeStream()
+        var held = false
+        var holdsTree = false
+        var treeIsHeld = false
+        highlighting.beforeInstallSemanticTokensForCheck = {
+            held = true
+            for await _ in pending { break }
+        }
+        highlighting.beforeInstallTreeTokensForCheck = {
+            treeIsHeld = true
+            defer { treeIsHeld = false }
+            while holdsTree && !Task.isCancelled { try? await Task.sleep(for: .milliseconds(3)) }
+        }
+        defer {
+            highlighting.beforeInstallSemanticTokensForCheck = nil
+            highlighting.beforeInstallTreeTokensForCheck = nil
+            highlighting.expireForegroundParseForCheck = false
+            holdsTree = false
+            release.finish()
+        }
+        func checkName(_ spelling: String, _ phase: String) throws {
+            let range = NSRange(location: name.location, length: spelling.utf16.count)
+            try require((editor.string as NSString).substring(with: range) == spelling, "edit the local binding: \(phase)")
+            do {
+                try SyntaxCheck.requireGlyphColors(in: range, document: document, expected: .property)
+                try SyntaxCheck.requireGlyphColors(in: (editor.string as NSString).range(of: "213"),
+                                                   document: document, expected: .number)
+            } catch {
+                throw Failure(detail: "\(spelling) \(phase): \(error.localizedDescription)")
+            }
+        }
+        func type(_ text: String, at offset: Int, replacing length: Int = 0) {
+            editor.setSelectedRange(NSRange(location: name.location + offset, length: length))
+            editor.insertText(text, replacementRange: NSRange(location: NSNotFound, length: 0))
+        }
+        document.focusContent()
+        type("c", at: 4, replacing: 1)
+        try checkName("chilc_loc", "on the first frame after replacing a letter")
+        type("2", at: name.length)
+        try checkName("chilc_loc2", "on the first frame after the suffix")
+        try await wait("hold OLS after the local rename parses") { held && highlighting.syntaxCoveredRangeForCheck != nil }
+        try checkName("chilc_loc2", "after Tree-sitter while OLS is held")
+        release.finish()
+        try await wait("publish the new local binding") { !highlighting.needsFullSemanticTokensForCheck }
+        try checkName("chilc_loc2", "with fresh OLS")
+
+        highlighting.beforeInstallSemanticTokensForCheck = nil
+        highlighting.expireForegroundParseForCheck = true
+        holdsTree = true
+        type("é_", at: 0)
+        try checkName("é_chilc_loc2", "after inserting a Unicode prefix")
+        type("X", at: 5)
+        try checkName("é_chiXlc_loc2", "after inserting a letter in the middle")
+        editor.deleteBackward(nil)
+        try checkName("é_chilc_loc2", "after Backspace in the middle")
+        type("child_loc", at: 0, replacing: "é_chilc_loc2".utf16.count)
+        try checkName("child_loc", "after replacing the whole name")
+        try require(editor.string == source as String, "restore the local binding fixture")
+        try await wait("refresh OLS while the name edits are held in Tree-sitter") {
+            treeIsHeld && !highlighting.needsFullSemanticTokensForCheck
+        }
+        try checkName("child_loc", "after OLS while Tree-sitter is held")
+        holdsTree = false
+        try await wait("publish the unchanged local declaration in Tree-sitter") {
+            highlighting.syntaxCoveredRangeForCheck != nil
+        }
+        try checkName("child_loc", "after both layers refresh")
+
+        let expression = source.range(of: "child_loc+second_loc")
+        let plus = expression.location + name.length
+        editor.setSelectedRange(NSRange(location: plus + 1, length: 0))
+        editor.deleteBackward(nil)
+        let joined = NSRange(location: expression.location, length: expression.length - 1)
+        try require((editor.string as NSString).substring(with: joined) == "child_locsecond_loc",
+                    "join two identifiers by deleting their operator")
+        try SyntaxCheck.requireGlyphColors(in: joined, document: document, expected: .plain)
+        editor.insertText("+", replacementRange: NSRange(location: NSNotFound, length: 0))
+        try require(editor.string == source as String, "restore the two operands")
+        try await wait("restore the semantic token after splitting the operands") { !highlighting.needsFullSemanticTokensForCheck }
+        try SyntaxCheck.requireGlyphColors(in: NSRange(location: expression.location, length: name.length),
+                                           document: document, expected: .property)
+
+        let line = source.lineRange(for: name)
+        let commentOffset = line.location
+        editor.setSelectedRange(NSRange(location: commentOffset, length: 0))
+        editor.insertText("//", replacementRange: NSRange(location: NSNotFound, length: 0))
+        let commentedName = NSRange(location: name.location + 2, length: name.length)
+        try await wait("classify the old binding as a comment") { highlighting.syntaxCoveredRangeForCheck != nil }
+        try SyntaxCheck.requireGlyphColors(in: commentedName, document: document, expected: .comment)
+        editor.setSelectedRange(NSRange(location: commentOffset, length: 2))
+        editor.deleteBackward(nil)
+        try require(editor.string == source as String, "restore the uncommented fixture")
         editor.breakUndoCoalescing()
     }
 

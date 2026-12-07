@@ -24,6 +24,8 @@ In the same OLS check, choose postfix completions with the keyboard for a string
 
 Type an opening brace after a type name in a return expression. The whole name keeps its semantic color while the editor inserts both braces and places the caret between them. Backspace removes the pair while preserving the color. Check the first edited frame and the frame with the new syntax and OLS held. The fixture includes ASCII and Unicode type names and exercises the foreground parse and its fallback.
 
+Edit a colored local name by replacing a letter, appending a digit, adding a Unicode prefix, inserting and deleting a character in the middle, and replacing the entire name. The whole identifier retains its color while it remains a single identifier and the two layers refresh in either order. Deleting an operator between identifiers clears their old colors when the names join. A fresh comment classification replaces the previous code colors.
+
 Run `./script/check --only lsp-diagnostics` with Odin and OLS on PATH. Save a procedure with two local declarations of `input` in the same scope. Verify that the second declaration is underlined and that saving the correction clears the error.
 
 [ols]: https://github.com/DanielGavin/ols#installation

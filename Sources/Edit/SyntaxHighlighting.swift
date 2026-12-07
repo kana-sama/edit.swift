@@ -977,36 +977,47 @@ final class SyntaxHighlighting: NSObject, @MainActor NSTextContentStorageDelegat
 
     private func remappedSpans(_ spans: [SyntaxSpan], in visible: NSRange,
                                after edits: [EditorTextChange], typingText: NSString?) -> [SyntaxSpan] {
+        let editsOdinIdentifiers = editor?.syntaxLanguage == .odin
         var mapped: [SyntaxSpan] = []
         var editIndex = 0
         var offset = 0
         spanLoop: for span in self.spans(overlapping: visible, from: spans) {
+            let keepsEditedWord = editsOdinIdentifiers && Self.isWordColor(span.color)
             var editedAtStart = false
+            var insertedPrefix = 0
             while editIndex < edits.count, edits[editIndex].range.upperBound <= span.start {
                 let edit = edits[editIndex]
                 editedAtStart = edit.range.upperBound == span.start
+                insertedPrefix = editedAtStart && edit.range.length == 0 ? edit.delta : 0
                 offset += edit.delta
                 editIndex += 1
             }
             var nextIndex = editIndex
-            var removed = 0
+            var lengthChange = 0
             while nextIndex < edits.count, edits[nextIndex].range.location < span.end {
                 let edit = edits[nextIndex]
                 guard typingText != nil, edit.range.upperBound <= span.end,
-                      edit.delta == -edit.range.length, wordDeletions.contains(edit.range) else { continue spanLoop }
-                removed += edit.range.length
+                      keepsEditedWord || (edit.delta == -edit.range.length && wordDeletions.contains(edit.range))
+                else { continue spanLoop }
+                lengthChange += edit.delta
                 nextIndex += 1
             }
+            let editedInside = nextIndex != editIndex
             let next = nextIndex < edits.count ? edits[nextIndex] : nil
-            let shifted = SyntaxSpan(start: span.start + offset, end: span.end + offset - removed,
-                                     color: span.color, isKeyword: span.isKeyword, provisional: span.provisional || removed > 0,
+            let shifted = SyntaxSpan(start: span.start + offset, end: span.end + offset + lengthChange,
+                                     color: span.color, isKeyword: span.isKeyword, provisional: span.provisional || editedInside,
                                      embeddedLanguage: span.embeddedLanguage)
             let editedAtEnd = next?.range.location == span.end
-            if removed == 0 && !editedAtStart && !editedAtEnd {
+            if !editedInside && !editedAtStart && !editedAtEnd {
                 mapped.append(shifted)
             } else if let typingText {
                 let appended = if let next, editedAtEnd, next.range.length == 0 { next.delta } else { 0 }
-                if let carried = colorAfterBoundaryEdit(to: shifted, appended: appended, in: typingText) {
+                let carried = if keepsEditedWord {
+                    Self.odinWordColor(afterEditing: shifted, prepended: insertedPrefix, appended: appended, in: typingText)
+                } else {
+                    colorAfterBoundaryEdit(to: shifted, appended: appended, in: typingText)
+                }
+                if let carried {
                     mapped.append(carried)
                 }
             }
@@ -1021,23 +1032,52 @@ final class SyntaxHighlighting: NSObject, @MainActor NSTextContentStorageDelegat
     private static let odinIdentifierStart = CharacterSet.letters.subtracting(.nonBaseCharacters)
         .union(CharacterSet(charactersIn: "_"))
     private static let odinIdentifierCharacters = odinIdentifierStart.union(.decimalDigits)
+    private static let odinIdentifierSeparators = odinIdentifierCharacters.inverted
 
     private static func isWord(_ range: NSRange, in text: NSString, language: SyntaxLanguage?) -> Bool {
         if language == .odin {
-            return text.rangeOfCharacter(from: odinIdentifierCharacters.inverted, options: [], range: range)
+            return text.rangeOfCharacter(from: odinIdentifierSeparators, options: [], range: range)
                 .location == NSNotFound
         }
         return (range.location..<range.upperBound).allSatisfy { isWord(text.character(at: $0)) }
     }
 
-    private func colorAfterBoundaryEdit(to span: SyntaxSpan, appended: Int, in text: NSString) -> SyntaxSpan? {
-        switch span.color {
-        case .plain, .keyword, .control, .type, .function, .property: break
-        default: return nil
+    private static func isWordColor(_ color: SyntaxColor) -> Bool {
+        switch color {
+        case .plain, .keyword, .control, .type, .function, .property: true
+        default: false
         }
-        guard let language = editor?.syntaxLanguage else { return nil }
+    }
+
+    private static func odinWordColor(afterEditing span: SyntaxSpan, prepended: Int, appended: Int,
+                                      in text: NSString) -> SyntaxSpan? {
+        guard span.start >= prepended, span.start < span.end, span.end + appended <= text.length else { return nil }
+        // Only text inserted at a boundary can grow the name past that boundary.
+        // If removing a separator joined two names, neither old token can color the join.
+        let prefix = NSRange(location: span.start - prepended, length: prepended)
+        let suffix = NSRange(location: span.end, length: appended)
+        let before = text.rangeOfCharacter(from: odinIdentifierSeparators, options: .backwards, range: prefix)
+        let after = text.rangeOfCharacter(from: odinIdentifierSeparators, options: [], range: suffix)
+        let start = before.location == NSNotFound ? prefix.location : before.upperBound
+        let end = after.location == NSNotFound ? suffix.upperBound : after.location
+        let word = NSRange(start..<end)
+        func isBoundary(at offset: Int) -> Bool {
+            guard offset >= 0, offset < text.length else { return true }
+            let adjacent = text.rangeOfComposedCharacterSequence(at: offset)
+            return text.rangeOfCharacter(from: odinIdentifierCharacters, options: [], range: adjacent)
+                .location == NSNotFound
+        }
+        guard isBoundary(at: start - 1), isBoundary(at: end),
+              text.rangeOfCharacter(from: odinIdentifierStart, options: [], range: word).location == start,
+              isWord(word, in: text, language: .odin) else { return nil }
+        return SyntaxSpan(start: start, end: end, color: span.color, isKeyword: span.isKeyword,
+                          provisional: span.provisional || word != span.range, embeddedLanguage: span.embeddedLanguage)
+    }
+
+    private func colorAfterBoundaryEdit(to span: SyntaxSpan, appended: Int, in text: NSString) -> SyntaxSpan? {
+        guard Self.isWordColor(span.color), let language = editor?.syntaxLanguage else { return nil }
         switch language {
-        case .c, .cpp, .go, .javascript, .javascriptJSX, .lua, .objectiveC, .objectiveCPP, .odin, .python, .rust,
+        case .c, .cpp, .go, .javascript, .javascriptJSX, .lua, .objectiveC, .objectiveCPP, .python, .rust,
              .solidity, .swift, .typescript, .tsx, .zig: break
         default: return nil
         }
@@ -1045,20 +1085,10 @@ final class SyntaxHighlighting: NSObject, @MainActor NSTextContentStorageDelegat
 
         func isWordBoundary(at offset: Int) -> Bool {
             guard offset >= 0, offset < text.length else { return true }
-            if language == .odin {
-                let adjacent = text.rangeOfComposedCharacterSequence(at: offset)
-                return text.rangeOfCharacter(from: Self.odinIdentifierCharacters, options: [], range: adjacent)
-                    .location == NSNotFound
-            }
             return Self.bareWordSeparators.contains(text.character(at: offset))
         }
 
-        let startsWithLetter = if language == .odin {
-            text.rangeOfCharacter(from: Self.odinIdentifierStart, options: [], range: span.range).location == span.start
-        } else {
-            Self.isLetter(text.character(at: span.start))
-        }
-        guard startsWithLetter, isWordBoundary(at: span.start - 1),
+        guard Self.isLetter(text.character(at: span.start)), isWordBoundary(at: span.start - 1),
               Self.isWord(span.range, in: text, language: language) else { return nil }
         if isWordBoundary(at: span.end) { return span }
         // If deleting a separator joins words, the old ranges are no longer tokens.
