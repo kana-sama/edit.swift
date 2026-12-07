@@ -47,6 +47,8 @@ struct LSPInlayHintResponse: Decodable, Sendable {
             }
             if isType { label = ZigInlayLabels.compactType(label) }
         }
+        if isType { label = ": " + label }
+        if isParameter { label += ":" }
         return .init(offset: offset, label: label)
     }
 }

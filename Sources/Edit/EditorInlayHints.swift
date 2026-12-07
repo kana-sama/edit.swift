@@ -10,18 +10,21 @@ final class EditorInlayHints {
 
     private struct Label {
         let line: CTLine
+        let margin: CGFloat
         let horizontalInset: CGFloat
         let verticalInset: CGFloat
         let width: CGFloat
+        var textInset: CGFloat { margin + horizontalInset }
 
         init(_ hint: LSPInlayHint, font: NSFont) {
             line = CTLineCreateWithAttributedString(NSAttributedString(string: hint.label, attributes: [
                 .font: font,
                 NSAttributedString.Key(kCTForegroundColorFromContextAttributeName as String): true,
             ]))
+            margin = font.pointSize * 0.28
             horizontalInset = font.pointSize / 3
             verticalInset = font.pointSize / 7
-            width = CTLineGetTypographicBounds(line, nil, nil, nil) + 2 * horizontalInset
+            width = CTLineGetTypographicBounds(line, nil, nil, nil) + 2 * (margin + horizontalInset)
         }
     }
 
@@ -34,10 +37,8 @@ final class EditorInlayHints {
     private weak var editor: EditorTextView?
     private(set) var hints: [LSPInlayHint] = []
     private var transientBaseline: [LSPInlayHint]?
-    private var editingLines: Set<Int> = []
-    private var editedLayout: NSRange?
+    private var selectedLines = IndexSet()
     private var placements: [Placement] = []
-    private var replacingBuffer = false
     var isEmpty: Bool { hints.isEmpty }
 #if EDIT_AGENT_CHECKS
     var gapsForCheck: [NSRect] { placements.map(\.gap) }
@@ -45,17 +46,10 @@ final class EditorInlayHints {
 
     init(editor: EditorTextView) { self.editor = editor }
 
-    func withBufferReplacement(_ replace: () -> Void) {
-        replacingBuffer = true
-        defer { replacingBuffer = false }
-        replace()
-    }
-
     func install(_ updated: [LSPInlayHint], replacingBuffer: Bool = false) {
         if replacingBuffer {
             transientBaseline = nil
-            editingLines.removeAll()
-            editedLayout = nil
+            selectedLines.removeAll()
             placements.removeAll()
         } else if transientBaseline != nil {
             // The server sees the source before the composition or rename draft.
@@ -74,32 +68,34 @@ final class EditorInlayHints {
             replacement.removeLast()
         }
         hints = updated
-        if hints.isEmpty { placements.removeAll() }
-        if !replacingBuffer, let length = editor.textStorage?.length, length > 0,
+        if hints.isEmpty {
+            placements.removeAll()
+            selectedLines.removeAll()
+        } else {
+            selectionDidChange()
+        }
+        if !replacingBuffer,
            let first = [previous.first, replacement.first].compactMap({ $0?.offset }).min(),
            let last = [previous.last, replacement.last].compactMap({ $0?.offset }).max() {
-            // The reserved space at an insertion offset can belong to its preceding character.
-            let start = min(length - 1, max(0, first - 1))
-            let end = min(length, last + 1)
-            editor.invalidateDisplayParagraphs(in: NSRange(location: start, length: end - start), preservingWrappedRow: true)
+            invalidateHints(from: first, through: last, in: editor)
         }
         editor.refreshTextForeground(redraw: true)
     }
 
-    func sourceDidEdit(_ changes: [EditorTextChange], in text: NSString, transient: Bool) {
-        guard !replacingBuffer else { return }
+    func sourceDidEdit(_ changes: [EditorTextChange], transient: Bool) {
         if transient, transientBaseline == nil { transientBaseline = hints }
         guard !changes.isEmpty else {
             hints = []
-            editingLines.removeAll()
+            selectedLines.removeAll()
             return
         }
+        guard !hints.isEmpty else { return }
         // Edits are ordered in source coordinates. A hint at the edit has no reliable anchor.
         let changes = changes.sorted { $0.range.location < $1.range.location }
-        if editor?.syntaxLanguage != .plainText {
-            recordEditingLines(after: changes, in: text)
+        for change in changes.reversed() where change.delta != 0 {
+            selectedLines.remove(integersIn: change.range.location..<change.range.upperBound)
+            selectedLines.shift(startingAt: change.range.upperBound, by: change.delta)
         }
-        guard !hints.isEmpty else { return }
         var index = 0
         var delta = 0
         hints = hints.compactMap { hint in
@@ -114,52 +110,34 @@ final class EditorInlayHints {
         }
     }
 
-    private func recordEditingLines(after changes: [EditorTextChange], in text: NSString) {
-        func line(at offset: Int) -> LineEditing.Line {
-            LineEditing.line(at: min(max(0, offset), text.length), in: text)
-        }
-        editingLines = Set(editingLines.map { start in
-            var delta = 0
-            for change in changes where change.range.location <= start {
-                if change.range.upperBound > start { return line(at: change.range.location + delta).start }
-                delta += change.delta
-            }
-            return line(at: start + delta).start
-        })
-        var delta = 0
-        for change in changes {
-            let start = change.range.location + delta
-            let end = start + change.range.length + change.delta
-            let first = line(at: start)
-            let last = line(at: end)
-            editingLines.insert(first.start)
-            editingLines.insert(last.start)
-            if !hints.isEmpty {
-                let edited = NSRange(first.start..<last.end)
-                editedLayout = editedLayout.map { NSUnionRange($0, edited) } ?? edited
-            }
-            delta += change.delta
-        }
-    }
-
-    func refreshEditedLayout() {
-        guard let editedLayout else { return }
-        self.editedLayout = nil
-        editor?.invalidateDisplayParagraphs(in: editedLayout)
-    }
-
-    func selectionDidChange() {
-        guard !editingLines.isEmpty, let editor, let text = editor.textStorage?.mutableString,
+    func selectionDidChange(_ selections: [NSRange]? = nil) {
+        guard !hints.isEmpty, let editor, let text = editor.textStorage?.mutableString,
               editor.textLayoutManager?.textContentManager?.hasEditingTransaction != true else { return }
-        let current = Set(editor.caretSelections.map {
-            LineEditing.line(at: min(text.length, editor.activeEnd(of: $0)), in: text).start
-        })
-        let finished = editingLines.subtracting(current)
-        editingLines.formIntersection(current)
-        guard let first = finished.min(), let last = finished.max(), !hints.isEmpty else { return }
-        let end = LineEditing.line(at: last, in: text).end
-        editor.invalidateDisplayParagraphs(in: NSRange(first..<end), preservingWrappedRow: true)
+        var current = IndexSet()
+        for selection in selections ?? editor.caretSelections {
+            guard let lines = LineEditing.affectedLines(in: text, selection: selection) else { continue }
+            // Include the insertion point of an unterminated line or the empty row at EOF.
+            let end = lines.contentEnd == text.length ? lines.end + 1 : lines.end
+            current.insert(integersIn: lines.start..<end)
+        }
+        guard selectedLines != current else { return }
+        let changed = selectedLines.symmetricDifference(current)
+        selectedLines = current
+        for offsets in changed.rangeView {
+            let affected = hints[hintIndex(atOrAfter: offsets.lowerBound)..<hintIndex(atOrAfter: offsets.upperBound)]
+            if let first = affected.first, let last = affected.last {
+                invalidateHints(from: first.offset, through: last.offset, in: editor)
+            }
+        }
         editor.refreshTextForeground(redraw: true)
+    }
+
+    private func invalidateHints(from first: Int, through last: Int, in editor: EditorTextView) {
+        guard let length = editor.textStorage?.length, length > 0 else { return }
+        // The reserved space at an insertion offset can belong to its preceding character.
+        let start = min(length - 1, max(0, first - 1))
+        let end = min(length, last + 1)
+        editor.invalidateDisplayParagraphs(in: NSRange(start..<end), preservingWrappedRow: true)
     }
 
     func restoreAfterTransientEdit() {
@@ -170,7 +148,8 @@ final class EditorInlayHints {
     }
 
     func hasHints(in range: NSRange) -> Bool {
-        range.length > 0 && !editingLines.contains(range.location) && !indices(in: range).isEmpty
+        range.length > 0 && !selectedLines.intersects(integersIn: range.location..<range.upperBound)
+            && !indices(in: range).isEmpty
     }
 
     func reserveSpace(in paragraph: NSMutableAttributedString, range: NSRange) {
@@ -204,19 +183,20 @@ final class EditorInlayHints {
         }
     }
 
-    private func indices(in range: NSRange) -> Range<Int> {
-        func lowerBound(_ offset: Int) -> Int {
-            var start = 0
-            var end = hints.count
-            while start < end {
-                let middle = start + (end - start) / 2
-                if hints[middle].offset < offset { start = middle + 1 }
-                else { end = middle }
-            }
-            return start
+    private func hintIndex(atOrAfter offset: Int) -> Int {
+        var start = 0
+        var end = hints.count
+        while start < end {
+            let middle = start + (end - start) / 2
+            if hints[middle].offset < offset { start = middle + 1 }
+            else { end = middle }
         }
+        return start
+    }
+
+    private func indices(in range: NSRange) -> Range<Int> {
         let end = range.upperBound == editor?.textStorage?.length ? range.upperBound + 1 : range.upperBound
-        return lowerBound(range.location)..<lowerBound(end)
+        return hintIndex(atOrAfter: range.location)..<hintIndex(atOrAfter: end)
     }
 
     func layout() {
@@ -239,7 +219,7 @@ final class EditorInlayHints {
                 return true
             }
         }
-        if let length = editor.textStorage?.length, !editingLines.contains(length),
+        if let length = editor.textStorage?.length, !selectedLines.contains(length),
            let last = hints.last, last.offset == length,
            let (row, baseline) = editor.laidOutFinalEmptyLineMetrics(),
            row.maxY >= visible.minY, row.minY <= visible.maxY {
@@ -294,21 +274,8 @@ final class EditorInlayHints {
         return pieces
     }
 
-    func caretOutsideHints(_ rect: NSRect) -> NSRect {
-        guard let placement = placements.first(where: { $0.gap.contains(NSPoint(x: rect.minX, y: rect.midY)) })
-        else { return rect }
-        return rect.offsetBy(dx: placement.gap.maxX - rect.minX, dy: 0)
-    }
-
     func draw(in dirtyRect: NSRect, context: CGContext) {
-        guard let editor, placements.contains(where: { $0.gap.intersects(dirtyRect) }) else { return }
-        let selection = editor.textSegmentRects(for: [editor.selectedRange()], type: .selection, excludingInlays: false)
         for placement in placements where placement.gap.intersects(dirtyRect) {
-            // AppKit paints the primary selection through kern gaps, including while inactive.
-            for selected in selection {
-                let covered = selected.intersection(placement.gap).intersection(dirtyRect)
-                if !covered.isEmpty { editor.drawBackgroundBehindInlay(in: covered) }
-            }
             paint(placement, context: context)
         }
     }
@@ -325,7 +292,7 @@ final class EditorInlayHints {
         context.clip(to: placement.gap)
         for label in placement.labels {
             let width = placement.gap.maxX - x
-            let availableTextWidth = width - 2 * label.horizontalInset
+            let availableTextWidth = width - 2 * label.textInset
             guard availableTextWidth > 0 else { break }
             let line = width + 0.01 >= label.width ? label.line
                 : CTLineCreateTruncatedLine(label.line, availableTextWidth, .end, nil)
@@ -333,13 +300,13 @@ final class EditorInlayHints {
                 var ascent: CGFloat = 0
                 var descent: CGFloat = 0
                 let textWidth = CTLineGetTypographicBounds(line, &ascent, &descent, nil)
-                let backing = NSRect(x: x, y: placement.baseline - ascent,
+                let backing = NSRect(x: x + label.margin, y: placement.baseline - ascent,
                                      width: textWidth + 2 * label.horizontalInset, height: ascent + descent)
                     .insetBy(dx: 0, dy: -label.verticalInset)
                 NSColor.labelColor.withAlphaComponent(0.12).setFill()
                 NSBezierPath(roundedRect: backing, xRadius: 4, yRadius: 4).fill()
                 context.saveGState()
-                context.translateBy(x: x + label.horizontalInset, y: placement.baseline)
+                context.translateBy(x: x + label.textInset, y: placement.baseline)
                 context.scaleBy(x: 1, y: -1)
                 context.textMatrix = .identity
                 context.textPosition = .zero

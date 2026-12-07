@@ -332,8 +332,7 @@ extension EditorTextView {
         textSegmentRects(for: ranges, type: .standard)
     }
 
-    func textSegmentRects(for ranges: [NSRange], type: NSTextLayoutManager.SegmentType,
-                          excludingInlays: Bool = true) -> [NSRect] {
+    func textSegmentRects(for ranges: [NSRange], type: NSTextLayoutManager.SegmentType) -> [NSRect] {
         guard !ranges.isEmpty, let manager = textLayoutManager,
               let viewport = manager.textViewportLayoutController.viewportRange else { return [] }
         let visible = charRange(viewport, in: manager)
@@ -345,7 +344,7 @@ extension EditorTextView {
             manager.enumerateTextSegments(in: segment, type: type, options: .rangeNotRequired) { _, frame, _, _ in
                 let rect = frame.offsetBy(dx: origin.x, dy: origin.y)
                 if !rect.isEmpty {
-                    for piece in excludingInlays ? inlayHints.excludingHints(from: rect) : [rect] where piece != frames.last {
+                    for piece in inlayHints.excludingHints(from: rect) where piece != frames.last {
                         frames.append(piece)
                     }
                 }

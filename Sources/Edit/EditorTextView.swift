@@ -1710,7 +1710,7 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
         // AppKit sends the selection-change notification when the mouse is released.
         if stillSelecting {
             invalidateSelectionContinuation()
-            if !inlayHints.isEmpty { refreshTextForeground(redraw: true) }
+            inlayHints.selectionDidChange(selectedRanges.map(\.rangeValue))
         }
     }
 
@@ -1719,6 +1719,7 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
         if let input = leanUnicodeInput, input.carets != caretSelections { leanUnicodeInput = nil }
         if !isTypingForLanguageAssistance { languageAssistance?.selectionChanged(fromKeyboard: nativeKeyInput != nil) }
         if renameDraft != nil {
+            inlayHints.selectionDidChange([selectedRange()])
             multiCaret.restartBlink = true
             requestLineRefresh()
             return
@@ -1728,7 +1729,6 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
             occurrenceHighlighting.selectionChanged()
         }
         inlayHints.selectionDidChange()
-        if !inlayHints.isEmpty { refreshTextForeground(redraw: true) }
         requestLineRefresh()
         jjInlineDiff?.selectionChanged()
         onConflictSelectionChange?()
@@ -1769,7 +1769,7 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
             syntaxAnalysis.recordEdit(edited, delta: delta, length: storage.length)
         }
         bracketNavigation.sourceDidEdit(changes)
-        inlayHints.sourceDidEdit(keyChanges, in: storage.mutableString, transient: renameDraft != nil || updatingComposition)
+        inlayHints.sourceDidEdit(keyChanges, transient: renameDraft != nil || updatingComposition)
         let affectedColors = syntaxHighlighting?.storageDidEdit(storage, replacements: applyingTextEdits)
         defer {
             if let affectedColors { syntaxHighlighting?.invalidateEditedColors(in: affectedColors) }
@@ -1813,7 +1813,7 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
     }
 
     func textDidChange(_ notification: Notification) {
-        inlayHints.refreshEditedLayout()
+        inlayHints.selectionDidChange(multiCaret.isApplying && renameDraft == nil ? nil : [selectedRange()])
         syntaxHighlighting?.refreshEditedKeywordLayout()
         syntaxHighlighting?.refreshEditedRenderingColors()
         if renameDraft != nil {
@@ -1974,7 +1974,6 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
         if currentLineHighlight.frame != newLine {
             currentLineHighlight.frame = newLine
             invalidateOverscrollBackground()
-            if !inlayHints.isEmpty { refreshTextForeground(redraw: true) }
         }
     }
 
@@ -1983,17 +1982,6 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
     }
 
     fileprivate func drawOverscrollBackground(in dirtyRect: NSRect) {
-        drawRowBackground(in: dirtyRect)
-        drawSelectionContinuation(in: dirtyRect)
-    }
-
-    func drawBackgroundBehindInlay(in rect: NSRect) {
-        backgroundColor.setFill()
-        rect.fill()
-        drawRowBackground(in: rect)
-    }
-
-    private func drawRowBackground(in dirtyRect: NSRect) {
         jjInlineDiff?.drawBackground(in: dirtyRect, includesText: false)
         jjConflictDecorations?.draw(in: dirtyRect, includesDetails: false)
         drawDiagnosticBackground(in: dirtyRect)
@@ -2001,6 +1989,7 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
         let band = NSRect(x: dirtyRect.minX, y: line.minY, width: dirtyRect.width, height: line.height)
         CurrentLineHighlight.color.setFill()
         band.intersection(dirtyRect).fill()
+        drawSelectionContinuation(in: dirtyRect)
     }
 
     private func currentLineBounds(at offset: Int) -> NSRect? {

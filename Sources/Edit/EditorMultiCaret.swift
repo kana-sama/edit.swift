@@ -102,6 +102,7 @@ extension EditorTextView {
             setSelectedRange(primary)
         }
         multiCaret.isApplying = false
+        inlayHints.selectionDidChange()
         occurrenceHighlighting.selectionChanged(occurrenceSession: occurrenceSession)
         requestLineRefresh()
     }
@@ -490,7 +491,7 @@ extension EditorTextView {
                 for range in selections where range.length == 0 &&
                     visible.location <= range.location && range.location <= visible.upperBound {
                     let screenRect = firstRect(forCharacterRange: range, actualRange: nil)
-                    let caret = inlayHints.caretOutsideHints(convert(window.convertFromScreen(screenRect), from: nil))
+                    let caret = convert(window.convertFromScreen(screenRect), from: nil)
                     // TextKit can return a zero-width rectangle for a caret.
                     if caret.height > 0, caret.insetBy(dx: -1, dy: 0).intersects(viewportRect) { carets.append(caret) }
                 }
