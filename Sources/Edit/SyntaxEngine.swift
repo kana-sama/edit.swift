@@ -60,6 +60,7 @@ struct SyntaxSpan: Sendable {
     var isKeyword = false
     var provisional = false
     var embeddedLanguage: SyntaxLanguage? = nil
+    var isOdinImportPath = false
 
     var range: NSRange { NSRange(location: start, length: end - start) }
 }
@@ -83,6 +84,7 @@ enum SyntaxEngine {
         private struct Style {
             let color: SyntaxColor
             let isKeyword: Bool
+            let isOdinImportPath: Bool
         }
 
         var values: [SyntaxSpan] = []
@@ -109,13 +111,14 @@ enum SyntaxEngine {
                     let isKeyword = (category == "keyword" || category == "conditional" || category == "repeat"
                         || category == "exception" || category == "include" || category == "directive")
                         && !capture.hasSuffix(".label") && !capture.hasSuffix(".ternary")
-                    return Style(color: $0, isKeyword: isKeyword)
+                    return Style(color: $0, isKeyword: isKeyword, isOdinImportPath: capture == "string.odin-import")
                 }
                 styles.updateValue(style, forKey: name)
             }
             if let style {
                 values.append(SyntaxSpan(start: Int(start), end: Int(end), color: style.color,
-                                         isKeyword: style.isKeyword, embeddedLanguage: grammarStack.last ?? nil))
+                                         isKeyword: style.isKeyword, embeddedLanguage: grammarStack.last ?? nil,
+                                         isOdinImportPath: style.isOdinImportPath))
             }
         }
 
@@ -522,23 +525,27 @@ enum SyntaxEngine {
                 let secondLength = second.end - second.start
                 if firstLength != secondLength { return firstLength < secondLength }
                 if first.color.priority != second.color.priority { return first.color.priority > second.color.priority }
+                if first.isOdinImportPath != second.isOdinImportPath { return first.isOdinImportPath }
                 return $0 > $1
             }) {
                 let token = input[winner]
                 // The editable tree keeps a boundary between adjacent literals. Nested
                 // captures of the same color, such as a string escape, can still coalesce.
                 if let last = spans.last, last.end == at, last.color == token.color, last.isKeyword == token.isKeyword,
-                   last.embeddedLanguage == token.embeddedLanguage,
+                   last.embeddedLanguage == token.embeddedLanguage, last.isOdinImportPath == token.isOdinImportPath,
                    !keepTokenBoundaries || active.contains(where: {
                        input[$0].start < at && input[$0].color == token.color && input[$0].isKeyword == token.isKeyword
                            && input[$0].embeddedLanguage == token.embeddedLanguage
+                           && input[$0].isOdinImportPath == token.isOdinImportPath
                    }) {
                     spans[spans.count - 1] = SyntaxSpan(start: last.start, end: end, color: token.color,
                                                         isKeyword: token.isKeyword,
-                                                        embeddedLanguage: token.embeddedLanguage)
+                                                        embeddedLanguage: token.embeddedLanguage,
+                                                        isOdinImportPath: token.isOdinImportPath)
                 } else {
                     spans.append(SyntaxSpan(start: at, end: end, color: token.color,
-                                            isKeyword: token.isKeyword, embeddedLanguage: token.embeddedLanguage))
+                                            isKeyword: token.isKeyword, embeddedLanguage: token.embeddedLanguage,
+                                            isOdinImportPath: token.isOdinImportPath))
                 }
             }
             at = end

@@ -20,6 +20,7 @@ enum OdinLSPCheck {
             package fixture
             import "core:fmt"
             import "base:runtime"
+            import "core:text/scanner"
             main :: proc() {
                 label := "🦜"; result := double_value(2)
                 fmt.println(label)
@@ -58,6 +59,7 @@ enum OdinLSPCheck {
         try await checkImportHover("core:fmt", in: document, capture: captureHover)
         try await checkImportHover("base:runtime", in: document, capture: captureHover)
         try await checkImportColor(in: document)
+        try await checkEditingImportPath(in: document)
 
         let use = (text as NSString).range(of: "double_value")
         let declarationName = (declaration as NSString).range(of: "double_value")
@@ -313,6 +315,73 @@ enum OdinLSPCheck {
         releaseTree.finish()
         try await wait("install the fresh import string") { highlighting.syntaxCoveredRangeForCheck != nil }
         try checkColors()
+    }
+
+    private static func checkEditingImportPath(in document: DocumentWindow) async throws {
+        let editor = document.editor
+        guard let highlighting = editor.syntaxHighlighting else { throw Failure(detail: "attach Odin highlighting") }
+        let source = editor.string
+        let name = (source as NSString).range(of: "scanner")
+        let directory = (source as NSString).range(of: "core:text/")
+        try await wait("color the nested import with OLS") {
+            highlighting.semanticSpansForCheck.contains { $0.range == name && $0.color == .type }
+                && highlighting.syntaxCoveredRangeForCheck != nil
+        }
+        try SyntaxCheck.requireGlyphColors(in: name, document: document, expected: .type)
+        let (pending, release) = AsyncStream<Void>.makeStream()
+        var held = false
+        highlighting.beforeInstallSemanticTokensForCheck = {
+            held = true
+            for await _ in pending { break }
+        }
+        defer {
+            release.finish()
+            highlighting.beforeInstallSemanticTokensForCheck = nil
+        }
+        let last = NSRange(location: name.upperBound - 1, length: 1)
+        editor.setSelectedRange(NSRange(location: name.upperBound, length: 0))
+        editor.deleteBackward(nil)
+        try require(editor.string == (source as NSString).replacingCharacters(in: last, with: ""),
+                    "backspace inside the nested import")
+        try SyntaxCheck.requireGlyphColors(in: NSRange(location: name.location, length: name.length - 1),
+                                           document: document, expected: .type)
+        editor.insertText("r", replacementRange: editor.selectedRange())
+        try require(editor.string == source, "type the end of the imported package name")
+        try SyntaxCheck.requireGlyphColors(in: name, document: document, expected: .type)
+        try await wait("hold OLS after editing the import") { held && highlighting.syntaxCoveredRangeForCheck != nil }
+        try SyntaxCheck.requireGlyphColors(in: name, document: document, expected: .type)
+        try SyntaxCheck.requireGlyphColors(in: directory, document: document, expected: .string)
+        release.finish()
+        try await wait("install OLS after editing the import") { !highlighting.needsFullSemanticTokensForCheck }
+        try SyntaxCheck.requireGlyphColors(in: name, document: document, expected: .type)
+
+        highlighting.beforeInstallSemanticTokensForCheck = nil
+        highlighting.expireForegroundParseForCheck = true
+        let (treePending, releaseTree) = AsyncStream<Void>.makeStream()
+        highlighting.beforeInstallTreeTokensForCheck = {
+            for await _ in treePending { break }
+        }
+        defer {
+            releaseTree.finish()
+            highlighting.beforeInstallTreeTokensForCheck = nil
+            highlighting.expireForegroundParseForCheck = false
+        }
+        let tail = NSRange(location: directory.upperBound - 1, length: 1 + name.length)
+        let parent = (source as NSString).range(of: "text", options: [], range: directory)
+        editor.setSelectedRange(tail)
+        editor.insertText("", replacementRange: editor.selectedRange())
+        try SyntaxCheck.requireGlyphColors(in: parent, document: document, expected: .type)
+        try await wait("install OLS with the import parse held") { !highlighting.needsFullSemanticTokensForCheck }
+        try SyntaxCheck.requireGlyphColors(in: parent, document: document, expected: .type)
+        editor.insertText("/scanner", replacementRange: editor.selectedRange())
+        try require(editor.string == source, "restore the nested import after typing its final component")
+        try SyntaxCheck.requireGlyphColors(in: directory, document: document, expected: .string)
+        try SyntaxCheck.requireGlyphColors(in: name, document: document, expected: .type)
+        releaseTree.finish()
+        try await wait("install the nested import parse") { highlighting.syntaxCoveredRangeForCheck != nil }
+        try SyntaxCheck.requireGlyphColors(in: directory, document: document, expected: .string)
+        try SyntaxCheck.requireGlyphColors(in: name, document: document, expected: .type)
+        editor.breakUndoCoalescing()
     }
 
     private static func checkTreeSitterBase(in app: Edit, document: DocumentWindow, root: URL) async throws {

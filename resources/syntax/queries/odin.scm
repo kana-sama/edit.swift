@@ -17,6 +17,7 @@
 
 (package_declaration (identifier) @namespace)
 (import_declaration alias: (identifier) @namespace)
+(import_declaration !alias (string [(string_literal) (raw_string_literal)] @string.odin-import))
 
 (procedure_declaration (identifier) @function (procedure [(block) (uninitialized)]))
 (overloaded_procedure_declaration (identifier) @function)

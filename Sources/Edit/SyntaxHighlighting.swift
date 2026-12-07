@@ -4,6 +4,7 @@ import AppKit
 final class SyntaxHighlighting: NSObject, @MainActor NSTextContentStorageDelegate {
     private static let odinQuotes = CharacterSet(charactersIn: "\"'`")
     private static let solidityQuotes = CharacterSet(charactersIn: "\"'")
+    private static let odinImportSeparators = CharacterSet(charactersIn: ":/")
     private static let solidityCompoundOperators: Set<String> = [
         "++", "--", "**", "&&", "||", "<<", ">>", ":=", "==", "!=", "<=", ">=",
         "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=",
@@ -345,7 +346,8 @@ final class SyntaxHighlighting: NSObject, @MainActor NSTextContentStorageDelegat
 
     private func discardOverriddenColors(in cached: inout [SyntaxSpan], replacing previous: [SyntaxSpan], with fresh: [SyntaxSpan]) {
         cached.removeAll { token in
-            spans(overlapping: token.range, from: fresh).contains { current in
+            guard !token.isOdinImportPath else { return false }
+            return spans(overlapping: token.range, from: fresh).contains { current in
                 if token.provisional { return true }
                 guard token.color != current.color, token.range != current.range else { return false }
                 // A semantic name can sit inside a string, e.g. fmt in "core:fmt".
@@ -591,7 +593,8 @@ final class SyntaxHighlighting: NSObject, @MainActor NSTextContentStorageDelegat
                       && $0.end >= max(edit.location - start + 1, edit.upperBound - start)
                       && Self.odinQuotes.contains(Unicode.Scalar(text.character(at: start + $0.start)) ?? " ")
               }) else { return nil }
-        let fresh = SyntaxSpan(start: start + literal.start, end: start + literal.end, color: literal.color)
+        let fresh = SyntaxSpan(start: start + literal.start, end: start + literal.end, color: literal.color,
+                               isOdinImportPath: literal.isOdinImportPath)
         let old = self.spans(overlapping: fresh.range, from: treeSpans)
         guard old.allSatisfy({ $0.start >= fresh.start && $0.end <= fresh.end }) else { return nil }
         treeSpans.replaceSubrange(old.startIndex..<old.endIndex, with: [fresh])
@@ -652,7 +655,7 @@ final class SyntaxHighlighting: NSObject, @MainActor NSTextContentStorageDelegat
                 result.append(SyntaxSpan(start: start, end: end, color: span.color,
                                          isKeyword: span.isKeyword,
                                          provisional: span.provisional || changed || end - start != span.range.length,
-                                         embeddedLanguage: span.embeddedLanguage))
+                                         embeddedLanguage: span.embeddedLanguage, isOdinImportPath: span.isOdinImportPath))
             }
         }
         return result
@@ -1103,8 +1106,21 @@ final class SyntaxHighlighting: NSObject, @MainActor NSTextContentStorageDelegat
             manager.addRenderingAttribute(.foregroundColor, value: color, for: target)
             hasRenderingColors = true
         }
-        for span in colors(in: visible) {
-            paintColor(span.color.nativeColor, in: NSIntersectionRange(visible, NSRange(location: span.start, length: span.end - span.start)))
+        let local = spans(overlapping: visible, from: treeSpans)
+        let semantic = spans(overlapping: visible, from: semanticSpans)
+        for span in Array(local) + semantic where !span.isOdinImportPath {
+            paintColor(span.color.nativeColor, in: NSIntersectionRange(visible, span.range))
+        }
+        // OLS colors the final path component as the package name. Split the
+        // current literal here so an old or pending OLS result cannot recolor it.
+        if let text = editor?.textStorage?.mutableString {
+            for literal in local where literal.isOdinImportPath {
+                paintColor(SyntaxColor.string.nativeColor, in: NSIntersectionRange(visible, literal.range))
+                if let name = Self.odinImportName(in: literal.range, text: text) {
+                    let visibleName = NSIntersectionRange(visible, name)
+                    if visibleName.length > 0 { paintColor(SyntaxColor.type.nativeColor, in: visibleName) }
+                }
+            }
         }
         for (range, color) in editor?.jjConflictDecorations?.foregrounds(in: visible) ?? [] {
             paintColor(color, in: range)
@@ -1115,11 +1131,23 @@ final class SyntaxHighlighting: NSObject, @MainActor NSTextContentStorageDelegat
         }
     }
 
-    private func colors(in range: NSRange) -> [SyntaxSpan] {
-        let local = spans(overlapping: range, from: treeSpans)
-        let semantic = spans(overlapping: range, from: semanticSpans)
-        // Semantic foregrounds override Tree-sitter foregrounds.
-        return Array(local) + semantic
+    private static func odinImportName(in literal: NSRange, text: NSString) -> NSRange? {
+        guard literal.length > 1, literal.upperBound <= text.length else { return nil }
+        let quote = text.character(at: literal.location)
+        guard quote == 34 || quote == 96 else { return nil }
+        let start = literal.location + 1
+        var end = literal.upperBound
+        // Multiline literals cannot name a package.
+        if literal.length >= 3, text.character(at: start) == quote, text.character(at: start + 1) == quote { return nil }
+        if text.character(at: end - 1) == quote {
+            var escapeStart = end - 1
+            while quote == 34, escapeStart > start, text.character(at: escapeStart - 1) == 92 { escapeStart -= 1 }
+            if (end - 1 - escapeStart).isMultiple(of: 2) { end -= 1 }
+        }
+        let path = NSRange(location: start, length: end - start)
+        let separator = text.rangeOfCharacter(from: odinImportSeparators, options: .backwards, range: path)
+        let nameStart = separator.location == NSNotFound ? start : separator.upperBound
+        return nameStart < end ? NSRange(location: nameStart, length: end - nameStart) : nil
     }
 
     func isInCommentOrString(at offset: Int) -> Bool {
