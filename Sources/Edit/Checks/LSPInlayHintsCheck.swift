@@ -42,6 +42,10 @@ extension LanguageServerCheck {
                 const bytes = try gpa.alloc(u8, n);
                 defer gpa.free(bytes);
                 _ = @sin(1.0);
+                var map = std.AutoHashMap(u32, u32).init(gpa);
+                defer map.deinit();
+                try map.put(n, 42);
+                _ = map.get(7);
                 return sum(solve1, 34);
             }
 
@@ -138,6 +142,9 @@ extension LanguageServerCheck {
                    editor.inlayHints.hints.filter { $0.label == "f(solve, input)" }.count == 1 &&
                    !editor.inlayHints.hints.contains { $0.label.hasPrefix("@sin(") || $0.label.hasPrefix("alloc(") },
                    "omit simple Zig calls and keep both parameter names for a mixed call")
+        try expect(editor.inlayHints.hints.contains { $0.label.hasPrefix("map: ") } &&
+                   !editor.inlayHints.hints.contains { ["AutoHashMap(", "init(", "put(", "get("].contains(where: $0.label.hasPrefix) },
+                   "keep the inferred map type without routine constructor or method signatures")
         editor.setSelectedRange(caret(base))
         try expect(editor.inlayHints.activeForCheck == ["base"], "highlight the integer base")
         try capture(document.window)
@@ -325,6 +332,38 @@ extension LanguageServerCheck {
         try await check("@memcpy(|a, |b)", ["dest", "source"], ["@memcpy(dest, source)"])
         try await check("std.mem.eql(|u8, |a, |b)", ["T", "a", "b"], [])
         try await check("custom.mem.eql(|u8, |a, |b)", ["T", "a", "b"], ["eql(T, a, b)"])
+        for name in ["AutoHashMap", "std.AutoHashMap", "std.hash_map.AutoHashMapUnmanaged", "std.array_hash_map.Auto"] {
+            try await check("\(name)(|u32, |usize)", ["K", "V"], [])
+        }
+        try await check("std.AutoHashMap(|u32, usize)", ["K"], [])
+        try await check("custom.AutoHashMap(|u32, |usize)", ["K", "V"], ["AutoHashMap(K, V)"])
+        try await check("AutoHashMap(|a, |b)", ["source", "flags"], ["AutoHashMap(source, flags)"])
+        try await check("std.HashMap(|u32, |u8, |C, |80)", ["K", "V", "Context", "max_load_percentage"],
+                        ["HashMap(K, V, Context, max_load_percentage)"])
+        try await check("std.ArrayList(|u8)", ["T"], [])
+        try await check("std.StringHashMap(|std.ArrayList(|u8))", ["V", "T"], [])
+        try await check("std.EnumMap(|Color, |u32)", ["E", "V"], [])
+        try await check("std.atomic.Value(|bool)", ["T"], [])
+        try await check("assert(|n > 0)", ["ok"], [])
+        try await check("assert(|42)", ["status"], ["assert(status)"])
+        try await check("std.mem.splitScalar(|u8, |s, |sep)", ["T", "buffer", "delimiter"], [])
+        try await check("mem.startsWith(|u8, |s, |p)", ["T", "haystack", "needle"], [])
+        try await check("std.meta.Child(|Ptr)", ["T"], [])
+        try await check("std.math.cast(|u8, |42)", ["T", "x"], [])
+        try await check("std.ascii.isDigit(|ch)", ["c"], [])
+        try await check("std.fs.path.basename(|p)", ["path"], [])
+        try await check("custom.fs.path.basename(|p)", ["path"], ["basename(path)"])
+        try await check("std.fmt.allocPrint(|a, |template, |tuple)", ["gpa", "fmt", "args"], [])
+        try await check("std.mem.copyForwards(|u8, |a, |b)", ["T", "dest", "source"], ["copyForwards(T, dest, source)"])
+        try await check("std.math.atan2(|a, |b)", ["y", "x"], ["atan2(y, x)"])
+        try await check("std.mem.window(|u8, |s, |3, |1)", ["T", "buffer", "size", "advance"], ["window(T, buffer, size, advance)"])
+        try await check("map.put(|a, |k, |42,)", ["gpa", "key", "value"], [])
+        try await check("map.put(|k, |42)", ["key", "value"], [])
+        try await check("map.put(|k, extra, |42)", ["key", "value"], ["put(key, value)"])
+        try await check("other.put(|a, |42)", ["path", "mode"], ["put(path, mode)"])
+        try await check("list.append(|a, |std.fmt.parseInt(|u32, |s, |10))", ["gpa", "item", "T", "buf", "base"],
+                        ["parseInt(T, buf, base)"])
+        try await check("std.AutoHashMap(|u32, |usize)", ["K", "V"], ["AutoHashMap(K, V)"], language: .swift)
         try await check("std.mem.Allocator.alloc(|a, |u8, |4)", ["self", "T", "n"], [])
         try await check("a.alloc(|u8, |4)", ["T", "n"], [])
         try await check("other.alloc(|x, |4)", ["flags", "index"], ["alloc(flags, index)"])

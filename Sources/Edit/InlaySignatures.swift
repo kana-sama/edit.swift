@@ -62,20 +62,50 @@ enum InlaySignatures {
 
         private func isObviousZigCall(_ function: String, at start: Int, in text: NSString) -> Bool {
             if obviousBuiltins.contains(function) { return true }
-            guard start > 0, text.character(at: start - 1) == 46 else { return false }
-            // LSP supplies parameter names but no receiver type. Match allocator methods by
-            // their standard parameter lists as well as by explicit Allocator qualification.
+            guard hasDot(before: start, in: text) else {
+                // Common direct aliases such as `const AutoHashMap = std.AutoHashMap`.
+                guard let parameters = containerTypes[function] ?? directAliases[function] else { return false }
+                return matches(parameters, in: text)
+            }
+            let receiver = identifier(before: start - 1, in: text)
+            let module = receiver.map { text.substring(with: $0) }
+            // The server supplies parameter names but no receiver type. A method name
+            // alone is too broad for calls like map.put(key, value) or list.append(item).
             if let parameters = allocatorMethods[function] {
-                if let receiver = identifier(before: start - 1, in: text),
-                   ["Allocator", "allocator", "gpa"].contains(text.substring(with: receiver)) { return true }
-                if parameters.count > 1 && arguments.compactMap(\.name) == parameters { return true }
+                if module == "Allocator" || module == "allocator" || module == "gpa" { return true }
+                if parameters.count > 1 && matches(parameters, in: text) { return true }
             }
-            guard let module = identifier(before: start - 1, in: text) else { return false }
-            if module.location > 0, text.character(at: module.location - 1) == 46 {
-                guard let root = identifier(before: module.location - 1, in: text),
-                      text.substring(with: root) == "std" else { return false }
+            if let parameters = routineMethods[function], matches(parameters, in: text, allowingAllocator: true) {
+                return true
             }
-            return obviousLibraryCalls.contains(text.substring(with: module) + "." + function)
+            guard let receiver, let module else { return false }
+            if module == "std" { return containerTypes[function] != nil && !hasDot(before: receiver.location, in: text) }
+            guard obviousLibraryCalls[module]?.contains(function) == true else { return false }
+            // Accept path, fs.path and std.fs.path, but leave custom.fs.path alone.
+            var scope = receiver
+            if module == "path", hasDot(before: scope.location, in: text),
+               let parent = identifier(before: scope.location - 1, in: text), text.substring(with: parent) == "fs" {
+                scope = parent
+            }
+            guard hasDot(before: scope.location, in: text) else { return true }
+            guard let root = identifier(before: scope.location - 1, in: text) else { return false }
+            return text.substring(with: root) == "std" && !hasDot(before: root.location, in: text)
+        }
+
+        private func hasDot(before start: Int, in text: NSString) -> Bool {
+            start > 0 && text.character(at: start - 1) == 46
+        }
+
+        private func matches(_ parameters: [String], in text: NSString, allowingAllocator: Bool = false) -> Bool {
+            var args = arguments[...]
+            if let last = args.last, last.name == nil, last.end - last.start <= 4096,
+               text.substring(with: NSRange(last.start..<last.end)).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                args = args.dropLast() // trailing comma
+            }
+            if allowingAllocator, args.first?.name == "gpa" || args.first?.name == "allocator" {
+                args = args.dropFirst()
+            }
+            return args.elementsEqual(parameters) { $0.name == $1 }
         }
 
         private func repeatsAllNames(in text: NSString) -> Bool {
@@ -98,12 +128,81 @@ enum InlaySignatures {
     private static let allocatorMethods = [
         "alloc": ["T", "n"], "free": ["memory"], "create": ["T"], "destroy": ["ptr"],
         "dupe": ["T", "m"], "realloc": ["old_mem", "new_n"], "resize": ["allocation", "new_len"],
+        "remap": ["allocation", "new_len"], "print": ["format", "args"],
     ]
 
-    private static let obviousLibraryCalls: Set<String> = [
-        "debug.assert", "debug.print", "log.debug", "log.info", "log.warn", "log.err",
-        "mem.eql", "mem.zeroes", "mem.asBytes", "mem.sliceAsBytes", "mem.span",
-        "math.maxInt", "math.minInt", "math.isNan", "math.isInf", "math.isFinite",
+    private static let directAliases = [
+        "assert": ["ok"], "expect": ["ok"], "print": ["fmt", "args"], "allocPrint": ["gpa", "fmt", "args"],
+    ]
+
+    private static let containerTypes = [
+        "AutoHashMap": ["K", "V"], "AutoHashMapUnmanaged": ["K", "V"],
+        "AutoArrayHashMap": ["K", "V"], "AutoArrayHashMapUnmanaged": ["K", "V"],
+        "StringHashMap": ["V"], "StringHashMapUnmanaged": ["V"], "StaticStringMap": ["V"],
+        "StringArrayHashMap": ["V"], "StringArrayHashMapUnmanaged": ["V"],
+        "ArrayList": ["T"], "ArrayListUnmanaged": ["T"], "MultiArrayList": ["T"], "Deque": ["T"],
+        "EnumArray": ["E", "V"], "EnumMap": ["E", "V"], "EnumSet": ["E"], "StaticBitSet": ["size"],
+    ]
+
+    // Managed and unmanaged containers differ by a leading allocator argument.
+    private static let routineMethods: [String: [String]] = [
+        "init": [], "deinit": [], "clearAndFree": [], "toOwnedSlice": [], "addOne": [],
+        "initCapacity": ["capacity"], "ensureTotalCapacity": ["new_capacity"], "ensureUnusedCapacity": ["additional_count"],
+        "append": ["item"], "appendAssumeCapacity": ["item"], "appendSlice": ["items"], "appendSliceAssumeCapacity": ["items"],
+        "pushFront": ["item"], "pushBack": ["item"], "pushFrontSlice": ["items"], "pushBackSlice": ["items"],
+        "get": ["key"], "getPtr": ["key"], "getEntry": ["key"], "getIndex": ["key"], "contains": ["key"],
+        "getOrPut": ["key"], "getOrPutAssumeCapacity": ["key"], "remove": ["key"], "fetchRemove": ["key"],
+        "put": ["key", "value"], "putNoClobber": ["key", "value"], "putAssumeCapacity": ["key", "value"],
+        "putAssumeCapacityNoClobber": ["key", "value"], "fetchPut": ["key", "value"], "getOrPutValue": ["key", "value"],
+        "writeAll": ["bytes"], "writeByte": ["byte"], "readSliceAll": ["buffer"], "print": ["fmt", "args"],
+    ]
+
+    private static let obviousLibraryCalls: [String: Set<String>] = [
+        "hash_map": ["AutoHashMap", "AutoHashMapUnmanaged", "StringHashMap", "StringHashMapUnmanaged", "AutoContext", "hashString", "eqlString"],
+        "array_hash_map": ["Auto", "String", "AutoContext", "hashString", "eqlString"],
+        "array_list": ["Managed"], "multi_array_list": ["MultiArrayList"], "deque": ["Deque"],
+        "static_string_map": ["StaticStringMap"], "atomic": ["Value"], "bit_set": ["Static", "Integer"],
+        "enums": ["EnumMap", "EnumArray", "EnumSet", "EnumMultiset", "values", "tagName", "fromInt"],
+        "heap": ["MemoryPool"], "hash": ["int"], "sort": ["asc", "desc"],
+        "debug": ["assert", "assertReadable", "print", "panic", "dumpHex"],
+        "log": ["debug", "info", "warn", "err", "scoped"],
+        "testing": ["expect", "expectError", "refAllDecls", "failPrint"],
+        "fmt": ["allocPrint", "bufPrint", "comptimePrint", "count", "hex", "parseFloat"],
+        "mem": [
+            "eql", "order", "lessThan", "allEqual", "swap", "reverse", "reverseIterator", "len", "span", "sliceTo",
+            "zeroes", "zeroInit", "asBytes", "toBytes", "bytesAsValue", "bytesToValue", "bytesAsSlice", "sliceAsBytes",
+            "min", "max", "minMax", "findMin", "findMax", "findMinMax", "startsWith", "endsWith", "cutPrefix", "cutSuffix",
+            "find", "findLast", "findScalar", "findScalarLast", "findAny", "findLastAny", "count", "countScalar",
+            "trim", "trimStart", "trimEnd", "splitScalar", "splitAny", "splitSequence", "tokenizeScalar", "tokenizeAny",
+            "tokenizeSequence", "concat", "littleToNative", "bigToNative", "nativeToLittle", "nativeToBig", "byteSwap",
+            "byteSwapAllElements", "doNotOptimizeAway", "print",
+        ],
+        "math": [
+            "maxInt", "minInt", "Log2Int", "Log2IntCeil", "ByteAlignedInt", "cast", "lossyCast", "order", "sign",
+            "floatMin", "floatMax", "floatTrueMin", "floatEps", "floatEpsAt", "floatExponentBits", "floatMantissaBits",
+            "floatFractionalBits", "inf", "nan", "snan", "isNan", "isInf", "isFinite", "isNormal", "isPositiveInf",
+            "isNegativeInf", "isPositiveZero", "isNegativeZero", "isPowerOfTwo", "ceilPowerOfTwo", "floorPowerOfTwo",
+            "ceilPowerOfTwoAssert", "add", "sub", "mul", "mulWide", "negate", "divFloor", "divTrunc", "divCeil", "divExact",
+            "mod", "rem", "gcd", "lcm", "pow", "powi", "sqrt", "cbrt", "sin", "cos", "tan", "asin", "acos", "atan",
+            "sinh", "cosh", "tanh", "exp", "exp2", "log2", "log10", "log2_int", "log2_int_ceil", "log10_int",
+            "round", "trunc", "ceil", "floor", "radiansToDegrees", "degreesToRadians",
+        ],
+        "meta": [
+            "Child", "Elem", "Tag", "FieldEnum", "DeclEnum", "BackingInt", "ArgsTuple", "Slice", "alignment", "sentinel",
+            "declarations", "fieldInfo", "fieldNames", "fieldTypes", "fieldIndex", "tags", "activeTag", "eql", "stringToEnum",
+            "isError", "hasFn", "hasMethod", "hasUniqueRepresentation",
+        ],
+        "ascii": [
+            "isAlphanumeric", "isAlphabetic", "isControl", "isDigit", "isLower", "isPrint", "isGraphical", "isPunctuation",
+            "isWhitespace", "isUpper", "isHex", "isAscii", "toUpper", "toLower", "eqlIgnoreCase", "startsWithIgnoreCase",
+            "endsWithIgnoreCase", "findIgnoreCase", "orderIgnoreCase", "lessThanIgnoreCase",
+        ],
+        "unicode": [
+            "utf8Decode", "utf8ValidCodepoint", "utf8CountCodepoints", "utf8ValidateSlice", "utf8ByteSequenceLength",
+            "utf8CodepointSequenceLength", "utf16CountCodepoints", "utf16IsHighSurrogate", "utf16IsLowSurrogate",
+            "utf8ToUtf16LeStringLiteral", "wtf8ToWtf16LeStringLiteral", "fmtUtf8", "fmtUtf16Le",
+        ],
+        "path": ["basename", "dirname", "extension", "stem", "isAbsolute", "isSep", "join", "joinZ", "componentIterator"],
     ]
 
     private static let obviousBuiltins: Set<String> = [
