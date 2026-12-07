@@ -996,9 +996,9 @@ static TSNode odinChild(TSNode parent, const char *kind) {
     return (TSNode){0};
 }
 
-static bool odinTestAttribute(Input *input, TSNode declaration) {
+static TSNode odinTestAttribute(Input *input, TSNode declaration) {
     TSNode attributes = odinChild(declaration, "attributes");
-    if (ts_node_is_null(attributes)) return false;
+    if (ts_node_is_null(attributes)) return (TSNode){0};
     for (TSNode attr = ts_node_named_child(attributes, 0); !ts_node_is_null(attr); attr = ts_node_next_named_sibling(attr)) {
         if (strcmp(ts_node_type(attr), "attribute") != 0) continue;
         // Attribute keys and values can both be identifiers. Only inspect the first token after @, ( or a comma.
@@ -1006,45 +1006,50 @@ static bool odinTestAttribute(Input *input, TSNode declaration) {
         for (TSNode node = ts_node_child(attr, 0); !ts_node_is_null(node); node = ts_node_next_sibling(node)) {
             if (ts_node_is_extra(node)) continue;
             const char *kind = ts_node_type(node);
-            if (key && strcmp(kind, "identifier") == 0 && [stringForNode(input, node) isEqualToString:@"test"]) return true;
+            if (key && strcmp(kind, "identifier") == 0 && [stringForNode(input, node) isEqualToString:@"test"]) return node;
             key = strcmp(kind, "@") == 0 || strcmp(kind, "(") == 0 || strcmp(kind, ",") == 0;
         }
     }
-    return false;
+    return (TSNode){0};
 }
 
-static void odinRuns(Input *input, TSNode scope) {
+static void odinRuns(Input *input, TSNode scope, EditOdinRunCapture capture) {
     for (TSNode node = ts_node_named_child(scope, 0); !ts_node_is_null(node) && !cancelled(input);
          node = ts_node_next_named_sibling(node)) {
         const char *kind = ts_node_type(node);
         if (strcmp(kind, "when_statement") == 0 || strcmp(kind, "else_clause") == 0 || strcmp(kind, "block") == 0) {
-            odinRuns(input, node);
+            odinRuns(input, node, capture);
             continue;
         }
         bool package = strcmp(kind, "package_declaration") == 0;
         if (!package && strcmp(kind, "procedure_declaration") != 0) continue;
         TSNode name = odinChild(node, "identifier");
         if (ts_node_is_null(name)) continue;
+        TSNode anchor = name;
         const char *action = "package";
         if (!package) {
             if (ts_node_is_null(odinChild(odinChild(node, "procedure"), "block"))) continue;
-            if (odinTestAttribute(input, node)) action = "test";
-            else if ([stringForNode(input, name) isEqualToString:@"main"]) action = "main";
+            TSNode test = odinTestAttribute(input, node);
+            if (!ts_node_is_null(test)) {
+                anchor = test;
+                action = "test";
+            } else if ([stringForNode(input, name) isEqualToString:@"main"]) action = "main";
             else continue;
         }
-        input->highlight(input->context, ts_node_start_byte(name) / 2, ts_node_end_byte(name) / 2, action);
+        capture(input->context, ts_node_start_byte(anchor) / 2, ts_node_start_byte(name) / 2,
+                ts_node_end_byte(name) / 2, action);
     }
 }
 
-EDIT_VISIBLE EditOdinRunsFunction edit_odin_runs_v1;
-bool edit_odin_runs_v1(const void *tree, const uint16_t *units, uint32_t count, EditSyntaxCapture capture,
+EDIT_VISIBLE EditOdinRunsFunction edit_odin_runs_v2;
+bool edit_odin_runs_v2(const void *tree, const uint16_t *units, uint32_t count, EditOdinRunCapture capture,
                        EditSyntaxCancelled check, void *context) {
     if (ts_tree_language(tree) != tree_sitter_odin()) return false;
     TSTree *snapshot = ts_tree_copy(tree);
     if (!snapshot) return false;
     @autoreleasepool {
-        Input input = {.units = units, .bytes = count * 2, .highlight = capture, .cancelled = check, .context = context};
-        odinRuns(&input, ts_tree_root_node(snapshot));
+        Input input = {.units = units, .bytes = count * 2, .cancelled = check, .context = context};
+        odinRuns(&input, ts_tree_root_node(snapshot), capture);
     }
     ts_tree_delete(snapshot);
     return !check(context);

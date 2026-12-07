@@ -77,20 +77,20 @@ enum RunCodeLensCheck {
             let main = (editor.string as NSString).range(of: "main :: proc")
             guard let button = mainButton(), let row = editor.laidOutLineBounds(at: main.location) else { return false }
             return abs(button.frame.minY - row.minY) < 0.5 && button.frame.minX > row.maxX &&
-                isPositioned("my_test", keyword: "my_test ::", in: editor) &&
-                isPositioned("my_test_more", keyword: "my_test_more ::", in: editor) && buttons(in: editor).count == 3
+                isPositioned("my_test", keyword: "@(test)", in: editor) &&
+                isPositioned("my_test_more", keyword: "@test", in: editor) && buttons(in: editor).count == 3
         }
-        try await wait("place Run test and Run main beside only the runnable procedures with OLS stopped", until: positioned)
+        try await wait("place Run test beside each test attribute and Run main beside main with OLS stopped", until: positioned)
         try capture(window)
         if document.isHighlightingEnabled(.treeSitter) { document.toggleHighlighting(.treeSitter) }
         editor.insertText("// 🧪\n", replacementRange: NSRange(location: 0, length: 0))
-        try await wait("track Odin names after a UTF-16 edit without highlighting", until: positioned)
+        try await wait("track Odin actions after a UTF-16 edit without highlighting", until: positioned)
         let main = (editor.string as NSString).range(of: "main :: proc")
         try expect(editor.testCodeLens?.menuItems(at: main.location).map(\.title) == ["Run main"],
                    "offer Run main on the declaration row")
-        let stale = try require(editor.testCodeLens?.menuItems(at: (editor.string as NSString).range(of: "my_test ::").location).first,
-                                "offer Run test on the declaration row")
-        editor.insertText("// ", replacementRange: NSRange(location: (editor.string as NSString).range(of: "@(test)").location, length: 0))
+        let attribute = (editor.string as NSString).range(of: "@(test)").location
+        let stale = try require(editor.testCodeLens?.menuItems(at: attribute).first, "offer Run test on the attribute row")
+        editor.insertText("// ", replacementRange: NSRange(location: attribute, length: 0))
         try await wait("remove the button when the test annotation is commented out") { button("my_test", in: editor) == nil }
         let action = try require(stale.action, "find the original test action")
         _ = NSApp.sendAction(action, to: stale.target, from: stale)

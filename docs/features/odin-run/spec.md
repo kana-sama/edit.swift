@@ -1,6 +1,6 @@
 # Run Odin tests and main
 
-In an editable `.odin` file, show **Run test** beside the name of a procedure marked `@(test)` or `@test`. Show **Run main** beside the package's `main` procedure. Use the same row, baseline, spacing, scroll behavior and context menu as [Zig test CodeLens](../test-codelens/spec.md). The action belongs to the procedure name even when the attribute is on an earlier line. Leave code layout and the gutter unchanged.
+In an editable `.odin` file, show **Run test** on the row containing the `test` attribute in `@(test)` or `@test`. Show **Run main** beside the package's `main` procedure. Use the same row, baseline, spacing, scroll behavior and context menu as [Zig test CodeLens](../test-codelens/spec.md). Leave code layout and the gutter unchanged.
 
 Read the current buffer's incremental Odin syntax tree, including package declarations inside conditional branches. Ignore comments, strings, local procedures and ordinary procedures. Discovery works with OLS stopped and syntax colors off. Recheck the declaration when clicked. Keep the outgoing actions with the outgoing source until a file switch completes.
 

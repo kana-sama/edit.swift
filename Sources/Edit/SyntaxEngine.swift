@@ -189,7 +189,7 @@ enum SyntaxEngine {
     }()
 
     private static let readOdinRuns: EditOdinRuns? = {
-        guard let library, let entry = dlsym(library, "edit_odin_runs_v1") else { return nil }
+        guard let library, let entry = dlsym(library, "edit_odin_runs_v2") else { return nil }
         return unsafeBitCast(entry, to: EditOdinRuns.self)
     }()
 
@@ -286,13 +286,13 @@ enum SyntaxEngine {
                 var package: String?
                 var declarations: [RunDeclaration] = []
 
-                mutating func append(_ range: Range<Int>, kind: String) {
+                mutating func append(_ range: Range<Int>, anchor: Int, kind: String) {
                     let name = String(decoding: units[range], as: UTF16.self)
                     if kind == "package" {
                         package = name
                     } else if let package {
-                        declarations.append(.odin(OdinProcedure(range: NSRange(range), package: package, name: name,
-                                                                isTest: kind == "test")))
+                        declarations.append(.odin(OdinProcedure(range: NSRange(anchor..<range.upperBound),
+                                                                package: package, name: name, isTest: kind == "test")))
                     }
                 }
             }
@@ -300,9 +300,10 @@ enum SyntaxEngine {
             let found = units.withUnsafeBufferPointer { buffer in
                 guard let base = buffer.baseAddress else { return false }
                 return withUnsafeMutablePointer(to: &captures) { output in
-                    readOdinRuns(UnsafeRawPointer(tree), base, UInt32(length), { context, start, end, kind in
-                        guard let kind else { return }
-                        context?.assumingMemoryBound(to: Captures.self).pointee.append(Int(start)..<Int(end), kind: String(cString: kind))
+                    readOdinRuns(UnsafeRawPointer(tree), base, UInt32(length), { context, anchor, start, end, kind in
+                        context?.assumingMemoryBound(to: Captures.self).pointee.append(
+                            Int(start)..<Int(end), anchor: Int(anchor), kind: String(cString: kind)
+                        )
                     }, { _ in Task.isCancelled }, output)
                 }
             }
