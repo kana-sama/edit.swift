@@ -161,6 +161,7 @@ enum OdinLSPCheck {
         }
 
         try await checkImportDefinitions(in: document)
+        try await checkSplittingNames(in: app, document: document, root: root)
         try await checkTreeSitterBase(in: app, document: document, root: root)
         try await checkPostfixCompletion(in: app, document: document, root: root)
         lsp.perform(.stop)
@@ -559,6 +560,93 @@ enum OdinLSPCheck {
         editor.deleteBackward(nil)
         try require(editor.string == source as String, "restore the uncommented fixture")
         editor.breakUndoCoalescing()
+    }
+
+    private static func checkSplittingNames(in app: Edit, document: DocumentWindow, root: URL) async throws {
+        let file = root.appending(path: "Split.odin")
+        let source = """
+            package split
+            AbsLoc :: struct {}
+            main :: proc() {
+                child_loc := 213
+                _ = child_loc
+            }
+            """
+        try source.write(to: file, atomically: true, encoding: .utf8)
+        try require(try await app.openFile(file, in: document) === document, "open the Odin name-splitting fixture")
+        try await checkSplittingName("child_loc", after: "child", color: .property, expires: true, in: document)
+        try await checkSplittingName("AbsLoc", after: "Abs", color: .type, expires: false, in: document)
+    }
+
+    private static func checkSplittingName(_ spelling: String, after prefix: String, color: SyntaxColor,
+                                           expires: Bool, in document: DocumentWindow) async throws {
+        let editor = document.editor
+        guard let highlighting = editor.syntaxHighlighting else { throw Failure(detail: "attach Odin highlighting") }
+        let source = editor.string as NSString
+        let name = source.range(of: spelling)
+        let left = NSRange(location: name.location, length: prefix.utf16.count)
+        let gap = NSRange(location: left.upperBound, length: 1)
+        let right = NSRange(gap.upperBound..<(name.upperBound + 1))
+        try await wait("color \(spelling) before splitting") {
+            highlighting.semanticSpansForCheck.contains { $0.range == name && $0.color == color }
+                && highlighting.syntaxCoveredRangeForCheck != nil
+        }
+
+        let (pending, release) = AsyncStream<Void>.makeStream()
+        var held = false
+        highlighting.beforeInstallSemanticTokensForCheck = {
+            held = true
+            for await _ in pending { break }
+        }
+        defer {
+            release.finish()
+            highlighting.beforeInstallSemanticTokensForCheck = nil
+        }
+        func checkColors(_ leftColor: SyntaxColor, _ rightColor: SyntaxColor, _ phase: String) throws {
+            editor.textLayoutManager?.textViewportLayoutController.layoutViewport()
+            do {
+                try SyntaxCheck.requireGlyphColors(in: left, document: document, expected: leftColor)
+                try SyntaxCheck.requireGlyphColors(in: right, document: document, expected: rightColor)
+            } catch {
+                throw Failure(detail: "\(spelling) \(phase): \(error.localizedDescription)")
+            }
+        }
+
+        document.focusContent()
+        let insertion = NSRange(location: gap.location, length: 0)
+        let expected = source.replacingCharacters(in: insertion, with: " ")
+        editor.setSelectedRange(insertion)
+        editor.insertText(" ", replacementRange: insertion)
+        if editor.string != expected {
+            let actual = editor.string as NSString
+            let line = actual.lineRange(for: NSRange(location: min(insertion.location, actual.length), length: 0))
+            throw Failure(detail: "split \(spelling) with a space, found \(actual.substring(with: line).debugDescription)")
+        }
+        try checkColors(color, color, "on the first split frame")
+        try require(!highlighting.semanticSpansForCheck.contains { NSIntersectionRange($0.range, gap).length > 0 },
+                    "leave the inserted space outside the inherited tokens")
+        try await wait("hold OLS while Tree-sitter classifies the split \(spelling)") {
+            held && highlighting.syntaxCoveredRangeForCheck != nil
+        }
+        try checkColors(color, color, "while OLS is pending")
+        if expires {
+            try await wait("expire both temporary fragments while OLS is held") {
+                !highlighting.semanticSpansForCheck.contains { $0.provisional && ($0.range == left || $0.range == right) }
+            }
+            try checkColors(.plain, .plain, "after the provisional timeout")
+        }
+        release.finish()
+        try await wait("publish OLS tokens for the split \(spelling)") { !highlighting.needsFullSemanticTokensForCheck }
+        try checkColors(expires ? .plain : color, color, "after OLS responds")
+
+        highlighting.beforeInstallSemanticTokensForCheck = nil
+        editor.setSelectedRange(NSRange(location: gap.upperBound, length: 0))
+        editor.deleteBackward(nil)
+        try require(editor.string == source as String, "restore \(spelling) after the split")
+        editor.breakUndoCoalescing()
+        try await wait("color the restored \(spelling)") {
+            !highlighting.needsFullSemanticTokensForCheck && highlighting.syntaxCoveredRangeForCheck != nil
+        }
     }
 
     private static func checkTreeSitterBase(in app: Edit, document: DocumentWindow, root: URL) async throws {

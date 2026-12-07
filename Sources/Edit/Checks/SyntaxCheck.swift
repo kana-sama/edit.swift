@@ -99,6 +99,7 @@ enum SyntaxCheck {
             var typingOffset: Int? = nil
             var nearbyToken: (spelling: String, color: SyntaxColor)? = nil
             var appendCode: String? = nil
+            var bold = false
         }
         var fixtures = [
             Fixture(filename: "Count.json", language: .json, prefix: "{\n  \"count\": ", initial: "42",
@@ -190,8 +191,8 @@ enum SyntaxCheck {
             Fixture(filename: "RawString.odin", language: .odin, prefix: "package example\n\nmessage :: `first\n",
                     initial: "café", suffix: "`\n", typed: ["!", "?"], color: .string, comment: nil),
             Fixture(filename: "CallingConvention.odin", language: .odin, prefix: "package example\n\nf :: proc ",
-                    initial: "", suffix: "\n", typed: ["\"", "c", "\""], color: .control, comment: nil,
-                    colorsOpeningDelimiter: true),
+                    initial: "", suffix: "\n", typed: ["\"", "unknown", "\""], color: .control, comment: nil,
+                    colorsOpeningDelimiter: true, bold: true),
             Fixture(filename: "Quote.odin", language: .odin, prefix: "package example\n\nmessage ",
                     initial: "", suffix: "\n", typed: ["\"", "é", "\""], color: .string, comment: nil,
                     colorsOpeningDelimiter: true),
@@ -343,6 +344,7 @@ enum SyntaxCheck {
                 editor.textLayoutManager?.textViewportLayoutController.layoutViewport()
                 do {
                     try requireGlyphColors(in: token, document: document, expected: color)
+                    if fixture.bold { try requireBoldGlyphs(in: token, editor: editor) }
                     if let nearby = fixture.nearbyToken {
                         let range = (editor.string as NSString).range(of: nearby.spelling, options: .backwards)
                         try requireGlyphColors(in: range, document: document, expected: nearby.color)
@@ -436,6 +438,23 @@ enum SyntaxCheck {
             guard ContinuousClock.now < deadline else { throw Failure("Timed out waiting for \(detail).") }
             try await Task.sleep(for: .milliseconds(4))
         }
+    }
+
+    private static func requireBoldGlyphs(in range: NSRange, editor: EditorTextView) throws {
+        guard let manager = editor.textLayoutManager, let target = editor.textRange(range, in: manager),
+              let fragment = manager.textLayoutFragment(for: target.location) else {
+            throw Failure("Show the token before checking its rendered weight.")
+        }
+        let offset = manager.offset(from: fragment.rangeInElement.location, to: target.location)
+        guard let line = fragment.textLineFragments.first(where: { NSLocationInRange(offset, $0.characterRange) }) else {
+            throw Failure("Find the laid-out line containing the token.")
+        }
+        let start = offset - line.characterRange.location
+        let text = line.attributedString
+        guard start >= 0, start + range.length <= text.length,
+              (start..<(start + range.length)).allSatisfy({
+                  (text.attribute(.font, at: $0, effectiveRange: nil) as? NSFont)?.fontName == "MonaspaceNeon-Bold"
+              }) else { throw Failure("Keep the whole calling convention bold.") }
     }
 
     private static func checkUnclosedRubyString(in app: Edit) async throws {

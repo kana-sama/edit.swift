@@ -559,7 +559,12 @@ final class SyntaxHighlighting: NSObject, @MainActor NSTextContentStorageDelegat
         let touched = NSRange(location: start, length: min(edit.upperBound + 1, text.length) - start)
         let affected = Array(spans(overlapping: touched, from: treeSpans)) + spans(overlapping: touched, from: fresh)
         semanticSpans.removeAll { cached in
-            affected.contains { NSIntersectionRange(cached.range, $0.range).length > 0 }
+            if language == .odin, cached.provisional {
+                // A carried syntax range can still cover both sides of a split identifier.
+                // Only the fresh parse can classify either fragment independently of OLS.
+                return !spans(overlapping: cached.range, from: fresh).isEmpty
+            }
+            return affected.contains { NSIntersectionRange(cached.range, $0.range).length > 0 }
         }
         treeSpans = fresh
         treeSpansAreStale = false
@@ -594,7 +599,7 @@ final class SyntaxHighlighting: NSObject, @MainActor NSTextContentStorageDelegat
                       && Self.odinQuotes.contains(Unicode.Scalar(text.character(at: start + $0.start)) ?? " ")
               }) else { return nil }
         let fresh = SyntaxSpan(start: start + literal.start, end: start + literal.end, color: literal.color,
-                               isOdinImportPath: literal.isOdinImportPath)
+                               isKeyword: literal.isKeyword, isOdinImportPath: literal.isOdinImportPath)
         let old = self.spans(overlapping: fresh.range, from: treeSpans)
         guard old.allSatisfy({ $0.start >= fresh.start && $0.end <= fresh.end }) else { return nil }
         treeSpans.replaceSubrange(old.startIndex..<old.endIndex, with: [fresh])
@@ -1012,12 +1017,16 @@ final class SyntaxHighlighting: NSObject, @MainActor NSTextContentStorageDelegat
                 mapped.append(shifted)
             } else if let typingText {
                 let appended = if let next, editedAtEnd, next.range.length == 0 { next.delta } else { 0 }
-                let carried = if keepsEditedWord {
-                    Self.odinWordColor(afterEditing: shifted, prepended: insertedPrefix, appended: appended, in: typingText)
-                } else {
-                    colorAfterBoundaryEdit(to: shifted, appended: appended, in: typingText)
-                }
-                if let carried {
+                if keepsEditedWord {
+                    if let carried = Self.odinWordColor(afterEditing: shifted, prepended: insertedPrefix,
+                                                       appended: appended, in: typingText) {
+                        mapped.append(carried)
+                    } else if nextIndex == editIndex + 1 {
+                        let split = edits[editIndex]
+                        let gap = NSRange(location: split.range.location + offset, length: split.range.length + split.delta)
+                        Self.carryOdinSplit(shifted, across: gap, in: typingText, into: &mapped)
+                    }
+                } else if let carried = colorAfterBoundaryEdit(to: shifted, appended: appended, in: typingText) {
                     mapped.append(carried)
                 }
             }
@@ -1033,6 +1042,7 @@ final class SyntaxHighlighting: NSObject, @MainActor NSTextContentStorageDelegat
         .union(CharacterSet(charactersIn: "_"))
     private static let odinIdentifierCharacters = odinIdentifierStart.union(.decimalDigits)
     private static let odinIdentifierSeparators = odinIdentifierCharacters.inverted
+    private static let odinNonWhitespace = CharacterSet.whitespacesAndNewlines.inverted
 
     private static func isWord(_ range: NSRange, in text: NSString, language: SyntaxLanguage?) -> Bool {
         if language == .odin {
@@ -1072,6 +1082,21 @@ final class SyntaxHighlighting: NSObject, @MainActor NSTextContentStorageDelegat
               isWord(word, in: text, language: .odin) else { return nil }
         return SyntaxSpan(start: start, end: end, color: span.color, isKeyword: span.isKeyword,
                           provisional: span.provisional || word != span.range, embeddedLanguage: span.embeddedLanguage)
+    }
+
+    private static func carryOdinSplit(_ span: SyntaxSpan, across gap: NSRange, in text: NSString,
+                                       into mapped: inout [SyntaxSpan]) {
+        guard gap.length > 0, span.start < gap.location, gap.upperBound < span.end, span.end <= text.length,
+              text.rangeOfCharacter(from: odinNonWhitespace, options: [], range: gap).location == NSNotFound else { return }
+        // Whitespace can split a word into two independently valid identifiers. Keep the
+        // previous color provisionally on each valid fragment, leaving the gap unstyled.
+        for range in [span.start..<gap.location, gap.upperBound..<span.end] {
+            let fragment = SyntaxSpan(start: range.lowerBound, end: range.upperBound, color: span.color,
+                                      isKeyword: span.isKeyword, provisional: true, embeddedLanguage: span.embeddedLanguage)
+            if let carried = odinWordColor(afterEditing: fragment, prepended: 0, appended: 0, in: text) {
+                mapped.append(carried)
+            }
+        }
     }
 
     private func colorAfterBoundaryEdit(to span: SyntaxSpan, appended: Int, in text: NSString) -> SyntaxSpan? {
