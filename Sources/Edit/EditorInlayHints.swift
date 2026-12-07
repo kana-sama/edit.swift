@@ -8,6 +8,7 @@ final class EditorInlayHints {
     private(set) var hints: [LSPInlayHint] = []
     private var transientBaseline: [LSPInlayHint]?
     private var carets: [Int] = []
+    private var pointerInWindow: NSPoint?
     var isEmpty: Bool { hints.isEmpty }
 
     init(editor: EditorTextView) { self.editor = editor }
@@ -20,9 +21,19 @@ final class EditorInlayHints {
             if !updated.isEmpty { return }
         }
         guard hints != updated, let editor else { return }
+        let trackingChanged = isEmpty != updated.isEmpty
         hints = updated
+        if isEmpty { pointerInWindow = nil }
+        if trackingChanged && !editor.hasPointerHovers { editor.updateTrackingAreas() }
         carets = editor.caretSelections.map { editor.activeEnd(of: $0) }
         editor.refreshTextForeground(redraw: true)
+    }
+
+    func pointerMoved(to point: NSPoint?) {
+        guard !isEmpty, let editor, pointerInWindow != point else { return }
+        if let previous = pointerInWindow { editor.invalidateInlayHints(near: previous) }
+        pointerInWindow = point
+        if let point { editor.invalidateInlayHints(near: point) }
     }
 
     func selectionDidChange(_ selections: [NSRange]? = nil) {
@@ -78,6 +89,7 @@ final class EditorInlayHints {
 
     private struct Placement {
         var frame: NSRect
+        var opacity: CGFloat = 1
         let baseline: CGFloat
         var line: CTLine
         let active: [NSRange]
@@ -95,13 +107,18 @@ final class EditorInlayHints {
         return start
     }
 
-    private func placements() -> [Placement] {
+    private func placements(includingHidden: Bool = false) -> [Placement] {
         guard !isEmpty, let editor, let layout = editor.textLayoutManager,
               let viewport = layout.textViewportLayoutController.viewportRange else { return [] }
         let visible = editor.charRange(viewport, in: layout)
         let messages = editor.diagnosticMessageFrames(in: visible)
-        let font = editor.font ?? EditorTextView.defaultFont
-        let gap = ("0000000000" as NSString).size(withAttributes: [.font: font]).width
+        let sourceFont = editor.font ?? EditorTextView.defaultFont
+        let font = MonospaceFont.regular.at(sourceFont.pointSize * 0.9)
+        let gap = ("0000000000" as NSString).size(withAttributes: [.font: sourceFont]).width
+        let pointer = pointerInWindow.map { editor.convert($0, from: nil) }
+        let caretRows = Set(carets.compactMap { offset in
+            visible.location <= offset && offset <= visible.upperBound ? editor.laidOutLineBounds(at: offset)?.minY : nil
+        })
         // The scroll view extends under glass panels. Measure from the exposed buffer’s leading edge.
         let scroll = editor.enclosingScrollView
         let left = scroll?.visibleContentOrigin.x ?? editor.visibleRect.minX
@@ -118,9 +135,25 @@ final class EditorInlayHints {
         // Measure the complete row before deciding whether to borrow space from the left.
         func finishRow() {
             guard let width = pending.last?.frame.maxX else { return }
+            defer { pending.removeAll(keepingCapacity: true) }
             let preferred = max(column, contentEnd + 20)
             let start = min(preferred, max(left, contentEnd + gap, edge - width))
+            // Fade the entire group together, including the space between type and call.
+            let row = pending[0].frame
+            var opacity: CGFloat = 1
+            if !caretRows.contains(row.minY) {
+                if let pointer {
+                    let dx = max(0, start - pointer.x, pointer.x - min(edge, start + width))
+                    let dy = max(0, row.minY - pointer.y, pointer.y - row.maxY)
+                    let t = max(0, 1 - hypot(dx, dy) / (4 * row.height))
+                    opacity = t * t * (3 - 2 * t)
+                } else {
+                    opacity = 0
+                }
+            }
+            guard includingHidden || opacity > 0 else { return }
             for var item in pending {
+                item.opacity = opacity
                 item.frame.origin.x += start
                 let available = edge - item.frame.minX
                 if item.frame.width > available {
@@ -131,11 +164,13 @@ final class EditorInlayHints {
                 }
                 result.append(item)
             }
-            pending.removeAll(keepingCapacity: true)
         }
 
         for hint in hints[firstHint(at: visible.location)..<firstHint(at: visible.upperBound)] {
             guard let row = editor.laidOutLineMetrics(at: hint.offset) else { continue }
+            if !includingHidden && !caretRows.contains(row.bounds.minY) {
+                guard let pointer, abs(pointer.y - row.bounds.midY) < 4.5 * row.bounds.height else { continue }
+            }
             if pending.last?.frame.minY != row.bounds.minY {
                 finishRow()
                 let lens = editor.testCodeLens?.trailingEdge(on: row.bounds) ?? 0
@@ -167,7 +202,8 @@ final class EditorInlayHints {
     }
 
 #if EDIT_AGENT_CHECKS
-    var framesForCheck: [NSRect] { placements().map(\.frame) }
+    var layoutFramesForCheck: [NSRect] { placements(includingHidden: true).map(\.frame) }
+    var visibleForCheck: [(frame: NSRect, opacity: CGFloat)] { placements().map { ($0.frame, $0.opacity) } }
     var activeForCheck: [String] {
         placements().flatMap { item in item.active.map { (item.label as NSString).substring(with: $0) } }
     }
@@ -176,6 +212,7 @@ final class EditorInlayHints {
     func draw(in dirtyRect: NSRect, context: CGContext) {
         for item in placements() where item.frame.intersects(dirtyRect) {
             context.saveGState()
+            context.setAlpha(item.opacity)
             context.clip(to: item.frame)
             context.translateBy(x: item.frame.minX, y: item.baseline)
             context.scaleBy(x: 1, y: -1)

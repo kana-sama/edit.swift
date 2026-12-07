@@ -240,6 +240,7 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
             setCurrentLine(.zero)
             bracketNavigation.clearHighlights()
         }
+        if window?.isKeyWindow != true { inlayHints.pointerMoved(to: nil) }
         if hasPointerHovers { languageInteraction.keyWindowChanged() }
         occurrenceHighlighting.focusChanged(focused)
         requestLineRefresh()
@@ -2079,7 +2080,7 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
             removeTrackingArea(languageTrackingArea)
             self.languageTrackingArea = nil
         }
-        guard hasPointerHovers || syntaxLanguage == .markdown else { return }
+        guard hasPointerHovers || !inlayHints.isEmpty || syntaxLanguage == .markdown else { return }
         let area = NSTrackingArea(rect: .zero, options: [.activeInKeyWindow, .inVisibleRect, .mouseEnteredAndExited, .mouseMoved],
                                   owner: self, userInfo: nil)
         addTrackingArea(area)
@@ -2088,6 +2089,7 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
 
     override func mouseMoved(with event: NSEvent) {
         super.mouseMoved(with: event)
+        inlayHints.pointerMoved(to: event.locationInWindow)
         if !updateMarkdownPointer(at: event.locationInWindow, modifiers: event.modifierFlags), hasPointerHovers {
             languageInteraction.track(at: event.locationInWindow, modifiers: event.modifierFlags)
         }
@@ -2095,6 +2097,7 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
 
     override func mouseEntered(with event: NSEvent) {
         super.mouseEntered(with: event)
+        if event.trackingArea === languageTrackingArea { inlayHints.pointerMoved(to: event.locationInWindow) }
         if updateMarkdownPointer(at: event.locationInWindow, modifiers: event.modifierFlags) { return }
         if hasPointerHovers, event.trackingArea === languageTrackingArea {
             languageInteraction.track(at: event.locationInWindow, modifiers: event.modifierFlags)
@@ -2103,6 +2106,7 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
 
     override func mouseExited(with event: NSEvent) {
         super.mouseExited(with: event)
+        if event.trackingArea === languageTrackingArea { inlayHints.pointerMoved(to: nil) }
         pointsAtMarkdownLink = false
         if hasPointerHovers, event.trackingArea === languageTrackingArea { languageInteraction.pointerExited() }
     }
@@ -2204,6 +2208,13 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
         refreshTextForeground(redraw: true)
         setNeedsDisplay(visibleRect)
         invalidateOverscrollBackground()
+    }
+
+    func invalidateInlayHints(near point: NSPoint) {
+        guard let textForeground else { return }
+        let y = textForeground.convert(point, from: nil).y
+        let padding = 5 * (defaultParagraphStyle?.maximumLineHeight ?? 0)
+        textForeground.setNeedsDisplay(NSRect(x: 0, y: y - padding, width: textForeground.bounds.width, height: 2 * padding))
     }
 
     func refreshTextForeground(redraw: Bool = false) {

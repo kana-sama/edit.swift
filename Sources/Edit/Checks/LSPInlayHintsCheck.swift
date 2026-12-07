@@ -84,7 +84,7 @@ extension LanguageServerCheck {
         func hasVisibleHint(onRowAt offset: Int) -> Bool {
             editor.layoutViewportPreservingScroll()
             guard let row = editor.laidOutLineBounds(at: offset) else { return false }
-            return editor.inlayHints.framesForCheck.contains { $0.minY <= row.midY && row.midY < $0.maxY }
+            return editor.inlayHints.visibleForCheck.contains { $0.frame.minY <= row.midY && row.midY < $0.frame.maxY }
         }
         func caret(_ offset: Int) -> NSRange { NSRange(location: offset, length: 0) }
         let shown = parameterRect()
@@ -94,7 +94,7 @@ extension LanguageServerCheck {
                    "combine type, single and nested signatures: \(editor.inlayHints.hints.map(\.label))")
         func frames(_ offset: Int) -> [NSRect] {
             guard let row = editor.laidOutLineBounds(at: offset) else { return [] }
-            return editor.inlayHints.framesForCheck.filter { $0.minY <= row.midY && row.midY < $0.maxY }
+            return editor.inlayHints.layoutFramesForCheck.filter { $0.minY <= row.midY && row.midY < $0.maxY }
         }
         func firstFrame(_ offset: Int) -> NSRect? { frames(offset).first }
         guard let frame = firstFrame(parameterOffset), let row = editor.laidOutLineBounds(at: parameterOffset),
@@ -119,7 +119,7 @@ extension LanguageServerCheck {
         let rightEdge = scroll.contentView.bounds.maxX - scroll.contentInsets.right - 8
         let nestedFrames = frames(callOffset)
         try expect(nestedFrames.count == 2 && y.minX <= hintColumn() && nestedFrames[1].maxX <= rightEdge + 0.01,
-                   "fit the nested signature beside its inferred type at the editor font size")
+                   "fit the nested signature beside its inferred type at the current zoom")
         try expect(shifted.count == 2 && shifted[0].minX < hintColumn() && abs(shifted[1].maxX - rightEdge) < 1,
                    "slide the type and call left together to fit both without moving their neighbors")
         try expect(!editor.inlayHints.hints.contains { $0.label.hasPrefix("abc:") },
@@ -147,7 +147,31 @@ extension LanguageServerCheck {
                    "keep the inferred map type without routine constructor or method signatures")
         editor.setSelectedRange(caret(base))
         try expect(editor.inlayHints.activeForCheck == ["base"], "highlight the integer base")
+        try expect(editor.inlayHints.visibleForCheck.count == 2 && hasVisibleHint(onRowAt: parse),
+                   "show only the caret row before the pointer approaches")
+        func movePointer(_ point: NSPoint) throws {
+            guard let event = NSEvent.mouseEvent(with: .mouseMoved, location: editor.convert(point, to: nil), modifierFlags: [],
+                                                 timestamp: ProcessInfo.processInfo.systemUptime,
+                                                 windowNumber: window.windowNumber, context: nil, eventNumber: 0,
+                                                 clickCount: 0, pressure: 0) else { throw Failure("create a pointer move") }
+            editor.mouseMoved(with: event)
+        }
+        func opacities(_ frame: NSRect) -> [CGFloat] {
+            editor.inlayHints.visibleForCheck.filter { $0.frame.minY == frame.minY }.map(\.opacity)
+        }
+        try movePointer(NSPoint(x: y.minX - 5 * y.height, y: y.midY))
+        try expect(opacities(y).isEmpty, "leave distant hints hidden even on the pointer's row")
+        try movePointer(NSPoint(x: y.minX - 2 * y.height, y: y.midY))
+        try expect(opacities(y).count == 2 && opacities(y).allSatisfy { abs($0 - 0.5) < 0.01 },
+                   "fade a type and its signature together as the pointer approaches")
+        try movePointer(NSPoint(x: y.maxX, y: y.midY))
+        try expect(opacities(y) == [1, 1] && (0..<1).contains(opacities(x).first ?? 1)
+                   && !hasVisibleHint(onRowAt: typeOffset) && hasVisibleHint(onRowAt: parse),
+                   "show nearby rows with falloff while keeping the distant caret row")
         try capture(document.window)
+        editor.inlayHints.pointerMoved(to: nil)
+        try expect(editor.inlayHints.visibleForCheck.count == 2 && opacities(y).isEmpty,
+                   "clear pointer proximity on exit without clearing the caret row")
 
         func mouse(_ type: NSEvent.EventType, at offset: Int) throws -> NSEvent {
             let rect = editor.firstRect(forCharacterRange: caret(offset), actualRange: nil)
@@ -162,7 +186,7 @@ extension LanguageServerCheck {
         }
         for end in [abcOffset, abcOffset + 2] {
             editor.setSelectedRange(caret(0))
-            try expect(hasVisibleHint(onRowAt: abcOffset), "show the inferred type before the pointer gesture")
+            try expect(!hasVisibleHint(onRowAt: abcOffset), "hide the inferred type until the pointer gesture places a caret")
             NSApp.postEvent(try mouse(.leftMouseUp, at: end), atStart: true)
             if end != abcOffset {
                 NSApp.postEvent(try mouse(.leftMouseDragged, at: end), atStart: true)
@@ -181,11 +205,11 @@ extension LanguageServerCheck {
                    "keep the source selection and its signature")
         editor.setSelectedRanges([NSValue(range: NSRange(typeOffset..<selection.upperBound))],
                                  affinity: .downstream, stillSelecting: true)
-        try expect(hasVisibleHint(onRowAt: typeOffset) && hasVisibleHint(onRowAt: parameterOffset),
-                   "keep hints during a live selection")
+        try expect(!hasVisibleHint(onRowAt: typeOffset) && hasVisibleHint(onRowAt: parameterOffset),
+                   "show hints at the active end of a live selection")
         editor.setCaretSelections([caret(nested + 2), caret(parameterOffset)], record: false)
-        try expect(editor.inlayHints.activeForCheck == ["gender", "first"],
-                   "highlight arguments under both carets")
+        try expect(editor.inlayHints.activeForCheck == ["gender", "first"] && editor.inlayHints.visibleForCheck.count == 3
+                   && !hasVisibleHint(onRowAt: single), "show just the rows of both carets and highlight their arguments")
         editor.setCaretSelections([caret(0)], record: false)
 
         let preservedSelection = (source as NSString).range(of: "sum")
@@ -223,7 +247,7 @@ extension LanguageServerCheck {
         let initializerEnd = (source as NSString).range(of: "u32, 4").upperBound
         let wrapped = editor.laidOutLineBounds(at: initializerEnd)
         try expect(hintColumn() < x.minX && firstFrame(clickedHint)?.minX == hintColumn()
-                   && editor.inlayHints.framesForCheck.allSatisfy { $0.maxX <= editor.visibleRect.maxX },
+                   && editor.inlayHints.layoutFramesForCheck.allSatisfy { $0.maxX <= editor.visibleRect.maxX },
                    "keep short hints aligned and all visible hints inside the resized editor")
         toggle.run(in: document)
         editor.layoutViewportPreservingScroll()
@@ -247,19 +271,20 @@ extension LanguageServerCheck {
             document.beforeInstallFileForCheck = nil
         }
         let type = (source as NSString).range(of: "u32, 4")
+        editor.setSelectedRange(caret(type.location))
         try expect(hasVisibleHint(onRowAt: typeOffset), "draw the type before editing its line")
         editor.setSelectedRange(NSRange(location: type.location, length: 3))
         editor.undoManager?.beginUndoGrouping()
         editor.insertText("i32", replacementRange: NSRange(location: NSNotFound, length: 0))
         editor.undoManager?.endUndoGrouping()
-        try expect(hasVisibleHint(onRowAt: typeOffset) && hasVisibleHint(onRowAt: parameterOffset),
-                   "keep surviving anchors while editing the initializer")
+        try expect(hasVisibleHint(onRowAt: typeOffset) && !hasVisibleHint(onRowAt: parameterOffset),
+                   "keep the current row visible while editing the initializer")
         try await wait("receive an inlay response for an unsaved edit") { pending }
         hold = false
         try await wait("update the inferred type") { hasHint("inferred: i32", at: typeOffset) }
         try expect(hasVisibleHint(onRowAt: typeOffset), "update the type while the caret remains on the line")
         editor.setSelectedRange(NSRange(location: 0, length: 0))
-        try expect(hasVisibleHint(onRowAt: typeOffset), "show the new hint after leaving the edited line")
+        try expect(!hasVisibleHint(onRowAt: typeOffset), "hide the new hint after leaving the edited line")
         editor.undoManager?.undo()
         try await wait("restore the inferred type with Undo") { editor.string == source && hasHint("inferred: u32", at: typeOffset) }
 
