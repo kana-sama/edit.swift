@@ -24,8 +24,8 @@ fi
 # An empty Jujutsu working copy represents the same sources as its parent.
 revision=unknown
 if [[ -d .jj ]] && command -v jj >/dev/null; then
-    revision="$(jj log --no-graph --color never -r @ -T \
-        'if(empty && parents.len() == 1, parents.first().commit_id().short(12), commit_id.short(12))')"
+    revision="$(jj log --no-graph --color never -r 'coalesce(@ ~ empty(), @ & merges(), @-)' \
+        -T 'change_id.short(12) ++ " · " ++ commit_id.short(12)')"
 elif [[ ! -d .jj && -e .git ]]; then
     revision="$(git rev-parse --short=12 HEAD)"
 fi
