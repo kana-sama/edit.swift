@@ -343,11 +343,7 @@ extension EditorTextView {
             guard intersection.length > 0, let segment = textRange(intersection, in: manager) else { continue }
             manager.enumerateTextSegments(in: segment, type: type, options: .rangeNotRequired) { _, frame, _, _ in
                 let rect = frame.offsetBy(dx: origin.x, dy: origin.y)
-                if !rect.isEmpty {
-                    for piece in inlayHints.excludingHints(from: rect) where piece != frames.last {
-                        frames.append(piece)
-                    }
-                }
+                if !rect.isEmpty && rect != frames.last { frames.append(rect) }
                 return true
             }
         }

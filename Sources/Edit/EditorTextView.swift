@@ -663,10 +663,6 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
     }
 
     override func mouseDown(with event: NSEvent) {
-        inlayHints.trackMouseSelection { handleMouseDown(event) }
-    }
-
-    private func handleMouseDown(_ event: NSEvent) {
         languageAssistance?.dismiss()
         if let draft = renameDraft {
             let point = convert(event.locationInWindow, from: nil)
@@ -1142,20 +1138,17 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
         }
     }
 
-    func invalidateDisplayParagraphs(in range: NSRange, preservingWrappedRow: Bool = false) {
+    func invalidateDisplayParagraphs(in range: NSRange) {
         guard let content = textLayoutManager?.textContentManager as? NSTextContentStorage,
               let backing = content.textStorage else { return }
         let changed = NSIntersectionRange(range, NSRange(location: 0, length: backing.length))
         guard changed.length > 0 else { return }
-        let scroll = preservingWrappedRow && wrapsWords ? enclosingScrollView : nil
-        let row = scroll.flatMap { topWrappedRow(in: $0) }
         // Finish the attributes-only update before TextKit can coalesce it with a character edit.
         content.processEditing(for: backing, edited: .editedAttributes, range: changed,
                                changeInLength: 0, invalidatedRange: changed)
         guard !content.hasEditingTransaction else { return }
         content.synchronizeTextLayoutManagers(nil)
         layoutStyledParagraphs()
-        if let row, let scroll { restoreWrappedRow(row, in: scroll) }
     }
 
     func revealRangeWithLayout(_ range: NSRange) {
@@ -1873,7 +1866,6 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
                 setFrameSize(NSSize(width: ceil(textEnd + textContainerOrigin.x), height: frame.height))
             }
         }
-        inlayHints.layout()
         if hasTextForeground { refreshTextForeground(redraw: true) }
         if hasDiagnosticDecorations { invalidateOverscrollBackground() }
         bracketNavigation.layoutHighlights()

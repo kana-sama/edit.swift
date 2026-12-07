@@ -320,13 +320,17 @@ final class LanguageServerSession {
         return result?.1
     }
 
-    func inlayHints() async throws -> [LSPInlayHint] {
+    func inlayHints(analysis: EditorSyntaxAnalysis) async throws -> [LSPInlayHint] {
         guard supportsInlayHints, let connection else { throw LSPFailure.unavailable }
         let snapshot = document
         let generation = generation
         let hints = try await connection.inlayHints(in: snapshot)
         try validate(revision: snapshot.revision, generation: generation)
-        return hints
+        guard !hints.isEmpty, let language = snapshot.language else { return hints }
+        let context = await analysis.request(in: snapshot.text, language: language).value
+        let labels = try await InlaySignatures.labels(hints, in: snapshot.text, ignoring: context?.ignoredRanges ?? [])
+        try validate(revision: snapshot.revision, generation: generation)
+        return labels
     }
 
     func documentSymbols() async throws -> [LSPSymbol] {

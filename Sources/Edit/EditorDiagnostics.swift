@@ -125,6 +125,14 @@ extension EditorTextView {
         }
     }
 
+    func diagnosticMessageFrames(in visible: NSRange) -> [CGFloat: CGFloat] {
+        var ends: [CGFloat: CGFloat] = [:]
+        for row in diagnosticRows(in: visible) {
+            ends[row.bounds.minY] = messageFrame(for: row).maxX
+        }
+        return ends
+    }
+
     private func diagnosticRowMetrics(at end: Int) -> (bounds: NSRect, baseline: CGFloat)? {
         guard let source = textStorage?.mutableString, end == source.length else { return laidOutLineMetrics(at: end) }
         return LineEditing.line(at: end, in: source).start < end

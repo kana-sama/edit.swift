@@ -504,11 +504,8 @@ enum SyntaxCheck {
         let scale = CGFloat(bitmap.pixelsWide) / bounds.width
         for (index, (left, right)) in zip(columns, columns.dropFirst()).enumerated() {
             let cell = NSRect(x: left.minX, y: left.minY, width: right.minX - left.minX, height: left.height)
-            // An insertion boundary can sit halfway through a display-only label.
-            let columns = editor.inlayHints.excludingHints(from: cell).map { rect in
-                let rect = clip.convert(rect, from: editor)
-                return Int(((rect.minX - bounds.minX) * scale).rounded())..<Int(((rect.maxX - bounds.minX) * scale).rounded())
-            }
+            let rect = clip.convert(cell, from: editor)
+            let columns = Int(((rect.minX - bounds.minX) * scale).rounded())..<Int(((rect.maxX - bounds.minX) * scale).rounded())
             let left = clip.convert(left, from: editor)
             // Descenders on the previous line can touch the top edge of this cell.
             let top = Int(((left.minY - bounds.minY + 0.5) * scale).rounded(.up))
@@ -516,7 +513,7 @@ enum SyntaxCheck {
             let y = top..<bottom
             var colors = Set<SyntaxColor>()
             for row in y where (0..<bitmap.pixelsHigh).contains(row) {
-                for column in columns.joined() where (0..<bitmap.pixelsWide).contains(column) {
+                for column in columns where (0..<bitmap.pixelsWide).contains(column) {
                     guard let pixel = bitmap.colorAt(x: column, y: row)?.usingColorSpace(.sRGB) else { continue }
                     let (red, green, blue) = (pixel.redComponent, pixel.greenComponent, pixel.blueComponent)
                     if blue > red + 0.2 && blue > green + 0.1 {

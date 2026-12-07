@@ -399,8 +399,7 @@ final class SyntaxHighlighting: NSObject, @MainActor NSTextContentStorageDelegat
     func textContentStorage(_ storage: NSTextContentStorage, textParagraphWith range: NSRange) -> NSTextParagraph? {
         let keywordRanges = paragraphKeywords.rangeView(of: range.location..<range.upperBound)
         guard let editor, let backing = storage.textStorage else { return nil }
-        let hasInlayHints = editor.inlayHints.hasHints(in: range)
-        guard hasInlayHints || !keywordRanges.isEmpty else { return nil }
+        guard !keywordRanges.isEmpty else { return nil }
         // TextKit uses font attributes during layout. Style the displayed paragraph without editing the buffer.
         let paragraph = NSMutableAttributedString(attributedString: backing.attributedSubstring(from: range))
         let bold = MonospaceFont.bold.at(editor.font?.pointSize ?? EditorTextView.defaultFont.pointSize)
@@ -408,7 +407,6 @@ final class SyntaxHighlighting: NSObject, @MainActor NSTextContentStorageDelegat
             paragraph.addAttribute(.font, value: bold,
                                    range: NSRange(location: run.lowerBound - range.location, length: run.count))
         }
-        if hasInlayHints { editor.inlayHints.reserveSpace(in: paragraph, range: range) }
         return NSTextParagraph(attributedString: paragraph)
     }
 

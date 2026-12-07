@@ -220,7 +220,7 @@ final class FindDecorations {
            !segment.isEmpty {
             manager.enumerateTextSegments(in: segment, type: .standard, options: .rangeNotRequired) { _, rect, _, _ in
                 if !rect.isEmpty {
-                    changes.append(contentsOf: editor.inlayHints.excludingHints(from: rect.offsetBy(dx: origin.x, dy: origin.y)))
+                    changes.append(rect.offsetBy(dx: origin.x, dy: origin.y))
                 }
                 return true
             }

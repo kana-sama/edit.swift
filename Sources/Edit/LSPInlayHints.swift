@@ -1,8 +1,15 @@
 import Foundation
 
 struct LSPInlayHint: Equatable, Sendable {
+    struct Parameter: Equatable, Sendable {
+        // Both ranges are relative to their respective starts (callee and displayed label).
+        var argument: NSRange
+        var name: NSRange
+    }
+
     var offset: Int
     let label: String
+    var parameters: [Parameter] = []
 }
 
 struct LSPInlayHintResponse: Decodable, Sendable {
@@ -39,14 +46,7 @@ struct LSPInlayHintResponse: Decodable, Sendable {
         guard !label.isEmpty,
               let offset = index.nsRange(.init(start: position, end: position), clampingColumns: false)?.location
         else { return nil }
-        if language == .zig {
-            if isParameter,
-               let end = index.lineContentEnd(at: position.line), end - offset <= 4096,
-               ZigInlayLabels.repeatsArgument(label, in: index.substring(in: NSRange(offset..<end))) {
-                return nil
-            }
-            if isType { label = ZigInlayLabels.compactType(label) }
-        }
+        if language == .zig && isType { label = ZigInlayLabels.compactType(label) }
         if isType { label = ": " + label }
         if isParameter { label += ":" }
         return .init(offset: offset, label: label)
@@ -54,40 +54,6 @@ struct LSPInlayHintResponse: Decodable, Sendable {
 }
 
 private enum ZigInlayLabels {
-    static func repeatsArgument(_ label: String, in tail: String) -> Bool {
-        let name = label.lowercased()
-        var rest = tail[...]
-        var closes: [Character] = []
-        var embedsName = false
-        var mentionsAllocator = false
-        while let first = rest.first, !rest.hasPrefix("//") {
-            if closes.isEmpty && ",)]}".contains(first) { break }
-            switch first {
-            case "(": closes.append(")")
-            case "[": closes.append("]")
-            case "{": closes.append("}")
-            case ")", "]", "}":
-                guard closes.popLast() == first else { return false }
-            case "\"", "'":
-                guard let literal = quotedPrefix(in: rest) else { return false }
-                rest = rest[literal.endIndex...]
-                continue
-            default:
-                if !isIdentifier(first) { break }
-                let word = rest.prefix(while: isIdentifier)
-                let lower = word.lowercased()
-                embedsName = embedsName || lower.contains(name)
-                mentionsAllocator = mentionsAllocator || lower.contains("alloc")
-                rest = rest[word.endIndex...]
-                continue
-            }
-            rest = rest.dropFirst()
-        }
-        guard closes.isEmpty else { return false }
-        let expression = tail[..<rest.startIndex].trimmingCharacters(in: .whitespaces)
-        return (name == "gpa" && mentionsAllocator) || (embedsName && name.count * 2 > expression.count)
-    }
-
     static func compactType(_ label: String) -> String {
         var rest = label[...]
         var result = ""

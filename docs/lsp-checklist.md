@@ -16,7 +16,7 @@ Edit ranks comparable [workspace symbol matches](features/lsp-symbol-navigation/
 
 Edit uses full [semantic token results](features/lsp-highlighting/spec.md) for scrolling and a concurrent visible-range preview for large Zig files with a range provider. It also supports range-only providers and deltas. Every server’s `variable` tokens use the parameter color.
 
-[Inlay hints](features/lsp-inlay-hints/spec.md) use the advertised provider and workspace refresh when available.
+[Inlay hints](features/lsp-inlay-hints/spec.md) use the advertised provider and workspace refresh when available. Display inferred bindings and grouped call signatures beside source rows.
 
 Edit [underlines published errors and warnings and shows their messages after the affected lines](features/lsp-diagnostics/spec.md). While the server checks an edit, these marks briefly follow the surviving text.
 The [Worktree marks files and collapsed folders with published errors](features/lsp-worktree-diagnostics/spec.md).

@@ -342,8 +342,8 @@ final class DocumentLanguageFeatures: NSObject, NSUserInterfaceValidations {
         inlayTask = Task { [weak self, weak provider] in
             do {
                 if previous != nil || refresh { try await Task.sleep(for: .milliseconds(120)) }
-                guard let provider else { return }
-                let hints = try await provider.inlayHints()
+                guard let provider, let analysis = self?.document.editor.syntaxAnalysis else { return }
+                let hints = try await provider.inlayHints(analysis: analysis)
 #if EDIT_AGENT_CHECKS
                 await self?.beforeApplyInlayHintsForCheck?()
 #endif

@@ -726,6 +726,15 @@ final class LanguageServerConnection: @unchecked Sendable {
                 "capabilities": clientCapabilities
             ]
             if server == .sourceKit { params["initializationOptions"] = ["reportSyntacticHighlightInSemanticTokens": true] }
+            if server == .zigAnalyzer {
+                params["initializationOptions"] = ["inlay_hints": [
+                    "exclude_single_argument": false, "hide_redundant_param_names": false, "field_types": false,
+                ]]
+            }
+            if server == .zls {
+                params["initializationOptions"] = ["inlay_hints_exclude_single_argument": false,
+                                                   "inlay_hints_show_struct_literal_field_type": false]
+            }
             if server == .odin { params["initializationOptions"] = ["enable_semantic_tokens": true] }
             return params
         }
