@@ -21,6 +21,15 @@ else
     unset EDIT_AGENT_BUILD
 fi
 
+# An empty Jujutsu working copy represents the same sources as its parent.
+revision=unknown
+if [[ -d .jj ]] && command -v jj >/dev/null; then
+    revision="$(jj log --no-graph --color never -r @ -T \
+        'if(empty && parents.len() == 1, parents.first().commit_id().short(12), commit_id.short(12))')"
+elif [[ ! -d .jj && -e .git ]]; then
+    revision="$(git rev-parse --short=12 HEAD)"
+fi
+
 compiler="$(xcrun --find swiftc)"
 sdk="$(xcrun --sdk macosx --show-sdk-path)"
 minimum_version="$(/usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' resources/Info.plist)"
@@ -51,7 +60,7 @@ build_fingerprint() (
     done < <(/usr/bin/find -s Sources/Edit -type f -name '*.swift' -print0)
 
     {
-        printf '%s\n' "$configuration" "$bundle_name" "$target" "$compiler" "$sdk" "$build_system" &&
+        printf '%s\n' "$configuration" "$bundle_name" "$target" "$compiler" "$sdk" "$build_system" "$revision" &&
         /usr/bin/stat -L -f '%i:%m:%c:%z' "$compiler" "$sdk/SDKSettings.plist" &&
         /usr/bin/shasum -a 256 "${sources[@]}" Package.swift Package.resolved resources/Info.plist resources/Edit.icns \
             script/build script/build-syntax script/app-bundle.sh script/publish-app.c Sources/Edit/Resources/Seti/* \
@@ -124,6 +133,7 @@ mkdir "$app/Contents/Resources/markdown"
 cp resources/markdown/preview.html "$app/Contents/Resources/markdown/"
 cp "$swiftpm_scratch/checkouts/SwiftTerm/LICENSE" "$app/Contents/Resources/SwiftTerm-LICENSE.txt"
 cp resources/Info.plist "$app/Contents/Info.plist"
+/usr/libexec/PlistBuddy -c "Add :EditRevision string $revision" "$app/Contents/Info.plist"
 cp resources/Edit.icns "$app/Contents/Resources/"
 cp -R resources/fonts "$app/Contents/Resources/"
 cp -R resources/lean "$app/Contents/Resources/"

@@ -33,6 +33,17 @@ enum EditorCheck {
         try expect(editor.string == "Café 👋", "redo native text input")
 
         guard let menu = NSApp.mainMenu else { throw Failure("find the editor menus") }
+        guard let application = menu.items.first?.submenu,
+              let revision = Bundle.main.object(forInfoDictionaryKey: "EditRevision") as? String,
+              !revision.isEmpty else { throw Failure("find the application menu and packaged revision") }
+        application.update()
+        try expect(application.items.map(\.title) == ["Quit Edit", "rev. \(revision)"],
+                   "keep system editing commands out of the application menu")
+        let quit = application.items[0], label = application.items[1]
+        try expect(quit.isEnabled && quit.action == #selector(NSApplication.terminate(_:)) &&
+                   quit.keyEquivalent == "q" && quit.keyEquivalentModifierMask == .command &&
+                   !label.isEnabled && label.action == nil && label.keyEquivalent.isEmpty,
+                   "keep Command-Q active and the revision informational")
         let caseCommands = ControlCommand.fromMenu(menu)
         guard let uppercase = caseCommands.first(where: { $0.title == "Edit: Uppercase" }),
               let lowercase = caseCommands.first(where: { $0.title == "Edit: Lowercase" }),

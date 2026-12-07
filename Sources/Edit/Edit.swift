@@ -1687,8 +1687,13 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
             return menu
         }
 
-        let appMenu = addMenu("Edit")
+        let appMenu = ApplicationMenu(title: "Edit")
+        appMenu.delegate = self
+        appMenu.autoenablesItems = false
         appMenu.addItem(withTitle: "Quit Edit", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        let revision = Bundle.main.object(forInfoDictionaryKey: "EditRevision") as? String ?? "unknown"
+        appMenu.addItem(withTitle: "rev. \(revision)", action: nil, keyEquivalent: "").isEnabled = false
+        menuBar.addItem(withTitle: appMenu.title, action: nil, keyEquivalent: "").submenu = appMenu
 
         let file = addMenu("File")
         file.addCommand("New", #selector(newDocument(_:)), "n").target = self
@@ -2091,6 +2096,15 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
         }
     }
 #endif
+}
+
+// AppKit treats the first menu titled "Edit" as the text-editing menu and
+// repeatedly inserts system commands. Keep the application menu fixed once attached.
+private final class ApplicationMenu: NSMenu {
+    override func insertItem(_ newItem: NSMenuItem, at index: Int) {
+        guard supermenu == nil else { return }
+        super.insertItem(newItem, at: index)
+    }
 }
 
 private extension NSMenu {
