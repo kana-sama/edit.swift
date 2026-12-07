@@ -758,8 +758,8 @@ extension LanguageServerCheck {
         let prefix = (0..<21).map { index in
             "test \"case \(index)\" {\n    const input = \(index);\n    _ = input;\n}\n\n"
         }.joined()
-        let source = prefix + "fn sample() void {\n    const marker = 42;\n}\n\nconst afterEdit = 123;\n"
-            + (0..<26).map { "// Line \($0) after the edit\n" }.joined()
+        let source = prefix + "fn sample() void {\n    const marker = 42;\n}\n\nconst afterEdit = 123;\n\ntest sample {}\n"
+            + (0..<70).map { "const value\($0) = \($0);\n" }.joined()
         try source.write(to: file, atomically: true, encoding: .utf8)
         try expect(try await app.openFile(file, in: document) === document, "open a format fixture with the caret deep in the buffer")
         document.setSaveCleanupEnabled(false)
@@ -771,6 +771,7 @@ extension LanguageServerCheck {
         window.alphaValue = 0
         window.ignoresMouseEvents = true
         window.setFrameOrigin(NSPoint(x: -10_000, y: -10_000))
+        window.setContentSize(NSSize(width: 720, height: 480))
         window.orderBack(nil)
         defer { window.orderOut(nil) }
         document.focusContent()
@@ -795,6 +796,15 @@ extension LanguageServerCheck {
             }
         }
 
+        func press(_ key: String, code: UInt16) throws {
+            guard let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+                                               timestamp: ProcessInfo.processInfo.systemUptime,
+                                               windowNumber: window.windowNumber, context: nil,
+                                               characters: key, charactersIgnoringModifiers: key, isARepeat: false,
+                                               keyCode: code) else { throw Failure("create a native editing key event") }
+            editor.keyDown(with: event)
+        }
+
         for (distance, interval) in [(9, 15), (12, 67), (15, 100), (17, 120)] {
             scroll.scrollToVisibleContentOrigin(NSPoint(x: 0, y: row.minY - CGFloat(distance) * row.height))
             editor.textLayoutManager?.textViewportLayoutController.layoutViewport()
@@ -809,12 +819,7 @@ extension LanguageServerCheck {
             let lowerY = Int(lower.minY - scroll.contentView.bounds.minY)
             try expect(try painted(at: lowerY), "paint the line below the caret before typing")
             for key in 1...10 {
-                guard let space = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
-                                                   timestamp: ProcessInfo.processInfo.systemUptime,
-                                                   windowNumber: window.windowNumber, context: nil,
-                                                   characters: " ", charactersIgnoringModifiers: " ", isARepeat: false,
-                                                   keyCode: 49) else { throw Failure("create a native Space key event") }
-                editor.keyDown(with: space)
+                try press(" ", code: 49)
                 try await Task.sleep(for: .milliseconds(interval))
                 try expect(scroll.visibleContentOrigin == origin, "keep the viewport at the same position after a native Space")
                 try expect(editor.selectedRange() == NSRange(location: caret.location + key, length: 0),
@@ -829,6 +834,61 @@ extension LanguageServerCheck {
                 try expect(try painted(at: lowerY), "draw the text below the caret in the first formatted frame")
             }
         }
+
+        // A delayed geometry correction can hide a bad frame from a post-Save snapshot.
+        // Observe every decoration pass while typing on a test declaration deep in the file.
+        editor.simulateKeyWindowForCheck = true
+        defer {
+            editor.didRefreshLinesForCheck = nil
+            editor.simulateKeyWindowForCheck = false
+        }
+        let target = NSRange(location: (source as NSString).range(of: "test sample {}").upperBound, length: 0)
+        editor.setCaretSelections([target], record: false)
+        scroll.scrollToVisibleContentOrigin(NSPoint(x: 0, y: row.minY - 6 * row.height))
+        editor.textLayoutManager?.textViewportLayoutController.layoutViewport()
+        guard let testRow = editor.laidOutLineBounds(at: target.location),
+              let syntax = editor.syntaxHighlighting else { throw Failure("find the test row and syntax layers") }
+        try await wait("show a caret and Run test without activating the editor") {
+            editor.multiCaret.indicatorGroup?.caretRects.count == 1 &&
+                editor.testCodeLens?.trailingEdge(on: testRow) != nil && !syntax.needsFullSemanticTokensForCheck
+        }
+        let origin = scroll.visibleContentOrigin
+        var passes = 0
+        var mismatch: String?
+        editor.didRefreshLinesForCheck = { highlight in
+            passes += 1
+            let caretY = editor.multiCaret.indicatorGroup.flatMap { group in
+                group.caretRects.first.map { $0.midY + group.frame.minY }
+            }
+            let lens = editor.testCodeLens?.trailingEdge(on: testRow) != nil
+            if mismatch == nil, highlight.midY != testRow.midY || caretY != testRow.midY ||
+                !lens || scroll.visibleContentOrigin != origin {
+                mismatch = "expected row \(testRow.midY), highlight \(highlight.midY), caret \(String(describing: caretY)), "
+                    + "lens \(lens), scroll \(origin) → \(scroll.visibleContentOrigin)"
+            }
+        }
+        // Force a genuine weight change across the visible paragraphs as well.
+        document.toggleHighlighting(.lsp)
+        document.toggleHighlighting(.treeSitter)
+        try await wait("draw regular text with the caret on the declaration") { passes > 0 }
+        document.toggleHighlighting(.treeSitter)
+        document.toggleHighlighting(.lsp)
+        try await wait("restore both layers on the test row") {
+            syntax.syntaxCoveredRangeForCheck != nil && !syntax.needsFullSemanticTokensForCheck
+        }
+        for _ in 0..<3 {
+            for key in [" ", " ", "\u{7f}", "\u{7f}", " "] {
+                let previous = passes
+                try press(key, code: key == " " ? 49 : 51)
+                try await wait("refresh the edited viewport") {
+                    passes > previous && syntax.syntaxCoveredRangeForCheck != nil
+                }
+            }
+            try expect(await document.save() && editor.string == source && editor.selectedRange() == target,
+                       "format the test declaration in place")
+            try await wait("apply semantic tokens to the saved test declaration") { !syntax.needsFullSemanticTokensForCheck }
+        }
+        if let mismatch { throw Failure("align the caret, highlight and Run test in each frame: \(mismatch)") }
     }
 
     private static func checkZigSemanticHandoff(in document: DocumentWindow, at call: NSRange,

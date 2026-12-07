@@ -220,6 +220,12 @@ final class SyntaxHighlighting: NSObject, @MainActor NSTextContentStorageDelegat
         refreshSyntaxViewport()
     }
 
+    private func syntaxRange(around visible: NSRange, in text: NSString) -> NSRange {
+        let start = max(0, visible.location - 512)
+        let end = min(text.length, visible.upperBound + 512)
+        return text.lineRange(for: NSRange(location: start, length: end - start))
+    }
+
     func refreshSyntaxViewport() {
         guard treeSitterEnabled, let language = treeLanguage, SyntaxEngine.supportsIncremental(language),
               let editor, editor.syntaxLanguage == language, let text = editor.textStorage?.mutableString else { return }
@@ -230,9 +236,7 @@ final class SyntaxHighlighting: NSObject, @MainActor NSTextContentStorageDelegat
               syntaxRequestedRange.map({ NSIntersectionRange($0, visible) }) != visible else { return }
 
         cancelPending()
-        let start = max(0, visible.location - 512)
-        let end = min(text.length, visible.upperBound + 512)
-        let range = text.lineRange(for: NSRange(location: start, length: end - start))
+        let range = syntaxRange(around: visible, in: text)
         syntaxRequestedRange = range
         let request = generation
         let source = editor.string
@@ -390,7 +394,6 @@ final class SyntaxHighlighting: NSObject, @MainActor NSTextContentStorageDelegat
               let backing = content.textStorage else { return }
         let changed = NSIntersectionRange(range, NSRange(location: 0, length: backing.length))
         guard changed.length > 0 else { return }
-        let isVisible = visibleRange().map { NSIntersectionRange($0, changed).length > 0 } ?? false
         // Regenerate the cached display paragraphs without changing the source.
         // Finish the attributes-only transaction before TextKit can combine its
         // range with the next character edit and move the caret to its end.
@@ -398,10 +401,8 @@ final class SyntaxHighlighting: NSObject, @MainActor NSTextContentStorageDelegat
                                changeInLength: 0, invalidatedRange: changed)
         guard !content.hasEditingTransaction else { return }
         content.synchronizeTextLayoutManagers(nil)
-        if isVisible {
-            // AppKit lays out the view and installs the replacement fragment surfaces together.
-            editor.invalidatePresentationLayout()
-        }
+        // Even offscreen changes can alter TextKit's estimates for subsequent rows.
+        editor.layoutStyledParagraphs()
     }
 
     func refreshEditedKeywordLayout() {
@@ -469,11 +470,17 @@ final class SyntaxHighlighting: NSObject, @MainActor NSTextContentStorageDelegat
         if let visible = visibleRange() ?? firstEditRange {
             let typingText = editor?.hasMarkedText() == false && editor?.isRenamingSymbol == false
                 ? storage.mutableString : nil
+            // Retain the same margin that the background query will replace. Dropping it
+            // on each keystroke makes unchanged keywords look like new font changes.
+            let viewport = NSIntersectionRange(visible, NSRange(location: 0, length: storage.length))
+            let coverage = syntaxRange(around: viewport, in: storage.mutableString)
+            // The cached spans still use pre-edit offsets.
+            let previousCoverage = NSRange(location: coverage.location, length: coverage.length + max(0, -delta))
             let previousTree = treeSpans
-            semanticSpans = remappedSpans(semanticSpans, in: visible, after: edits, typingText: typingText)
+            semanticSpans = remappedSpans(semanticSpans, in: previousCoverage, after: edits, typingText: typingText)
             let updated: NSRange?
             if let typingText, treeLanguage == .zig, edits.count == 1 {
-                treeSpans = remappedSpans(previousTree, in: visible, after: edits, typingText: typingText)
+                treeSpans = remappedSpans(previousTree, in: previousCoverage, after: edits, typingText: typingText)
                 updated = refreshZigEdit(edit, in: typingText) ?? refreshZigString(edit, in: typingText)
                     ?? refreshZigWord(after: edits[0], previous: previousTree, in: typingText)
                 if updated == nil {
@@ -487,7 +494,7 @@ final class SyntaxHighlighting: NSObject, @MainActor NSTextContentStorageDelegat
                     treeSpans = carryPreviousColors(previousTree, after: edits, language: language, in: storage.mutableString)
                 }
                 updated = typingText.flatMap { text in
-                    refreshEditedViewport(edit, visible: visible, in: text)
+                    refreshEditedViewport(edit, visible: coverage, in: text)
                         ?? (edits.count == 1 ? refreshOdinQuote(edit, in: text) : nil)
                 }
             }

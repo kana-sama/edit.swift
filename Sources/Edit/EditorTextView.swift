@@ -60,7 +60,6 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
     private let currentLineHighlight = CurrentLineHighlight()
     private var lineRefreshPending = false
     private var layingOutViewport = false
-    private var preservingScrollOnLayout = false
     private var pendingTextReveal: NSRange?
     let multiCaret = MultiCaretState()
     private weak var observedWindow: NSWindow?
@@ -148,7 +147,12 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
     }
     var wordBoundary: EditorWordBoundary { .forLanguage(syntaxLanguage) }
 
-    var hasBufferFocus: Bool { window?.isKeyWindow == true && window?.firstResponder === self }
+    var hasBufferFocus: Bool {
+#if EDIT_AGENT_CHECKS
+        if simulateKeyWindowForCheck { return window?.firstResponder === self }
+#endif
+        return window?.isKeyWindow == true && window?.firstResponder === self
+    }
 
     override var shouldDrawInsertionPoint: Bool { hasBufferFocus && super.shouldDrawInsertionPoint }
 
@@ -1119,18 +1123,15 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
         }
     }
 
-    func invalidatePresentationLayout() {
-        preservingScrollOnLayout = true
+    func layoutStyledParagraphs() {
+        // Invalidated fragments have estimated positions until AppKit installs their
+        // replacement surfaces. Finish that pass before decorations read geometry.
         needsLayout = true
-    }
-
-    override func layout() {
-        let preserveScroll = preservingScrollOnLayout
-        preservingScrollOnLayout = false
-        if preserveScroll, let scroll = enclosingScrollView as? EditorScrollView {
-            scroll.preserveViewport { super.layout() }
+        guard !layingOutViewport else { return }
+        if let scroll = enclosingScrollView as? EditorScrollView {
+            scroll.preserveViewport { layoutSubtreeIfNeeded() }
         } else {
-            super.layout()
+            layoutSubtreeIfNeeded()
         }
     }
 
@@ -1904,6 +1905,9 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
             self.jjInlineDiff?.layout()
             self.jjConflictDecorations?.layout()
             self.testCodeLens?.layout()
+#if EDIT_AGENT_CHECKS
+            self.didRefreshLinesForCheck?(self.currentLineHighlight.frame)
+#endif
             if self.testCodeLens != nil, self.hasTextForeground { self.refreshTextForeground(redraw: true) }
             if let scroll = self.enclosingScrollView { self.jjDecorations?.layout(in: scroll) }
             self.renameShade?.update()
@@ -1988,6 +1992,8 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
     }
 
 #if EDIT_AGENT_CHECKS
+    var simulateKeyWindowForCheck = false
+    var didRefreshLinesForCheck: ((NSRect) -> Void)?
     var beforeApplyCompletionForCheck: (() async -> Void)?
     var beforeApplyLanguageFormattingForCheck: (() async -> Void)?
     var beforeApplySignatureHelpForCheck: (() async -> Void)?
