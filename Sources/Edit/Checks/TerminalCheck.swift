@@ -49,6 +49,7 @@ enum TerminalCheck {
                    "offer split and space commands from a terminal")
         let control = ControlPanel(app: app)
         try control.checkTerminalCommands(in: document, expected: true)
+        try await control.checkTerminalCommandOrder(in: document)
         document.focusContent()
         try expect(panelCommands.allSatisfy { !$0.isAvailable(in: document, focus: window.firstResponder) },
                    "hide panel-specific commands from the buffer")

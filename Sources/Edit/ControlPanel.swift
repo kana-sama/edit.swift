@@ -597,16 +597,14 @@ final class ControlPanel: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSTab
             return entries
         }
         guard let menu = NSApplication.shared.mainMenu else { return [] }
-        let panelCommands = ControlCommand.terminalCommands(for: document).filter {
-            $0.isAvailable(in: document, focus: originalFocus)
-        }
         let available = (ControlCommand.fromMenu(menu) + ControlCommand.editorCommands(for: document)
                          + ControlCommand.searchCommands(for: app)
                          + ControlCommand.markdownTableCommands(for: document)
+                         + ControlCommand.terminalCommands(for: document)
                          + ControlCommand.languageServerCommands(for: document)).filter {
             $0.isAvailable(in: document, focus: originalFocus)
         }
-        let arranged = panelCommands + history.arrange(available)
+        let arranged = history.arrange(available)
         commands = Dictionary(arranged.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         var ids: Set<String> = []
         return arranged.filter { ids.insert($0.id).inserted }.map(\.result)
@@ -665,12 +663,37 @@ final class ControlPanel: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSTab
         show(in: document, mode: .commands)
         defer { dismiss(restoreFocus: false) }
         let panelIDs = Set(["terminal.split-right", "terminal.split-down", "panel.show-all-spaces"])
-        let shown = Set(entries.prefix(panelIDs.count).map(\.entry.id))
-        let found = entries.contains { panelIDs.contains($0.entry.id) }
-        guard expected ? shown == panelIDs : !found else { throw CheckFailure.shortcutEscaped }
+        let shown = panelIDs.intersection(entries.map(\.entry.id))
+        guard expected ? shown == panelIDs : shown.isEmpty else { throw CheckFailure.shortcutEscaped }
         if let id {
             guard let row = entries.firstIndex(where: { $0.entry.id == id }) else { throw CheckFailure.shortcutEscaped }
             activate(row: row)
+        }
+    }
+
+    func checkTerminalCommandOrder(in document: DocumentWindow) async throws {
+        defer { dismiss(restoreFocus: false) }
+        let recent = NSStringFromSelector(#selector(Edit.showGoToFile(_:)))
+        show(in: document, mode: .commands)
+        guard let row = entries.firstIndex(where: { $0.entry.id == recent }) else {
+            throw CheckFailure.invalidPins("find Go to File from the terminal")
+        }
+        activate(row: row)
+        show(in: document, mode: .commands)
+        guard selectedID == recent,
+              let right = entries.firstIndex(where: { $0.entry.id == "terminal.split-right" }) else {
+            throw CheckFailure.invalidPins("rank the last command above unused panel commands")
+        }
+        togglePin(at: right)
+        show(in: document, mode: .commands)
+        guard entries.prefix(2).map(\.entry.id) == ["terminal.split-right", recent] else {
+            throw CheckFailure.invalidPins("put only the pinned split above the last command")
+        }
+        input.stringValue = "split frame"
+        search()
+        await request?.value
+        guard selectedID == "terminal.split-down" else {
+            throw CheckFailure.invalidPins("rank matching splits by title length regardless of pins")
         }
     }
     #endif
