@@ -19,7 +19,8 @@ extension LanguageServerCheck {
                 const greeting = "🧩"; const inferred = @as(u32, 4);
                 _ = greeting;
                 _ = inferred;
-                return sum(12, 34);
+                const solve1: u32 = 12;
+                return sum(solve1, 34);
             }
 
             """
@@ -32,7 +33,8 @@ extension LanguageServerCheck {
         let editor = document.editor
         let features = document.languageFeatures
         let typeOffset = (source as NSString).range(of: "inferred").upperBound
-        let parameterOffset = (source as NSString).range(of: "12, 34").location
+        let selection = (source as NSString).range(of: "solve1", options: .backwards)
+        let parameterOffset = selection.location
         func hasHint(_ label: String, at offset: Int) -> Bool {
             editor.inlayHints.hints.contains { $0.offset == offset && $0.label == label }
         }
@@ -40,17 +42,36 @@ extension LanguageServerCheck {
             hasHint(": u32", at: typeOffset) && hasHint("first:", at: parameterOffset)
         }
         try expect(features.session(for: .zigAnalyzer)?.supportsInlayHints == true, "negotiate inlay hints")
-        let selection = NSRange(location: parameterOffset, length: 2)
-        editor.setSelectedRange(selection)
         func parameterRect() -> NSRect {
             editor.layoutViewportPreservingScroll()
             return editor.highlightRects(for: [selection]).first ?? .zero
         }
         let shown = parameterRect()
         try expect(!shown.isEmpty, "lay out the argument")
+        guard let gap = editor.inlayHints.gapsForCheck.first(where: { $0.intersects(shown.insetBy(dx: -1, dy: 0)) }) else {
+            throw Failure("locate the first parameter hint before the argument")
+        }
+        let opening = editor.highlightRects(for: [NSRange(location: selection.location - 1, length: 1)])
+        try expect(!opening.isEmpty && opening.allSatisfy { $0.maxX <= gap.minX + 0.01 } && shown.minX >= gap.maxX - 0.01,
+                   "exclude the inlay from both the opening-bracket box and the argument highlight")
+        let swatch = NSPoint(x: floor(gap.maxX - 2), y: floor(gap.minY + 1))
+        let selectedCode = NSPoint(x: floor(shown.minX + 2), y: swatch.y)
+        func pixel(at point: NSPoint) throws -> NSColor {
+            let rect = NSRect(origin: point, size: NSSize(width: 1, height: 1))
+            guard let bitmap = editor.bitmapImageRepForCachingDisplay(in: rect) else {
+                throw Failure("capture the inlay selection")
+            }
+            editor.cacheDisplay(in: rect, to: bitmap)
+            guard let color = bitmap.colorAt(x: 0, y: 0) else { throw Failure("sample the inlay selection") }
+            return color
+        }
         editor.setSelectedRange(NSRange(location: 0, length: 0))
-        try capture(document.window)
+        let hintBackground = try pixel(at: swatch)
+        let codeBackground = try pixel(at: selectedCode)
         editor.setSelectedRange(selection)
+        try expect(try pixel(at: swatch) == hintBackground && pixel(at: selectedCode) != codeBackground,
+                   "draw the native selection on source text only")
+        try capture(document.window)
         guard let menu = NSApp.mainMenu,
               let toggle = ControlCommand.fromMenu(menu).first(where: { $0.title == "Toggle Inlay Hints" }) else {
             throw Failure("find Toggle Inlay Hints in View and Command Mode")
@@ -70,7 +91,7 @@ extension LanguageServerCheck {
         toggle.run(in: document)
         try await wait("re-enable hints without restarting zig-analyzer") { hasHint(": u32", at: typeOffset) }
         let originalFrame = document.window.frame
-        document.window.setContentSize(NSSize(width: 500, height: 470))
+        document.window.setContentSize(NSSize(width: 460, height: 470))
         editor.setWordWrap(true)
         editor.layoutViewportPreservingScroll()
         let initializerEnd = (source as NSString).range(of: "u32, 4").upperBound
@@ -94,13 +115,23 @@ extension LanguageServerCheck {
             document.beforeInstallFileForCheck = nil
         }
         let type = (source as NSString).range(of: "u32, 4")
+        func hasVisibleHint(onRowAt offset: Int) -> Bool {
+            editor.layoutViewportPreservingScroll()
+            guard let row = editor.laidOutLineBounds(at: offset) else { return false }
+            return editor.inlayHints.gapsForCheck.contains { $0.minY <= row.midY && row.midY < $0.maxY }
+        }
+        try expect(hasVisibleHint(onRowAt: typeOffset), "draw the type before editing its line")
         editor.undoManager?.beginUndoGrouping()
         editor.insertText("i32", replacementRange: NSRange(location: type.location, length: 3))
         editor.undoManager?.endUndoGrouping()
-        try expect(hasHint("first:", at: parameterOffset), "keep a surviving hint on the first edited frame")
+        try expect(!hasVisibleHint(onRowAt: typeOffset) && hasVisibleHint(onRowAt: parameterOffset),
+                   "hide the edited line's hints in the first frame and keep the other line's hints")
         try await wait("receive an inlay response for an unsaved edit") { pending }
         hold = false
         try await wait("update the inferred type") { hasHint(": i32", at: typeOffset) }
+        try expect(!hasVisibleHint(onRowAt: typeOffset), "keep the edited line clear when the server replies")
+        editor.setSelectedRange(NSRange(location: 0, length: 0))
+        try expect(hasVisibleHint(onRowAt: typeOffset), "show the new hint after leaving the edited line")
         editor.undoManager?.undo()
         try await wait("restore the inferred type with Undo") { editor.string == source && hasHint(": u32", at: typeOffset) }
 
@@ -121,23 +152,48 @@ extension LanguageServerCheck {
             while !installFile && !Task.isCancelled { try? await Task.sleep(for: .milliseconds(5)) }
         }
         let title = document.window.title
-        let opening = Task { try await app.openFile(plain, in: document) }
-        defer { opening.cancel() }
+        let openingFile = Task { try await app.openFile(plain, in: document) }
+        defer { openingFile.cancel() }
         try await wait("hold the incoming file before replacing the editor") { filePending }
         try expect(document.window.title == title && editor.string == source && hasHint(": u32", at: typeOffset),
                    "keep the outgoing buffer, title and inlay hints together")
         installFile = true
-        try expect(try await opening.value === document && document.window.title != title
+        try expect(try await openingFile.value === document && document.window.title != title
                    && editor.string == "Plain text\n" && editor.inlayHints.isEmpty,
                    "install the new title and buffer without hints from the previous file")
 
         let index = LSPTextIndex("🧩x\r\n")
         let labels = """
-            [{"position":{"line":0,"character":2},"label":[{"value":"a"},{"value":":"}],"paddingRight":true},
+            [{"position":{"line":0,"character":2},"label":[{"value":"   a"},{"value":":   "}],"paddingLeft":true,"paddingRight":true},
              {"position":{"line":0,"character":1},"label":"invalid"}]
             """
-        let decoded = try JSONDecoder().decode([LSPInlayHintResponse].self, from: Data(labels.utf8)).compactMap { $0.hint(in: index) }
-        try expect(decoded == [.init(offset: 2, label: "a:", paddingLeft: false, paddingRight: true)],
-                   "decode composite labels and reject a split surrogate")
+        let decoded = try JSONDecoder().decode([LSPInlayHintResponse].self, from: Data(labels.utf8))
+            .compactMap { $0.hint(in: index, language: .swift) }
+        try expect(decoded == [.init(offset: 2, label: "a:")], "decode composite labels, trim spacing and reject a split surrogate")
+        try checkZigInlayLabels()
+    }
+
+    private static func checkZigInlayLabels() throws {
+        let source = LSPTextIndex("self.allocator, 0\nsolve1, 0\nsolve1 + other, 0\n\"solve1\", 0\n")
+        for (line, label, expected) in [(0, "gpa:", nil), (1, "solve:", nil),
+                                        (2, "solve:", "solve:"), (3, "solve:", "solve:")] {
+            let wire = """
+                {"position":{"line":\(line),"character":0},"kind":2,"label":"\(label)"}
+                """
+            let item = try JSONDecoder().decode(LSPInlayHintResponse.self, from: Data(wire.utf8))
+            try expect(item.hint(in: source, language: .zig)?.label == expected,
+                       "filter the redundant Zig parameter hint on fixture line \(line + 1)")
+        }
+        for (label, expected) in [
+            (": error{OutOfMemory,Unexpected}!*Custom(u64, usize, AutoContext(u32), null)", ": error{...}!*Custom(...)"),
+            (": *ArrayList(u64)", ": *ArrayList(u64)"),
+            (": error{One}!ArrayList(u64)", ": error{...}!ArrayList(u64)"),
+        ] {
+            let wire = """
+                {"position":{"line":0,"character":0},"kind":1,"label":"\(label)"}
+                """
+            let item = try JSONDecoder().decode(LSPInlayHintResponse.self, from: Data(wire.utf8))
+            try expect(item.hint(in: source, language: .zig)?.label == expected, "shorten the Zig type \(label)")
+        }
     }
 }

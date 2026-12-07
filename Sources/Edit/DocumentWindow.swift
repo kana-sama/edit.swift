@@ -2896,7 +2896,7 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
         editor.testCodeLens?.reset()
         editor.bracketNavigation.reset()
         editor.occurrenceHighlighting.reset()
-        editor.string = projection.text
+        editor.inlayHints.withBufferReplacement { editor.string = projection.text }
         detectedIndentation = Indentation.detect(in: text as NSString, language: resolvedSyntaxLanguage)
         updateIndentation(preservingViewport: false)
         editor.conflictEdits = projection.edits

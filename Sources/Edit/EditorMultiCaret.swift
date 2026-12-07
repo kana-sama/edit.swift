@@ -483,22 +483,14 @@ extension EditorTextView {
         if showCarets || selections.count > 1 || !focusedGroups.isEmpty, let window, let layout = textLayoutManager {
             let visible = layout.textViewportLayoutController.viewportRange.map { charRange($0, in: layout) }
                 ?? NSRange(location: 0, length: 0)
-            for range in secondarySelectionRanges(in: visible) {
-                let visibleSelection = NSIntersectionRange(range, visible)
-                guard visibleSelection.length > 0, let selected = textRange(visibleSelection, in: layout) else { continue }
-                layout.enumerateTextSegments(in: selected, type: .selection, options: .rangeNotRequired) {
-                    _, frame, _, _ in
-                    highlights.append(frame.offsetBy(dx: self.textContainerOrigin.x, dy: self.textContainerOrigin.y))
-                    return true
-                }
-            }
+            highlights = textSegmentRects(for: secondarySelectionRanges(in: visible), type: .selection)
             if showCarets, let projectedCaret {
                 if projectedCaret.insetBy(dx: -1, dy: 0).intersects(viewportRect) { carets.append(projectedCaret) }
             } else if showCarets {
                 for range in selections where range.length == 0 &&
                     visible.location <= range.location && range.location <= visible.upperBound {
                     let screenRect = firstRect(forCharacterRange: range, actualRange: nil)
-                    let caret = convert(window.convertFromScreen(screenRect), from: nil)
+                    let caret = inlayHints.caretOutsideHints(convert(window.convertFromScreen(screenRect), from: nil))
                     // TextKit can return a zero-width rectangle for a caret.
                     if caret.height > 0, caret.insetBy(dx: -1, dy: 0).intersects(viewportRect) { carets.append(caret) }
                 }

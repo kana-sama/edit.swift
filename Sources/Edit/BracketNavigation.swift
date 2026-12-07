@@ -329,6 +329,11 @@ extension EditorTextView {
     @objc func selectToBracket(_ sender: Any?) { bracketNavigation.run(.select) }
 
     func highlightRects(for ranges: [NSRange]) -> [NSRect] {
+        textSegmentRects(for: ranges, type: .standard)
+    }
+
+    func textSegmentRects(for ranges: [NSRange], type: NSTextLayoutManager.SegmentType,
+                          excludingInlays: Bool = true) -> [NSRect] {
         guard !ranges.isEmpty, let manager = textLayoutManager,
               let viewport = manager.textViewportLayoutController.viewportRange else { return [] }
         let visible = charRange(viewport, in: manager)
@@ -337,9 +342,13 @@ extension EditorTextView {
         for range in ranges {
             let intersection = NSIntersectionRange(visible, range)
             guard intersection.length > 0, let segment = textRange(intersection, in: manager) else { continue }
-            manager.enumerateTextSegments(in: segment, type: .standard, options: .rangeNotRequired) { _, frame, _, _ in
+            manager.enumerateTextSegments(in: segment, type: type, options: .rangeNotRequired) { _, frame, _, _ in
                 let rect = frame.offsetBy(dx: origin.x, dy: origin.y)
-                if !rect.isEmpty, rect != frames.last { frames.append(rect) }
+                if !rect.isEmpty {
+                    for piece in excludingInlays ? inlayHints.excludingHints(from: rect) : [rect] where piece != frames.last {
+                        frames.append(piece)
+                    }
+                }
                 return true
             }
         }

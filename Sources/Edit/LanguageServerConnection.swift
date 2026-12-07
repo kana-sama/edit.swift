@@ -496,7 +496,7 @@ final class LanguageServerConnection: @unchecked Sendable {
             guard let index = self.index, self.document?.revision == snapshot.revision else { throw CancellationError() }
             return index
         }
-        return hints.compactMap { $0.hint(in: index) }.sorted { $0.offset < $1.offset }
+        return hints.compactMap { $0.hint(in: index, language: snapshot.language) }.sorted { $0.offset < $1.offset }
     }
 
     func documentSymbols(in snapshot: LSPDocument) async throws -> [LSPSymbol] {

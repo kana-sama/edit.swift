@@ -113,29 +113,17 @@ final class FindDecorations {
             return
         }
 
-        // Use TextKit's segment geometry while drawing the search background independently of syntax attributes.
-        let origin = editor.textContainerOrigin
-        func rects(for range: NSRange) -> [NSRect] {
-            let intersection = NSIntersectionRange(visible, range)
-            guard intersection.length > 0, let segment = editor.textRange(intersection, in: manager) else { return [] }
-            var frames: [NSRect] = []
-            manager.enumerateTextSegments(in: segment, type: .standard, options: .rangeNotRequired) { _, frame, _, _ in
-                if !frame.isEmpty { frames.append(frame.offsetBy(dx: origin.x, dy: origin.y)) }
-                return true
-            }
-            return frames
-        }
-
-        var matchRects: [NSRect] = []
+        var visibleMatches: [NSRange] = []
         var index = firstRangeEnding(after: visible.location, in: ranges)
         while index < ranges.count && ranges[index].location < NSMaxRange(visible) {
             let range = ranges[index]
             if range != selected && previewSourceRange.map({ NSIntersectionRange($0, range).length == 0 }) != false {
-                matchRects.append(contentsOf: rects(for: range))
+                visibleMatches.append(range)
             }
             index += 1
         }
-        let activeRects = previewSourceRange == nil ? selected.map { rects(for: $0) } ?? [] : []
+        let matchRects = editor.highlightRects(for: visibleMatches)
+        let activeRects = previewSourceRange == nil ? selected.map { editor.highlightRects(for: [$0]) } ?? [] : []
         setHighlightRects(matches: matchRects, active: activeRects, in: editor)
     }
 
@@ -231,7 +219,9 @@ final class FindDecorations {
         if let visible, let segment = editor.textRange(NSIntersectionRange(range, visible), in: manager),
            !segment.isEmpty {
             manager.enumerateTextSegments(in: segment, type: .standard, options: .rangeNotRequired) { _, rect, _, _ in
-                if !rect.isEmpty { changes.append(rect.offsetBy(dx: origin.x, dy: origin.y)) }
+                if !rect.isEmpty {
+                    changes.append(contentsOf: editor.inlayHints.excludingHints(from: rect.offsetBy(dx: origin.x, dy: origin.y)))
+                }
                 return true
             }
         }

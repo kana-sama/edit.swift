@@ -496,21 +496,27 @@ enum SyntaxCheck {
         }
         let columns = offsets.map { offset in
             let position = NSRange(location: offset, length: 0)
-            return clip.convert(window.convertFromScreen(editor.firstRect(forCharacterRange: position, actualRange: nil)), from: nil)
+            return editor.convert(window.convertFromScreen(editor.firstRect(forCharacterRange: position, actualRange: nil)), from: nil)
         }
         let bounds = clip.bounds
         guard let bitmap = clip.bitmapImageRepForCachingDisplay(in: bounds) else { throw Failure("capture typed glyphs") }
         clip.cacheDisplay(in: bounds, to: bitmap)
         let scale = CGFloat(bitmap.pixelsWide) / bounds.width
         for (index, (left, right)) in zip(columns, columns.dropFirst()).enumerated() {
-            let x = Int(((left.minX - bounds.minX) * scale).rounded())..<Int(((right.minX - bounds.minX) * scale).rounded())
+            let cell = NSRect(x: left.minX, y: left.minY, width: right.minX - left.minX, height: left.height)
+            // An insertion boundary can sit halfway through a display-only label.
+            let columns = editor.inlayHints.excludingHints(from: cell).map { rect in
+                let rect = clip.convert(rect, from: editor)
+                return Int(((rect.minX - bounds.minX) * scale).rounded())..<Int(((rect.maxX - bounds.minX) * scale).rounded())
+            }
+            let left = clip.convert(left, from: editor)
             // Descenders on the previous line can touch the top edge of this cell.
             let top = Int(((left.minY - bounds.minY + 0.5) * scale).rounded(.up))
             let bottom = Int(((left.maxY - bounds.minY) * scale).rounded())
             let y = top..<bottom
             var colors = Set<SyntaxColor>()
             for row in y where (0..<bitmap.pixelsHigh).contains(row) {
-                for column in x where (0..<bitmap.pixelsWide).contains(column) {
+                for column in columns.joined() where (0..<bitmap.pixelsWide).contains(column) {
                     guard let pixel = bitmap.colorAt(x: column, y: row)?.usingColorSpace(.sRGB) else { continue }
                     let (red, green, blue) = (pixel.redComponent, pixel.greenComponent, pixel.blueComponent)
                     if blue > red + 0.2 && blue > green + 0.1 {
