@@ -29,16 +29,24 @@ final class EditorInlayHints {
     }
 
     private struct Placement {
+        let paragraphStart: Int
         let gap: NSRect
         let baseline: CGFloat
         let labels: [Label]
+    }
+
+    private struct MouseSelection {
+        let layoutLines: IndexSet
+        var pendingHints: [LSPInlayHint]?
     }
 
     private weak var editor: EditorTextView?
     private(set) var hints: [LSPInlayHint] = []
     private var transientBaseline: [LSPInlayHint]?
     private var selectedLines = IndexSet()
+    private var mouseSelection: MouseSelection?
     private var placements: [Placement] = []
+    private var layoutLines: IndexSet { mouseSelection?.layoutLines ?? selectedLines }
     var isEmpty: Bool { hints.isEmpty }
 #if EDIT_AGENT_CHECKS
     var gapsForCheck: [NSRect] { placements.map(\.gap) }
@@ -46,11 +54,30 @@ final class EditorInlayHints {
 
     init(editor: EditorTextView) { self.editor = editor }
 
+    func trackMouseSelection(_ track: () -> Void) {
+        guard mouseSelection == nil else {
+            track()
+            return
+        }
+        // AppKit can resolve the pointer again after changing the selection, including on mouse-up.
+        mouseSelection = MouseSelection(layoutLines: selectedLines)
+        track()
+        guard let tracked = mouseSelection else { return }
+        selectionDidChange()
+        mouseSelection = nil
+        invalidateSelectionLayout(from: tracked.layoutLines)
+        if let pending = tracked.pendingHints { install(pending) }
+    }
+
     func install(_ updated: [LSPInlayHint], replacingBuffer: Bool = false) {
         if replacingBuffer {
+            mouseSelection = nil
             transientBaseline = nil
             selectedLines.removeAll()
             placements.removeAll()
+        } else if mouseSelection != nil {
+            mouseSelection?.pendingHints = updated
+            return
         } else if transientBaseline != nil {
             // The server sees the source before the composition or rename draft.
             transientBaseline = updated
@@ -84,6 +111,7 @@ final class EditorInlayHints {
 
     func sourceDidEdit(_ changes: [EditorTextChange], transient: Bool) {
         if transient, transientBaseline == nil { transientBaseline = hints }
+        if mouseSelection?.pendingHints?.isEmpty == false { mouseSelection?.pendingHints = nil }
         guard !changes.isEmpty else {
             hints = []
             selectedLines.removeAll()
@@ -121,8 +149,18 @@ final class EditorInlayHints {
             current.insert(integersIn: lines.start..<end)
         }
         guard selectedLines != current else { return }
-        let changed = selectedLines.symmetricDifference(current)
+        let previous = selectedLines
         selectedLines = current
+        if mouseSelection != nil {
+            editor.refreshTextForeground(redraw: true)
+        } else {
+            invalidateSelectionLayout(from: previous)
+        }
+    }
+
+    private func invalidateSelectionLayout(from previous: IndexSet) {
+        guard previous != selectedLines, let editor else { return }
+        let changed = previous.symmetricDifference(selectedLines)
         for offsets in changed.rangeView {
             let affected = hints[hintIndex(atOrAfter: offsets.lowerBound)..<hintIndex(atOrAfter: offsets.upperBound)]
             if let first = affected.first, let last = affected.last {
@@ -148,7 +186,7 @@ final class EditorInlayHints {
     }
 
     func hasHints(in range: NSRange) -> Bool {
-        range.length > 0 && !selectedLines.intersects(integersIn: range.location..<range.upperBound)
+        range.length > 0 && !layoutLines.intersects(integersIn: range.location..<range.upperBound)
             && !indices(in: range).isEmpty
     }
 
@@ -209,34 +247,36 @@ final class EditorInlayHints {
                 let frame = fragment.layoutFragmentFrame.offsetBy(dx: origin.x, dy: origin.y)
                 guard frame.minY <= visible.maxY else { return false }
                 if fragment.state == .layoutAvailable, frame.maxY >= visible.minY {
+                    let start = layout.offset(from: layout.documentRange.location, to: fragment.rangeInElement.location)
                     for line in fragment.textLineFragments where line.characterRange.length > 0 {
                         let row = line.typographicBounds.offsetBy(dx: frame.minX, dy: frame.minY)
                         if row.minY <= visible.maxY && row.maxY >= visible.minY {
-                            placeLabels(on: line, row: row, baseline: row.minY + line.glyphOrigin.y - editor.textBaselineOffset)
+                            placeLabels(on: line, row: row, baseline: row.minY + line.glyphOrigin.y - editor.textBaselineOffset,
+                                        paragraphStart: start)
                         }
                     }
                 }
                 return true
             }
         }
-        if let length = editor.textStorage?.length, !selectedLines.contains(length),
+        if let length = editor.textStorage?.length, !layoutLines.contains(length),
            let last = hints.last, last.offset == length,
            let (row, baseline) = editor.laidOutFinalEmptyLineMetrics(),
            row.maxY >= visible.minY, row.minY <= visible.maxY {
             let font = labelFont(in: editor)
             let labels = indices(in: NSRange(location: length, length: 0)).map { Label(hints[$0], font: font) }
             let width = labels.reduce(0) { $0 + $1.width }
-            place(labels, row: row, baseline: baseline, start: row.minX, end: row.minX + width)
+            place(labels, row: row, baseline: baseline, start: row.minX, end: row.minX + width, paragraphStart: length)
         }
     }
 
-    private func placeLabels(on line: NSTextLineFragment, row: NSRect, baseline: CGFloat) {
+    private func placeLabels(on line: NSTextLineFragment, row: NSRect, baseline: CGFloat, paragraphStart: Int) {
         let text = line.attributedString
         let source = text.string as NSString
         let range = line.characterRange
         if range.location == 0, let labels = text.attribute(Self.leading, at: 0, effectiveRange: nil) as? [Label] {
             let width = labels.reduce(0) { $0 + $1.width }
-            place(labels, row: row, baseline: baseline, start: row.minX - width, end: row.minX)
+            place(labels, row: row, baseline: baseline, start: row.minX - width, end: row.minX, paragraphStart: paragraphStart)
         }
         text.enumerateAttribute(Self.trailing, in: range) { value, host, _ in
             guard let labels = value as? [Label] else { return }
@@ -251,14 +291,14 @@ final class EditorInlayHints {
             let adjustment = source.character(at: host.location) == 9 ? 0 : width / 2
             let edge = atRowEnd ? row.maxX : row.minX + line.locationForCharacter(at: end).x + adjustment
             let start = max(edge - width, row.minX + line.locationForCharacter(at: host.location).x)
-            place(labels, row: row, baseline: baseline, start: start, end: min(edge, row.maxX))
+            place(labels, row: row, baseline: baseline, start: start, end: min(edge, row.maxX), paragraphStart: paragraphStart)
         }
     }
 
-    private func place(_ labels: [Label], row: NSRect, baseline: CGFloat, start: CGFloat, end: CGFloat) {
+    private func place(_ labels: [Label], row: NSRect, baseline: CGFloat, start: CGFloat, end: CGFloat, paragraphStart: Int) {
         guard end > start else { return }
         let gap = NSRect(x: start, y: row.minY, width: end - start, height: row.height)
-        placements.append(Placement(gap: gap, baseline: baseline, labels: labels))
+        placements.append(Placement(paragraphStart: paragraphStart, gap: gap, baseline: baseline, labels: labels))
     }
 
     func excludingHints(from rect: NSRect) -> [NSRect] {
@@ -275,7 +315,7 @@ final class EditorInlayHints {
     }
 
     func draw(in dirtyRect: NSRect, context: CGContext) {
-        for placement in placements where placement.gap.intersects(dirtyRect) {
+        for placement in placements where !selectedLines.contains(placement.paragraphStart) && placement.gap.intersects(dirtyRect) {
             paint(placement, context: context)
         }
     }

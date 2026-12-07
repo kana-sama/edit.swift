@@ -19,6 +19,9 @@ extension LanguageServerCheck {
                 const greeting = "🧩"; const inferred = @as(u32, 4);
                 _ = greeting;
                 _ = inferred;
+                const abc: u32 = 7;
+                const x = abc;
+                _ = x;
                 const solve1: u32 = 12;
                 return sum(solve1, 34);
             }
@@ -32,14 +35,18 @@ extension LanguageServerCheck {
         try expect(try await app.openFile(zig, in: document) === document, "open the Zig inlay fixture")
         let editor = document.editor
         let features = document.languageFeatures
+        let window = document.window
         let typeOffset = (source as NSString).range(of: "inferred").upperBound
+        let clickedLine = (source as NSString).range(of: "const x = abc;").location
+        let clickedHint = clickedLine + "const x".utf16.count
+        let abcOffset = clickedLine + "const x = ".utf16.count
         let selection = (source as NSString).range(of: "solve1", options: .backwards)
         let parameterOffset = selection.location
         func hasHint(_ label: String, at offset: Int) -> Bool {
             editor.inlayHints.hints.contains { $0.offset == offset && $0.label == label }
         }
         try await wait("show live zig-analyzer type and parameter hints at their UTF-16 offsets") {
-            hasHint(": u32", at: typeOffset) && hasHint("first:", at: parameterOffset)
+            hasHint(": u32", at: typeOffset) && hasHint(": u32", at: clickedHint) && hasHint("first:", at: parameterOffset)
         }
         try expect(features.session(for: .zigAnalyzer)?.supportsInlayHints == true, "negotiate inlay hints")
         func parameterRect() -> NSRect {
@@ -76,6 +83,30 @@ extension LanguageServerCheck {
                    && pixel(at: NSPoint(x: ceil(gap.minX + 3), y: rowY)) != background,
                    "keep a visible outer gap before and after the painted hint")
         try capture(document.window)
+
+        func mouse(_ type: NSEvent.EventType, at offset: Int) throws -> NSEvent {
+            let rect = editor.firstRect(forCharacterRange: caret(offset), actualRange: nil)
+            let point = window.convertPoint(fromScreen: NSPoint(x: rect.minX, y: rect.midY))
+            guard rect.height > 0,
+                  let event = NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
+                                                 timestamp: ProcessInfo.processInfo.systemUptime,
+                                                 windowNumber: window.windowNumber, context: nil, eventNumber: 1,
+                                                 clickCount: 1, pressure: type == .leftMouseUp ? 0 : 1)
+            else { throw Failure("create the click at source offset \(offset)") }
+            return event
+        }
+        for end in [abcOffset, abcOffset + 2] {
+            editor.setSelectedRange(caret(0))
+            try expect(hasVisibleHint(onRowAt: abcOffset), "show the inferred type before the pointer gesture")
+            NSApp.postEvent(try mouse(.leftMouseUp, at: end), atStart: true)
+            if end != abcOffset {
+                NSApp.postEvent(try mouse(.leftMouseDragged, at: end), atStart: true)
+            }
+            editor.mouseDown(with: try mouse(.leftMouseDown, at: abcOffset))
+            let expected = NSRange(abcOffset..<end)
+            try expect(editor.selectedRange() == expected && !hasVisibleHint(onRowAt: abcOffset),
+                       "finish a gesture at source range \(expected) and remove its hint, got \(editor.selectedRange())")
+        }
 
         editor.setSelectedRange(caret(parameterOffset))
         let unadorned = parameterRect()

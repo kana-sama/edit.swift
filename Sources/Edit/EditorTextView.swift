@@ -663,6 +663,10 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
     }
 
     override func mouseDown(with event: NSEvent) {
+        inlayHints.trackMouseSelection { handleMouseDown(event) }
+    }
+
+    private func handleMouseDown(_ event: NSEvent) {
         languageAssistance?.dismiss()
         if let draft = renameDraft {
             let point = convert(event.locationInWindow, from: nil)
