@@ -86,8 +86,32 @@ final class EditorLanguageInteraction: NSObject {
         }
     }
 
+    // Tracking events can still reach a covered text view. A hit test inside the
+    // document alone cannot tell which window owns the pointer.
+    private func hoverWindows(in owner: NSWindow) -> (key: NSWindow?, underPointer: NSWindow?) {
+#if EDIT_AGENT_CHECKS
+        if !owner.isVisible { return editor?.hoverWindowsForCheck ?? (key: owner, underPointer: owner) }
+#endif
+        let number = NSWindow.windowNumber(at: NSEvent.mouseLocation, belowWindowWithWindowNumber: 0)
+        return (NSApp.keyWindow, NSApp.window(withWindowNumber: number))
+    }
+
+    private func validateHoverPointer(allowPopover: Bool = false) -> Bool {
+        guard let owner = editor?.window else { return false }
+        let (key, front) = hoverWindows(in: owner)
+        if let key, key === owner || key === popover?.window {
+            if front === owner { return true }
+            if let popover, front === popover.window {
+                if !allowPopover { pointerEnteredPopover() }
+                return allowPopover
+            }
+        }
+        invalidate(restoreFocus: false)
+        return false
+    }
+
     func track(at location: NSPoint, modifiers: NSEvent.ModifierFlags) {
-        guard let editor, editor.hasPointerHovers, !editor.isRenamingSymbol else { return }
+        guard let editor, editor.hasPointerHovers, !editor.isRenamingSymbol, validateHoverPointer() else { return }
         let target = hit(at: location)
         let input = leanInput(for: target)
         let commandLink = editor.languageInteractionEnabled && Self.isCommandLink(modifiers)
@@ -289,7 +313,7 @@ final class EditorLanguageInteraction: NSObject {
         probeTask = Task { [weak self] in
             guard !Task.isCancelled else { return }
             let range = await probe(target.offset, target.word)
-            guard !Task.isCancelled, let self, probeWord == target.word else { return }
+            guard !Task.isCancelled, let self, probeWord == target.word, validateHoverPointer() else { return }
             probeTask = nil
             if let range, let size = editor?.textStorage?.length, range.location <= size,
                range.length > 0, range.length <= size - range.location, NSLocationInRange(target.offset, range) {
@@ -340,6 +364,7 @@ final class EditorLanguageInteraction: NSObject {
         guard beginHover(key) else { return }
         hoverTask = Task { [weak self] in
             do { try await Task.sleep(for: Self.hoverDelay) } catch { return }
+            guard self?.validateHoverPointer() == true else { return }
             let reply = await request?(target.offset, target.word) { [weak self] primary in
                 await self?.displaySymbolHover(primary, input: input, key: key, anchor: anchor, word: target.word)
             }
@@ -370,9 +395,11 @@ final class EditorLanguageInteraction: NSObject {
                 do { try await Task.sleep(for: .milliseconds(30)) } catch { return }
                 guard hoverTarget == key, self.popover === popover else { return }
             }
+            guard validateHoverPointer(allowPopover: true) else { return }
             popover.update(content)
             return
         }
+        guard validateHoverPointer() else { return }
         closePopover(restoreFocus: true)
         show(content, at: input?.range ?? response?.range ?? word, fallback: anchor)
         if popover != nil { popoverTarget = key }
@@ -388,7 +415,7 @@ final class EditorLanguageInteraction: NSObject {
         diagnosticHoverX = pointerX
         hoverTask = Task { [weak self] in
             do { try await Task.sleep(for: Self.hoverDelay) } catch { return }
-            guard let self, hoverTarget == key, let x = diagnosticHoverX else { return }
+            guard let self, hoverTarget == key, let x = diagnosticHoverX, validateHoverPointer() else { return }
             hoverTask = nil
             diagnosticHoverX = nil
             closePopover(restoreFocus: true)
@@ -448,6 +475,7 @@ final class EditorLanguageInteraction: NSObject {
             do { try await Task.sleep(for: Self.hoverDelay) } catch { return }
             guard let self, self.popover === popover else { return }
             dismissTask = nil
+            guard validateHoverPointer(allowPopover: true) else { return }
             let point = NSEvent.mouseLocation
             guard !popover.anchor.contains(point), !popover.frame.contains(point), !popover.isSelecting else { return }
             if hoverTarget == popoverTarget { cancelHoverRequest() }

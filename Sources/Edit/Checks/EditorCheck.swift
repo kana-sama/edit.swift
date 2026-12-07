@@ -2,6 +2,66 @@ import AppKit
 
 @MainActor
 enum EditorCheck {
+    static func checkCoveredHover(in document: DocumentWindow, about: AboutEditPanel) async throws {
+        let editor = document.editor
+        defer { document.window.close() }
+        editor.string = "symbol"
+        editor.languageInteractionEnabled = true
+        document.window.layoutIfNeeded()
+        guard let rect = editor.highlightRects(for: [NSRange(location: 0, length: 6)]).first else {
+            throw Failure("lay out a hover target")
+        }
+        let location = editor.convert(NSPoint(x: rect.midX, y: rect.midY), to: nil)
+        guard let move = NSEvent.mouseEvent(with: .mouseMoved, location: location, modifierFlags: .command,
+                                           timestamp: 0, windowNumber: document.window.windowNumber, context: nil,
+                                           eventNumber: 1, clickCount: 0, pressure: 0) else { throw Failure("create a hover event") }
+        defer {
+            editor.invalidateLanguageInteraction()
+            editor.hoverWindowsForCheck = nil
+            editor.languageHover = nil
+            editor.languageProbe = nil
+        }
+        var requests = 0
+        var probes = 0
+        var delivered = false
+        editor.languageProbe = { _, word in probes += 1; return word }
+        editor.languageHover = { _, word, primary in
+            requests += 1
+            editor.hoverWindowsForCheck = (document.window, about)
+            let reply = EditorLanguageHover(text: "late reply", isMarkdown: false, range: word,
+                                            server: .zls, solidityDocumentation: nil)
+            await primary(reply)
+            delivered = true
+            return reply
+        }
+        // The isolated windows are unordered. Supply the key and frontmost windows independently.
+        for windows: (NSWindow, NSWindow) in [(about, document.window), (document.window, about)] {
+            editor.hoverWindowsForCheck = windows
+            editor.mouseMoved(with: move)
+            try await Task.sleep(for: .milliseconds(400))
+            try expect(requests == 0 && probes == 0 && editor.languageHoverWindowForCheck == nil,
+                       "ignore mouse movement over a background or covered editor")
+        }
+        editor.hoverWindowsForCheck = (document.window, document.window)
+        editor.mouseMoved(with: move)
+        try await LanguageServerCheck.wait("deliver a hover after another panel covers the symbol") { delivered }
+        try expect(editor.languageHoverWindowForCheck == nil && editor.languageDefinitionLinkRange == nil,
+                   "discard primary and final replies behind a panel")
+
+        editor.languageHover = { _, word, _ in
+            EditorLanguageHover(text: "visible", isMarkdown: false, range: word, server: .zls, solidityDocumentation: nil)
+        }
+        editor.hoverWindowsForCheck = (document.window, document.window)
+        editor.mouseMoved(with: move)
+        try await LanguageServerCheck.wait("resume hovering the same symbol after returning to the editor") {
+            editor.languageHoverWindowForCheck != nil && editor.languageDefinitionLinkRange != nil
+        }
+        editor.hoverWindowsForCheck = (about, about)
+        editor.mouseMoved(with: move)
+        try expect(editor.languageHoverWindowForCheck == nil && editor.languageDefinitionLinkRange == nil,
+                   "clear the visible hover and Command-link when About Edit takes focus")
+    }
+
     static func run(in document: DocumentWindow) throws {
         let (window, editor, scrollView) = (document.window, document.editor, document.scrollView)
         // Check focus and editing without activating the sample window or using the owner's clipboard.

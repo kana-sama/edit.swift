@@ -1993,6 +1993,7 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
 
 #if EDIT_AGENT_CHECKS
     var simulateKeyWindowForCheck = false
+    var hoverWindowsForCheck: (key: NSWindow, underPointer: NSWindow)?
     var didRefreshLinesForCheck: ((NSRect) -> Void)?
     var beforeApplyCompletionForCheck: (() async -> Void)?
     var beforeApplyLanguageFormattingForCheck: (() async -> Void)?

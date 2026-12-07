@@ -1845,6 +1845,7 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
             if let aboutPanel {
                 let target = screenshot.map { URL(fileURLWithPath: $0).deletingPathExtension().path + "-about.png" }
                 try checkWindow(aboutPanel, screenshot: target)
+                try await EditorCheck.checkCoveredHover(in: makeDocument(), about: aboutPanel)
                 aboutPanel.close()
             }
             try checkWindow(document.window, screenshot: screenshot)
