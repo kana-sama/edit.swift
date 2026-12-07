@@ -64,6 +64,8 @@ Flicker, jumps, and unexpected displacement are rendering defects. Keep the last
 
 Keep line heights, wrapping, and visible text positions stable as background decorations arrive. Put CodeLens and other per-line actions beside their line, outside the text layout. Keep a line’s space for the document text itself.
 
+[Inlay hints](features/lsp-inlay-hints/spec.md) reserve horizontal space at their source position. Preserve the text, selection and scroll anchor when a set of hints changes.
+
 File Preview keeps the current document and title together until the next preview is ready. Syntax highlighting keeps the existing colors while a new parse runs. Go to File keeps previous results visible and disables opening them while the next query runs. [File Preview](features/file-preview/spec.md) · [Syntax highlighting](features/syntax-highlighting/spec.md) · [Go to File](features/control/spec.md)
 
 ## Verifying native interactions

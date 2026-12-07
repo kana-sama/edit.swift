@@ -16,6 +16,8 @@ Edit ranks comparable [workspace symbol matches](features/lsp-symbol-navigation/
 
 Edit uses full [semantic token results](features/lsp-highlighting/spec.md) for scrolling and a concurrent visible-range preview for large Zig files with a range provider. It also supports range-only providers and deltas. Every server’s `variable` tokens use the parameter color.
 
+[Inlay hints](features/lsp-inlay-hints/spec.md) use the advertised provider and workspace refresh when available.
+
 Edit [underlines published errors and warnings and shows their messages after the affected lines](features/lsp-diagnostics/spec.md). While the server checks an edit, these marks briefly follow the surviving text.
 The [Worktree marks files and collapsed folders with published errors](features/lsp-worktree-diagnostics/spec.md).
 
@@ -30,6 +32,8 @@ The [Format on Save switch](features/format-on-save/spec.md) runs document forma
 | [`textDocument/semanticTokens/full`][lsp-semantictokens-fullrequest]         | ✅     | ✅            | ✅         | ✅     | ❌     | ✅      |
 | [`textDocument/semanticTokens/range`][lsp-semantictokens-rangerequest]       | ✅     | ✅            | ✅         |       | ❌     |        |
 | [`workspace/semanticTokens/refresh`][lsp-semantictokens-refreshrequest]      | ✅     | ✅            | ✅         | ❌     | ❌     | ✅      |
+| [`textDocument/inlayHint`][lsp-inlayhint]                                    | ✅     | ✅            | ✅         | ✅     | ✅     | ✅      |
+| [`workspace/inlayHint/refresh`][lsp-ws-inlayhint-refresh]                    | ✅     | ✅            | ❌         | ❌     | ✅     | ✅      |
 | [`textDocument/documentSymbol`][lsp-documentsymbol]                          | ✅     | ✅            | ✅         | ✅     | ✅     | ✅      |
 | [`workspace/symbol`][lsp-ws-symbol]                                          | ✅     | ✅            | ✅         | ✅     | ✅     | ✅      |
 | [`textDocument/hover`][lsp-hover]                                            | ✅     | ✅            | ✅         | ✅     | ✅     | ✅      |
@@ -55,9 +59,7 @@ The [Format on Save switch](features/format-on-save/spec.md) runs document forma
 | [`textDocument/prepareTypeHierarchy`][lsp-preparetypehierarchy]              | ❌     | ❌            |           | ❌     |       | ❌      |
 | [`typeHierarchy/supertypes`][lsp-typehierarchy-supertypes]                   | ❌     | ❌            |           | ❌     |       | ❌      |
 | [`typeHierarchy/subtypes`][lsp-typehierarchy-subtypes]                       | ❌     | ❌            |           | ❌     |       | ❌      |
-| [`textDocument/inlayHint`][lsp-inlayhint]                                    |       |              |           |       |       |        |
 | [`inlayHint/resolve`][lsp-inlayhint-resolve]                                 | ❌     | ❌            |           | ❌     | ❌     | ❌      |
-| [`workspace/inlayHint/refresh`][lsp-ws-inlayhint-refresh]                    |       |              | ❌         | ❌     |       |        |
 | [`textDocument/codeLens`][lsp-codelens]                                      | ❌     | ❌            |           | ❌     |       | ❌      |
 | [`textDocument/foldingRange`][lsp-foldingrange]                              |       |              |           | ❌     |       |        |
 | [`textDocument/selectionRange`][lsp-selectionrange]                          |       |              |           | ❌     |       | ❌      |
@@ -153,8 +155,8 @@ Method names above use the audited toolchain’s spelling. Newer releases add th
 
 - [x] Discover Odin projects from ols.json and launch the OLS executable on PATH. [Edit specification](features/odin-lsp/spec.md)
 - [x] Display full-document semantic tokens when OLS enables them. [Edit specification](features/odin-lsp/spec.md)
+- [x] Show inlay hints from OLS when advertised. [Edit specification](features/lsp-inlay-hints/spec.md) · [OLS configuration][ols-config]
 - [ ] Surface Odin compiler diagnostics and checker profiles. [OLS configuration][ols-config]
-- [ ] Show inferred types, parameter names, and default arguments through OLS inlay hints. [OLS configuration][ols-config]
 
 ## zig-analyzer
 
@@ -169,7 +171,7 @@ The [Zig integration](features/zig-analyzer/spec.md) runs zig-analyzer and ZLS i
 - [x] Display `textDocument/completion` results and accept edits, using `completionItem/resolve` when supported.
 - [x] Recover values from a visible local enum when an unfinished member access prevents Solar from returning completion results. [Shared completion behavior](features/lsp-editing/spec.md#completion)
 - [x] Show `textDocument/signatureHelp` with the active parameter and apply `textDocument/formatting` as an undoable document edit.
-- [ ] Surface Solar's type definition, implementation, hierarchies, and inlay hints.
+- [ ] Surface Solar's type definition, implementation and hierarchies.
 - [ ] Support pull and workspace diagnostics in addition to the push diagnostics used by Edit.
 
 Solar 0.3.1 in Forge 1.10.1 offers push diagnostics and negotiates pull diagnostics with clients that support diagnostic refresh. Syntax coloring in Edit uses the Solidity grammar. [Foundry editor integration](https://github.com/foundry-rs/foundry/blob/v1.10.1/editors/README.md)

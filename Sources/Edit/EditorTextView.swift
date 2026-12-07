@@ -85,6 +85,7 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
     var onDrawFindHighlights: ((NSRect) -> Void)?
     var onBufferEdit: ((NSTextStorage, [EditorTextEdit]?) -> Void)?
     var testCodeLens: EditorTestCodeLens?
+    lazy var inlayHints = EditorInlayHints(editor: self)
     private var applyingTextEdits: [EditorTextEdit]?
     lazy var layoutSpacing = EditorLayoutSpacing(editor: self)
     fileprivate var jjDecorations: JJEditorDecorations?
@@ -312,6 +313,7 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
             setSelectedRange(draft.selection, affinity: draft.affinity, stillSelecting: false)
         }
         renameDraft = nil
+        inlayHints.restoreAfterTransientEdit()
         renameShade?.removeFromSuperview()
         renameShade = nil
         occurrenceHighlighting.selectionChanged()
@@ -332,7 +334,7 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
         if let replacementString, !allowsConflictEdit(in: affectedCharRange, replacement: replacementString) { return false }
         let allowed = super.shouldChangeText(in: affectedCharRange, replacementString: replacementString)
         if allowed, let replacementString {
-            if !automaticPairs.isEmpty || hasDiagnosticDecorations {
+            if !automaticPairs.isEmpty || hasDiagnosticDecorations || !inlayHints.isEmpty {
                 nativeKeyInput?.edit = EditorTextChange(range: affectedCharRange,
                                                         delta: replacementString.utf16.count - affectedCharRange.length)
             }
@@ -971,6 +973,7 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
                 setCaretSelections(composition.selections, record: false)
             }
         }
+        inlayHints.restoreAfterTransientEdit()
     }
 
     private func commitMultiCaretComposition(_ text: String) {
@@ -1133,6 +1136,22 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
         } else {
             layoutSubtreeIfNeeded()
         }
+    }
+
+    func invalidateDisplayParagraphs(in range: NSRange, preservingWrappedRow: Bool = false) {
+        guard let content = textLayoutManager?.textContentManager as? NSTextContentStorage,
+              let backing = content.textStorage else { return }
+        let changed = NSIntersectionRange(range, NSRange(location: 0, length: backing.length))
+        guard changed.length > 0 else { return }
+        let scroll = preservingWrappedRow && wrapsWords ? enclosingScrollView : nil
+        let row = scroll.flatMap { topWrappedRow(in: $0) }
+        // Finish the attributes-only update before TextKit can coalesce it with a character edit.
+        content.processEditing(for: backing, edited: .editedAttributes, range: changed,
+                               changeInLength: 0, invalidatedRange: changed)
+        guard !content.hasEditingTransaction else { return }
+        content.synchronizeTextLayoutManagers(nil)
+        layoutStyledParagraphs()
+        if let row, let scroll { restoreWrappedRow(row, in: scroll) }
     }
 
     func revealRangeWithLayout(_ range: NSRange) {
@@ -1745,6 +1764,7 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
             syntaxAnalysis.recordEdit(edited, delta: delta, length: storage.length)
         }
         bracketNavigation.sourceDidEdit(changes)
+        inlayHints.sourceDidEdit(keyChanges, transient: renameDraft != nil || updatingComposition)
         let affectedColors = syntaxHighlighting?.storageDidEdit(storage, replacements: applyingTextEdits)
         defer {
             if let affectedColors { syntaxHighlighting?.invalidateEditedColors(in: affectedColors) }
@@ -2133,7 +2153,9 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
     private(set) var diagnostics: [LSPError] = []
     private(set) var leanInlineOutputs: [LeanInlineOutput] = []
     var hasDiagnosticDecorations: Bool { !diagnostics.isEmpty || !leanInlineOutputs.isEmpty }
-    fileprivate var hasTextForeground: Bool { hasDiagnosticDecorations || languageDefinitionLinkRange != nil }
+    fileprivate var hasTextForeground: Bool {
+        hasDiagnosticDecorations || !inlayHints.isEmpty || languageDefinitionLinkRange != nil
+    }
     private var editedDiagnostics: (errors: [LSPError], outputs: [LeanInlineOutput], firstEdit: Int)?
     private var diagnosticExpiry: Task<Void, Never>?
     var diagnosticsArePending: Bool { diagnosticExpiry != nil }
@@ -2202,7 +2224,7 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
     }
 }
 
-/// Keep diagnostic decorations and link underlines visible over the text and selection.
+/// Keep foreground decorations visible over the text and selection.
 @MainActor
 private final class EditorTextForeground: NSView {
     override init(frame: NSRect) {
@@ -2228,6 +2250,7 @@ private final class EditorTextForeground: NSView {
         context.saveGState()
         context.translateBy(x: -frame.minX, y: -frame.minY)
         let damage = dirtyRect.offsetBy(dx: frame.minX, dy: frame.minY)
+        editor.inlayHints.draw(in: damage, context: context)
         if editor.hasDiagnosticDecorations { editor.drawDiagnosticForeground(in: damage) }
         if let link = editor.languageDefinitionLinkRange {
             NSColor.linkColor.setFill()

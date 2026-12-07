@@ -98,9 +98,18 @@ final class DocumentLanguageFeatures: NSObject, NSUserInterfaceValidations {
     private var referenceTask: Task<Void, Never>?
     private var referenceID: UInt64 = 0
     private var isClosed = false
+    private struct InlayRequest: Equatable {
+        let server: LanguageServer
+        let generation: Int
+        let revision: Int
+    }
+    private var inlayRequest: InlayRequest?
+    private var inlayTask: Task<Void, Never>?
+    private var inlayExpiry: Task<Void, Never>?
     private(set) var pathsWithErrors: Set<String> = []
 #if EDIT_AGENT_CHECKS
     var beforeApplyZLSHoverForCheck: (() async -> Void)?
+    var beforeApplyInlayHintsForCheck: (() async -> Void)?
 #endif
 
     init(document: DocumentWindow, app: Edit) {
@@ -120,6 +129,10 @@ final class DocumentLanguageFeatures: NSObject, NSUserInterfaceValidations {
             session.onSemanticTokensRefresh = { [weak self, weak session] in
                 guard let self, let session, self.highlightingSession === session else { return }
                 self.document.updateLSPHighlighting(immediate: false)
+            }
+            session.onInlayHintsRefresh = { [weak self, weak session] in
+                guard let self, let session, inlayProvider === session else { return }
+                updateInlayHints(refresh: true)
             }
         }
         document.editor.languageProbe = { [weak self] offset, word in await self?.probe(at: offset, word: word) }
@@ -169,9 +182,11 @@ final class DocumentLanguageFeatures: NSObject, NSUserInterfaceValidations {
             || searchesParentProjects != inferRoot else {
             documentTextChanged()
             document.updateLSPHighlighting()
+            updateInlayHints()
             return
         }
         symbolRename.cancel()
+        resetInlayHints()
         document.editor.languageAssistance?.contextChanged()
         sourceURL = url
         self.sourceLanguage = sourceLanguage
@@ -204,6 +219,7 @@ final class DocumentLanguageFeatures: NSObject, NSUserInterfaceValidations {
         }
         document.editor.finishDiagnosticEdit(revisionChanged: changed)
         if changed {
+            updateInlayHints()
             document.editor.languageBufferChanged()
             updateDiagnostics()
             symbolRename.cancel()
@@ -251,6 +267,7 @@ final class DocumentLanguageFeatures: NSObject, NSUserInterfaceValidations {
 
     func close() {
         isClosed = true
+        resetInlayHints()
         document.editor.languageAssistance?.contextChanged()
         symbolRename.cancel()
         navigationID &+= 1
@@ -262,6 +279,7 @@ final class DocumentLanguageFeatures: NSObject, NSUserInterfaceValidations {
             session.onStateChange = nil
             session.onProgressChange = nil
             session.onSemanticTokensRefresh = nil
+            session.onInlayHintsRefresh = nil
             session.onDiagnosticsChange = nil
             session.close()
         }
@@ -271,6 +289,7 @@ final class DocumentLanguageFeatures: NSObject, NSUserInterfaceValidations {
     private func stateChanged() {
         guard !isUpdatingSessions else { return }
         document.updateLSPHighlighting()
+        updateInlayHints()
         updateDiagnostics()
         symbolRename.cancelIfProviderUnavailable()
         if sourceSession(supporting: \.isServerReady) == nil {
@@ -283,6 +302,57 @@ final class DocumentLanguageFeatures: NSObject, NSUserInterfaceValidations {
             sourceSession(supporting: \.supportsDocumentHighlight)?.server)
         updateServerStatus()
         app.languageServerStateDidChange(in: document)
+    }
+
+    private var inlayProvider: LanguageServerSession? {
+        guard !isClosed, !app.isQuitting, document.areInlayHintsEnabled,
+              sourceURL != nil, sourceURL == document.fileURL,
+              sourceLanguage == document.resolvedSyntaxLanguage, document.editor.conflictEdits.isEmpty
+        else { return nil }
+        return sourceSession(supporting: \.supportsInlayHints)
+    }
+
+    func resetInlayHints(replacingBuffer: Bool = false) {
+        inlayTask?.cancel()
+        inlayTask = nil
+        inlayExpiry?.cancel()
+        inlayExpiry = nil
+        inlayRequest = nil
+        document.editor.inlayHints.install([], replacingBuffer: replacingBuffer)
+    }
+
+    func updateInlayHints(refresh: Bool = false) {
+        guard let provider = inlayProvider else {
+            if inlayRequest != nil { resetInlayHints() }
+            return
+        }
+        let request = InlayRequest(server: provider.server, generation: provider.generation, revision: provider.revision)
+        let previous = inlayRequest
+        guard refresh || previous != request else { return }
+        if previous?.server != request.server || previous?.generation != request.generation { resetInlayHints() }
+        inlayRequest = request
+        inlayTask?.cancel()
+        if inlayExpiry == nil, !document.editor.inlayHints.isEmpty {
+            inlayExpiry = Task { [weak self] in
+                do { try await Task.sleep(for: .milliseconds(750)) } catch { return }
+                self?.inlayExpiry = nil
+                self?.document.editor.inlayHints.install([])
+            }
+        }
+        inlayTask = Task { [weak self, weak provider] in
+            do {
+                if previous != nil || refresh { try await Task.sleep(for: .milliseconds(120)) }
+                guard let provider else { return }
+                let hints = try await provider.inlayHints()
+#if EDIT_AGENT_CHECKS
+                await self?.beforeApplyInlayHintsForCheck?()
+#endif
+                guard !Task.isCancelled, let self, inlayRequest == request, inlayProvider === provider else { return }
+                inlayExpiry?.cancel()
+                inlayExpiry = nil
+                document.editor.inlayHints.install(hints)
+            } catch {}
+        }
     }
 
     private func updateDiagnostics() {

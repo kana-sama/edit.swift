@@ -398,7 +398,9 @@ final class SyntaxHighlighting: NSObject, @MainActor NSTextContentStorageDelegat
 
     func textContentStorage(_ storage: NSTextContentStorage, textParagraphWith range: NSRange) -> NSTextParagraph? {
         let keywordRanges = paragraphKeywords.rangeView(of: range.location..<range.upperBound)
-        guard !keywordRanges.isEmpty, let editor, let backing = storage.textStorage else { return nil }
+        guard let editor, let backing = storage.textStorage else { return nil }
+        let hasInlayHints = editor.inlayHints.hasHints(in: range)
+        guard hasInlayHints || !keywordRanges.isEmpty else { return nil }
         // TextKit uses font attributes during layout. Style the displayed paragraph without editing the buffer.
         let paragraph = NSMutableAttributedString(attributedString: backing.attributedSubstring(from: range))
         let bold = MonospaceFont.bold.at(editor.font?.pointSize ?? EditorTextView.defaultFont.pointSize)
@@ -406,24 +408,12 @@ final class SyntaxHighlighting: NSObject, @MainActor NSTextContentStorageDelegat
             paragraph.addAttribute(.font, value: bold,
                                    range: NSRange(location: run.lowerBound - range.location, length: run.count))
         }
+        if hasInlayHints { editor.inlayHints.reserveSpace(in: paragraph, range: range) }
         return NSTextParagraph(attributedString: paragraph)
     }
 
     private func invalidateKeywordLayout(in range: NSRange) {
-        guard let editor, let manager = editor.textLayoutManager,
-              let content = manager.textContentManager as? NSTextContentStorage,
-              let backing = content.textStorage else { return }
-        let changed = NSIntersectionRange(range, NSRange(location: 0, length: backing.length))
-        guard changed.length > 0 else { return }
-        // Regenerate the cached display paragraphs without changing the source.
-        // Finish the attributes-only transaction before TextKit can combine its
-        // range with the next character edit and move the caret to its end.
-        content.processEditing(for: backing, edited: .editedAttributes, range: changed,
-                               changeInLength: 0, invalidatedRange: changed)
-        guard !content.hasEditingTransaction else { return }
-        content.synchronizeTextLayoutManagers(nil)
-        // Even offscreen changes can alter TextKit's estimates for subsequent rows.
-        editor.layoutStyledParagraphs()
+        editor?.invalidateDisplayParagraphs(in: range)
     }
 
     func refreshEditedKeywordLayout() {

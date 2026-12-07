@@ -35,7 +35,8 @@ struct ControlCommand {
         if action == #selector(Edit.closeDocument(_:)) { return document.canCloseDocument }
         if action == #selector(Edit.closeWorkspace(_:)) { return document.canCloseWorkspace }
         if action == #selector(Edit.toggleWordWrap(_:)) { return document.canToggleWordWrap }
-        if action == #selector(Edit.toggleFormatOnSave(_:)) || Self.highlightingLayer(for: action) != nil {
+        if action == #selector(Edit.toggleFormatOnSave(_:)) || action == #selector(Edit.toggleInlayHints(_:))
+            || Self.highlightingLayer(for: action) != nil {
             return document.canChangeWorkspaceSettings
         }
         if action == #selector(Edit.performFindControlAction(_:)), let command = item.representedObject as? FindCommand {
@@ -79,6 +80,7 @@ struct ControlCommand {
         switch item.action {
         case #selector(Edit.toggleLSPHighlight(_:)), #selector(Edit.toggleTreeSitterHighlight(_:)):
             return Self.highlightingLayer(for: item.action).map { document.isHighlightingEnabled($0) }
+        case #selector(Edit.toggleInlayHints(_:)): return document.areInlayHintsEnabled
         case #selector(Edit.toggleWordWrap(_:)): return document.editor.wrapsWords
         case #selector(Edit.toggleFormatOnSave(_:)): return document.isFormatOnSaveEnabled
         case #selector(Edit.toggleMarkdownPreview(_:)): return document.isShowingMarkdownPreview
@@ -134,6 +136,10 @@ struct ControlCommand {
         }
         if action == #selector(Edit.toggleFormatOnSave(_:)) {
             document.toggleFormatOnSave()
+            return
+        }
+        if action == #selector(Edit.toggleInlayHints(_:)) {
+            document.toggleInlayHints()
             return
         }
         if let layer = Self.highlightingLayer(for: action) {
@@ -285,7 +291,8 @@ struct ControlCommand {
             if action == #selector(Edit.toggleFormatOnSave(_:)) {
                 title = "Toggle \(item.title)"
             } else if action == #selector(Edit.goBack(_:)) || action == #selector(Edit.goForward(_:))
-                        || action == #selector(Edit.toggleMarkdownPreview(_:)) || highlightingLayer(for: action) != nil || assistance {
+                        || action == #selector(Edit.toggleMarkdownPreview(_:)) || highlightingLayer(for: action) != nil
+                        || action == #selector(Edit.toggleInlayHints(_:)) || assistance {
                 title = item.title
             } else {
                 title = "\(prefix): \(item.title)"

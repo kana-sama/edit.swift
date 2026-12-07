@@ -27,6 +27,7 @@ final class LanguageServerSession {
     var onStateChange: (() -> Void)?
     var onProgressChange: (() -> Void)?
     var onSemanticTokensRefresh: (() -> Void)?
+    var onInlayHintsRefresh: (() -> Void)?
     var onDiagnosticsChange: (() -> Void)?
     private(set) var pathsWithErrors: Set<String> = []
     /// A ready session returns nil until it receives a report for this revision.
@@ -64,6 +65,7 @@ final class LanguageServerSession {
         return documentErrors.leanOutputs
     }
     var supportsDocumentHighlight: Bool { isReady && capabilities?.documentHighlight == true }
+    var supportsInlayHints: Bool { isReady && capabilities?.inlayHints == true }
     var supportsSemanticTokens: Bool {
         guard isReady, let options = capabilities?.semanticTokens else { return false }
         return options.full || options.range
@@ -318,6 +320,15 @@ final class LanguageServerSession {
         return result?.1
     }
 
+    func inlayHints() async throws -> [LSPInlayHint] {
+        guard supportsInlayHints, let connection else { throw LSPFailure.unavailable }
+        let snapshot = document
+        let generation = generation
+        let hints = try await connection.inlayHints(in: snapshot)
+        try validate(revision: snapshot.revision, generation: generation)
+        return hints
+    }
+
     func documentSymbols() async throws -> [LSPSymbol] {
         guard supportsDocumentSymbols, let connection else { throw LSPFailure.unavailable }
         let snapshot = document
@@ -463,6 +474,11 @@ final class LanguageServerSession {
                 guard let self, self.generation == generation else { return }
                 self.semanticTokensRefresh &+= 1
                 self.onSemanticTokensRefresh?()
+            }
+        }, onInlayHintsRefresh: { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self, self.generation == generation else { return }
+                self.onInlayHintsRefresh?()
             }
         }) { [weak self] reason in
             Task { @MainActor [weak self] in
