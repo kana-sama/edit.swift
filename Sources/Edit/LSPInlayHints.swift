@@ -28,16 +28,24 @@ struct LSPInlayHintResponse: Decodable, Sendable {
     func hint(in index: LSPTextIndex, language: SyntaxLanguage?) -> LSPInlayHint? {
         var label = label.components(separatedBy: .newlines).joined(separator: " ")
             .trimmingCharacters(in: .whitespaces)
+        let isType = kind == 1 || (kind == nil && label.first == ":")
+        let isParameter = kind == 2 || (kind == nil && !isType && label.last == ":")
+        if isType && label.first == ":" {
+            label = label.dropFirst().trimmingCharacters(in: .whitespaces)
+        }
+        if isParameter && label.last == ":" {
+            label = label.dropLast().trimmingCharacters(in: .whitespaces)
+        }
         guard !label.isEmpty,
               let offset = index.nsRange(.init(start: position, end: position), clampingColumns: false)?.location
         else { return nil }
         if language == .zig {
-            if kind == 2 || (kind == nil && label.last == ":"),
+            if isParameter,
                let end = index.lineContentEnd(at: position.line), end - offset <= 4096,
                ZigInlayLabels.repeatsArgument(label, in: index.substring(in: NSRange(offset..<end))) {
                 return nil
             }
-            if kind == 1 || (kind == nil && label.first == ":") { label = ZigInlayLabels.compactType(label) }
+            if isType { label = ZigInlayLabels.compactType(label) }
         }
         return .init(offset: offset, label: label)
     }
@@ -45,9 +53,7 @@ struct LSPInlayHintResponse: Decodable, Sendable {
 
 private enum ZigInlayLabels {
     static func repeatsArgument(_ label: String, in tail: String) -> Bool {
-        guard label.last == ":" else { return false }
-        let name = label.dropLast().trimmingCharacters(in: .whitespaces).lowercased()
-        guard !name.isEmpty else { return false }
+        let name = label.lowercased()
         var rest = tail[...]
         var closes: [Character] = []
         var embedsName = false

@@ -10,6 +10,8 @@ final class EditorInlayHints {
 
     private struct Label {
         let line: CTLine
+        let horizontalInset: CGFloat
+        let verticalInset: CGFloat
         let width: CGFloat
 
         init(_ hint: LSPInlayHint, font: NSFont) {
@@ -17,7 +19,9 @@ final class EditorInlayHints {
                 .font: font,
                 NSAttributedString.Key(kCTForegroundColorFromContextAttributeName as String): true,
             ]))
-            width = CTLineGetTypographicBounds(line, nil, nil, nil)
+            horizontalInset = font.pointSize / 3
+            verticalInset = font.pointSize / 7
+            width = CTLineGetTypographicBounds(line, nil, nil, nil) + 2 * horizontalInset
         }
     }
 
@@ -311,7 +315,7 @@ final class EditorInlayHints {
 
     private func labelFont(in editor: EditorTextView) -> NSFont {
         let pointSize = editor.font?.pointSize ?? EditorTextView.defaultFont.pointSize
-        return MonospaceFont.regular.at(pointSize * 0.85)
+        return MonospaceFont.regular.at(pointSize * 0.75)
     }
 
     private func paint(_ placement: Placement, context: CGContext) {
@@ -321,17 +325,21 @@ final class EditorInlayHints {
         context.clip(to: placement.gap)
         for label in placement.labels {
             let width = placement.gap.maxX - x
-            guard width > 0 else { break }
-            let line = width + 0.01 >= label.width ? label.line : CTLineCreateTruncatedLine(label.line, width, .end, nil)
+            let availableTextWidth = width - 2 * label.horizontalInset
+            guard availableTextWidth > 0 else { break }
+            let line = width + 0.01 >= label.width ? label.line
+                : CTLineCreateTruncatedLine(label.line, availableTextWidth, .end, nil)
             if let line {
                 var ascent: CGFloat = 0
                 var descent: CGFloat = 0
                 let textWidth = CTLineGetTypographicBounds(line, &ascent, &descent, nil)
-                let backing = NSRect(x: x, y: placement.baseline - ascent, width: textWidth, height: ascent + descent)
+                let backing = NSRect(x: x, y: placement.baseline - ascent,
+                                     width: textWidth + 2 * label.horizontalInset, height: ascent + descent)
+                    .insetBy(dx: 0, dy: -label.verticalInset)
                 NSColor.labelColor.withAlphaComponent(0.12).setFill()
                 NSBezierPath(roundedRect: backing, xRadius: 4, yRadius: 4).fill()
                 context.saveGState()
-                context.translateBy(x: x, y: placement.baseline)
+                context.translateBy(x: x + label.horizontalInset, y: placement.baseline)
                 context.scaleBy(x: 1, y: -1)
                 context.textMatrix = .identity
                 context.textPosition = .zero
