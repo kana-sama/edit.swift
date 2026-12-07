@@ -145,6 +145,7 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
 
     private(set) var documents: [DocumentWindow] = []
     private(set) var isQuitting = false
+    private(set) var aboutPanel: AboutEditPanel?
 
     private var focusedDocument: DocumentWindow? {
         let app = NSApplication.shared
@@ -197,6 +198,7 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
                     try await PlaydateCheck.run(in: playdateWindow)
                     playdateWindow.window.close()
                     try EditorCheck.run(in: initial)
+                    aboutPanel?.close()
                     // The text editor check uses its own undo grouping and sample text.
                     initial.window.close()
                     makeDocument()
@@ -544,7 +546,23 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
         if !isAgentCheck { document.present() }
     }
 
+    @objc func showAbout(_ sender: Any?) {
+        let panel = aboutPanel ?? AboutEditPanel()
+        aboutPanel = panel
+        if isAgentCheck {
+            panel.alphaValue = 0
+            panel.ignoresMouseEvents = true
+            return
+        }
+        if !panel.isVisible { panel.center() }
+        panel.makeKeyAndOrderFront(sender)
+    }
+
     @objc func closeDocument(_ sender: Any?) {
+        if let panel = NSApp.keyWindow as? AboutEditPanel {
+            panel.performClose(sender)
+            return
+        }
         activeDocument?.closeDocument()
     }
 
@@ -1015,13 +1033,13 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
             return canNavigate(item.action == #selector(goBack(_:)) ? .back : .forward, in: document)
         case #selector(newDocument(_:)): return activeDocument?.canReplaceBuffer ?? false
         case #selector(closeDocument(_:)):
-            return activeDocument?.canCloseDocument == true
+            return NSApp.keyWindow is AboutEditPanel || activeDocument?.canCloseDocument == true
         case #selector(closeWorkspace(_:)): return activeDocument?.canCloseWorkspace ?? false
         case #selector(showGoToFile(_:)), #selector(showCommandMode(_:)), #selector(showWorkspaceSymbols(_:)):
             return activeDocument.map { $0.window.attachedSheet == nil } ?? false
         case #selector(showLanguageModes(_:)), #selector(showDocumentSymbols(_:)):
             return activeDocument.map { $0.hasTextDocument && $0.window.attachedSheet == nil } ?? false
-        case #selector(newWindow(_:)): return true
+        case #selector(newWindow(_:)), #selector(showAbout(_:)): return true
         case #selector(openDocument(_:)):
             return openFilePanel?.isOpening == true || activeDocument?.canReplaceBuffer == true
         case #selector(openRecentDocument(_:)), #selector(openRecentWorktree(_:)):
@@ -1690,9 +1708,9 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
         let appMenu = ApplicationMenu(title: "Edit")
         appMenu.delegate = self
         appMenu.autoenablesItems = false
+        appMenu.addCommand("About Edit", #selector(showAbout(_:))).target = self
+        appMenu.addItem(.separator())
         appMenu.addItem(withTitle: "Quit Edit", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
-        let revision = Bundle.main.object(forInfoDictionaryKey: "EditRevision") as? String ?? "unknown"
-        appMenu.addItem(withTitle: "rev. \(revision)", action: nil, keyEquivalent: "").isEnabled = false
         menuBar.addItem(withTitle: appMenu.title, action: nil, keyEquivalent: "").submenu = appMenu
 
         let file = addMenu("File")
@@ -1824,6 +1842,11 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
             try await ShellEnvironmentCheck.run()
         case "editor":
             try EditorCheck.run(in: document)
+            if let aboutPanel {
+                let target = screenshot.map { URL(fileURLWithPath: $0).deletingPathExtension().path + "-about.png" }
+                try checkWindow(aboutPanel, screenshot: target)
+                aboutPanel.close()
+            }
             try checkWindow(document.window, screenshot: screenshot)
             try MultiCaretCheck.runComposition(in: document.editor)
             try MultiCaretCheck.checkBlink()

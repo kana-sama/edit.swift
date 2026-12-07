@@ -33,17 +33,28 @@ enum EditorCheck {
         try expect(editor.string == "Café 👋", "redo native text input")
 
         guard let menu = NSApp.mainMenu else { throw Failure("find the editor menus") }
-        guard let application = menu.items.first?.submenu,
-              let revision = Bundle.main.object(forInfoDictionaryKey: "EditRevision") as? String,
-              !revision.isEmpty else { throw Failure("find the application menu and packaged revision") }
+        guard let application = menu.items.first?.submenu, let app = NSApp.delegate as? Edit else {
+            throw Failure("find the application menu")
+        }
         application.update()
-        try expect(application.items.map(\.title) == ["Quit Edit", "rev. \(revision)"],
+        try expect(application.items.map(\.title) == ["About Edit", "", "Quit Edit"] && application.items[1].isSeparatorItem,
                    "keep system editing commands out of the application menu")
-        let quit = application.items[0], label = application.items[1]
+        let quit = application.items[2]
         try expect(quit.isEnabled && quit.action == #selector(NSApplication.terminate(_:)) &&
-                   quit.keyEquivalent == "q" && quit.keyEquivalentModifierMask == .command &&
-                   !label.isEnabled && label.action == nil && label.keyEquivalent.isEmpty,
-                   "keep Command-Q active and the revision informational")
+                   quit.keyEquivalent == "q" && quit.keyEquivalentModifierMask == .command, "keep Command-Q active")
+        application.performActionForItem(at: 0)
+        guard let panel = app.aboutPanel, let info = Bundle.main.infoDictionary,
+              let change = info["EditChangeID"] as? String, let commit = info["EditCommitID"] as? String,
+              let time = info["EditBuildTime"] as? NSNumber else { throw Failure("open About Edit with build metadata") }
+        let built = Date(timeIntervalSince1970: time.doubleValue).formatted(date: .abbreviated, time: .shortened)
+        let values = (0..<panel.details.numberOfRows).compactMap {
+            (panel.details.cell(atColumnIndex: 1, rowIndex: $0).contentView as? NSTextField)?.stringValue
+        }
+        try expect(values == [change, commit, built].filter { !$0.isEmpty }, "show change before commit and build date")
+        let link = panel.github.attributedStringValue.attribute(.link, at: 0, effectiveRange: nil) as? URL
+        try expect(link?.absoluteString == "https://github.com/kana-sama/edit.swift", "link to Edit on GitHub")
+        application.performActionForItem(at: 0)
+        try expect(app.aboutPanel === panel && !panel.isVisible, "reuse one quiet About window")
         let caseCommands = ControlCommand.fromMenu(menu)
         guard let uppercase = caseCommands.first(where: { $0.title == "Edit: Uppercase" }),
               let lowercase = caseCommands.first(where: { $0.title == "Edit: Lowercase" }),
