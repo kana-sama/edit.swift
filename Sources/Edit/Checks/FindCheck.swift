@@ -467,9 +467,7 @@ enum FindCheck {
             return table.numberOfRows == 4 && hasSyntax
         }
 
-        let wordStarts = ["use first", "use second", "use third", "use fourth"].map {
-            (text as NSString).range(of: $0).location
-        }
+        let words = ["use first", "use second", "use third", "use fourth"]
         func hasPaint(active: Int, other: Int) -> Bool {
             let bounds = clip.bounds
             guard let layer = clip.layer,
@@ -483,7 +481,9 @@ enum FindCheck {
             rendered.render(in: context)
 
             func sample(_ index: Int) -> NSColor? {
-                let range = NSRange(location: wordStarts[index], length: 2)
+                let offset = (editor.string as NSString).range(of: words[index]).location
+                guard offset != NSNotFound else { return nil }
+                let range = NSRange(location: offset, length: 2)
                 let screenRect = editor.firstRect(forCharacterRange: range, actualRange: nil)
                 let rect = clip.convert(window.convertFromScreen(screenRect), from: nil)
                 let point = NSPoint(x: rect.minX + 1, y: rect.minY + 1)
@@ -517,6 +517,58 @@ enum FindCheck {
         try await waitUntil("the painted highlight follows forward navigation") { hasPaint(active: 3, other: 2) }
         document.performFind(.next)
         try await waitUntil("navigation wraps and paints the first result again") { hasPaint(active: 0, other: 1) }
+
+        var update = AsyncStream<Void>.makeStream()
+        var held = 0
+        document.beforePublishingBufferFindForCheck = {
+            held += 1
+            for await _ in update.stream { break }
+        }
+        defer {
+            document.beforePublishingBufferFindForCheck = nil
+            update.continuation.finish()
+        }
+        window.makeFirstResponder(editor)
+        let offset = (editor.string as NSString).range(of: words[1]).location
+        let insertion = NSRange(location: offset, length: 0)
+        editor.setSelectedRange(insertion)
+        editor.revealRangeWithLayout(editor.selectedRange())
+        let space = try require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+                                                windowNumber: window.windowNumber, context: nil,
+                                                characters: " ", charactersIgnoringModifiers: " ", isARepeat: false,
+                                                keyCode: 49), "typing in the source editor")
+        // Shift the match far enough that its old paint cannot satisfy the pixel probe.
+        for _ in 0..<3 { editor.keyDown(with: space) }
+        try expect(editor.string == (text as NSString).replacingCharacters(in: insertion, with: "   "),
+                   "the spaces are typed before the second match")
+        try await waitUntil("hold the updated buffer search") { held == 1 }
+        try expect(!document.canPerformFind(.dismissSelected), "pending matches cannot be dismissed")
+        try expect(document.resultDecorations.visibleHighlightsForCheck.count == 2,
+                   "both visible search highlights survive the edit before search publishes")
+        try await waitUntil("paint both matches at their current positions while search is held") {
+            hasPaint(active: 0, other: 1)
+        }
+        update.continuation.finish()
+        try await waitUntil("publish current results with the same active and passive highlights") {
+            document.canPerformFind(.dismissSelected) && hasPaint(active: 0, other: 1)
+        }
+
+        update = AsyncStream<Void>.makeStream()
+        let survivingHighlight = Array(document.resultDecorations.visibleHighlightsForCheck.prefix(1))
+        let removedMatch = (editor.string as NSString).range(of: "us")
+        editor.setSelectedRange(removedMatch)
+        editor.insertText("xx", replacementRange: editor.selectedRange())
+        try await waitUntil("hold the search after removing the active match") { held == 2 }
+        try expect(document.resultDecorations.visibleHighlightsForCheck == survivingHighlight,
+                   "clear the edited match and keep the untouched match while search is held")
+        try await waitUntil("expire the provisional highlights while search remains held") {
+            document.resultDecorations.visibleHighlightsForCheck.isEmpty
+        }
+        update.continuation.finish()
+        try await waitUntil("select the surviving match when a slow search completes") {
+            table.numberOfRows == 3 && table.selectedRow == 0 && document.canPerformFind(.dismissSelected) &&
+                document.resultDecorations.visibleHighlightsForCheck == survivingHighlight
+        }
     }
 
     private static func checkSidebarLayout(in document: DocumentWindow) async throws {

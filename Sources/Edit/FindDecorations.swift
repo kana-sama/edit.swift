@@ -43,6 +43,20 @@ final class FindDecorations {
         layout()
     }
 
+    func sourceDidEdit(from previous: String, to text: String, edits: [EditorTextEdit], checkingBoundaries: Bool) -> Bool {
+        guard snapshot == previous, !ranges.isEmpty else { return false }
+        // The storage notification updates the offsets. The viewport callback lays them out afterward.
+        snapshot = text
+        ranges = EditorTextEdit.moving(ranges, through: edits, checkingBoundaries: checkingBoundaries)
+        if let selected {
+            self.selected = EditorTextEdit.moving([selected], through: edits, checkingBoundaries: checkingBoundaries).first
+        }
+        preview = nil
+        return true
+    }
+
+    func clearActiveMatch() { selected = nil }
+
     func layout() {
         guard let editor, let manager = editor.textLayoutManager, !layingOut else { return }
         layingOut = true

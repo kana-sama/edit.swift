@@ -173,18 +173,24 @@ enum FindSearch {
 
 extension EditorTextEdit {
     static func moving(_ ranges: Set<NSRange>, through edits: [EditorTextEdit]) -> Set<NSRange> {
-        guard !ranges.isEmpty else { return [] }
-        var result: Set<NSRange> = []
+        Set(moving(ranges.sorted { $0.location < $1.location }, through: edits))
+    }
+
+    // Both lists use document order. A match can survive only outside the changed text.
+    static func moving(_ ranges: [NSRange], through edits: [EditorTextEdit], checkingBoundaries: Bool = false) -> [NSRange] {
+        let margin = checkingBoundaries ? 1 : 0
+        var result: [NSRange] = []
+        result.reserveCapacity(ranges.count)
         var editIndex = 0
         var offset = 0
-        for range in ranges.sorted(by: { $0.location < $1.location }) {
-            while editIndex < edits.count && NSMaxRange(edits[editIndex].range) <= range.location {
+        for range in ranges {
+            while editIndex < edits.count && NSMaxRange(edits[editIndex].range) <= range.location - margin {
                 let edit = edits[editIndex]
                 offset += edit.lengthChange
                 editIndex += 1
             }
-            if editIndex == edits.count || edits[editIndex].range.location >= NSMaxRange(range) {
-                result.insert(NSRange(location: range.location + offset, length: range.length))
+            if editIndex == edits.count || edits[editIndex].range.location >= NSMaxRange(range) + margin {
+                result.append(NSRange(location: range.location + offset, length: range.length))
             }
         }
         return result

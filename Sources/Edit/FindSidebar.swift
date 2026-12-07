@@ -8,6 +8,8 @@ enum FindCommand {
 
 @MainActor
 final class FindSidebar: NSObject, NSTableViewDataSource, NSTableViewDelegate {
+    private static let pendingDisplayDelay: Duration = .milliseconds(150)
+
     private unowned let document: DocumentWindow
     private unowned let app: Edit
     private let onReturnFocus: () -> Void
@@ -54,6 +56,7 @@ final class FindSidebar: NSObject, NSTableViewDataSource, NSTableViewDelegate {
     private var bufferSearchScheduled = false
     private var pending = false
     private var keepsBufferHighlights = false
+    private var editedHighlightTimeout: Task<Void, Never>?
     private var keepsBufferResults = false
     private var validResults = false
     private var generation: UInt64 = 0
@@ -78,6 +81,7 @@ final class FindSidebar: NSObject, NSTableViewDataSource, NSTableViewDelegate {
     deinit {
         work?.cancel()
         activity?.cancel()
+        editedHighlightTimeout?.cancel()
     }
 
     func canPerform(_ action: FindCommand) -> Bool {
@@ -154,6 +158,7 @@ final class FindSidebar: NSObject, NSTableViewDataSource, NSTableViewDelegate {
     }
 
     func bufferReplaced() {
+        stopRetainingEditedHighlights()
         dismissed.removeAll()
         selectedMatchLocation = nil
         advanceFrom = nil
@@ -173,7 +178,8 @@ final class FindSidebar: NSObject, NSTableViewDataSource, NSTableViewDelegate {
 
     private func bufferDidEdit(_ storage: NSTextStorage, edits: [EditorTextEdit]?) {
         let text = storage.string
-        if selectedMatchLocation != nil || !dismissed.isEmpty {
+        let keepHighlights = searchVisible && !searchesWorkspace && (validResults || editedHighlightTimeout != nil)
+        if keepHighlights || selectedMatchLocation != nil || !dismissed.isEmpty {
             let changes: [EditorTextEdit]
             if let edits {
                 changes = edits
@@ -193,6 +199,11 @@ final class FindSidebar: NSObject, NSTableViewDataSource, NSTableViewDelegate {
             if let location = selectedMatchLocation {
                 selectedMatchLocation = EditorTextEdit.moving(location, through: changes)
             }
+            let checksBoundaries = settings.options.wholeWord || settings.options.regularExpression
+            if keepHighlights, decorations.sourceDidEdit(from: bufferSnapshot, to: text, edits: changes,
+                                                         checkingBoundaries: checksBoundaries) {
+                retainEditedHighlights()
+            }
         }
         bufferSnapshot = text
         generation &+= 1
@@ -207,6 +218,24 @@ final class FindSidebar: NSObject, NSTableViewDataSource, NSTableViewDelegate {
             workspace.bufferEdited()
             if !searchesWorkspace { requestSearchIfNeeded() }
         }
+    }
+
+    private func retainEditedHighlights() {
+        // Consecutive edits share the same deadline until a fresh result arrives.
+        guard editedHighlightTimeout == nil else { return }
+        let deadline = ContinuousClock.now + Self.pendingDisplayDelay
+        editedHighlightTimeout = Task { [weak self] in
+            do { try await Task.sleep(until: deadline, clock: .continuous) } catch { return }
+            guard let self else { return }
+            editedHighlightTimeout = nil
+            if searchVisible { resultHeader.detailText = "Searching…" }
+            refreshDecorations()
+        }
+    }
+
+    private func stopRetainingEditedHighlights() {
+        editedHighlightTimeout?.cancel()
+        editedHighlightTimeout = nil
     }
 
     func editorInteracted() {
@@ -308,6 +337,10 @@ final class FindSidebar: NSObject, NSTableViewDataSource, NSTableViewDelegate {
     @discardableResult
     func selectScope(_ scope: FindScope, startsSearch: Bool = true) -> Bool {
         guard scope != document.findScope, scope == .buffer || document.folderURL != nil else { return false }
+        if editedHighlightTimeout != nil {
+            stopRetainingEditedHighlights()
+            refreshDecorations()
+        }
         if searchesWorkspace {
             workspace.switchedAway()
         } else if previewRequested {
@@ -537,6 +570,7 @@ final class FindSidebar: NSObject, NSTableViewDataSource, NSTableViewDelegate {
     }
 
     private func resetBufferMatches() {
+        stopRetainingEditedHighlights()
         validResults = false
         keepsBufferHighlights = false
         dismissed.removeAll()
@@ -587,12 +621,15 @@ final class FindSidebar: NSObject, NSTableViewDataSource, NSTableViewDelegate {
         }
         work = worker
         activity = Task { [weak self] in
-            do { try await Task.sleep(for: .milliseconds(150)) } catch { return }
+            do { try await Task.sleep(for: Self.pendingDisplayDelay) } catch { return }
             guard let self, generation == searchGeneration, pending else { return }
             resultHeader.detailText = "Searching…"
         }
         Task { [weak self] in
             let outcome = await worker.value
+            #if EDIT_AGENT_CHECKS
+            if let self, generation == searchGeneration { await document.beforePublishingBufferFindForCheck?() }
+            #endif
             guard let self, generation == searchGeneration, ranges == document.editor.focusRanges else { return }
             activity?.cancel()
             pending = false
@@ -607,6 +644,7 @@ final class FindSidebar: NSObject, NSTableViewDataSource, NSTableViewDelegate {
     }
 
     private func publish(_ found: [FindHit], invalid: Bool = false) {
+        stopRetainingEditedHighlights()
         let previousLocation = selectedMatchLocation
         baseMatches = found
         matches = found.filter { !dismissed.contains($0.range) }
@@ -697,6 +735,7 @@ final class FindSidebar: NSObject, NSTableViewDataSource, NSTableViewDelegate {
         }
         let previous = selected
         selected = index
+        if index == nil, editedHighlightTimeout != nil { decorations.clearActiveMatch() }
         selectedMatchLocation = index.map { matches[$0].range.location }
         previewRequested = index != nil && preview && settings.showsReplacement && searchVisible
         if results.selectedRow != (index ?? -1) {
@@ -802,7 +841,16 @@ final class FindSidebar: NSObject, NSTableViewDataSource, NSTableViewDelegate {
 
     func refreshDecorations() {
         if searchesWorkspace { workspace.refreshDecorations(); return }
+        if !searchVisible, editedHighlightTimeout != nil {
+            stopRetainingEditedHighlights()
+            decorations.update(snapshot: resultSnapshot, ranges: [], selected: nil, preview: nil)
+            return
+        }
         guard !document.isSidebarVisible || document.sidebarMode != .references else { return }
+        if editedHighlightTimeout != nil {
+            decorations.layout()
+            return
+        }
         if pending && keepsBufferHighlights && searchVisible { return }
         let hit = validResults ? selected.map { matches[$0] } : nil
         let preview = previewRequested && searchVisible && settings.showsReplacement

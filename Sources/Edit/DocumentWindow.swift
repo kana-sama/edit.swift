@@ -231,6 +231,7 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
     #if EDIT_AGENT_CHECKS
     var beforePresentMarkdownForCheck: ((MarkdownPreviewView) async -> Void)?
     var beforeInstallFileForCheck: ((FileBuffer) async -> Void)?
+    var beforePublishingBufferFindForCheck: (() async -> Void)?
     var beforePublishingWorkspaceFindForCheck: (() async -> Void)?
     var afterFindingWorkspaceFileForCheck: ((URL) async -> Void)?
     var confirmWorkspaceReplaceForCheck: ((Int, Int) async -> Bool)?
