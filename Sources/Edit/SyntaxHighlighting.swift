@@ -1228,6 +1228,10 @@ final class SyntaxHighlighting: NSObject, @MainActor NSTextContentStorageDelegat
         return nameStart < end ? NSRange(location: nameStart, length: end - nameStart) : nil
     }
 
+    func overlapsSemanticString(_ range: NSRange) -> Bool {
+        !semanticSpansAreStale && spans(overlapping: range, from: semanticSpans).contains { $0.color == .string }
+    }
+
     func isInCommentOrString(at offset: Int) -> Bool {
         guard offset >= 0 else { return false }
         let range = NSRange(location: offset, length: 1)

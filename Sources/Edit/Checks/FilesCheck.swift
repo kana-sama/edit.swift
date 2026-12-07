@@ -845,6 +845,42 @@ enum FilesCheck {
                    "Save As trims a file with CR line endings and no final newline")
 
         await document.newBuffer()
+        let zigFile = directory.appendingPathComponent("Literal.zig")
+        let zig = "const text =  \n    \\\\😀  \t\n    \\\\  \n;  \n// \\\\comment  \n\n"
+        let cleanedZig = "const text =\n    \\\\😀  \t\n    \\\\  \n;\n// \\\\comment\n"
+        editor.insertText(zig, replacementRange: NSRange(0..<0))
+        let savedZig = await document.save(asNew: true, to: zigFile)
+        try expect(try savedZig && editor.string == cleanedZig && Data(contentsOf: zigFile) == Data(cleanedZig.utf8),
+                   "first Save As preserves Zig multiline string contents and trims code and comments")
+
+        await document.newBuffer()
+        document.setSyntaxLanguage(.python)
+        let literal = "value = \"\"\"first  \r\n \t\r\nlast\t \r\n\"\"\""
+        let padding = String(repeating: "# padding\n", count: 2_000)
+        let python = padding + literal + "  \r\nother = \"done\" \t\r\n\r\n"
+        let cleanedPython = padding + literal + "\r\nother = \"done\"\r\n"
+        editor.insertText(python, replacementRange: NSRange(0..<0))
+        editor.setSelectedRange(NSRange(0..<0))
+        editor.undoManager?.removeAllActions()
+        let pythonFile = directory.appendingPathComponent("Literal.txt")
+        let savedPython = await document.save(to: pythonFile)
+        try expect(try savedPython && editor.string == cleanedPython && Data(contentsOf: pythonFile) == Data(cleanedPython.utf8),
+                   "manual syntax protects offscreen literal whitespace but trims after closing quotes")
+        editor.undoManager?.undo()
+        try expect(editor.string == python, "Undo restores only whitespace removed outside literals")
+
+        let rubyFile = directory.appendingPathComponent("Literal.rb")
+        let ruby = "# comment  \nputs \"open\" \t\n \t\n\n"
+        try Data(ruby.utf8).write(to: rubyFile)
+        _ = try await app.openFile(rubyFile, in: document)
+        let quote = (ruby as NSString).range(of: "\"", options: .backwards)
+        editor.insertText("", replacementRange: quote)
+        let savedRuby = await document.save()
+        let cleanedRuby = "# comment\nputs \"open \t\n \t\n\n"
+        try expect(try savedRuby && editor.string == cleanedRuby && Data(contentsOf: rubyFile) == Data(cleanedRuby.utf8),
+                   "Save after deleting a closing quote preserves a Ruby string through the blank tail at EOF")
+
+        await document.newBuffer()
         document.setSaveCleanupEnabled(false)
         let disabledText = "keep \t\n\n"
         editor.insertText(disabledText, replacementRange: NSRange(0..<0))

@@ -1912,7 +1912,7 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
             guard !Task.isCancelled, fileURL == source, openRequestGeneration == opening else { return false }
             if editor.hasMarkedText() { editor.unmarkText() }
         }
-        if shouldCleanUp { cleanUpWhitespaceBeforeSaving() }
+        if shouldCleanUp { await cleanUpWhitespaceBeforeSaving(to: target) }
         if alreadySaved {
             autosave.didSave(through: autosave.generation)
             return true
@@ -1949,10 +1949,20 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
         }
     }
 
-    private func cleanUpWhitespaceBeforeSaving() {
-        guard isSaveCleanupEnabled, !editor.hasMarkedText(), editor.focusRanges == nil, editor.renameRange == nil,
-              editor.conflictEdits.isEmpty, editor.jjInlineDiff?.projectedEditRange == nil else { return }
-        let edits = SaveWhitespace.deletions(in: editor.string as NSString)
+    private func cleanUpWhitespaceBeforeSaving(to destination: URL) async {
+        var canCleanUp: Bool {
+            isSaveCleanupEnabled && !editor.hasMarkedText() && editor.focusRanges == nil && editor.renameRange == nil &&
+                editor.conflictEdits.isEmpty && editor.jjInlineDiff?.projectedEditRange == nil
+        }
+        guard canCleanUp else { return }
+        let generation = autosave.generation
+        let language = resolvedSyntaxLanguage
+        let syntax = manualSyntaxLanguage == nil && language == .plainText ? SyntaxLanguage.detected(at: destination) : language
+        var edits = await SaveWhitespace.deletions(in: editor.string, language: syntax, analysis: editor.syntaxAnalysis)
+        guard canCleanUp, autosave.generation == generation, resolvedSyntaxLanguage == language, !Task.isCancelled else { return }
+        if let syntaxHighlighting {
+            edits.removeAll { syntaxHighlighting.overlapsSemanticString($0.range) }
+        }
         guard !edits.isEmpty else { return }
         let selections = MultiCaretEditing.mapped(editor.caretSelections, after: edits)
         // The close sheet can save while user edits are suspended.
@@ -1993,7 +2003,7 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
     }
 
     func saveScratch(name: String, folder: URL?, encoding: FileTextEncoding? = nil, formatIfEnabled: Bool = true) async throws -> ScratchFile {
-        if formatIfEnabled { cleanUpWhitespaceBeforeSaving() }
+        if formatIfEnabled { await cleanUpWhitespaceBeforeSaving(to: URL(filePath: name)) }
         let text = textForSaving
         let writtenGeneration = autosave.generation
         let saveFormat = format.using(encoding ?? format.encoding)

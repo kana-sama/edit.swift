@@ -1,7 +1,26 @@
 import Foundation
 
 enum SaveWhitespace {
-    static func deletions(in text: NSString) -> [EditorTextEdit] {
+    @MainActor
+    static func deletions(in source: String, language: SyntaxLanguage, analysis: EditorSyntaxAnalysis) async -> [EditorTextEdit] {
+        let edits = candidates(in: source as NSString)
+        guard language != .plainText, let first = edits.first, let last = edits.last else { return edits }
+
+        // The rendered tokens may cover only the viewport or still belong to the previous edit.
+        guard let tree = await analysis.tree(in: source, language: language) else { return [] }
+        return await Task.detached(priority: .userInitiated) { () -> [EditorTextEdit] in
+            guard let spans = tree.highlights(in: NSUnionRange(first.range, last.range)) else { return [] }
+            // Both lists are in source order. A multiline string can cover several deletions.
+            var strings = spans.lazy.filter { $0.color == .string }.makeIterator()
+            var string = strings.next()
+            return edits.filter { edit in
+                while let span = string, span.end <= edit.range.location { string = strings.next() }
+                return string.map { $0.start >= edit.range.upperBound } ?? true
+            }
+        }.value
+    }
+
+    private static func candidates(in text: NSString) -> [EditorTextEdit] {
         guard text.length > 0 else { return [] }
 
         let lastContent = text.rangeOfCharacter(from: CharacterSet.whitespacesAndNewlines.inverted, options: .backwards)
