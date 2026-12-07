@@ -26,7 +26,7 @@ enum OccurrenceCheck {
         document.findSettings.options.wholeWord = true
         try await waitFor("selected text using Whole Word") { state.selectionRanges == ranges([4, 8]) }
 
-        document.performFind(.find)
+        document.performFind(.findInSidebar)
         document.findSettings.query = "foo"
         try await waitFor("the active literal Find query to take precedence") { state.selectionRanges.isEmpty }
         document.toggleSidebarFocus(.scratches)

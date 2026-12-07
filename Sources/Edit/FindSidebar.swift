@@ -1,7 +1,7 @@
 import AppKit
 
 enum FindCommand {
-    case find, findWorkspace, replace, next, previous, toggleSidebar
+    case find, findInSidebar, findWorkspace, replace, next, previous, toggleSidebar
     case refresh, toggleReplace, toggleCase, toggleWholeWord, toggleRegex
     case replaceAll, replaceSelected, dismissSelected, clearSelection
 }
@@ -17,10 +17,8 @@ final class FindSidebar: NSObject, NSTableViewDataSource, NSTableViewDelegate {
         get { document.findSettings }
         set { document.findSettings = newValue }
     }
-    private let matchCase = NSButton(title: "Aa", target: nil, action: nil)
-    private let wholeWord = NSButton(title: "ab", target: nil, action: nil)
-    private let regex = NSButton(title: ".*", target: nil, action: nil)
-    private lazy var findInput = FindInput(name: "Find", options: [matchCase, wholeWord, regex])
+    private let options = FindOptionButtons()
+    private lazy var findInput = FindInput(name: "Find", options: options.buttons)
     private let replaceInput = FindInput(name: "Replace")
     private let replaceToggle = NSButton(title: "", target: nil, action: nil)
     private let replaceButton = NSButton(title: "", target: nil, action: nil)
@@ -73,9 +71,6 @@ final class FindSidebar: NSObject, NSTableViewDataSource, NSTableViewDelegate {
         bufferSnapshot = document.editor.string
         super.init()
         configure()
-        document.editor.onBufferEdit = { [weak self] storage, edits in
-            self?.bufferDidEdit(storage, edits: edits)
-        }
     }
 
     deinit {
@@ -87,13 +82,13 @@ final class FindSidebar: NSObject, NSTableViewDataSource, NSTableViewDelegate {
     func canPerform(_ action: FindCommand) -> Bool {
         if searchesWorkspace {
             switch action {
-            case .find, .findWorkspace, .replace, .toggleSidebar: return false
+            case .find, .findInSidebar, .findWorkspace, .replace, .toggleSidebar: return false
             case .refresh, .toggleReplace, .toggleCase, .toggleWholeWord, .toggleRegex: return searchVisible
             default: return workspace.canPerform(action)
             }
         }
         switch action {
-        case .find, .findWorkspace, .replace, .toggleSidebar:
+        case .find, .findInSidebar, .findWorkspace, .replace, .toggleSidebar:
             return false
         case .next, .previous:
             return !settings.query.isEmpty
@@ -122,7 +117,7 @@ final class FindSidebar: NSObject, NSTableViewDataSource, NSTableViewDelegate {
             }
         }
         switch action {
-        case .find, .findWorkspace, .replace, .toggleSidebar:
+        case .find, .findInSidebar, .findWorkspace, .replace, .toggleSidebar:
             return
         case .next:
             moveResult(by: 1)
@@ -133,14 +128,11 @@ final class FindSidebar: NSObject, NSTableViewDataSource, NSTableViewDelegate {
         case .toggleReplace:
             setReplacementVisible(!settings.showsReplacement)
         case .toggleCase:
-            matchCase.state = settings.options.caseSensitive ? .off : .on
-            changeOptions(nil)
+            options.toggle(\.caseSensitive)
         case .toggleWholeWord:
-            wholeWord.state = settings.options.wholeWord ? .off : .on
-            changeOptions(nil)
+            options.toggle(\.wholeWord)
         case .toggleRegex:
-            regex.state = settings.options.regularExpression ? .off : .on
-            changeOptions(nil)
+            options.toggle(\.regularExpression)
         case .replaceAll:
             apply(matches, advance: false)
         case .replaceSelected:
@@ -176,25 +168,11 @@ final class FindSidebar: NSObject, NSTableViewDataSource, NSTableViewDelegate {
         requestSearchIfNeeded()
     }
 
-    private func bufferDidEdit(_ storage: NSTextStorage, edits: [EditorTextEdit]?) {
+    func bufferDidEdit(_ storage: NSTextStorage, edits: [EditorTextEdit]?) {
         let text = storage.string
         let keepHighlights = searchVisible && !searchesWorkspace && (validResults || editedHighlightTimeout != nil)
         if keepHighlights || selectedMatchLocation != nil || !dismissed.isEmpty {
-            let changes: [EditorTextEdit]
-            if let edits {
-                changes = edits
-            } else {
-                let range = storage.editedRange
-                let oldLength = range.length - storage.changeInLength
-                let oldCount = bufferSnapshot.utf16.count
-                if range.location != NSNotFound && NSMaxRange(range) <= storage.length &&
-                   oldLength >= 0 && oldLength <= oldCount && range.location <= oldCount - oldLength {
-                    changes = [EditorTextEdit(range: NSRange(location: range.location, length: oldLength),
-                                              text: (text as NSString).substring(with: range))]
-                } else {
-                    changes = [EditorTextEdit.singleChange(from: bufferSnapshot as NSString, to: text as NSString)]
-                }
-            }
+            let changes = edits ?? [EditorTextEdit.change(in: storage, from: bufferSnapshot, to: text)]
             dismissed = EditorTextEdit.moving(dismissed, through: changes)
             if let location = selectedMatchLocation {
                 selectedMatchLocation = EditorTextEdit.moving(location, through: changes)
@@ -246,21 +224,8 @@ final class FindSidebar: NSObject, NSTableViewDataSource, NSTableViewDelegate {
     }
 
     private func configure() {
-        for (option, label) in [(matchCase, "Match Case"), (wholeWord, "Whole Word"), (regex, "Regular Expression")] {
-            option.setButtonType(.pushOnPushOff)
-            option.bezelStyle = .accessoryBar
-            option.controlSize = .small
-            option.image = optionImage(option.title, underlined: option === wholeWord)
-            option.imagePosition = .imageOnly
-            option.target = self
-            option.action = #selector(changeOptions(_:))
-            option.toolTip = label
-            option.setAccessibilityLabel(label)
-        }
-        matchCase.state = settings.options.caseSensitive ? .on : .off
-        wholeWord.state = settings.options.wholeWord ? .on : .off
-        regex.state = settings.options.regularExpression ? .on : .off
-        updateSearchOptionsAppearance()
+        options.options = settings.options
+        options.onChange = { [weak self] in self?.changeOptions($0) }
 
         findInput.load(settings.query)
         replaceInput.load(settings.replacement)
@@ -277,7 +242,7 @@ final class FindSidebar: NSObject, NSTableViewDataSource, NSTableViewDelegate {
 
         configureFieldAction(replaceToggle, label: "Show or Hide Replace", action: #selector(toggleReplaceSection(_:)))
         configureFieldAction(replaceButton, label: "Replace All", action: #selector(replaceAllMatches(_:)))
-        replaceButton.image = optionImage("R*")
+        replaceButton.image = FindOptionButtons.image("R*")
         let findRow = horizontal([findInput, replaceToggle])
         replaceRow.orientation = .horizontal
         replaceRow.alignment = .top
@@ -368,10 +333,10 @@ final class FindSidebar: NSObject, NSTableViewDataSource, NSTableViewDelegate {
         return true
     }
 
-    func openWorkspace(in directory: URL?, reveal: (NSView, Bool) -> Void) {
+    func openWorkspace(in directory: URL?, transferring query: FindQuery? = nil, reveal: (NSView, Bool) -> Void) {
         _ = selectScope(.workspace, startsSearch: false)
         if let directory { workspace.findIn(directory) }
-        openField(replace: false, seedSelection: directory == nil, reveal: reveal)
+        openField(replace: false, seedSelection: directory == nil, transferring: query, reveal: reveal)
     }
 
     private func updateScopeVisibility() {
@@ -427,22 +392,6 @@ final class FindSidebar: NSObject, NSTableViewDataSource, NSTableViewDelegate {
         return stack
     }
 
-    private func optionImage(_ title: String, underlined: Bool = false) -> NSImage {
-        var attributes: [NSAttributedString.Key: Any] = [
-            .font: NSFont.systemFont(ofSize: 11, weight: .semibold),
-            .foregroundColor: NSColor.black,
-        ]
-        if underlined { attributes[.underlineStyle] = NSUnderlineStyle.single.rawValue }
-        let text = NSAttributedString(string: title, attributes: attributes)
-        let size = NSSize(width: ceil(text.size().width), height: ceil(text.size().height))
-        let image = NSImage(size: size, flipped: false) { _ in
-            text.draw(at: .zero)
-            return true
-        }
-        image.isTemplate = true
-        return image
-    }
-
     private func configureFieldAction(_ button: NSButton, label: String, action: Selector) {
         button.target = self
         button.action = action
@@ -472,12 +421,19 @@ final class FindSidebar: NSObject, NSTableViewDataSource, NSTableViewDelegate {
         results.onEscape = { [weak self] in self?.clearResultFocus() }
     }
 
-    func openField(replace: Bool, seedSelection: Bool = true, reveal: (NSView, Bool) -> Void) {
+    func openField(replace: Bool, seedSelection: Bool = true, transferring query: FindQuery? = nil,
+                   reveal: (NSView, Bool) -> Void) {
         document.requestAutosave()
-        let seed = seedSelection ? selectedEditorText() : nil
+        let seed = query == nil && seedSelection ? selectedEditorText() : nil
         let field = replace ? replaceInput.input : findInput.input
         reveal(field, replace)
-        if let seed {
+        if let query {
+            let optionsChanged = settings.options != query.options
+            options.options = query.options
+            settings.options = query.options
+            if findInput.value != query.text { findInput.input.replaceAllTextUndoably(with: query.text) }
+            else if optionsChanged { resetMatches() }
+        } else if let seed {
             let query = settings.options.regularExpression ? NSRegularExpression.escapedPattern(for: seed) : seed
             findInput.input.replaceAllTextUndoably(with: query)
         }
@@ -545,17 +501,9 @@ final class FindSidebar: NSObject, NSTableViewDataSource, NSTableViewDelegate {
         requestSearchIfNeeded()
     }
 
-    @objc private func changeOptions(_ sender: Any?) {
-        settings.options = FindOptions(caseSensitive: matchCase.state == .on, wholeWord: wholeWord.state == .on,
-                                       regularExpression: regex.state == .on)
-        updateSearchOptionsAppearance()
+    private func changeOptions(_ options: FindOptions) {
+        settings.options = options
         resetMatches()
-    }
-
-    private func updateSearchOptionsAppearance() {
-        for option in [matchCase, wholeWord, regex] {
-            option.contentTintColor = option.state == .on ? .controlAccentColor : nil
-        }
     }
 
     private func queryChanged() {

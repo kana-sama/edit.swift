@@ -69,7 +69,7 @@ enum WordWrapCheck {
         layout()
         let narrowRows = try firstLineRows().count
         try expect(narrowRows > wideRows.count, "narrowing the window adds display rows")
-        document.performFind(.find)
+        document.performFind(.findInSidebar)
         layout()
         await Task.yield()
         layout()
@@ -174,7 +174,7 @@ enum WordWrapCheck {
         layout()
         try expectPassageAtTop("after widening")
         let passageTopBeforeSidebar = scroll.visibleContentOrigin.y
-        document.performFind(.find)
+        document.performFind(.findInSidebar)
         layout()
         try expect(scroll.contentInsets.left > 0, "the sidebar is visible")
         try expectPassageAtTop("after opening the sidebar")

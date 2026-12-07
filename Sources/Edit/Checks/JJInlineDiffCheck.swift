@@ -243,7 +243,7 @@ enum JJInlineDiffCheck {
                                                  timestamp: 0, windowNumber: window.windowNumber, context: nil,
                                                  characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}",
                                                  isARepeat: false, keyCode: 53), "create an Escape key event")
-        document.performFind(.find)
+        document.performFind(.findInSidebar)
         let field = try require(window.firstResponder as? FindFieldTextView, "focus Search with the diff expanded")
         let app = try require(NSApp.delegate as? Edit, "find the window event monitor")
         let routedEscape = try require(app.routeWindowEvent(escape), "route Escape to Search")

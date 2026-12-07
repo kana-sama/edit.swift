@@ -36,7 +36,11 @@ enum OccurrenceSearch {
     }
 
     static func leanWord(at position: Int, in text: NSString) -> NSRange? {
-        word(at: position, source: text, scope: NSRange(location: 0, length: text.length), language: .lean, pattern: nil)
+        word(at: position, in: text, language: .lean)
+    }
+
+    static func word(at position: Int, in text: NSString, language: SyntaxLanguage) -> NSRange? {
+        word(at: position, source: text, scope: NSRange(location: 0, length: text.length), language: language, pattern: nil)
     }
 
     struct Query: Equatable, Sendable {

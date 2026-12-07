@@ -389,7 +389,7 @@ enum EditorCheck {
 
         for sidebar in [false, true] {
             if sidebar {
-                document.performFind(.find)
+                document.performFind(.findInSidebar)
                 window.layoutIfNeeded()
                 await Task.yield()
                 try expect(scroll.contentInsets.left > 0, "resize check includes a visible sidebar")

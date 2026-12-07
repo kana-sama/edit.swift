@@ -387,6 +387,7 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
                 return nil
             }
             if modifiers.isEmpty, event.keyCode == 53, document?.handleMarkdownEscape() == true { return nil }
+            if document?.handleBufferFindKey(event) == true { return nil }
             if (modifiers == .command || modifiers == [.command, .shift]),
                event.charactersIgnoringModifiers?.lowercased() == "z",
                document?.handleMarkdownUndo(redo: modifiers.contains(.shift)) == true { return nil }
@@ -816,6 +817,12 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
         document.performFind(.findWorkspace)
     }
 
+    @objc func openSidebarFind(_ sender: Any?) {
+        guard let document = activeDocument, document.canPerformFind(.findInSidebar) else { return }
+        controlPanel?.dismiss(restoreFocus: true)
+        document.performFind(.findInSidebar)
+    }
+
     @objc func openReplace(_ sender: Any?) {
         controlPanel?.dismiss(restoreFocus: true)
         activeDocument?.performFind(.replace)
@@ -1049,6 +1056,7 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
              #selector(saveDocumentAs(_:)), #selector(saveDocumentAsScratch(_:)):
             return activeDocument.map { $0.hasEditableTextDocument && !$0.isBusy && $0.window.attachedSheet == nil } ?? false
         case #selector(openFind(_:)): return activeDocument?.canPerformFind(.find) ?? false
+        case #selector(openSidebarFind(_:)): return activeDocument?.canPerformFind(.findInSidebar) ?? false
         case #selector(openWorkspaceFind(_:)): return activeDocument?.canPerformFind(.findWorkspace) ?? false
         case #selector(openReplace(_:)): return activeDocument?.canPerformFind(.replace) ?? false
         case #selector(toggleSidebar(_:)), #selector(focusScratches(_:)), #selector(toggleBottomPanel(_:)),
@@ -1750,6 +1758,7 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
         edit.addItem(.separator())
 
         edit.addCommand("Find…", #selector(openFind(_:)), "f").target = self
+        edit.addCommand("Find in Sidebar", #selector(openSidebarFind(_:))).target = self
         edit.addCommand("Find in Workspace", #selector(openWorkspaceFind(_:)), "f", [.command, .shift]).target = self
         edit.addCommand("Replace…", #selector(openReplace(_:)), "f", [.command, .option]).target = self
         edit.addCommand("Find Next", #selector(findNext(_:)), "g").target = self
@@ -1925,7 +1934,10 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
                 let target = screenshot.map { URL(fileURLWithPath: $0).deletingPathExtension().path + "-\(suffix).png" }
                 try checkWindow(window, screenshot: target)
             }
-            try await FindCheck.run(in: self)
+            try await FindCheck.run(in: self) { window in
+                let target = screenshot.map { URL(fileURLWithPath: $0).deletingPathExtension().path + "-buffer-find.png" }
+                try checkWindow(window, screenshot: target)
+            }
         case "workspace-search":
             try await WorkspaceFindCheck.run(in: self) { window, suffix in
                 let target = screenshot.map { URL(fileURLWithPath: $0).deletingPathExtension().path + "-\(suffix).png" }

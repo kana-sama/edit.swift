@@ -1,5 +1,89 @@
 import AppKit
 
+extension EditorTextEdit {
+    @MainActor
+    static func change(in storage: NSTextStorage, from oldText: String, to newText: String) -> EditorTextEdit {
+        let range = storage.editedRange
+        let oldLength = range.length - storage.changeInLength
+        let oldCount = oldText.utf16.count
+        if range.location != NSNotFound && NSMaxRange(range) <= storage.length &&
+            oldLength >= 0 && oldLength <= oldCount && range.location <= oldCount - oldLength {
+            return EditorTextEdit(range: NSRange(location: range.location, length: oldLength),
+                                  text: (newText as NSString).substring(with: range))
+        }
+        return singleChange(from: oldText as NSString, to: newText as NSString)
+    }
+}
+
+@MainActor
+final class FindOptionButtons: NSObject {
+    private let matchCase = NSButton()
+    private let wholeWord = NSButton()
+    private let regex = NSButton()
+    var buttons: [NSButton] { [matchCase, wholeWord, regex] }
+    var onChange: ((FindOptions) -> Void)?
+    var options: FindOptions {
+        get {
+            FindOptions(caseSensitive: matchCase.state == .on, wholeWord: wholeWord.state == .on,
+                        regularExpression: regex.state == .on)
+        }
+        set {
+            matchCase.state = newValue.caseSensitive ? .on : .off
+            wholeWord.state = newValue.wholeWord ? .on : .off
+            regex.state = newValue.regularExpression ? .on : .off
+            updateAppearance()
+        }
+    }
+
+    override init() {
+        super.init()
+        for (button, title, label) in [(matchCase, "Aa", "Match Case"), (wholeWord, "ab", "Whole Word"),
+                                       (regex, ".*", "Regular Expression")] {
+            button.setButtonType(.pushOnPushOff)
+            button.bezelStyle = .accessoryBar
+            button.controlSize = .small
+            button.image = Self.image(title, underlined: button === wholeWord)
+            button.imagePosition = .imageOnly
+            button.target = self
+            button.action = #selector(change(_:))
+            button.toolTip = label
+            button.setAccessibilityLabel(label)
+        }
+    }
+
+    func toggle(_ option: WritableKeyPath<FindOptions, Bool>) {
+        options[keyPath: option].toggle()
+        onChange?(options)
+    }
+
+    @objc private func change(_ sender: NSButton) {
+        updateAppearance()
+        onChange?(options)
+    }
+
+    private func updateAppearance() {
+        for button in buttons {
+            button.contentTintColor = button.state == .on ? .controlAccentColor : nil
+        }
+    }
+
+    static func image(_ title: String, underlined: Bool = false) -> NSImage {
+        var attributes: [NSAttributedString.Key: Any] = [
+            .font: NSFont.systemFont(ofSize: 11, weight: .semibold),
+            .foregroundColor: NSColor.black,
+        ]
+        if underlined { attributes[.underlineStyle] = NSUnderlineStyle.single.rawValue }
+        let text = NSAttributedString(string: title, attributes: attributes)
+        let size = NSSize(width: ceil(text.size().width), height: ceil(text.size().height))
+        let image = NSImage(size: size, flipped: false) { _ in
+            text.draw(at: .zero)
+            return true
+        }
+        image.isTemplate = true
+        return image
+    }
+}
+
 final class FindInput: NSView, NSTextViewDelegate {
     let input = FindFieldTextView(frame: .zero)
     private let scroll = NSScrollView()
@@ -11,6 +95,9 @@ final class FindInput: NSView, NSTextViewDelegate {
     private lazy var inputHeight = heightAnchor.constraint(equalToConstant: rowHeight)
     var onChange: (() -> Void)?
     var onReturn: (() -> Void)?
+    var onShiftReturn: (() -> Void)? {
+        didSet { input.onShiftReturn = onShiftReturn }
+    }
     var onEscape: (() -> Void)?
 
     var value: String { input.string }
@@ -185,6 +272,7 @@ final class FindFieldTextView: NSTextView {
     var singleLine = false
     var onFocusChange: (() -> Void)?
     var onReturn: (() -> Void)?
+    var onShiftReturn: (() -> Void)?
     var onEscape: (() -> Void)?
 
     override func draw(_ dirtyRect: NSRect) {
@@ -237,7 +325,12 @@ final class FindFieldTextView: NSTextView {
                     return
                 }
                 if modifiers == .shift {
-                    if !singleLine { insertNewline(nil) }
+                    if let onShiftReturn { onShiftReturn() }
+                    else if !singleLine { insertNewline(nil) }
+                    return
+                }
+                if modifiers == .control, onShiftReturn != nil, !singleLine {
+                    insertNewline(nil)
                     return
                 }
             }

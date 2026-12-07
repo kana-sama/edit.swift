@@ -38,6 +38,7 @@ final class EditorDocumentWindow: NSWindow {
     private var titlebarTrackingArea: NSTrackingArea?
     private var titlebarLayoutObservation: NSKeyValueObservation?
     private var panelSwipe = PanelSpaceSwipe()
+    var onResponderChanged: ((NSResponder?) -> Void)?
 
     func trackTitlebarPointer() {
         titlebarLayoutObservation = observe(\.contentLayoutRect, options: [.initial]) { window, _ in
@@ -88,6 +89,7 @@ final class EditorDocumentWindow: NSWindow {
             previousRingHost?.refreshFocusRing()
             let host = PanelFocusRing.host(for: firstResponder)
             if host !== previousRingHost { host?.refreshFocusRing() }
+            onResponderChanged?(firstResponder)
         }
         return true
     }
@@ -402,6 +404,8 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
     private var showedDraftRecoveryError = false
     private var syntaxHighlighting: SyntaxHighlighting?
     private(set) lazy var sidebar = DocumentSidebar(document: self, app: app)
+    private var bufferFind: BufferFind?
+    private var usesBufferFindNavigation = false
     var findSettings = FindSettings() {
         didSet { updateOccurrenceFindSettings() }
     }
@@ -590,6 +594,15 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
         window.trackTitlebarPointer()
         window.initialFirstResponder = editor
         window.makeFirstResponder(editor)
+        window.onResponderChanged = { [weak self] responder in
+            guard let self, bufferFind != nil, sidebar.searchContains(responder) else { return }
+            endBufferFind()
+        }
+        editor.onBufferEdit = { [weak self] storage, edits in
+            guard let self else { return }
+            sidebar.bufferDidEdit(storage, edits: edits)
+            bufferFind?.bufferDidEdit(storage, edits: edits)
+        }
         editor.onTextChange = { [weak self] in self?.textDidChange() }
         editor.markdownLink = { [weak self] offset, activate in self?.markdownLink(at: offset, activate: activate) ?? false }
         editor.onNavigationSelectionChange = { [weak self] in
@@ -609,6 +622,7 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
         editor.onFocusScopeChange = { [weak self] in
             guard let self else { return }
             self.sidebar.editorBufferReplaced()
+            self.bufferFind?.bufferReplaced()
             self.editor.occurrenceHighlighting.reset()
             self.editor.occurrenceHighlighting.selectionChanged()
         }
@@ -1114,7 +1128,10 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
 
     func canPerformFind(_ command: FindCommand) -> Bool {
         guard window.attachedSheet == nil else { return false }
-        if command == .find || command == .findWorkspace || findScope == .workspace {
+        if usesBufferFindNavigation, command == .next || command == .previous {
+            return hasTextDocument && bufferFind?.query.text.isEmpty == false
+        }
+        if command == .find || command == .findInSidebar || command == .findWorkspace || findScope == .workspace {
             return sidebar.canPerformFind(command)
         }
         if markdownPreview != nil {
@@ -1126,8 +1143,15 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
     }
 
     func performFind(_ requestedCommand: FindCommand) {
-        let command = requestedCommand == .findWorkspace && folderURL == nil ? .find : requestedCommand
+        let command = requestedCommand == .findWorkspace && folderURL == nil ? .findInSidebar : requestedCommand
         guard !app.isQuitting, window.attachedSheet == nil, canPerformFind(command) else { return }
+        if command == .find, markdownPreview == nil {
+            let find = bufferFind ?? BufferFind(document: self)
+            bufferFind = find
+            usesBufferFindNavigation = true
+            find.show()
+            return
+        }
         if let markdownPreview, command == .find || (findScope == .buffer && command != .findWorkspace) {
             switch command {
             case .find: sidebar.selectBufferSearch(); markdownPreview.showFind(); return
@@ -1136,7 +1160,35 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
             default: break
             }
         }
-        sidebar.performFind(command)
+        if usesBufferFindNavigation, command == .next || command == .previous {
+            bufferFind?.move(by: command == .next ? 1 : -1)
+            return
+        }
+        let transfers = command == .findInSidebar || command == .replace || command == .findWorkspace
+        let query = transfers && bufferFind?.isVisible == true ? bufferFind?.query : nil
+        if transfers { endBufferFind() }
+        sidebar.performFind(command, transferring: query)
+    }
+
+    func endBufferFind() {
+        usesBufferFindNavigation = false
+        bufferFind?.dismiss()
+    }
+
+    func handleBufferFindKey(_ event: NSEvent) -> Bool { bufferFind?.handleKey(event) == true }
+
+    func installBufferFindBar(_ bar: NSView) {
+        let area = editorContentView.safeAreaLayoutGuide
+        bar.translatesAutoresizingMaskIntoConstraints = false
+        editorContentView.addSubview(bar, positioned: .above, relativeTo: nil)
+        let preferredWidth = bar.widthAnchor.constraint(equalToConstant: 400)
+        preferredWidth.priority = .defaultHigh
+        NSLayoutConstraint.activate([
+            bar.topAnchor.constraint(equalTo: area.topAnchor, constant: 8),
+            bar.trailingAnchor.constraint(equalTo: area.trailingAnchor, constant: -12),
+            bar.leadingAnchor.constraint(greaterThanOrEqualTo: area.leadingAnchor, constant: 6),
+            preferredWidth,
+        ])
     }
 
     func canFocusSidebar(_ mode: SidebarMode) -> Bool {
@@ -1158,6 +1210,11 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
     func recheckJujutsuSidebar(available: Bool) { sidebar.recheckJujutsuAvailability(available) }
 
     func updateOccurrenceFindSettings() {
+        if let bufferFind, bufferFind.isVisible {
+            let query = bufferFind.query
+            editor.occurrenceHighlighting.updateFind(options: query.options, activeQuery: query.text)
+            return
+        }
         editor.occurrenceHighlighting.updateFind(options: findSettings.options,
                                                  activeQuery: sidebar.isSearchVisible && findScope == .buffer ? findSettings.query : nil)
     }
@@ -2840,6 +2897,7 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
         updateTitle(revealInWorktree: revealInWorktree)
         updateEditedState()
         sidebar.editorBufferReplaced()
+        bufferFind?.bufferReplaced()
         jjDocumentChanges?.bufferReplaced(openingConflictOperation: openingConflicts?.operation)
         editor.scrollRangeToVisible(editor.selectedRange())
     }
@@ -3350,6 +3408,7 @@ extension DocumentWindow {
     func setMarkdownPreview(_ enabled: Bool, focus: Bool) {
         markdownState.showsPreview = enabled
         if enabled, markdownPreview == nil {
+            endBufferFind()
             editor.setMarkdownToolTipLinks([])
             if markdownState.reading == nil {
                 markdownState.reading = .init(sourceOffset: captureFileEditorPosition().topLine?.textOffset ?? 0)
@@ -3444,6 +3503,7 @@ extension DocumentWindow {
     }
 
     private func presentMarkdownOpening(_ prepared: PreparedMarkdownOpening) {
+        endBufferFind()
         let previous = markdownPreview
         markdownRender?.cancel()
         markdownRender = nil

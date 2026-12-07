@@ -230,7 +230,7 @@ enum WorktreeCheck {
         try Data("External filesystem change".utf8).write(to: project.appending(path: "New from Finder.txt"))
         try await waitFor("refresh after an external change") { row(named: "New from Finder.txt", in: tree) != nil }
 
-        document.performFind(.find)
+        document.performFind(.findInSidebar)
         try expect(sidebar.view.isHiddenOrHasHiddenAncestor, "switch from Worktree to Search in the same sidebar")
         document.toggleSidebarFocus(.worktree)
         try expect(!sidebar.view.isHiddenOrHasHiddenAncestor, "return from Search to Worktree")

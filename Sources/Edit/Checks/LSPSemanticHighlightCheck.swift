@@ -69,7 +69,7 @@ enum LSPSemanticHighlightCheck {
                     !hasColor("WidgetAlias", in: document) && paintedColor("WidgetAlias", in: document) == SyntaxColor.type.nativeColor,
                     "let ZLS classify ambiguous declarations while Tree-sitter paints syntax")
 
-        document.performFind(.find)
+        document.performFind(.findInSidebar)
         let control = ControlPanel(app: app)
         try control.checkToggleSwitches(in: document, lspEnabled: true, treeEnabled: true, click: .lsp) {
             try captureControl($0, "switches-on")

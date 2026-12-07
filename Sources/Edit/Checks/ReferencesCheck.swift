@@ -92,7 +92,7 @@ enum ReferencesCheck {
         try expect(document.sessionDocument().referencesTreeMode == true && document.sessionDocument().searchTreeMode == nil,
                    "each sidebar remembers its own tree setting")
 
-        document.performFind(.find)
+        document.performFind(.findInSidebar)
         options.menu.performActionForItem(at: options.menu.indexOfItem(withTitle: "Tree Mode"))
         try expect(document.sessionDocument().searchTreeMode == true && document.sessionDocument().referencesTreeMode == true,
                    "Search stores its own tree setting")

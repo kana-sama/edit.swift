@@ -25,7 +25,7 @@ enum WorkspaceFindCheck {
         defer { document.window.close() }
         let window = document.window
         _ = try await app.openFile(alpha, in: document)
-        for action in [FindCommand.find, .findWorkspace] {
+        for action in [FindCommand.findInSidebar, .findWorkspace] {
             try expect(document.folderURL == nil && document.canPerformFind(action), "both Find commands are available for a standalone file")
             document.performFind(action)
             let input = try require(window.firstResponder as? FindFieldTextView, "focus Find for the standalone file")
@@ -43,12 +43,22 @@ enum WorkspaceFindCheck {
         }
         _ = try await app.openFile(root, in: document)
         document.performFind(.find)
-        let finder = try require(window.firstResponder as? FindFieldTextView, "Command-F focuses Find before a file is selected")
+        let overlay = try require(window.firstResponder as? FindFieldTextView, "Command-F on No File Open")
+        let overlayRegex = try require(descendant(in: window.contentView, of: NSButton.self) {
+            $0.toolTip == "Regular Expression" && !$0.isHiddenOrHasHiddenAncestor
+        }, "regular expression option in the overlay")
+        overlayRegex.performClick(nil)
+        set("^", in: overlay)
+        try expect(document.showsEmptyFolder && !document.isSidebarVisible && fieldValue("No results", in: window),
+                   "Command-F searches zero buffers on No File Open, including with a zero-width regex")
+        overlayRegex.performClick(nil)
+        document.performFind(.findInSidebar)
+        let finder = try require(window.firstResponder as? FindFieldTextView, "Find in Sidebar focuses Find before a file is selected")
         let scope = try require(descendant(in: window.contentView, of: ModeSelector.self) {
             $0.accessibilityLabel() == "Search scope"
         }, "Search uses the shared mode selector")
         try expect(document.showsEmptyFolder && !scope.isHiddenOrHasHiddenAncestor && scope.selectedSegment == 0,
-                   "Command-F selects Current Buffer in a folder with no open file")
+                   "Find in Sidebar selects Current Buffer in a folder with no open file")
         let buffer = try require(descendant(in: window.contentView, of: SidebarActionResultTable.self) {
             $0.accessibilityLabel() == "Search Results"
         }, "find the empty buffer results")
@@ -232,7 +242,7 @@ enum WorkspaceFindCheck {
                 (try? String(contentsOf: gamma, encoding: .utf8)) == "value gamma\r\n"
         }
 
-        document.performFind(.find)
+        document.performFind(.findInSidebar)
         try expect(document.findScope == .buffer && scope.selectedSegment == 0 &&
                    include.isHiddenOrHasHiddenAncestor && exclude.isHiddenOrHasHiddenAncestor &&
                    window.firstResponder === finder && finder.selectedRange() == NSRange(location: 0, length: finder.string.utf16.count),
@@ -388,7 +398,7 @@ enum WorkspaceFindCheck {
         try await waitFor("hold a superseded search after its first partial result") {
             headings() == ["Folder2"] && heading(at: 0)?.detailText == "1"
         }
-        document.performFind(.find)
+        document.performFind(.findInSidebar)
         set("missing", in: finder)
         finishStale.finish()
         document.performFind(.findWorkspace)
@@ -438,7 +448,7 @@ enum WorkspaceFindCheck {
     private static func checkScopeTransition(in document: DocumentWindow, scope: ModeSelector, finder: FindFieldTextView,
                                              workspace: WorkspaceFindTable, capture: (NSWindow, String) throws -> Void) async throws {
         let window = document.window
-        document.performFind(.find)
+        document.performFind(.findInSidebar)
         let menu = try require(window.toolbar?.items.compactMap { $0 as? SidebarMenuItem }.first?.options?.menu,
                                "find the Search options menu")
         menu.performActionForItem(at: menu.indexOfItem(withTitle: "Tree Mode"))

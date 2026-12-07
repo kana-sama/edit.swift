@@ -223,24 +223,25 @@ final class DocumentSidebar: NSObject, NSMenuDelegate {
 
     func canPerformFind(_ command: FindCommand) -> Bool {
         switch command {
-        case .find, .findWorkspace, .replace, .toggleSidebar: return true
+        case .find, .findInSidebar, .findWorkspace, .replace, .toggleSidebar: return true
         case .next, .previous: return search?.canPerform(command) ?? !document.findSettings.query.isEmpty
         default: return search?.canPerform(command) == true
         }
     }
 
-    func performFind(_ command: FindCommand) {
+    func performFind(_ command: FindCommand, transferring query: FindQuery? = nil) {
         switch command {
-        case .find:
+        case .find: return
+        case .findInSidebar:
             rememberFocus()
             let search = searchPanel()
             search.selectScope(.buffer, startsSearch: false)
-            search.openField(replace: false, reveal: revealSearch)
+            search.openField(replace: false, transferring: query, reveal: revealSearch)
         case .findWorkspace:
-            findInWorkspace()
+            findInWorkspace(transferring: query)
         case .replace:
             rememberFocus()
-            searchPanel().openField(replace: true, reveal: revealSearch)
+            searchPanel().openField(replace: true, transferring: query, reveal: revealSearch)
         case .toggleSidebar:
             if isVisible { hide() }
             else { showCurrentMode() }
@@ -249,10 +250,11 @@ final class DocumentSidebar: NSObject, NSMenuDelegate {
         }
     }
 
-    func findInWorkspace(_ directory: URL? = nil) {
+    func findInWorkspace(_ directory: URL? = nil, transferring query: FindQuery? = nil) {
         guard document.folderURL != nil else { return }
+        document.endBufferFind()
         rememberFocus()
-        searchPanel().openWorkspace(in: directory, reveal: revealSearch)
+        searchPanel().openWorkspace(in: directory, transferring: query, reveal: revealSearch)
     }
 
     func selectBufferSearch() { _ = search?.selectScope(.buffer) }
@@ -505,6 +507,13 @@ final class DocumentSidebar: NSObject, NSMenuDelegate {
     func revealCurrentScratch() { scratches?.revealCurrentScratch() }
 
     func editorBufferReplaced() { search?.bufferReplaced() }
+
+    func bufferDidEdit(_ storage: NSTextStorage, edits: [EditorTextEdit]?) { search?.bufferDidEdit(storage, edits: edits) }
+
+    func searchContains(_ responder: NSResponder?) -> Bool {
+        guard isSearchVisible, let view = responder as? NSView, let search else { return false }
+        return view.isDescendant(of: search.view)
+    }
 
     func searchDocumentPresented() { search?.documentPresented() }
 

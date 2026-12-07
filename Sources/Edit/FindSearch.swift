@@ -13,6 +13,11 @@ struct FindSettings: Equatable, Sendable {
     var options = FindOptions()
 }
 
+struct FindQuery: Sendable {
+    let text: String
+    let options: FindOptions
+}
+
 // Foundation produces immutable regular-expression results. Keeping the result preserves named captures.
 struct FindHit: @unchecked Sendable {
     fileprivate let result: NSTextCheckingResult

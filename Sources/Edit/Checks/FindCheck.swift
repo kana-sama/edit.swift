@@ -2,8 +2,9 @@ import AppKit
 
 @MainActor
 enum FindCheck {
-    static func run(in app: Edit) async throws {
+    static func run(in app: Edit, capture: (NSWindow) throws -> Void = { _ in }) async throws {
         try checkMatcher()
+        try await checkBufferFind(in: app, capture: capture)
 
         let document = app.makeDocument()
         let window = document.window
@@ -12,7 +13,7 @@ enum FindCheck {
 
         editor.string = "cat cat\ncat"
         editor.setSelectedRange(NSRange(location: 0, length: 3))
-        document.performFind(.find)
+        document.performFind(.findInSidebar)
         let table = try require(
             descendant(of: window.contentView, type: SidebarActionResultTable.self),
             "Find installs a native result table"
@@ -86,6 +87,166 @@ enum FindCheck {
                    !NSApplication.shared.isActive && !window.isVisible, "Find stays in the isolated hidden window")
     }
 
+    private static func checkBufferFind(in app: Edit, capture: (NSWindow) throws -> Void) async throws {
+        let document = app.makeDocument()
+        let window = document.window
+        let editor = document.editor
+        defer { window.close() }
+        let source = "cat CAT scatter cat.\nfirst\nsecond"
+        editor.string = source
+        let first = NSRange(location: 0, length: 3)
+        editor.setSelectedRange(first)
+        window.makeFirstResponder(editor)
+        window.layoutIfNeeded()
+        let scroll = document.scrollView
+        let viewport = scroll.visibleContentOrigin
+        let editorFrame = scroll.convert(scroll.bounds, to: nil)
+        let menu = try require(NSApp.mainMenu?.items.compactMap(\.submenu).first {
+            $0.item(withTitle: "Find…") != nil
+        }, "Edit menu")
+        func event(_ key: UInt16, _ text: String, _ modifiers: NSEvent.ModifierFlags = []) throws -> NSEvent {
+            try require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: modifiers, timestamp: 0,
+                windowNumber: window.windowNumber, context: nil, characters: text, charactersIgnoringModifiers: text,
+                isARepeat: false, keyCode: key), "native Find key event")
+        }
+        let commandF = try event(3, "f", .command)
+        func openFind() throws {
+            try expect(menu.performKeyEquivalent(with: commandF), "the Edit menu handles Command-F")
+        }
+        func button(_ label: String) throws -> NSButton {
+            try require(descendant(of: window.contentView, type: NSButton.self) {
+                $0.toolTip == label && !$0.isHiddenOrHasHiddenAncestor
+            }, label)
+        }
+        func status(_ value: String) -> Bool {
+            descendant(of: window.contentView, type: NSTextField.self) {
+                $0.stringValue == value && !$0.isHiddenOrHasHiddenAncestor
+            } != nil
+        }
+        func shortcut(_ key: UInt16, _ text: String, _ modifiers: NSEvent.ModifierFlags) throws {
+            try expect(app.routeWindowEvent(event(key, text, modifiers)) == nil, "Find consumes \(modifiers) \(key)")
+        }
+
+        try openFind()
+        let input = try require(window.firstResponder as? FindFieldTextView, "Command-F focuses in-buffer Find")
+        try expect(input.placeholder == "Find in Current Buffer" && input.string == "cat" && input.selectedRange() == first,
+                   "Command-F seeds a single-line selection and selects the whole query")
+        window.layoutIfNeeded()
+        try expect(!document.isSidebarVisible && scroll.visibleContentOrigin == viewport &&
+                   scroll.convert(scroll.bounds, to: nil) == editorFrame && editor.selectedRange() == first,
+                   "opening in-buffer Find keeps the editor position, size, and selection")
+        try expect(input.undoManager !== editor.undoManager, "the overlay owns its query Undo history")
+        try await waitUntil("initial active match and count") { status("1 of 3") }
+        input.setSelectedRange(NSRange(location: 2, length: 0))
+        try openFind()
+        try expect(window.firstResponder === input && input.selectedRange() == first,
+                   "repeated Command-F reselects the full query")
+
+        try button("Match Case").performClick(nil)
+        try shortcut(13, "w", [.command, .option])
+        try await waitUntil("whole-word, case-insensitive count") { status("1 of 3") }
+        let uppercase = (source as NSString).range(of: "CAT")
+        let last = (source as NSString).range(of: "cat.")
+        let third = NSRange(location: last.location, length: 3)
+        input.keyDown(with: try event(36, "\r", .shift))
+        try expect(editor.selectedRange() == third, "Shift-Return wraps to the last match")
+        input.keyDown(with: try event(36, "\r"))
+        try expect(editor.selectedRange() == first && window.firstResponder === input,
+                   "Return wraps and keeps focus in the query")
+        input.keyDown(with: try event(36, "\r"))
+        try expect(editor.selectedRange() == uppercase, "Return advances to the next whole-word match")
+        try shortcut(36, "\r", .option)
+        try expect(window.firstResponder === editor && editor.selectedRange() == uppercase &&
+                   Set(editor.caretSelections) == Set([first, uppercase, third]) && !input.isHiddenOrHasHiddenAncestor,
+                   "Option-Return selects all exact matches, keeps the primary match, and leaves Find visible")
+        try shortcut(53, "\u{1b}", [])
+        try expect(input.isHiddenOrHasHiddenAncestor && window.firstResponder === editor &&
+                   editor.caretSelections.count == 3 && editor.string == source,
+                   "Escape dismisses Find and preserves the multicursor selections")
+        document.performFind(.next)
+        try expect(editor.selectedRange() == third, "Find Next still uses the last in-buffer query")
+
+        let second = (source as NSString).range(of: "second")
+        editor.setCaretSelections([NSRange(location: second.location + 2, length: 0)])
+        try openFind()
+        try expect(input.string == "second" && input.selectedRange() == NSRange(location: 0, length: 6),
+                   "Command-F seeds the word under the caret")
+        window.makeFirstResponder(editor)
+        editor.setCaretSelections([(source as NSString).range(of: "first\nsecond")])
+        try openFind()
+        try expect(input.string == "second" && input.selectedRange() == NSRange(location: 0, length: 6),
+                   "a multiline selection keeps the remembered query selected")
+        try shortcut(15, "r", [.command, .option])
+        window.makeFirstResponder(editor)
+        editor.setCaretSelections([last])
+        try openFind()
+        try expect(input.string == #"cat\."# && input.selectedRange() == NSRange(location: 0, length: 5),
+                   "regex seeding escapes a literal selection and selects the entire escaped query")
+        input.replaceAllTextUndoably(with: "[")
+        try await waitUntil("invalid in-buffer regex") { status("Invalid regex") }
+        input.replaceAllTextUndoably(with: "cat")
+        try await waitUntil("current query supersedes the invalid regex") { status("3 of 3") }
+        window.layoutIfNeeded()
+        try capture(window)
+
+        let normalSize = window.frame.size
+        window.setContentSize(NSSize(width: 295, height: 385))
+        window.layoutIfNeeded()
+        let narrowActions = try ["Match Case", "Whole Word", "Regular Expression", "Previous Match", "Next Match",
+                                 "Open in Sidebar", "Close Find"].map { try button($0) }
+        let content = document.editorContentView
+        try expect(narrowActions.allSatisfy { content.bounds.contains($0.convert($0.bounds, to: content)) },
+                   "every Find control stays inside a narrow editor pane")
+        window.setFrame(NSRect(origin: window.frame.origin, size: normalSize), display: false)
+
+        let transition = FileManager.default.temporaryDirectory.appending(path: "buffer-find-\(UUID()).txt")
+        try Data("different file\n".utf8).write(to: transition)
+        defer { try? FileManager.default.removeItem(at: transition) }
+        let (pending, release) = AsyncStream<Void>.makeStream()
+        var staged = false
+        document.beforeInstallFileForCheck = { file in
+            guard file.url == FileBuffer.canonicalURL(transition) else { return }
+            staged = true
+            for await _ in pending { break }
+        }
+        let title = window.title
+        let opening = Task { try await app.openFile(transition, in: document) }
+        defer {
+            document.beforeInstallFileForCheck = nil
+            release.finish()
+            opening.cancel()
+        }
+        try await waitUntil("hold an incoming text buffer") { staged }
+        try expect(window.title == title && editor.string == source && status("3 of 3"),
+                   "outgoing text, title, and match count stay together while opening")
+        release.finish()
+        _ = try await opening.value
+        document.beforeInstallFileForCheck = nil
+        try expect(window.title == transition.lastPathComponent && editor.string == "different file\n" && !status("3 of 3"),
+                   "the first incoming frame pairs the new text and title and drops the old matches")
+        try await waitUntil("the incoming buffer has its own match count") { status("No results") }
+
+        let folder = FileManager.default.temporaryDirectory.appending(path: "buffer-find-\(UUID())")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        document.setFolder(folder)
+        document.performFind(.findWorkspace)
+        try expect(document.findScope == .workspace && document.isSearchSidebarVisible, "workspace Search is already open")
+        try openFind()
+        try expect(document.findScope == .workspace && window.firstResponder === input && input.string == "cat",
+                   "Command-F leaves existing Workspace scope and layout in place")
+        try button("Open in Sidebar").performClick(nil)
+        let sidebarInput = try require(window.firstResponder as? FindFieldTextView, "handoff focuses sidebar Find")
+        try expect(input.isHiddenOrHasHiddenAncestor && sidebarInput !== input &&
+                   document.findScope == .buffer && sidebarInput.string == "cat" &&
+                   sidebarInput.selectedRange() == first &&
+                   document.findSettings.options == FindOptions(caseSensitive: false, wholeWord: true, regularExpression: true),
+                   "Open in Sidebar hands off the whole query and all three options to Current Buffer")
+        document.performFind(.replace)
+        try expect((window.firstResponder as? FindFieldTextView)?.placeholder == "Replace" && document.isSearchSidebarVisible,
+                   "Replace opens in the sidebar")
+    }
+
     private static func checkQueryFocusAndUndo(in document: DocumentWindow) async throws {
         let window = document.window
         let editor = document.editor
@@ -93,18 +254,15 @@ enum FindCheck {
         editor.string = "cat cat dog. dog?"
         window.makeFirstResponder(editor)
         editor.setSelectedRange(NSRange(location: 0, length: 0))
-        let menu = try require(NSApplication.shared.mainMenu?.items.compactMap(\.submenu).first {
-            $0.item(withTitle: "Find…") != nil
-        }, "Edit menu with Find")
-        let commandF = try require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command,
-            timestamp: 0, windowNumber: window.windowNumber, context: nil, characters: "f",
-            charactersIgnoringModifiers: "f", isARepeat: false, keyCode: 3), "Command-F key event")
-        func pressFind() throws {
-            try expect(menu.performKeyEquivalent(with: commandF), "the Find menu handles Command-F")
-        }
+        let menu = try require(NSApp.mainMenu?.items.compactMap(\.submenu).first {
+            $0.item(withTitle: "Find in Sidebar") != nil
+        }, "the Edit menu")
+        let index = menu.indexOfItem(withTitle: "Find in Sidebar")
+        try expect(index >= 0, "Find in Sidebar is available in the Edit menu")
+        func pressFind() throws { menu.performActionForItem(at: index) }
 
         try pressFind()
-        let find = try require(window.firstResponder as? FindFieldTextView, "Command-F focuses the query field")
+        let find = try require(window.firstResponder as? FindFieldTextView, "Find in Sidebar focuses the query field")
         let table = try require(descendant(of: window.contentView, type: SidebarActionResultTable.self), "query results")
         let undo = try require(find.undoManager, "the query has its own Undo history")
         try expect(undo !== editor.undoManager, "query Undo is independent of document Undo")
@@ -124,11 +282,11 @@ enum FindCheck {
         table.selectRowIndexes(IndexSet(integer: 1), byExtendingSelection: false)
         try pressFind()
         try expect(window.firstResponder === find && find.selectedRange() == NSRange(location: 0, length: 3),
-                   "Command-F focuses and selects the whole existing query from the results")
+                   "Find in Sidebar focuses and selects the whole existing query from the results")
         find.setSelectedRange(NSRange(location: 2, length: 0))
         try pressFind()
         try expect(window.firstResponder === find && find.selectedRange() == NSRange(location: 0, length: 3),
-                   "repeating Command-F stays in Find and selects all again")
+                   "repeating Find in Sidebar stays in Find and selects all again")
 
         document.performFind(.toggleRegex)
         window.makeFirstResponder(editor)
@@ -137,7 +295,7 @@ enum FindCheck {
         try editQuery { try pressFind() }
         try expect(window.firstResponder === find && find.string == #"dog\."# &&
                    find.selectedRange() == NSRange(location: 0, length: 5) && editor.selectedRange() == selection,
-                   "Command-F seeds and selects the literal editor selection in regex mode")
+                   "Find in Sidebar seeds and selects the literal editor selection in regex mode")
         try await waitUntil("the literal selection finds only dog with a period") { table.numberOfRows == 1 }
         document.performFind(.toggleSidebar)
         editor.setSelectedRange(NSRange(location: 0, length: 0))
@@ -167,7 +325,7 @@ enum FindCheck {
         }
         typeReplacement("first")
         try pressFind()
-        try expect(window.firstResponder === find, "Command-F moves focus from Replace to Find")
+        try expect(window.firstResponder === find, "Find in Sidebar moves focus from Replace to Find")
         document.performFind(.replace)
         typeReplacement("second")
         try expect(replace.tryToPerform(Selector(("undo:")), with: nil) && replace.string == "first" && find.string == #"dog\."#,
@@ -179,7 +337,7 @@ enum FindCheck {
         defer { document.window.close() }
         editor.string = "cat cat cat"
         editor.setSelectedRange(NSRange(location: 0, length: 3))
-        document.performFind(.find)
+        document.performFind(.findInSidebar)
         let table = try require(descendant(of: document.window.contentView, type: SidebarActionResultTable.self), "find the results")
         try await waitUntil("three initial matches") { table.numberOfRows == 3 }
         table.selectRowIndexes(IndexSet(integer: 1), byExtendingSelection: false)
@@ -222,11 +380,11 @@ enum FindCheck {
 
         _ = try await app.openFile(file, in: first)
         _ = try await app.openFile(file, in: second)
-        try type("alpha", command: .find, in: first)
+        try type("alpha", command: .findInSidebar, in: first)
         first.performFind(.toggleCase)
         try type("first replacement", command: .replace, in: first)
         try setWidth(240, in: first)
-        try type("B.ta", command: .find, in: second)
+        try type("B.ta", command: .findInSidebar, in: second)
         second.performFind(.toggleRegex)
         try type("second replacement", command: .replace, in: second)
         second.performFind(.toggleReplace)
@@ -265,7 +423,7 @@ enum FindCheck {
         restored[1].performFind(.toggleSidebar)
         try expect(restored[1].isSidebarVisible && restored[1].sidebarMode == .search,
                    "Command-B restores a legacy Search sidebar")
-        restored[1].performFind(.find)
+        restored[1].performFind(.findInSidebar)
         let secondField = try require(restored[1].window.firstResponder as? FindFieldTextView, "the restored second query field")
         let secondTable = try require(descendant(of: restored[1].window.contentView, type: SidebarActionResultTable.self),
                                       "the second sidebar opens on demand")
@@ -282,7 +440,7 @@ enum FindCheck {
             try expect(document.isSidebarVisible && document.scratchOutline != nil &&
                        picker.modePicker?.selectedItem?.title == "Scratches",
                        "Command-B shows Scratches when a folderless window has no saved sidebar mode")
-            document.performFind(.find)
+            document.performFind(.findInSidebar)
             let field = try require(document.window.firstResponder as? FindFieldTextView, "empty search field")
             try expect(field.string.isEmpty, "windows without saved search state start with an empty query")
         }
@@ -292,7 +450,7 @@ enum FindCheck {
         let window = document.window
         let editor = document.editor
         editor.string = "cat cat\ncat"
-        document.performFind(.find)
+        document.performFind(.findInSidebar)
         let find = try require(window.firstResponder as? FindFieldTextView, "Return check Find field")
         let table = try require(descendant(of: window.contentView, type: SidebarActionResultTable.self), "Return check results")
         let pressReturn = try require(
@@ -339,8 +497,8 @@ enum FindCheck {
         document.performFind(.toggleReplace)
         find.insertText("cat", replacementRange: NSRange(location: 0, length: find.string.utf16.count))
         find.keyDown(with: pressReturn)
-        document.performFind(.find)
-        try await waitUntil("Command-F keeps Find focused instead of yielding to a pending result") {
+        document.performFind(.findInSidebar)
+        try await waitUntil("Find in Sidebar keeps Find focused instead of yielding to a pending result") {
             table.numberOfRows == 2 && window.firstResponder === find && document.isSidebarVisible
         }
     }
@@ -358,7 +516,7 @@ enum FindCheck {
         let window = document.window
         let editor = document.editor
         _ = try await app.openFile(first, in: document)
-        document.performFind(.find)
+        document.performFind(.findInSidebar)
         let field = try require(window.firstResponder as? FindFieldTextView, "Find starts in its query field")
         let table = try require(descendant(of: window.contentView, type: SidebarActionResultTable.self), "Find result focus table")
         func key(_ characters: String, code: UInt16) throws -> NSEvent {
@@ -383,16 +541,16 @@ enum FindCheck {
         table.keyDown(with: space)
         try expect(window.firstResponder === editor && editor.selectedRange() == caretAfter("cat two"),
                    "Space opens the selected match after its text")
-        document.performFind(.find)
+        document.performFind(.findInSidebar)
         try expect(window.firstResponder === field && table.selectedRow == 1 && field.string == "cat",
-                   "Command-F focuses the query without clearing the active match after Space")
+                   "Find in Sidebar focuses the query without clearing the active match after Space")
 
         window.makeFirstResponder(table)
         table.keyDown(with: enter)
         try expect(window.firstResponder === editor && editor.selectedRange() == caretAfter("cat two"),
                    "Return opens the same selected match")
         editor.insertText("cat zero\n", replacementRange: NSRange(location: 0, length: 0))
-        document.performFind(.find)
+        document.performFind(.findInSidebar)
         try await waitUntil("the active result follows an earlier insertion without stealing Find focus") {
             table.numberOfRows == 5 && window.firstResponder === field && table.selectedRow == 2
         }
@@ -402,7 +560,7 @@ enum FindCheck {
 
         let removedMatch = (editor.string as NSString).range(of: "cat two")
         editor.insertText("gone two", replacementRange: removedMatch)
-        document.performFind(.find)
+        document.performFind(.findInSidebar)
         try await waitUntil("the next surviving match becomes active without stealing Find focus") {
             table.numberOfRows == 4 && window.firstResponder === field && table.selectedRow == 2
         }
@@ -411,8 +569,8 @@ enum FindCheck {
         try expect(editor.selectedRange() == caretAfter("cat three"), "the next row opens the following match")
 
         _ = try await app.openFile(second, in: document)
-        document.performFind(.find)
-        try await waitUntil("Command-F on another file starts at its query field") {
+        document.performFind(.findInSidebar)
+        try await waitUntil("Find in Sidebar on another file starts at its query field") {
             table.numberOfRows == 2 && window.firstResponder === field && table.selectedRow == -1
         }
         field.keyDown(with: enter)
@@ -424,14 +582,14 @@ enum FindCheck {
                    editor.string.contains("cat last"), "Space opens a result with Replace visible")
         let lastMatch = (editor.string as NSString).range(of: "cat last")
         editor.insertText("gone last", replacementRange: lastMatch)
-        document.performFind(.find)
+        document.performFind(.findInSidebar)
         try await waitUntil("removing the last match wraps to the first remaining result") {
             table.numberOfRows == 1 && window.firstResponder === field && table.selectedRow == 0
         }
         window.makeFirstResponder(table)
         table.keyDown(with: space)
         editor.insertText("no matches", replacementRange: NSRange(location: 0, length: editor.string.utf16.count))
-        document.performFind(.find)
+        document.performFind(.findInSidebar)
         try await waitUntil("an empty result list returns focus to Find") {
             table.numberOfRows == 0 && window.firstResponder === field
         }
@@ -449,7 +607,7 @@ enum FindCheck {
             String(repeating: "fn example() {}\n", count: 70) + "use third::Item;\nuse fourth::Item;\n"
         editor.string = text
         document.setSyntaxLanguage(.rust)
-        document.performFind(.find)
+        document.performFind(.findInSidebar)
         let input = try require(window.firstResponder as? FindFieldTextView, "Find input for the render check")
         let table = try require(descendant(of: window.contentView, type: SidebarActionResultTable.self), "render check result table")
         let manager = try require(editor.textLayoutManager, "TextKit 2 for the render check")
@@ -617,7 +775,7 @@ enum FindCheck {
         editor.textLayoutManager?.textViewportLayoutController.layoutViewport()
         document.scrollView.reflectScrolledClipView(clip)
         let origin = scroll.visibleContentOrigin
-        document.performFind(.find)
+        document.performFind(.findInSidebar)
         try await Task.sleep(for: .milliseconds(30))
         let openedOrigin = scroll.visibleContentOrigin
         try expect(abs(openedOrigin.x - origin.x) < 1 && abs(openedOrigin.y - origin.y) < 1,
@@ -968,7 +1126,7 @@ enum FindCheck {
             try expect(window.firstResponder === document.worktreeSidebar?.outline, "focus Worktree on opening")
             try closeSidebar()
 
-            document.performFind(.find)
+            document.performFind(.findInSidebar)
             try checkOpened(.search)
             try expect(window.firstResponder is FindFieldTextView, "focus Find on opening")
             try closeSidebar()
@@ -986,14 +1144,14 @@ enum FindCheck {
         try expect(document.sidebarMode == .search && document.sessionDocument().sidebarMode == nil,
                    "a new folder window defaults to Search and has no remembered mode")
 
-        app.openFind(nil)
-        let findField = try require(window.firstResponder as? FindFieldTextView, "Command-F focuses Find")
+        app.openSidebarFind(nil)
+        let findField = try require(window.firstResponder as? FindFieldTextView, "Find in Sidebar focuses Find")
         try expect(document.isSidebarVisible && document.sidebarMode == .search,
-                   "Command-F reveals a hidden sidebar in Search mode")
-        app.openFind(nil)
+                   "Find in Sidebar reveals a hidden sidebar in Search mode")
+        app.openSidebarFind(nil)
         try expect(document.isSidebarVisible && window.firstResponder === findField,
-                   "repeating Command-F keeps focus in Find")
-        app.openFind(nil)
+                   "repeating Find in Sidebar keeps focus in Find")
+        app.openSidebarFind(nil)
         let viewMenu = try require(NSApplication.shared.mainMenu?.item(withTitle: "View")?.submenu,
                                    "the View menu handles sidebar shortcuts")
         let focusScratches = try require(
@@ -1008,7 +1166,7 @@ enum FindCheck {
         try expect(viewMenu.performKeyEquivalent(with: focusScratches) && document.sidebarMode == .scratches &&
                    document.isSidebarVisible && window.firstResponder === document.editor,
                    "repeating Shift-Command-W keeps Scratches visible and returns to the editor")
-        app.openFind(nil)
+        app.openSidebarFind(nil)
         app.toggleWorktreeSidebar(nil)
         let outline = try require(document.worktreeSidebar?.outline, "Command-Shift-E focuses Worktree")
         try expect(document.isSidebarVisible && document.sidebarMode == .worktree && window.firstResponder === outline,
@@ -1017,13 +1175,13 @@ enum FindCheck {
         try expect(document.isSidebarVisible && document.sidebarMode == .worktree && window.firstResponder === document.editor,
                    "repeating Shift-Command-E keeps Worktree visible and returns to the editor")
         app.toggleWorktreeSidebar(nil)
-        app.openFind(nil)
+        app.openSidebarFind(nil)
         try expect(document.sidebarMode == .search && window.firstResponder === findField,
-                   "Command-F switches from focused Worktree to Find")
-        app.openFind(nil)
+                   "Find in Sidebar switches from focused Worktree to Find")
+        app.openSidebarFind(nil)
         try expect(document.isSidebarVisible && document.sidebarMode == .search && window.firstResponder === findField,
-                   "repeating Command-F still focuses Find after switching from Worktree")
-        app.openFind(nil)
+                   "repeating Find in Sidebar still focuses Find after switching from Worktree")
+        app.openSidebarFind(nil)
         window.layoutIfNeeded()
         let ellipsis = try sidebarMenu(in: window)
         let title = try sidebarMenu(in: window, showsTitle: true)
@@ -1147,16 +1305,16 @@ enum FindCheck {
         try expect(document.isSidebarVisible && document.sidebarMode == .worktree &&
                    window.firstResponder === document.editor,
                    "Command-B reopens the tree and keeps editor focus")
-        app.openFind(nil)
+        app.openSidebarFind(nil)
         try expect(document.isSidebarVisible && document.sidebarMode == .search &&
-                   window.firstResponder is FindFieldTextView, "Command-F switches an open tree directly to Search")
+                   window.firstResponder is FindFieldTextView, "Find in Sidebar switches an open tree directly to Search")
 
         document.toggleSidebarFocus(.worktree)
         app.toggleSidebar(nil)
         document.sidebar.width = 185
-        app.openFind(nil)
+        app.openSidebarFind(nil)
         try expect(document.isSidebarVisible && document.sidebarMode == .search &&
-                   window.firstResponder is FindFieldTextView, "Command-F also switches a hidden tree directly to Search")
+                   window.firstResponder is FindFieldTextView, "Find in Sidebar also switches a hidden tree directly to Search")
         try checkHeader()
         try expect(sidebar.frame.width >= split.splitViewItems[0].minimumThickness,
                    "a stored narrower sidebar width still fits the header")
@@ -1276,11 +1434,11 @@ enum FindCheck {
                    "a real line break is matchable only inside the same focused range")
     }
 
-    private static func descendant<T: NSView>(of root: NSView?, type: T.Type) -> T? {
+    private static func descendant<T: NSView>(of root: NSView?, type: T.Type, where predicate: (T) -> Bool = { _ in true }) -> T? {
         guard let root else { return nil }
-        if let view = root as? T { return view }
+        if let view = root as? T, predicate(view) { return view }
         for child in root.subviews {
-            if let view = descendant(of: child, type: type) { return view }
+            if let view = descendant(of: child, type: type, where: predicate) { return view }
         }
         return nil
     }

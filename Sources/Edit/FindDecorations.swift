@@ -2,6 +2,12 @@ import AppKit
 
 @MainActor
 final class FindDecorations {
+    private struct OverlayMatches {
+        var snapshot: String
+        var ranges: [NSRange]
+        var selected: NSRange?
+    }
+
     private struct PreviewRows {
         let text: String
         let rows: EditorTextRows
@@ -13,6 +19,7 @@ final class FindDecorations {
     private var selected: NSRange?
     private var preview: (NSRange, String)?
     private var snapshot = ""
+    private var overlayMatches: OverlayMatches?
     private var matchRects: [NSRect] = []
     private var activeRects: [NSRect] = []
     private var previewAccessibility: NSView?
@@ -57,18 +64,45 @@ final class FindDecorations {
 
     func clearActiveMatch() { selected = nil }
 
+    func showOverlayMatches(in snapshot: String, ranges: [NSRange], selected: NSRange?) {
+        overlayMatches = OverlayMatches(snapshot: snapshot, ranges: ranges, selected: selected)
+        layout()
+    }
+
+    func overlaySourceDidEdit(_ storage: NSTextStorage, edits: [EditorTextEdit]?, checkingBoundaries: Bool) {
+        guard var matches = overlayMatches, !matches.ranges.isEmpty else { return }
+        let text = storage.string
+        let changes = edits ?? [EditorTextEdit.change(in: storage, from: matches.snapshot, to: text)]
+        matches.snapshot = text
+        matches.ranges = EditorTextEdit.moving(matches.ranges, through: changes, checkingBoundaries: checkingBoundaries)
+        matches.selected = matches.selected.flatMap {
+            EditorTextEdit.moving([$0], through: changes, checkingBoundaries: checkingBoundaries).first
+        }
+        overlayMatches = matches
+    }
+
+    func hideOverlayMatches() {
+        guard overlayMatches != nil else { return }
+        overlayMatches = nil
+        layout()
+    }
+
     func layout() {
         guard let editor, let manager = editor.textLayoutManager, !layingOut else { return }
         layingOut = true
         defer { layingOut = false }
 
-        if (ranges.isEmpty && selected == nil && preview == nil) || editor.string != snapshot {
+        let ranges = overlayMatches?.ranges ?? self.ranges
+        let selected = overlayMatches == nil ? self.selected : overlayMatches?.selected
+        let showsPreview = overlayMatches == nil && preview != nil
+        if (ranges.isEmpty && selected == nil && !showsPreview) || editor.string != (overlayMatches?.snapshot ?? snapshot) {
             setHighlightRects(matches: [], active: [], in: editor)
             clearRenderedPreview()
             return
         }
 
-        updatePreview(in: editor)
+        if showsPreview { updatePreview(in: editor) }
+        else { clearRenderedPreview() }
         guard let viewport = manager.textViewportLayoutController.viewportRange else {
             setHighlightRects(matches: [], active: [], in: editor)
             return
@@ -93,7 +127,7 @@ final class FindDecorations {
         }
 
         var matchRects: [NSRect] = []
-        var index = firstRangeEnding(after: visible.location)
+        var index = firstRangeEnding(after: visible.location, in: ranges)
         while index < ranges.count && ranges[index].location < NSMaxRange(visible) {
             let range = ranges[index]
             if range != selected && previewSourceRange.map({ NSIntersectionRange($0, range).length == 0 }) != false {
@@ -127,7 +161,7 @@ final class FindDecorations {
         }
     }
 
-    private func firstRangeEnding(after offset: Int) -> Int {
+    private func firstRangeEnding(after offset: Int, in ranges: [NSRange]) -> Int {
         var lower = 0
         var upper = ranges.count
         while lower < upper {
