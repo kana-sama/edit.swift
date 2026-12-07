@@ -14,11 +14,15 @@ extension LanguageServerCheck {
         let zig = root.appending(path: "Fixture.zig")
         let plain = root.appending(path: "Plain.txt")
         let source = """
+            const std = @import("std");
+
+            fn f(solve: u32, input: u32) void { _ = solve + input; }
+            fn readInput() !u32 { return 1; }
             fn sum(first: u32, second: u32) u32 { return first + second; }
             fn h(gender: u32) u32 { return gender; }
             fn g(name: u32, surname: u32, age: u32) u32 { return name + surname + age; }
 
-            pub fn example() u32 {
+            pub fn example(gpa: std.mem.Allocator) !u32 {
                 const greeting = "🧩"; const inferred = @as(u32, 4);
                 _ = greeting;
                 _ = inferred;
@@ -26,11 +30,18 @@ extension LanguageServerCheck {
                 const x = abc;
                 const y = g(x, 2, h(3));
                 const z = h(y);
-                const long_name_for_the_alignment_check = h(z);
-                const total = g(long_name_for_the_alignment_check, long_name_for_the_alignment_check, z);
+                const long_name_for_the_right_column_alignment_check = h(z);
+                const total = g(long_name_for_the_right_column_alignment_check, long_name_for_the_right_column_alignment_check, z);
                 const final = h(total);
                 _ = final;
                 const solve1: u32 = 12;
+                const input = readInput;
+                f(solve1, try input());
+                f(solve1, 10);
+                const n = try std.fmt.parseInt(u32, "42", 10);
+                const bytes = try gpa.alloc(u8, n);
+                defer gpa.free(bytes);
+                _ = @sin(1.0);
                 return sum(solve1, 34);
             }
 
@@ -44,7 +55,7 @@ extension LanguageServerCheck {
         let editor = document.editor
         let features = document.languageFeatures
         let window = document.window
-        window.setContentSize(NSSize(width: 1150, height: 600))
+        window.setContentSize(NSSize(width: 1150, height: 675))
         let typeOffset = (source as NSString).range(of: "inferred").location
         let clickedLine = (source as NSString).range(of: "const x = abc;").location
         let clickedHint = clickedLine + "const ".utf16.count
@@ -89,14 +100,14 @@ extension LanguageServerCheck {
         let following = (source as NSString).range(of: "const final").location
         guard let longFrame = firstFrame(longLine), let longRow = editor.laidOutLineBounds(at: longLine),
               let scroll = editor.enclosingScrollView else { throw Failure("locate the wide call and buffer") }
-        func midpoint() -> CGFloat {
+        func hintColumn() -> CGFloat {
             let width = scroll.contentView.bounds.width - scroll.contentInsets.left - scroll.contentInsets.right
-            return ceil(scroll.visibleContentOrigin.x + width / 2)
+            return ceil(scroll.visibleContentOrigin.x + width * 0.75)
         }
-        try expect(frame.minX > row.maxX && x.minX == midpoint() && x.minX == y.minX && y.minX == z.minX
+        try expect(frame.minX > row.maxX && x.minX == hintColumn() && x.minX == y.minX && y.minX == z.minX
                    && firstFrame(following)?.minX == x.minX && frame.minX == x.minX,
                    "keep short rows in one column across gaps and wide calls")
-        try expect(longRow.maxX > midpoint() && longFrame.minX > longRow.maxX,
+        try expect(longRow.maxX > hintColumn() && longFrame.minX > longRow.maxX,
                    "move only the wide call’s labels past its code")
         try expect(!editor.inlayHints.hints.contains { $0.label.hasPrefix("abc:") },
                    "leave an explicitly typed binding unannotated")
@@ -106,6 +117,18 @@ extension LanguageServerCheck {
             try expect(editor.inlayHints.activeForCheck == [name] && firstFrame(callOffset) == y,
                        "highlight only \(name) without moving the hint: \(editor.inlayHints.activeForCheck)")
         }
+        let mixed = (source as NSString).range(of: "f(solve1, 10)").location
+        let parse = (source as NSString).range(of: "parseInt").location
+        let base = (source as NSString).range(of: "10);", options: .backwards).location
+        try await wait("show the full signature when the base is a literal") {
+            hasHint("parseInt(T, buf, base)", at: parse)
+        }
+        try expect(hasHint("f(solve, input)", at: mixed) &&
+                   editor.inlayHints.hints.filter { $0.label == "f(solve, input)" }.count == 1 &&
+                   !editor.inlayHints.hints.contains { $0.label.hasPrefix("@sin(") || $0.label.hasPrefix("alloc(") },
+                   "omit simple Zig calls and keep both parameter names for a mixed call")
+        editor.setSelectedRange(caret(base))
+        try expect(editor.inlayHints.activeForCheck == ["base"], "highlight the integer base")
         try capture(document.window)
 
         func mouse(_ type: NSEvent.EventType, at offset: Int) throws -> NSEvent {
@@ -173,9 +196,9 @@ extension LanguageServerCheck {
         editor.layoutViewportPreservingScroll()
         let initializerEnd = (source as NSString).range(of: "u32, 4").upperBound
         let wrapped = editor.laidOutLineBounds(at: initializerEnd)
-        try expect(midpoint() < x.minX && firstFrame(clickedHint)?.minX == midpoint()
-                   && editor.inlayHints.framesForCheck.allSatisfy { $0.minX >= midpoint() },
-                   "keep truncated hints in the right half after resizing")
+        try expect(hintColumn() < x.minX && firstFrame(clickedHint)?.minX == hintColumn()
+                   && editor.inlayHints.framesForCheck.allSatisfy { $0.minX >= hintColumn() },
+                   "keep truncated hints in the right quarter after resizing")
         toggle.run(in: document)
         editor.layoutViewportPreservingScroll()
         try expect(wrapped != nil && wrapped == editor.laidOutLineBounds(at: initializerEnd),
@@ -250,16 +273,52 @@ extension LanguageServerCheck {
             .compactMap { $0.hint(in: index, language: .swift) }
         try expect(decoded == [.init(offset: 2, label: "a:")], "decode composite labels, trim spacing and reject a split surrogate")
         try checkZigInlayLabels()
+        try await checkZigSignatureFilters()
         let sample = #"send("),", value); missing(value); next(1);"#
         let quoted = NSRange(location: 5, length: 4)
         let second = (sample as NSString).range(of: "value").location
         let one = (sample as NSString).range(of: "1").location
         let partial = try await InlaySignatures.labels([
             .init(offset: second, label: "data:"), .init(offset: one, label: "size:"),
-        ], in: sample, ignoring: [quoted])
+        ], in: sample, language: .zig, ignoring: [quoted])
         try expect(partial.map(\.label) == ["send(data)", "next(size)"] &&
                    partial[0].parameters.first?.argument.location == second - 1,
                    "skip punctuation in strings and never guess missing parameter names")
+    }
+
+    private static func checkZigSignatureFilters() async throws {
+        func check(_ source: String, _ names: [String], _ expected: [String], language: SyntaxLanguage = .zig) async throws {
+            // Mark each position for which the server supplies a name.
+            let pieces = source.components(separatedBy: "|")
+            try expect(pieces.count == names.count + 1, "match the server labels in \(source)")
+            var offset = 0
+            let hints = zip(pieces, names).map { piece, name in
+                offset += piece.utf16.count
+                return LSPInlayHint(offset: offset, label: name + ":")
+            }
+            let labels = try await InlaySignatures.labels(hints, in: pieces.joined(), language: language, ignoring: [])
+            try expect(labels.map(\.label) == expected, "filter \(source), got \(labels.map(\.label))")
+        }
+        for builtin in ["@import", "@abs", "@splat", "@sin", "@intCast", "@sizeOf"] {
+            try await check("\(builtin)(|x)", ["value"], [])
+        }
+        try await check("@max(|x, |y)", ["a", "b"], [])
+        try await check("@memcpy(|a, |b)", ["dest", "source"], ["@memcpy(dest, source)"])
+        try await check("std.mem.eql(|u8, |a, |b)", ["T", "a", "b"], [])
+        try await check("custom.mem.eql(|u8, |a, |b)", ["T", "a", "b"], ["eql(T, a, b)"])
+        try await check("std.mem.Allocator.alloc(|a, |u8, |4)", ["self", "T", "n"], [])
+        try await check("a.alloc(|u8, |4)", ["T", "n"], [])
+        try await check("other.alloc(|x, |4)", ["flags", "index"], ["alloc(flags, index)"])
+        try await check("f(|solve1, |try input(),)", ["solve", "input"], [])
+        try await check("f(|self.allocator, |try input())", ["gpa", "input"], [])
+        try await check("f(|self.allocator, |10)", ["gpa", "size"], ["f(gpa, size)"])
+        try await check("f(|solve1, unknown)", ["solve"], ["f(solve)"])
+        try await check("f(|solve1 + other)", ["solve"], ["f(solve)"])
+        try await check(#"f(|"solve1")"#, ["solve"], ["f(solve)"])
+        try await check("fmt.parseInt(|T, |buf, |10)", ["T", "buf", "base"], ["parseInt(T, buf, base)"])
+        try await check("@abs(|h(|3))", ["value", "gender"], ["h(gender)"])
+        try await check("h(|@abs(|x))", ["gender", "value"], ["h(gender)"])
+        try await check("f(|solve1, |input)", ["solve", "input"], ["f(solve, input)"], language: .swift)
     }
 
     private static func checkZigInlayLabels() throws {

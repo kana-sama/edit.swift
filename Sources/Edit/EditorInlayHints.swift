@@ -101,12 +101,15 @@ final class EditorInlayHints {
         let visible = editor.charRange(viewport, in: layout)
         let messages = editor.diagnosticMessageFrames(in: visible)
         let font = MonospaceFont.regular.at((editor.font ?? EditorTextView.defaultFont).pointSize * 0.75)
-        // The scroll view extends under glass panels. Center the column in the exposed buffer.
+        // The scroll view extends under glass panels. Measure from the exposed buffer’s leading edge.
         let scroll = editor.enclosingScrollView
         let left = scroll?.visibleContentOrigin.x ?? editor.visibleRect.minX
         let right = scroll.map { $0.contentView.bounds.maxX - $0.contentInsets.right } ?? editor.visibleRect.maxX
-        let column = ceil((left + right) / 2)
+        let column = ceil(left + (right - left) * 0.75)
         let edge = min(right, editor.visibleRect.maxX) - 8
+        let ellipsis = CTLineCreateWithAttributedString(NSAttributedString(string: "…", attributes: [
+            .font: font, .foregroundColor: NSColor.secondaryLabelColor,
+        ]))
         var result: [Placement] = []
         for hint in hints[firstHint(at: visible.location)..<firstHint(at: visible.upperBound)] {
             guard let row = editor.laidOutLineMetrics(at: hint.offset) else { continue }
@@ -137,7 +140,7 @@ final class EditorInlayHints {
             let available = edge - x
             if width > available {
                 guard available > font.pointSize * 2,
-                      let truncated = CTLineCreateTruncatedLine(line, available, .end, nil) else { continue }
+                      let truncated = CTLineCreateTruncatedLine(line, available, .end, ellipsis) else { continue }
                 line = truncated
                 width = CTLineGetTypographicBounds(line, nil, nil, nil)
             }

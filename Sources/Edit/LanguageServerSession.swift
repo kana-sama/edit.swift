@@ -328,7 +328,8 @@ final class LanguageServerSession {
         try validate(revision: snapshot.revision, generation: generation)
         guard !hints.isEmpty, let language = snapshot.language else { return hints }
         let context = await analysis.request(in: snapshot.text, language: language).value
-        let labels = try await InlaySignatures.labels(hints, in: snapshot.text, ignoring: context?.ignoredRanges ?? [])
+        let labels = try await InlaySignatures.labels(hints, in: snapshot.text, language: language,
+                                                     ignoring: context?.ignoredRanges ?? [])
         try validate(revision: snapshot.revision, generation: generation)
         return labels
     }
