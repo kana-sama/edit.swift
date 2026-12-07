@@ -4,7 +4,6 @@ import CoreText
 /// Paint beside laid-out source rows. Hints never participate in TextKit measurement or hit testing.
 @MainActor
 final class EditorInlayHints {
-    private static let showsBackground = Bundle.main.object(forInfoDictionaryKey: "EditInlayHintBackground") as? Bool ?? true
     private weak var editor: EditorTextView?
     private(set) var hints: [LSPInlayHint] = []
     private var transientBaseline: [LSPInlayHint]?
@@ -77,19 +76,10 @@ final class EditorInlayHints {
         selectionDidChange()
     }
 
-    private struct Row {
-        let bounds: NSRect
-        let baseline: CGFloat
-        let start: CGFloat
-        var hints: [LSPInlayHint]
-    }
-
     private struct Placement {
         let frame: NSRect
         let baseline: CGFloat
         let line: CTLine
-        let inset: CGFloat
-        let verticalInset: CGFloat
         let active: [NSRange]
         let label: String
     }
@@ -105,81 +95,54 @@ final class EditorInlayHints {
         return start
     }
 
-    private func rows(in editor: EditorTextView) -> [Row] {
-        guard !isEmpty, let layout = editor.textLayoutManager,
+    private func placements() -> [Placement] {
+        guard !isEmpty, let editor, let layout = editor.textLayoutManager,
               let viewport = layout.textViewportLayoutController.viewportRange else { return [] }
         let visible = editor.charRange(viewport, in: layout)
         let messages = editor.diagnosticMessageFrames(in: visible)
-        var rows: [Row] = []
+        let font = MonospaceFont.regular.at((editor.font ?? EditorTextView.defaultFont).pointSize * 0.75)
+        // The scroll view extends under glass panels. Center the column in the exposed buffer.
+        let scroll = editor.enclosingScrollView
+        let left = scroll?.visibleContentOrigin.x ?? editor.visibleRect.minX
+        let right = scroll.map { $0.contentView.bounds.maxX - $0.contentInsets.right } ?? editor.visibleRect.maxX
+        let column = ceil((left + right) / 2)
+        let edge = min(right, editor.visibleRect.maxX) - 8
+        var result: [Placement] = []
         for hint in hints[firstHint(at: visible.location)..<firstHint(at: visible.upperBound)] {
             guard let row = editor.laidOutLineMetrics(at: hint.offset) else { continue }
-            if rows.last?.bounds.minY != row.bounds.minY {
+            let x: CGFloat
+            if let previous = result.last, previous.frame.minY == row.bounds.minY {
+                x = previous.frame.maxX + font.pointSize * 1.2
+            } else {
                 let lens = editor.testCodeLens?.trailingEdge(on: row.bounds) ?? 0
                 let message = messages[row.bounds.minY] ?? 0
-                let start = max(row.bounds.maxX, lens, message) + 16
-                rows.append(Row(bounds: row.bounds, baseline: row.baseline, start: start, hints: []))
+                x = max(column, max(row.bounds.maxX, lens, message) + 20)
             }
-            rows[rows.count - 1].hints.append(hint)
-        }
-        return rows
-    }
-
-    private func placements() -> [Placement] {
-        guard let editor, !isEmpty else { return [] }
-        let rows = rows(in: editor)
-        let sourceFont = editor.font ?? EditorTextView.defaultFont
-        let font = MonospaceFont.regular.at(sourceFont.pointSize * 0.75)
-        let limit = ("000000000000" as NSString).size(withAttributes: [.font: sourceFont]).width
-        let edge = editor.visibleRect.maxX - 8
-        let inset = font.pointSize / 3
-        let margin = font.pointSize * 0.28
-        var result: [Placement] = []
-        var i = 0
-        while i < rows.count {
-            var end = i + 1
-            var left = rows[i].start
-            var right = left
-            // Bound the spread of the whole group, including gradually lengthening lines.
-            while end < rows.count, rows[end].bounds.minY <= rows[end - 1].bounds.maxY + 1 {
-                let x = rows[end].start
-                guard max(right, x) - min(left, x) <= limit else { break }
-                left = min(left, x)
-                right = max(right, x)
-                end += 1
+            guard x < edge else { continue }
+            let text = NSMutableAttributedString(string: hint.label, attributes: [
+                .font: font, .foregroundColor: NSColor.secondaryLabelColor,
+            ])
+            var active: [NSRange] = []
+            for caret in carets {
+                let relative = caret - hint.offset
+                guard let match = hint.parameters.last(where: {
+                    $0.argument.location <= relative && relative <= $0.argument.upperBound
+                }) else { continue }
+                text.addAttributes([.foregroundColor: NSColor.controlAccentColor,
+                                    .font: MonospaceFont.bold.at(font.pointSize)], range: match.name)
+                active.append(match.name)
             }
-            for row in rows[i..<end] {
-                var x = right
-                for hint in row.hints {
-                    let text = NSMutableAttributedString(string: hint.label, attributes: [
-                        .font: font, .foregroundColor: NSColor.secondaryLabelColor,
-                    ])
-                    var active: [NSRange] = []
-                    for caret in carets {
-                        let relative = caret - hint.offset
-                        guard let match = hint.parameters.last(where: {
-                            $0.argument.location <= relative && relative <= $0.argument.upperBound
-                        }) else { continue }
-                        text.addAttributes([.foregroundColor: NSColor.controlAccentColor,
-                                            .font: MonospaceFont.bold.at(font.pointSize)], range: match.name)
-                        active.append(match.name)
-                    }
-                    var line = CTLineCreateWithAttributedString(text)
-                    var width = CTLineGetTypographicBounds(line, nil, nil, nil)
-                    if x == right && x + width + 2 * inset > edge { x = row.start }
-                    let available = edge - x - 2 * inset
-                    if width > available {
-                        guard available > font.pointSize * 2,
-                              let truncated = CTLineCreateTruncatedLine(line, available, .end, nil) else { break }
-                        line = truncated
-                        width = CTLineGetTypographicBounds(line, nil, nil, nil)
-                    }
-                    let frame = NSRect(x: x, y: row.bounds.minY, width: width + 2 * inset, height: row.bounds.height)
-                    result.append(Placement(frame: frame, baseline: row.baseline, line: line, inset: inset,
-                                            verticalInset: font.pointSize / 7, active: active, label: hint.label))
-                    x = frame.maxX + 2 * margin
-                }
+            var line = CTLineCreateWithAttributedString(text)
+            var width = CTLineGetTypographicBounds(line, nil, nil, nil)
+            let available = edge - x
+            if width > available {
+                guard available > font.pointSize * 2,
+                      let truncated = CTLineCreateTruncatedLine(line, available, .end, nil) else { continue }
+                line = truncated
+                width = CTLineGetTypographicBounds(line, nil, nil, nil)
             }
-            i = end
+            let frame = NSRect(x: x, y: row.bounds.minY, width: width, height: row.bounds.height)
+            result.append(Placement(frame: frame, baseline: row.baseline, line: line, active: active, label: hint.label))
         }
         return result
     }
@@ -195,17 +158,7 @@ final class EditorInlayHints {
         for item in placements() where item.frame.intersects(dirtyRect) {
             context.saveGState()
             context.clip(to: item.frame)
-            if Self.showsBackground {
-                var ascent: CGFloat = 0
-                var descent: CGFloat = 0
-                CTLineGetTypographicBounds(item.line, &ascent, &descent, nil)
-                let backing = NSRect(x: item.frame.minX, y: item.baseline - ascent,
-                                     width: item.frame.width, height: ascent + descent)
-                    .insetBy(dx: 0, dy: -item.verticalInset)
-                NSColor.labelColor.withAlphaComponent(0.12).setFill()
-                NSBezierPath(roundedRect: backing, xRadius: 4, yRadius: 4).fill()
-            }
-            context.translateBy(x: item.frame.minX + item.inset, y: item.baseline)
+            context.translateBy(x: item.frame.minX, y: item.baseline)
             context.scaleBy(x: 1, y: -1)
             context.textMatrix = .identity
             context.textPosition = .zero

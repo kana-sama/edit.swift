@@ -2341,6 +2341,9 @@ private final class EditorScrollView: NSScrollView {
             preserveViewport(wrapWidthMayChange: changesWidth) {
                 super.contentInsets = newValue
                 updateWordWrapWidth()
+                if changesWidth, let editor = documentView as? EditorTextView, !editor.inlayHints.isEmpty {
+                    editor.refreshTextForeground(redraw: true)
+                }
             }
         }
     }

@@ -27,7 +27,9 @@ extension LanguageServerCheck {
                 const y = g(x, 2, h(3));
                 const z = h(y);
                 const long_name_for_the_alignment_check = h(z);
-                _ = long_name_for_the_alignment_check;
+                const total = g(long_name_for_the_alignment_check, long_name_for_the_alignment_check, z);
+                const final = h(total);
+                _ = final;
                 const solve1: u32 = 12;
                 return sum(solve1, 34);
             }
@@ -83,10 +85,19 @@ extension LanguageServerCheck {
               let x = firstFrame(clickedHint), let y = firstFrame(callOffset), let z = firstFrame(single) else {
             throw Failure("locate the inferred types and signatures beside their source rows")
         }
-        try expect(frame.minX > row.maxX && x.minX == y.minX && y.minX == z.minX,
-                   "align nearby labels outside the code")
-        let longName = (source as NSString).range(of: "long_name_for_the_alignment_check").location
-        try expect((firstFrame(longName)?.minX ?? 0) > x.minX + 80, "keep an outlier out of the short group")
+        let longLine = (source as NSString).range(of: "const total").location
+        let following = (source as NSString).range(of: "const final").location
+        guard let longFrame = firstFrame(longLine), let longRow = editor.laidOutLineBounds(at: longLine),
+              let scroll = editor.enclosingScrollView else { throw Failure("locate the wide call and buffer") }
+        func midpoint() -> CGFloat {
+            let width = scroll.contentView.bounds.width - scroll.contentInsets.left - scroll.contentInsets.right
+            return ceil(scroll.visibleContentOrigin.x + width / 2)
+        }
+        try expect(frame.minX > row.maxX && x.minX == midpoint() && x.minX == y.minX && y.minX == z.minX
+                   && firstFrame(following)?.minX == x.minX && frame.minX == x.minX,
+                   "keep short rows in one column across gaps and wide calls")
+        try expect(longRow.maxX > midpoint() && longFrame.minX > longRow.maxX,
+                   "move only the wide call’s labels past its code")
         try expect(!editor.inlayHints.hints.contains { $0.label.hasPrefix("abc:") },
                    "leave an explicitly typed binding unannotated")
         for (offset, name) in [(callOffset + 2, "name"), (callOffset + 5, "surname"), (nested, "age"),
@@ -162,6 +173,9 @@ extension LanguageServerCheck {
         editor.layoutViewportPreservingScroll()
         let initializerEnd = (source as NSString).range(of: "u32, 4").upperBound
         let wrapped = editor.laidOutLineBounds(at: initializerEnd)
+        try expect(midpoint() < x.minX && firstFrame(clickedHint)?.minX == midpoint()
+                   && editor.inlayHints.framesForCheck.allSatisfy { $0.minX >= midpoint() },
+                   "keep truncated hints in the right half after resizing")
         toggle.run(in: document)
         editor.layoutViewportPreservingScroll()
         try expect(wrapped != nil && wrapped == editor.laidOutLineBounds(at: initializerEnd),
