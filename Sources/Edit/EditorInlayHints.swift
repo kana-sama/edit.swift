@@ -30,7 +30,7 @@ final class EditorInlayHints {
     }
 
     func pointerMoved(to point: NSPoint?) {
-        guard !isEmpty, let editor, pointerInWindow != point else { return }
+        guard !isEmpty, let editor, pointerInWindow?.y != point?.y else { return }
         if let previous = pointerInWindow { editor.invalidateInlayHints(near: previous) }
         pointerInWindow = point
         if let point { editor.invalidateInlayHints(near: point) }
@@ -87,9 +87,16 @@ final class EditorInlayHints {
         selectionDidChange()
     }
 
+    private struct Row {
+        let bounds: NSRect
+        let baseline: CGFloat
+        let start: CGFloat
+        var hints: [LSPInlayHint]
+    }
+
     private struct Placement {
         var frame: NSRect
-        var opacity: CGFloat = 1
+        let opacity: CGFloat
         let baseline: CGFloat
         var line: CTLine
         let active: [NSRange]
@@ -107,53 +114,66 @@ final class EditorInlayHints {
         return start
     }
 
-    private func placements(includingHidden: Bool = false) -> [Placement] {
+    private func placements(in dirtyRect: NSRect? = nil) -> [Placement] {
         guard !isEmpty, let editor, let layout = editor.textLayoutManager,
               let viewport = layout.textViewportLayoutController.viewportRange else { return [] }
         let visible = editor.charRange(viewport, in: layout)
         let messages = editor.diagnosticMessageFrames(in: visible)
         let sourceFont = editor.font ?? EditorTextView.defaultFont
         let font = MonospaceFont.regular.at(sourceFont.pointSize * 0.9)
-        let gap = ("0000000000" as NSString).size(withAttributes: [.font: sourceFont]).width
-        let pointer = pointerInWindow.map { editor.convert($0, from: nil) }
+        let alignmentLimit = ("000000000000" as NSString).size(withAttributes: [.font: sourceFont]).width
+        let pointerY = pointerInWindow.map { editor.convert($0, from: nil).y }
         let caretRows = Set(carets.compactMap { offset in
             visible.location <= offset && offset <= visible.upperBound ? editor.laidOutLineBounds(at: offset)?.minY : nil
         })
-        // The scroll view extends under glass panels. Measure from the exposed buffer’s leading edge.
         let scroll = editor.enclosingScrollView
         let left = scroll?.visibleContentOrigin.x ?? editor.visibleRect.minX
         let right = scroll.map { $0.contentView.bounds.maxX - $0.contentInsets.right } ?? editor.visibleRect.maxX
-        let column = ceil(left + (right - left) * 0.75)
         let edge = min(right, editor.visibleRect.maxX) - 8
         let ellipsis = CTLineCreateWithAttributedString(NSAttributedString(string: "…", attributes: [
             .font: font, .foregroundColor: NSColor.secondaryLabelColor,
         ]))
         var result: [Placement] = []
         var pending: [Placement] = []
-        var contentEnd: CGFloat = 0
 
-        // Measure the complete row before deciding whether to borrow space from the left.
-        func finishRow() {
-            guard let width = pending.last?.frame.maxX else { return }
-            defer { pending.removeAll(keepingCapacity: true) }
-            let preferred = max(column, contentEnd + 20)
-            let start = min(preferred, max(left, contentEnd + gap, edge - width))
-            // Fade the entire group together, including the space between type and call.
-            let row = pending[0].frame
-            var opacity: CGFloat = 1
-            if !caretRows.contains(row.minY) {
-                if let pointer {
-                    let dx = max(0, start - pointer.x, pointer.x - min(edge, start + width))
-                    let dy = max(0, row.minY - pointer.y, pointer.y - row.maxY)
-                    let t = max(0, 1 - hypot(dx, dy) / (4 * row.height))
-                    opacity = t * t * (3 - 2 * t)
-                } else {
-                    opacity = 0
+        func opacity(for row: NSRect) -> CGFloat {
+            if caretRows.contains(row.minY) { return 1 }
+            let minimum: CGFloat = 0.12
+            guard let pointerY else { return minimum }
+            let distance = max(0, row.minY - pointerY, pointerY - row.maxY)
+            let t = max(0, 1 - distance / (4 * row.height))
+            return minimum + (1 - minimum) * t * t * (3 - 2 * t)
+        }
+
+        func place(_ row: Row, alignedAt column: CGFloat) {
+            if let dirtyRect, row.bounds.maxY <= dirtyRect.minY || row.bounds.minY >= dirtyRect.maxY { return }
+            guard row.start < edge else { return }
+            let rowOpacity = opacity(for: row.bounds)
+            pending.removeAll(keepingCapacity: true)
+            for hint in row.hints {
+                let x = pending.last.map { $0.frame.maxX + font.pointSize * 1.2 } ?? 0
+                let text = NSMutableAttributedString(string: hint.label, attributes: [
+                    .font: font, .foregroundColor: NSColor.secondaryLabelColor,
+                ])
+                var active: [NSRange] = []
+                for caret in carets {
+                    let relative = caret - hint.offset
+                    guard let match = hint.parameters.last(where: {
+                        $0.argument.location <= relative && relative <= $0.argument.upperBound
+                    }) else { continue }
+                    text.addAttributes([.foregroundColor: NSColor.controlAccentColor,
+                                        .font: MonospaceFont.bold.at(font.pointSize)], range: match.name)
+                    active.append(match.name)
                 }
+                let line = CTLineCreateWithAttributedString(text)
+                let width = CTLineGetTypographicBounds(line, nil, nil, nil)
+                let frame = NSRect(x: x, y: row.bounds.minY, width: width, height: row.bounds.height)
+                pending.append(Placement(frame: frame, opacity: rowOpacity, baseline: row.baseline, line: line, active: active, label: hint.label))
             }
-            guard includingHidden || opacity > 0 else { return }
+            // Give up alignment before truncating any part of this row.
+            guard let width = pending.last?.frame.maxX else { return }
+            let start = max(left, row.start, min(column, edge - width))
             for var item in pending {
-                item.opacity = opacity
                 item.frame.origin.x += start
                 let available = edge - item.frame.minX
                 if item.frame.width > available {
@@ -166,43 +186,38 @@ final class EditorInlayHints {
             }
         }
 
+        // Group all visible rows before filtering damage so partial redraws keep their alignment.
+        var rows: [Row] = []
         for hint in hints[firstHint(at: visible.location)..<firstHint(at: visible.upperBound)] {
             guard let row = editor.laidOutLineMetrics(at: hint.offset) else { continue }
-            if !includingHidden && !caretRows.contains(row.bounds.minY) {
-                guard let pointer, abs(pointer.y - row.bounds.midY) < 4.5 * row.bounds.height else { continue }
-            }
-            if pending.last?.frame.minY != row.bounds.minY {
-                finishRow()
+            if rows.last?.bounds.minY != row.bounds.minY {
                 let lens = editor.testCodeLens?.trailingEdge(on: row.bounds) ?? 0
                 let message = messages[row.bounds.minY] ?? 0
-                contentEnd = max(row.bounds.maxX, lens, message)
+                let start = max(row.bounds.maxX, lens, message) + 16
+                rows.append(Row(bounds: row.bounds, baseline: row.baseline, start: start, hints: []))
             }
-            guard contentEnd + 20 < edge else { continue }
-            let x = pending.last.map { $0.frame.maxX + font.pointSize * 1.2 } ?? 0
-            let text = NSMutableAttributedString(string: hint.label, attributes: [
-                .font: font, .foregroundColor: NSColor.secondaryLabelColor,
-            ])
-            var active: [NSRange] = []
-            for caret in carets {
-                let relative = caret - hint.offset
-                guard let match = hint.parameters.last(where: {
-                    $0.argument.location <= relative && relative <= $0.argument.upperBound
-                }) else { continue }
-                text.addAttributes([.foregroundColor: NSColor.controlAccentColor,
-                                    .font: MonospaceFont.bold.at(font.pointSize)], range: match.name)
-                active.append(match.name)
-            }
-            let line = CTLineCreateWithAttributedString(text)
-            let width = CTLineGetTypographicBounds(line, nil, nil, nil)
-            let frame = NSRect(x: x, y: row.bounds.minY, width: width, height: row.bounds.height)
-            pending.append(Placement(frame: frame, baseline: row.baseline, line: line, active: active, label: hint.label))
+            rows[rows.count - 1].hints.append(hint)
         }
-        finishRow()
+        var i = 0
+        while i < rows.count {
+            var end = i + 1
+            var earliest = rows[i].start
+            var column = earliest
+            // Limit the spread of the whole group, including gradually lengthening lines.
+            while end < rows.count, rows[end].bounds.minY <= rows[end - 1].bounds.maxY + 1 {
+                let x = rows[end].start
+                guard max(column, x) - min(earliest, x) <= alignmentLimit else { break }
+                earliest = min(earliest, x)
+                column = max(column, x)
+                end += 1
+            }
+            for row in rows[i..<end] { place(row, alignedAt: column) }
+            i = end
+        }
         return result
     }
 
 #if EDIT_AGENT_CHECKS
-    var layoutFramesForCheck: [NSRect] { placements(includingHidden: true).map(\.frame) }
     var visibleForCheck: [(frame: NSRect, opacity: CGFloat)] { placements().map { ($0.frame, $0.opacity) } }
     var activeForCheck: [String] {
         placements().flatMap { item in item.active.map { (item.label as NSString).substring(with: $0) } }
@@ -210,7 +225,7 @@ final class EditorInlayHints {
 #endif
 
     func draw(in dirtyRect: NSRect, context: CGContext) {
-        for item in placements() where item.frame.intersects(dirtyRect) {
+        for item in placements(in: dirtyRect) where item.frame.intersects(dirtyRect) {
             context.saveGState()
             context.setAlpha(item.opacity)
             context.clip(to: item.frame)
