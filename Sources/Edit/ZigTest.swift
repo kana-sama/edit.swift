@@ -107,27 +107,9 @@ struct ZigTestDeclaration: Equatable, Sendable {
     }
 }
 
-struct ZigTestTarget: Sendable {
-    let test: ZigTestDeclaration
-    let file: URL
-    let folder: URL?
-}
-
-// Zig's compiler filter matches substrings. Compare the complete compiler name before invoking a test.
-final class ZigTestInvocation: Sendable {
-    let target: ZigTestTarget
-    let executable: URL
-    let arguments: [String]
-    let environment: [String: String]
-    let directory: URL
-    private let cache: ZigTestCache
-
-    @concurrent static func prepare(_ target: ZigTestTarget, cacheRoot: URL) async throws -> ZigTestInvocation {
-        let environment = await ShellEnvironment.shared.values
-        try Task.checkCancellation()
-        guard let executable = ShellEnvironment.executable(in: environment["PATH"] ?? "", named: "zig") else {
-            throw RunError.zigUnavailable
-        }
+extension RunInvocation {
+    static func prepareZig(_ target: RunTarget, test: ZigTestDeclaration, executable: URL,
+                           environment: [String: String], cacheRoot: URL) async throws -> RunInvocation {
         let parent = target.file.deletingLastPathComponent()
         let discoveredRoot = LanguageServer.zls.projectRoot(in: target.folder ?? parent, activeFile: target.file,
                                                              previousRoot: nil, searchesParents: target.folder == nil) ?? parent
@@ -136,17 +118,11 @@ final class ZigTestInvocation: Sendable {
                                                 file: target.file)
         let containerSource = Self.containerSource(for: target.file)
         try Task.checkCancellation()
-        return try ZigTestInvocation(target: target, directory: root, executable: executable,
-                                     environment: environment, project: project, containerSource: containerSource, cacheRoot: cacheRoot)
-    }
-
-    private init(target: ZigTestTarget, directory: URL, executable: URL,
-                 environment: [String: String], project: ZigProjectTest?, containerSource: String, cacheRoot: URL) throws {
         let file = target.file
         // Pass the full name as a Zig string literal, preserving escapes in the declaration.
-        let selection = Self.selectionFlag + target.test.compilerName(in: file)
+        let selection = Self.selectionFlag + test.compilerName(in: file)
         let inputs = [Self.runner] + (project?.cacheInputs ?? [])
-        let (cache, arguments) = try ZigTestCache.prepare(in: cacheRoot, project: directory, executable: executable,
+        let (cache, arguments) = try ZigTestCache.prepare(in: cacheRoot, project: root, executable: executable,
                                                           inputs: inputs) { generated, staging in
             let runner = generated.appending(path: "runner.zig")
             if let staging {
@@ -160,14 +136,11 @@ final class ZigTestInvocation: Sendable {
             return ["test", "--dep", "__edit_test_source=root", "--dep", "__edit_test_containers", "-Mroot=\(file.path)",
                     "-M__edit_test_containers=\(containers.path)", "--test-runner", runner.path, "--test-cmd-bin", "--test-cmd", selection]
         }
-        self.target = target
-        self.cache = cache
-        self.executable = executable
-        self.arguments = arguments
-        self.environment = environment.merging(["ZIG_LOCAL_CACHE_DIR": cache.local.path, "ZIG_GLOBAL_CACHE_DIR": cache.global.path]) {
+        let values = environment.merging(["ZIG_LOCAL_CACHE_DIR": cache.local.path, "ZIG_GLOBAL_CACHE_DIR": cache.global.path]) {
             _, cachePath in cachePath
         }
-        self.directory = directory
+        return RunInvocation(target: target, executable: executable, arguments: arguments, environment: values,
+                             directory: root, cache: cache)
     }
 
     private static func containerSource(for file: URL) -> String {
@@ -177,31 +150,6 @@ final class ZigTestInvocation: Sendable {
         let paths = Set(tests.compactMap(\.publicContainer)).sorted { $0.lexicographicallyPrecedes($1) }
         let entries = paths.map { "&.{\($0.joined(separator: ", "))}" }.joined(separator: ", ")
         return "pub const paths: []const []const []const u8 = &.{\(entries)};\n"
-    }
-
-    var displayCommand: String {
-        let command = ([executable.path] + arguments).map(Self.shellArgument).joined(separator: " ")
-        return """
-        $ cd \(Self.shellArgument(directory.path))
-        $ export ZIG_LOCAL_CACHE_DIR=\(Self.shellArgument(cache.local.path))
-        $ export ZIG_GLOBAL_CACHE_DIR=\(Self.shellArgument(cache.global.path))
-        $ \(command)
-        """.replacingOccurrences(of: "\n", with: "\r\n")
-    }
-
-    private static func shellArgument(_ argument: String) -> String {
-        let unquoted = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_./-=+:")
-        if !argument.isEmpty, argument.unicodeScalars.allSatisfy(unquoted.contains) { return argument }
-        if argument.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains) {
-            return "$'" + argument.utf8.map { String(format: "\\x%02x", $0) }.joined() + "'"
-        }
-        return "'" + argument.replacingOccurrences(of: "'", with: "'\\''") + "'"
-    }
-
-    private enum RunError: LocalizedError {
-        case zigUnavailable
-
-        var errorDescription: String? { "Zig was not found on PATH." }
     }
 
     private static let selectionFlag = "--edit-test="

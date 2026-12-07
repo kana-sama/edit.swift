@@ -1929,8 +1929,12 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
             try await PlaydateCheck.hardware(in: document) { window in
                 try checkWindow(window, screenshot: screenshot)
             }
+        case "odin-run":
+            try await RunCodeLensCheck.runOdin(in: self, document: document) { window in
+                try checkWindow(window, screenshot: screenshot)
+            }
         case "zig-test":
-            try await ZigTestCodeLensCheck.run(in: self, document: document) { window in
+            try await RunCodeLensCheck.runZig(in: self, document: document) { window in
                 try checkWindow(window, screenshot: screenshot)
             }
         case "markdown":

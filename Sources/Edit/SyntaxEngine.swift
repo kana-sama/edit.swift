@@ -188,6 +188,11 @@ enum SyntaxEngine {
         return unsafeBitCast(entry, to: EditZigTests.self)
     }()
 
+    private static let readOdinRuns: EditOdinRuns? = {
+        guard let library, let entry = dlsym(library, "edit_odin_runs_v1") else { return nil }
+        return unsafeBitCast(entry, to: EditOdinRuns.self)
+    }()
+
     static func supportsIncremental(_ language: SyntaxLanguage) -> Bool {
         language != .plainText && treeAPI != nil && queries != nil
     }
@@ -272,6 +277,37 @@ enum SyntaxEngine {
         }
 
         deinit { treeAPI?.release(tree) }
+
+        func runDeclarations() -> [RunDeclaration]? {
+            if language == .zig { return zigTests()?.map(RunDeclaration.zig) }
+            guard language == .odin, let readOdinRuns else { return nil }
+            struct Captures {
+                let units: [UInt16]
+                var package: String?
+                var declarations: [RunDeclaration] = []
+
+                mutating func append(_ range: Range<Int>, kind: String) {
+                    let name = String(decoding: units[range], as: UTF16.self)
+                    if kind == "package" {
+                        package = name
+                    } else if let package {
+                        declarations.append(.odin(OdinProcedure(range: NSRange(range), package: package, name: name,
+                                                                isTest: kind == "test")))
+                    }
+                }
+            }
+            var captures = Captures(units: units)
+            let found = units.withUnsafeBufferPointer { buffer in
+                guard let base = buffer.baseAddress else { return false }
+                return withUnsafeMutablePointer(to: &captures) { output in
+                    readOdinRuns(UnsafeRawPointer(tree), base, UInt32(length), { context, start, end, kind in
+                        guard let kind else { return }
+                        context?.assumingMemoryBound(to: Captures.self).pointee.append(Int(start)..<Int(end), kind: String(cString: kind))
+                    }, { _ in Task.isCancelled }, output)
+                }
+            }
+            return found ? captures.declarations : nil
+        }
 
         func zigTests() -> [ZigTestDeclaration]? {
             guard language == .zig, let readZigTests else { return nil }

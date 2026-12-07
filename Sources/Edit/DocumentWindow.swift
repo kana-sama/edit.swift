@@ -184,7 +184,7 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
     private var terminalSidebarWidth = TerminalDockSizes().rightWidth
     private var pendingPanelFocus: [TerminalDock: Bool] = [:]
     var isTerminalVisible: Bool { orderedPanels.contains { isPanelVisible($0.dock) && $0.hasVisibleTerminal } }
-    private var zigTestStart: Task<Void, Never>?
+    private var runStart: Task<Void, Never>?
     private(set) lazy var titleBar = DocumentTitleBar(document: self, app: app)
     private(set) lazy var languageFeatures = DocumentLanguageFeatures(document: self, app: app)
     private(set) lazy var resultDecorations: FindDecorations = {
@@ -799,75 +799,80 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
         panel.focusLastTerminal()
     }
 
-    private var zigTestFile: URL? {
-        guard hasEditableTextDocument, scratchFile == nil, resolvedSyntaxLanguage == .zig,
-              let fileURL, fileURL.pathExtension.lowercased() == "zig" else { return nil }
-        return fileURL
+    private var runnableFile: URL? {
+        guard hasEditableTextDocument, scratchFile == nil, let fileURL else { return nil }
+        switch (resolvedSyntaxLanguage, fileURL.pathExtension.lowercased()) {
+        case (.zig, "zig"), (.odin, "odin"): return fileURL
+        default: return nil
+        }
     }
 
     private func refreshTestCodeLens() {
-        guard let file = zigTestFile else {
+        guard let file = runnableFile else {
             editor.testCodeLens?.reset()
             editor.testCodeLens = nil
             return
         }
         if editor.testCodeLens == nil {
             let lens = EditorTestCodeLens(editor: editor)
-            lens.run = { [weak self] test in self?.runZigTest(test) }
+            lens.run = { [weak self] declaration in self?.runDeclaration(declaration) }
             editor.testCodeLens = lens
         }
-        editor.testCodeLens?.update(file: file)
+        editor.testCodeLens?.update(file: file, language: resolvedSyntaxLanguage)
     }
 
-    private func runZigTest(_ test: ZigTestDeclaration) {
-        guard let file = zigTestFile, let lens = editor.testCodeLens else { return }
-        startZigTest(ZigTestTarget(test: test, file: file, folder: folderURL), validatingWith: lens)
+    private func runDeclaration(_ declaration: RunDeclaration) {
+        guard let file = runnableFile, let lens = editor.testCodeLens else { return }
+        startRun(RunTarget(declaration: declaration, file: file, folder: folderURL), validatingWith: lens)
     }
 
-    private func startZigTest(_ target: ZigTestTarget, validatingWith lens: EditorTestCodeLens? = nil,
-                              rerunningIn pane: TerminalPane? = nil) {
-        guard zigTestStart == nil, !app.isQuitting, window.attachedSheet == nil else { return }
+    private func startRun(_ target: RunTarget, validatingWith lens: EditorTestCodeLens? = nil,
+                          rerunningIn pane: TerminalPane? = nil) {
+        guard runStart == nil, !app.isQuitting, window.attachedSheet == nil else { return }
         let source = fileURL == target.file && hasEditableTextDocument ? editor.sourceString : nil
         if source != nil {
             guard canReplaceBuffer, editor.isEditable, !editor.hasMarkedText(), editor.conflictEdits.isEmpty else { return }
         }
-        if let panel = orderedPanels.first(where: { $0.revealRunningTest() }) {
+        if let panel = orderedPanels.first(where: { $0.revealRunningCommand() }) {
             showPanel(panel)
             return
         }
         let opening = openRequestGeneration
         let folder = folderURL
         let isRerun = pane != nil
-        zigTestStart = Task { [weak self, weak pane] in
+        runStart = Task { [weak self, weak pane] in
             guard let self else { return }
-            defer { zigTestStart = nil }
+            defer { runStart = nil }
             @MainActor func isCurrent() -> Bool {
                 !Task.isCancelled && !app.isQuitting && folderURL == folder && openRequestGeneration == opening &&
-                    (!isRerun || pane?.canRerunTest == true) && (lens == nil || zigTestFile == target.file) &&
+                    (!isRerun || pane?.canRerun == true) && (lens == nil || runnableFile == target.file) &&
                     (source == nil || (fileURL == target.file && editor.sourceString == source && editor.conflictEdits.isEmpty))
             }
             if let lens {
-                guard await lens.isCurrent(target.test, file: target.file) else { return }
+                guard await lens.isCurrent(target.declaration, file: target.file) else { return }
             }
             guard isCurrent() else { return }
             if source != nil {
                 guard await save(formatIfEnabled: false), isCurrent() else { return }
             }
             do {
-                let invocation = try await ZigTestInvocation.prepare(target, cacheRoot: ZigTestCache.location(isolated: app.isAgentCheck))
+                let invocation = try await RunInvocation.prepare(target, isolated: app.isAgentCheck)
                 guard isCurrent() else { return }
                 if let pane {
-                    pane.runTest(invocation)
+                    pane.run(invocation)
                     return
                 }
                 preparePanels()
                 let ordered = orderedPanels
                 guard let panel = ordered.first(where: { $0.hasVisibleTestFrame })
                         ?? ordered.first(where: { $0.hasTestFrame }) ?? ordered.first else { return }
-                panel.runTest(invocation)
+                panel.run(invocation)
                 showPanel(panel)
             } catch {
-                if isCurrent() { await showError("Could Not Run Zig Test", detail: error.localizedDescription) }
+                if isCurrent() {
+                    let what = target.declaration.isMain ? "Program" : "Test"
+                    await showError("Could Not Run \(target.declaration.tool) \(what)", detail: error.localizedDescription)
+                }
             }
         }
     }
@@ -960,7 +965,7 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
             panel.onFrameFocus = { [weak self] in self?.lastUsedPanel = dock }
             panel.onLayoutChange = { [weak self] in self?.scheduleWorkspacePanelSave() }
             panel.onLastSpaceClosed = { [weak self] in self?.hidePanel(dock) }
-            panel.onRerunTest = { [weak self] pane, target in self?.startZigTest(target, rerunningIn: pane) }
+            panel.onRerun = { [weak self] pane, target in self?.startRun(target, rerunningIn: pane) }
             panels[dock] = panel
             if dock == .below {
                 terminalDockView = TerminalDockView(terminal: panel.view, height: sizes.belowHeight) { [weak self] height in
@@ -2805,7 +2810,7 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
         fileRefresh.stop()
         leanInfoview.close()
         languageFeatures.close()
-        zigTestStart?.cancel()
+        runStart?.cancel()
         editor.testCodeLens?.reset()
         closeTerminalSessions()
         jjDocumentChanges?.stop()

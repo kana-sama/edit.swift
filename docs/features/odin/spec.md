@@ -1,6 +1,6 @@
 # Odin support
 
-Edit detects `.odin` files regardless of extension case. Users can also select Odin in the language picker or return to Auto Detect.
+Edit detects `.odin` files regardless of extension case. Users can also select Odin in the language picker or return to Auto Detect. Use [Run test and Run main](../odin-run/spec.md) beside procedure declarations to run the package.
 
 The bundled Tree-sitter grammar colors keywords, control flow, declarations with bodies, explicit type declarations, fields, enum members, literals, and comments. A procedure declaration with a body or a foreign placeholder uses the function color. An explicit `#type proc` binding uses the type color. Keys in named initializers and attribute names use the property color. OLS classifies call targets, qualified member accesses, value identifiers in initializers and attributes, and bare procedure headers. Odin code fences use the same Tree-sitter captures in Markdown source. Tree-sitter highlighting runs offline. [Odin Language Server](../odin-lsp/spec.md) adds semantic services.
 

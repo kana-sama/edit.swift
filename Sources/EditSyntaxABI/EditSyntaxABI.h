@@ -50,6 +50,12 @@ typedef bool EditZigTestsFunction(const void * _Nonnull tree, EditZigTestCapture
 typedef EditZigTestsFunction *EditZigTests;
 extern EditZigTestsFunction edit_zig_tests_v3;
 
+typedef bool EditOdinRunsFunction(const void * _Nonnull tree, const uint16_t * _Nonnull units, uint32_t count,
+                                 EditSyntaxCapture _Nonnull capture, EditSyntaxCancelled _Nonnull cancelled,
+                                 void * _Null_unspecified context);
+typedef EditOdinRunsFunction *EditOdinRuns;
+extern EditOdinRunsFunction edit_odin_runs_v1;
+
 typedef bool EditMarkdownTableFunction(const uint16_t * _Nonnull units, uint32_t count, uint32_t caret,
                                        EditSyntaxCapture _Nonnull row, void * _Null_unspecified context);
 

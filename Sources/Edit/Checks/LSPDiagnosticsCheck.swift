@@ -571,7 +571,7 @@ enum LSPDiagnosticsCheck {
         editor.string = source + "\n"
         let tests = EditorTestCodeLens(editor: editor)
         editor.testCodeLens = tests
-        tests.update(file: URL(filePath: "/tmp/packet.zig"))
+        tests.update(file: URL(filePath: "/tmp/packet.zig"), language: .zig)
         layout()
         try await wait("lay out Run test next to the diagnosed declaration") {
             tests.layout()

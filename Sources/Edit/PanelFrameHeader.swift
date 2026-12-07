@@ -66,7 +66,7 @@ final class PanelFrameHeader: NSView, PanelFocusRingHost, NSDraggingSource, NSMe
         addSubview(title)
         configure(chooseGame, title: "Choose Playdate Game…", symbol: "folder", identifier: "Edit.Playdate.ChooseGame", action: #selector(browseGame))
         chooseGame.isHidden = true
-        configure(rerun, title: "Rerun Last Test", symbol: "arrow.clockwise", identifier: "Edit.Tests.Rerun", action: #selector(rerunTest))
+        configure(rerun, title: "Rerun Last Test", symbol: "arrow.clockwise", identifier: "Edit.Tests.Rerun", action: #selector(rerunLast))
         rerun.isHidden = true
         rerun.isEnabled = false
         for (action, button) in buttons {
@@ -123,7 +123,12 @@ final class PanelFrameHeader: NSView, PanelFocusRingHost, NSDraggingSource, NSMe
         Self.buttonWidth * (showsGameButton || kind == .tests ? 2 : 1)
     }
 
-    func setRerunEnabled(_ enabled: Bool) { rerun.isEnabled = enabled }
+    func setRerunEnabled(_ enabled: Bool, main: Bool = false) {
+        let title = main ? "Rerun Main" : "Rerun Last Test"
+        rerun.toolTip = title
+        rerun.setAccessibilityLabel(title)
+        rerun.isEnabled = enabled
+    }
 
     private var availableSlots: Int {
         // Reserve the leading part for the type, title and drag target. In a shallow
@@ -196,7 +201,7 @@ final class PanelFrameHeader: NSView, PanelFocusRingHost, NSDraggingSource, NSMe
 
     @objc private func browseGame() { (owner?.body as? PlaydatePreviewView)?.chooseGame() }
 
-    @objc private func rerunTest() { (owner?.body as? TerminalPane)?.rerunTest() }
+    @objc private func rerunLast() { (owner?.body as? TerminalPane)?.rerunLast() }
 
     override func draw(_ dirtyRect: NSRect) {
         NSColor.labelColor.withAlphaComponent(isFocused ? 0.17 : 0.035).setFill()

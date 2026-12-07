@@ -27,7 +27,7 @@ final class TerminalPanel: NSObject {
     var onFrameFocus: (() -> Void)?
     var onLayoutChange: (() -> Void)?
     var onLastSpaceClosed: (() -> Void)?
-    var onRerunTest: ((TerminalPane, ZigTestTarget) -> Void)?
+    var onRerun: ((TerminalPane, RunTarget) -> Void)?
     private let content = TerminalSlot()
     private let canvas = PanelSpaceCanvas()
     private let directory: () -> URL
@@ -201,9 +201,9 @@ final class TerminalPanel: NSObject {
         return split(space.last, direction: .right)
     }
 
-    func revealRunningTest() -> Bool {
+    func revealRunningCommand() -> Bool {
         for space in spaces {
-            if let frame = space.frames.first(where: { $0.terminalPane?.isRunningTest == true }) {
+            if let frame = space.frames.first(where: { $0.terminalPane?.isRunningCommand == true }) {
                 canvas.dismissImmediately()
                 select(space)
                 space.last = frame
@@ -213,14 +213,14 @@ final class TerminalPanel: NSObject {
         return false
     }
 
-    func runTest(_ invocation: ZigTestInvocation) {
+    func run(_ invocation: RunInvocation) {
         guard !closed else { return }
         canvas.dismissImmediately()
         let destination = selectedSpace?.testFrame != nil ? selectedSpace : spaces.first { $0.testFrame != nil }
         if let space = destination, let frame = space.testFrame {
             if space !== selectedSpace { select(space) }
             space.last = frame
-            frame.terminalPane?.runTest(invocation)
+            frame.terminalPane?.run(invocation)
             return
         }
         let frame = makeFrame(directory: invocation.directory)
@@ -228,7 +228,7 @@ final class TerminalPanel: NSObject {
         let space = TerminalSpace(frame)
         spaces.append(space)
         select(space)
-        frame.terminalPane?.runTest(invocation)
+        frame.terminalPane?.run(invocation)
     }
 
     func split(_ direction: TerminalSplitDirection) {
@@ -421,10 +421,10 @@ final class TerminalPanel: NSObject {
             frame.updateTitle(pane.title)
         }
         if pane.isTestOutput {
-            pane.onTestStateChange = { [weak frame, weak pane] in
-                frame?.header.setRerunEnabled(pane?.canRerunTest == true)
+            pane.onRunStateChange = { [weak frame, weak pane] in
+                frame?.header.setRerunEnabled(pane?.canRerun == true, main: pane?.rerunsMain == true)
             }
-            pane.onRerunTest = { [weak frame] pane, target in frame?.panel?.onRerunTest?(pane, target) }
+            pane.onRerun = { [weak frame] pane, target in frame?.panel?.onRerun?(pane, target) }
         }
         frame.header.setRerunEnabled(false)
         frame.display(pane, kind: pane.isTestOutput ? .tests : .terminal, title: pane.title)
@@ -844,7 +844,7 @@ final class TerminalPanel: NSObject {
             focus(frame)
         }
         if let pane {
-            let detail = pane.isTestOutput ? "The test output will close, including any running test."
+            let detail = pane.isTestOutput ? "The output will close and any running command will stop."
                                            : "The shell and its scrollback will close."
             confirm("Replace \(frame.kind.title) with \(kind.title)?", detail: detail, action: "Replace", in: window) {
                 if $0 { replace() }
@@ -1453,8 +1453,8 @@ final class TerminalPane: NSView, LocalProcessTerminalViewDelegate {
     var onClose: ((TerminalPane) -> Void)?
     var onSplit: ((TerminalPane, TerminalSplitDirection) -> Void)?
     var onTitleChange: (() -> Void)?
-    var onTestStateChange: (() -> Void)?
-    var onRerunTest: ((TerminalPane, ZigTestTarget) -> Void)?
+    var onRunStateChange: (() -> Void)?
+    var onRerun: ((TerminalPane, RunTarget) -> Void)?
     private(set) var workingDirectory: URL {
         didSet { if workingDirectory != oldValue { onTitleChange?() } }
     }
@@ -1470,12 +1470,13 @@ final class TerminalPane: NSView, LocalProcessTerminalViewDelegate {
     }
     var wrapsLines: Bool { fixedColumns == nil }
     let isTestOutput: Bool
-    private var testInvocation: ZigTestInvocation? {
-        didSet { onTestStateChange?() }
+    private var activeRun: RunInvocation? {
+        didSet { onRunStateChange?() }
     }
-    private var lastTest: ZigTestTarget?
-    var isRunningTest: Bool { testInvocation != nil }
-    var canRerunTest: Bool { !closed && !isRunningTest && lastTest != nil }
+    private var lastRun: RunTarget?
+    fileprivate var rerunsMain: Bool { lastRun?.declaration.isMain == true }
+    var isRunningCommand: Bool { activeRun != nil }
+    var canRerun: Bool { !closed && !isRunningCommand && lastRun != nil }
 
     private let shell: String?
     private let scrollView = TerminalScrollView()
@@ -1747,7 +1748,7 @@ final class TerminalPane: NSView, LocalProcessTerminalViewDelegate {
         promptObservation?.cancel()
         terminal.processDelegate = nil
         terminal.terminate()
-        testInvocation = nil
+        activeRun = nil
         terminal.updateUiClosed()
     }
 
@@ -1808,10 +1809,10 @@ final class TerminalPane: NSView, LocalProcessTerminalViewDelegate {
         }
     }
 
-    func runTest(_ invocation: ZigTestInvocation) {
-        guard isTestOutput, !closed, testInvocation == nil else { return }
-        lastTest = invocation.target
-        testInvocation = invocation
+    func run(_ invocation: RunInvocation) {
+        guard isTestOutput, !closed, activeRun == nil else { return }
+        lastRun = invocation.target
+        activeRun = invocation
         if pendingTranscript != nil && terminal.bounds.isEmpty {
             scrollView.layoutViewport(terminal.getOptimalFrameSize(), minimumColumns: fixedColumns)
         }
@@ -1824,9 +1825,9 @@ final class TerminalPane: NSView, LocalProcessTerminalViewDelegate {
                                       currentDirectory: workingDirectory.path)
     }
 
-    func rerunTest() {
-        guard canRerunTest, let lastTest else { return }
-        onRerunTest?(self, lastTest)
+    func rerunLast() {
+        guard canRerun, let lastRun else { return }
+        onRerun?(self, lastRun)
     }
 
     private func learnStartupPrompt() {
@@ -1868,8 +1869,9 @@ final class TerminalPane: NSView, LocalProcessTerminalViewDelegate {
     func processTerminated(source: TerminalView, exitCode: Int32?) {
         guard !closed else { return }
         if isTestOutput {
-            testInvocation = nil
-            let status = exitCode.map { "Zig exited with status \($0)." } ?? "Zig test stopped."
+            activeRun = nil
+            let tool = lastRun?.declaration.tool ?? "Process"
+            let status = exitCode.map { "\(tool) exited with status \($0)." } ?? "\(tool) stopped."
             terminal.feed(text: "\r\n\(status)\r\n")
             return
         }
@@ -1879,8 +1881,8 @@ final class TerminalPane: NSView, LocalProcessTerminalViewDelegate {
     func processFailedToStart(source: TerminalView, error: LocalProcessError) {
         guard !closed else { return }
         if isTestOutput {
-            testInvocation = nil
-            terminal.feed(text: "\r\nCould not start Zig: \(error)\r\n")
+            activeRun = nil
+            terminal.feed(text: "\r\nCould not start \(lastRun?.declaration.tool ?? "process"): \(error)\r\n")
             return
         }
         NSLog("Could not start terminal shell: %@", String(describing: error))

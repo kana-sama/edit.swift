@@ -8,12 +8,12 @@ final class EditorTestCodeLens: NSObject {
     private unowned let editor: EditorTextView
     private var file: URL?
     private var source: String?
-    private var discovery: Task<[ZigTestDeclaration]?, Never>?
+    private var discovery: Task<[RunDeclaration]?, Never>?
     private var staleTimeout: Task<Void, Never>?
-    private var tests: [ZigTestDeclaration] = []
+    private var tests: [RunDeclaration] = []
     private var buttons: [Button] = []
     private(set) var minimumWidth: CGFloat = 0
-    var run: ((ZigTestDeclaration) -> Void)?
+    var run: ((RunDeclaration) -> Void)?
 
     init(editor: EditorTextView) { self.editor = editor }
 
@@ -35,7 +35,7 @@ final class EditorTestCodeLens: NSObject {
         editor.updateDiagnosticWidth()
     }
 
-    func update(file: URL?) {
+    func update(file: URL?, language: SyntaxLanguage) {
         if self.file != file { reset() }
         guard let file else { return }
         self.file = file
@@ -53,10 +53,10 @@ final class EditorTestCodeLens: NSObject {
             }
         }
         let analysis = editor.syntaxAnalysis
-        let task = Task { () -> [ZigTestDeclaration]? in
+        let task = Task { () -> [RunDeclaration]? in
             if source.isEmpty { return [] }
-            guard let tree = await analysis.tree(in: source, language: .zig), !Task.isCancelled else { return nil }
-            let query = Task.detached(priority: .userInitiated) { tree.zigTests() }
+            guard let tree = await analysis.tree(in: source, language: language), !Task.isCancelled else { return nil }
+            let query = Task.detached(priority: .userInitiated) { tree.runDeclarations() }
             return await withTaskCancellationHandler { await query.value } onCancel: { query.cancel() }
         }
         discovery = task
@@ -74,29 +74,40 @@ final class EditorTestCodeLens: NSObject {
 
     func sourceDidEdit(_ changes: [EditorTextChange]) {
         guard !tests.isEmpty else { return }
-        tests = tests.compactMap { test in
-            var test = test
-            for change in changes.reversed() {
-                if change.range.upperBound <= test.header.location {
-                    test.header.location += change.delta
-                } else if change.range.location < test.header.location + 4 {
-                    return nil
-                } else if change.range.location < test.header.upperBound {
-                    test.header.length = max(4, test.header.length + change.delta)
-                }
-                if let definition = test.definition {
-                    if change.range.upperBound <= definition.location {
-                        test.definition?.location += change.delta
-                    } else if change.range.location < definition.upperBound {
-                        test.definition = nil
+        tests = tests.compactMap { declaration in
+            switch declaration {
+            case .odin(var procedure):
+                for change in changes.reversed() {
+                    if change.range.upperBound <= procedure.range.location {
+                        procedure.range.location += change.delta
+                    } else if change.range.location < procedure.range.upperBound {
+                        return nil
                     }
                 }
+                return .odin(procedure)
+            case .zig(var test):
+                for change in changes.reversed() {
+                    if change.range.upperBound <= test.header.location {
+                        test.header.location += change.delta
+                    } else if change.range.location < test.header.location + 4 {
+                        return nil
+                    } else if change.range.location < test.header.upperBound {
+                        test.header.length = max(4, test.header.length + change.delta)
+                    }
+                    if let definition = test.definition {
+                        if change.range.upperBound <= definition.location {
+                            test.definition?.location += change.delta
+                        } else if change.range.location < definition.upperBound {
+                            test.definition = nil
+                        }
+                    }
+                }
+                return .zig(test)
             }
-            return test
         }
     }
 
-    func isCurrent(_ test: ZigTestDeclaration, file: URL) async -> Bool {
+    func isCurrent(_ test: RunDeclaration, file: URL) async -> Bool {
         guard self.file == file, let task = discovery, let source, let discovered = await task.value else { return false }
         return !task.isCancelled && self.file == file && editor.sourceString == source && discovered.contains(test)
     }
@@ -110,7 +121,7 @@ final class EditorTestCodeLens: NSObject {
         }
         let visible = editor.charRange(viewport, in: manager)
         let font = buttonFont
-        let width = buttonWidth(using: font)
+        let widths = buttonWidths(using: font)
         var rowEnd: [CGFloat: CGFloat] = [:]
         var count = 0
         var requiredWidth = editor.wrapsWords ? 0 : minimumWidth
@@ -123,7 +134,7 @@ final class EditorTestCodeLens: NSObject {
                 guard row.minY != previousRow else { continue }
                 previousRow = row.minY
                 let x = max(row.maxX, rowEnd[row.minY] ?? 0) + Self.gap
-                let frame = NSRect(x: x, y: row.minY, width: width, height: row.height)
+                let frame = NSRect(x: x, y: row.minY, width: test.isMain ? widths.main : widths.test, height: row.height)
                 let edge = frame.maxX + Self.trailingInset
                 guard !editor.wrapsWords || edge <= editor.bounds.maxX else { continue }
                 rowEnd[row.minY] = frame.maxX
@@ -146,14 +157,16 @@ final class EditorTestCodeLens: NSObject {
         .systemFont(ofSize: max(10, (editor.font ?? EditorTextView.defaultFont).pointSize - 1))
     }
 
-    private func buttonWidth(using font: NSFont) -> CGFloat {
-        ceil(("Run test" as NSString).size(withAttributes: [.font: font]).width) + 8
+    private func buttonWidths(using font: NSFont) -> (test: CGFloat, main: CGFloat) {
+        func width(_ title: String) -> CGFloat { ceil((title as NSString).size(withAttributes: [.font: font]).width) + 8 }
+        return (width("Run test"), width("Run main"))
     }
 
     func unwrappedButtonWidths(in source: NSString) -> [Int: CGFloat] {
-        let span = Self.gap + buttonWidth(using: buttonFont)
+        let sizes = buttonWidths(using: buttonFont)
         var widths: [Int: CGFloat] = [:]
         for test in tests {
+            let span = Self.gap + (test.isMain ? sizes.main : sizes.test)
             var previousEnd: Int?
             for anchor in test.anchors where anchor < source.length {
                 let end = LineEditing.line(at: anchor, in: source).contentEnd
@@ -175,7 +188,7 @@ final class EditorTestCodeLens: NSObject {
             }
         }
         return onRow.map { test in
-            let title = onRow.count == 1 ? "Run test" : "Run test “\(test.name)”"
+            let title = onRow.count == 1 ? test.title : test.label
             let item = NSMenuItem(title: title, action: #selector(activate(_:)), keyEquivalent: "")
             item.target = self
             item.representedObject = test
@@ -198,7 +211,6 @@ final class EditorTestCodeLens: NSObject {
 
     private func addButton() -> Button {
         let button = Button(frame: .zero)
-        button.title = "Run test"
         button.isBordered = false
         button.refusesFirstResponder = true
         button.target = self
@@ -216,13 +228,13 @@ final class EditorTestCodeLens: NSObject {
     }
 
     @objc private func activate(_ sender: Any) {
-        if let test = (sender as? Button)?.test ?? (sender as? NSMenuItem)?.representedObject as? ZigTestDeclaration {
+        if let test = (sender as? Button)?.test ?? (sender as? NSMenuItem)?.representedObject as? RunDeclaration {
             run?(test)
         }
     }
 
     private final class Button: NSButton {
-        private(set) var test: ZigTestDeclaration?
+        private(set) var test: RunDeclaration?
         private var textLine: CTLine?
         private var baseline: CGFloat = 0
 
@@ -242,10 +254,14 @@ final class EditorTestCodeLens: NSObject {
             context.restoreGState()
         }
 
-        func configure(test: ZigTestDeclaration, font: NSFont, baseline: CGFloat) {
+        func configure(test: RunDeclaration, font: NSFont, baseline: CGFloat) {
             if self.test != test {
                 self.test = test
-                toolTip = "Run test “\(test.name)”"
+                if title != test.title {
+                    title = test.title
+                    textLine = nil
+                }
+                toolTip = test.label
                 setAccessibilityLabel(toolTip)
             }
             if self.font != font || textLine == nil {

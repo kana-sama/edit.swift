@@ -2,13 +2,149 @@ import AppKit
 import SwiftTerm
 
 @MainActor
-enum ZigTestCodeLensCheck {
+enum RunCodeLensCheck {
     private struct Failure: LocalizedError {
         let detail: String
-        var errorDescription: String? { "Zig test CodeLens check: \(detail)" }
+        var errorDescription: String? { "Run CodeLens check: \(detail)" }
     }
 
-    static func run(in app: Edit, document: DocumentWindow, capture: (NSWindow) throws -> Void) async throws {
+    static func runOdin(in app: Edit, document: DocumentWindow, capture: (NSWindow) throws -> Void) async throws {
+        let scopes = """
+        package sample
+        @(note = test)
+        normal :: proc() { main :: proc() {} }
+        when ODIN_OS == .Darwin {
+            @(test)
+            selected :: proc(t: ^testing.T) {}
+        } else {
+            main :: proc() {}
+        }
+        """
+        let declarations = SyntaxEngine.Tree(source: scopes, language: .odin, previous: nil)?.runDeclarations()
+        try expect(declarations?.map(\.label) == ["Run test “selected”", "Run main"],
+                   "read package conditions and skip local procedures and attribute values")
+        let files = FileManager.default
+        let root = FileBuffer.canonicalURL(files.temporaryDirectory.appending(path: "Odin runs \(UUID())"))
+        let folder = root.appending(path: "demo")
+        try files.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer {
+            document.window.close()
+            try? files.removeItem(at: root)
+        }
+        let file = folder.appending(path: "main.odin")
+        let plain = root.appending(path: "notes.txt")
+        let existing = folder.appending(path: "demo")
+        try "Existing build".write(to: existing, atomically: true, encoding: .utf8)
+        try "Plain text".write(to: plain, atomically: true, encoding: .utf8)
+        try "package sample\nanswer :: 42\n".write(to: folder.appending(path: "helper.odin"), atomically: true, encoding: .utf8)
+        let fixture = #"""
+        package sample
+
+        import "core:fmt"
+        import "core:testing"
+
+        @(test)
+        my_test :: proc(t: ^testing.T) {
+            fmt.println("SELECTED", answer)
+            testing.expect(t, answer == 41)
+        }
+
+        @test
+        my_test_more :: proc(t: ^testing.T) {
+            fmt.println("NEIGHBOR")
+            testing.expect(t, false)
+        }
+
+        main :: proc() {
+            fmt.println("PROGRAM", answer)
+        }
+
+        // @(test) fake :: proc() {}
+        text :: "main :: proc() {}"
+        ordinary :: proc() {}
+        """# + "\n"
+        try fixture.write(to: file, atomically: true, encoding: .utf8)
+        app.workspaceLanguageServers.setStopped(true, for: .odin, in: root)
+        document.setFolder(root)
+        try expect(try await app.openFile(file, in: document) === document, "open the Odin package")
+        let editor = document.editor
+        let window = document.window
+        window.setContentSize(NSSize(width: 800, height: 610))
+        window.layoutIfNeeded()
+        editor.textLayoutManager?.textViewportLayoutController.layoutViewport()
+        func mainButton() -> NSButton? { buttons(in: editor).first { $0.title == "Run main" } }
+        func positioned() -> Bool {
+            let main = (editor.string as NSString).range(of: "main :: proc")
+            guard let button = mainButton(), let row = editor.laidOutLineBounds(at: main.location) else { return false }
+            return abs(button.frame.minY - row.minY) < 0.5 && button.frame.minX > row.maxX &&
+                isPositioned("my_test", keyword: "my_test ::", in: editor) &&
+                isPositioned("my_test_more", keyword: "my_test_more ::", in: editor) && buttons(in: editor).count == 3
+        }
+        try await wait("place Run test and Run main beside only the runnable procedures with OLS stopped", until: positioned)
+        try capture(window)
+        if document.isHighlightingEnabled(.treeSitter) { document.toggleHighlighting(.treeSitter) }
+        editor.insertText("// 🧪\n", replacementRange: NSRange(location: 0, length: 0))
+        try await wait("track Odin names after a UTF-16 edit without highlighting", until: positioned)
+        let main = (editor.string as NSString).range(of: "main :: proc")
+        try expect(editor.testCodeLens?.menuItems(at: main.location).map(\.title) == ["Run main"],
+                   "offer Run main on the declaration row")
+        let stale = try require(editor.testCodeLens?.menuItems(at: (editor.string as NSString).range(of: "my_test ::").location).first,
+                                "offer Run test on the declaration row")
+        editor.insertText("// ", replacementRange: NSRange(location: (editor.string as NSString).range(of: "@(test)").location, length: 0))
+        try await wait("remove the button when the test annotation is commented out") { button("my_test", in: editor) == nil }
+        let action = try require(stale.action, "find the original test action")
+        _ = NSApp.sendAction(action, to: stale.target, from: stale)
+        editor.undoManager?.undo()
+        try await wait("restore the test button after undo", until: positioned)
+        editor.insertText("42", replacementRange: (editor.string as NSString).range(of: "41"))
+        document.focusContent()
+        try require(button("my_test", in: editor), "find the selected test").performClick(nil)
+        try await waitForOutput("save and run just the chosen Odin test", in: window) { text in
+            text.contains("odin test .") && text.contains("-tests:sample.my_test") && text.contains("SELECTED 42")
+                && text.contains("Odin exited with status 0.")
+        }
+        try expect(try String(contentsOf: file, encoding: .utf8) == editor.string && window.firstResponder === editor &&
+                   !output(in: window).contains("NEIGHBOR") && !output(in: window).contains("PROGRAM"),
+                   "save the edit, exclude the neighbor and main, and preserve editor focus")
+        let rerun = try require(PanelSessionCheck.find("Edit.Tests.Rerun", in: window.contentView) as? NSButton, "find rerun")
+        try expect(rerun.isEnabled && rerun.toolTip == "Rerun Last Test", "offer a test rerun")
+        try require(button("my_test_more", in: editor), "find the failing neighbor").performClick(nil)
+        try await waitForOutput("show the failing neighbor and its exit status", in: window) {
+            $0.contains("NEIGHBOR") && $0.contains("Odin exited with status 1.")
+        }
+        editor.insertText("SAVED_PROGRAM", replacementRange: (editor.string as NSString).range(of: "PROGRAM"))
+        try require(mainButton(), "find Run main").performClick(nil)
+        try await waitForOutput("run main with the sibling source in the same Tests frame", in: window) {
+            $0.contains("odin run .") && $0.contains("SAVED_PROGRAM 42") && $0.components(separatedBy: "Odin exited with status 0.").count == 3
+        }
+        try expect(try String(contentsOf: existing, encoding: .utf8) == "Existing build" && rerun.toolTip == "Rerun Main",
+                   "preserve the existing package executable and offer to rerun main")
+        let title = window.title
+        let (held, release) = AsyncStream<Void>.makeStream()
+        var waiting = false
+        document.beforeInstallFileForCheck = { _ in
+            waiting = true
+            for await _ in held { break }
+        }
+        let opening = Task { try await app.openFile(plain, in: document) }
+        defer {
+            document.beforeInstallFileForCheck = nil
+            release.finish()
+            opening.cancel()
+        }
+        try await wait("hold the file switch") { waiting }
+        try expect(window.title == title && mainButton() != nil && editor.string.contains("SAVED_PROGRAM"), "keep outgoing Odin actions")
+        release.finish()
+        try expect(try await opening.value === document && window.title.hasSuffix("notes.txt") && buttons(in: editor).isEmpty,
+                   "remove the actions with the outgoing source")
+        rerun.performClick(nil)
+        try await waitForOutput("rerun main from disk without switching documents", in: window) {
+            $0.components(separatedBy: "SAVED_PROGRAM 42").count == 3 && $0.components(separatedBy: "Odin exited with status 0.").count == 4
+        }
+        try expect(document.fileURL == plain && editor.string == "Plain text", "leave the current document open")
+    }
+
+    static func runZig(in app: Edit, document: DocumentWindow, capture: (NSWindow) throws -> Void) async throws {
         let files = FileManager.default
         let root = FileBuffer.canonicalURL(files.temporaryDirectory.appending(path: "Zig tests \(UUID())"))
         try files.createDirectory(at: root, withIntermediateDirectories: true)
