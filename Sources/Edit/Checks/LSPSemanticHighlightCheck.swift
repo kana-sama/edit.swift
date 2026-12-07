@@ -628,6 +628,12 @@ enum LSPSemanticHighlightCheck {
                     "apply unordered deltas with UTF-16 and CRLF")
         let readonly = try tokens.spans(in: index, legend: legend, language: .swift)
         try require(readonly.last?.color == .property, "use the same color for read-only and mutable variables")
+        let odinSource = "🧩 𐐀Точка{}\r\nreturn AbsLoc{}"
+        let odinTokens = LSPSemanticTokens(resultID: nil, data: [0, 3, 14, 0, 0, 1, 7, 6, 0, 0])
+        let odinSpans = try odinTokens.spans(in: LSPTextIndex(odinSource), legend: legend,
+                                            language: .odin, lengthsAreUTF8: true)
+        try require(odinSpans.map(\.range) == ["𐐀Точка", "AbsLoc"].map { (odinSource as NSString).range(of: $0) },
+                    "convert OLS byte lengths without coloring trailing punctuation or shifting the next line")
         let errorTags = LSPSemanticTokens(resultID: nil, data: [0, 6, 2, 0, 0, 1, 6, 4, 0, 0])
         let wholeTags = try errorTags.spans(in: LSPTextIndex("error.Hello\r\nerror.Hell"), legend: legend, language: .zig)
         try require(wholeTags.count == 1 && wholeTags.first?.range == NSRange(location: 19, length: 4),

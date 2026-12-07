@@ -73,7 +73,8 @@ struct LSPSemanticTokens: Sendable {
         "modification", "documentation", "defaultLibrary"
     ]
 
-    func spans(in index: LSPTextIndex, legend: LSPSemanticTokenOptions.Legend, language: SyntaxLanguage?) throws -> [SyntaxSpan] {
+    func spans(in index: LSPTextIndex, legend: LSPSemanticTokenOptions.Legend, language: SyntaxLanguage?,
+               lengthsAreUTF8: Bool = false) throws -> [SyntaxSpan] {
         guard data.count.isMultiple(of: 5) else { throw LSPFailure.invalidMessage }
         let colors = legend.tokenTypes.map(Self.color)
         let keywords = legend.tokenTypes.map { ["keyword", "keywordLiteral", "modifier", "leanSorryLike"].contains($0) }
@@ -89,7 +90,9 @@ struct LSPSemanticTokens: Sendable {
             column = (deltaLine == 0 ? column : 0) + Int(data[i + 1])
             let type = Int(data[i + 3])
             guard colors.indices.contains(type) else { throw LSPFailure.invalidMessage }
-            guard var color = colors[type], let range = index.semanticTokenRange(line: line, column: column, length: Int(data[i + 2])),
+            guard var color = colors[type],
+                  let range = index.semanticTokenRange(line: line, column: column, length: Int(data[i + 2]),
+                                                       lengthIsUTF8: lengthsAreUTF8),
                   range.location >= lastEnd else { continue }
             if legend.tokenTypes[type] == "leanSorryLike" {
                 // Lean also uses this token for stop and #exit.

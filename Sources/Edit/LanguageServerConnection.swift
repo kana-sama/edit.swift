@@ -524,7 +524,9 @@ final class LanguageServerConnection: @unchecked Sendable {
                 guard let index = self.index, self.document?.revision == snapshot.revision else { throw CancellationError() }
                 return index
             }
-            return (tokens, try tokens.spans(in: index, legend: options.legend, language: snapshot.language))
+            // OLS reports UTF-16 positions and UTF-8 token lengths.
+            return (tokens, try tokens.spans(in: index, legend: options.legend, language: snapshot.language,
+                                            lengthsAreUTF8: server == .odin))
         }
 
         if let priorID {

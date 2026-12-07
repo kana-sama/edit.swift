@@ -27,6 +27,15 @@ enum OdinLSPCheck {
                 _ = result
             }
 
+            AbsLoc :: struct {}
+            make_loc :: proc() -> AbsLoc {
+                return AbsLoc
+            }
+            Точка :: struct {}
+            make_point :: proc() -> Точка {
+                return Точка
+            }
+
             """
         let declaration = """
             package fixture
@@ -60,6 +69,8 @@ enum OdinLSPCheck {
         try await checkImportHover("base:runtime", in: document, capture: captureHover)
         try await checkImportColor(in: document)
         try await checkEditingImportPath(in: document)
+        try await checkTypingCompoundLiteral("AbsLoc", expireForegroundParse: true, in: document)
+        try await checkTypingCompoundLiteral("Точка", expireForegroundParse: false, in: document)
 
         let use = (text as NSString).range(of: "double_value")
         let declarationName = (declaration as NSString).range(of: "double_value")
@@ -381,6 +392,63 @@ enum OdinLSPCheck {
         try await wait("install the nested import parse") { highlighting.syntaxCoveredRangeForCheck != nil }
         try SyntaxCheck.requireGlyphColors(in: directory, document: document, expected: .string)
         try SyntaxCheck.requireGlyphColors(in: name, document: document, expected: .type)
+        editor.breakUndoCoalescing()
+    }
+
+    private static func checkTypingCompoundLiteral(_ type: String, expireForegroundParse: Bool,
+                                                   in document: DocumentWindow) async throws {
+        let editor = document.editor
+        guard let highlighting = editor.syntaxHighlighting else { throw Failure(detail: "attach Odin highlighting") }
+        let source = editor.string
+        let expression = (source as NSString).range(of: "return \(type)")
+        let name = NSRange(location: expression.upperBound - type.utf16.count, length: type.utf16.count)
+        let afterName = NSRange(location: name.upperBound, length: 0)
+        try await wait("color \(type) in the return expression") {
+            highlighting.semanticSpansForCheck.contains { $0.range == name && $0.color == .type }
+                && highlighting.syntaxCoveredRangeForCheck != nil
+        }
+        func checkType(_ phase: String) throws {
+            do {
+                try SyntaxCheck.requireGlyphColors(in: name, document: document, expected: .type)
+            } catch {
+                let local = highlighting.treeSpansForCheck.filter { NSIntersectionRange($0.range, name).length > 0 }
+                let semantic = highlighting.semanticSpansForCheck.filter { NSIntersectionRange($0.range, name).length > 0 }
+                throw Failure(detail: "\(type) \(phase): \(error.localizedDescription) Tree-sitter: \(local), OLS: \(semantic)")
+            }
+        }
+        try checkType("before typing")
+
+        let (pending, release) = AsyncStream<Void>.makeStream()
+        var held = false
+        highlighting.expireForegroundParseForCheck = expireForegroundParse
+        highlighting.beforeInstallSemanticTokensForCheck = {
+            held = true
+            for await _ in pending { break }
+        }
+        defer {
+            highlighting.expireForegroundParseForCheck = false
+            highlighting.beforeInstallSemanticTokensForCheck = nil
+            release.finish()
+        }
+        document.focusContent()
+        editor.setSelectedRange(afterName)
+        try LanguageServerEditingCheck.key(33, "{", in: document, modifiers: .shift)
+        try require(editor.string == (source as NSString).replacingCharacters(in: afterName, with: "{}")
+                    && editor.selectedRange() == NSRange(location: afterName.location + 1, length: 0),
+                    "insert a matched pair of braces after \(type) and place the caret between them")
+        try checkType("on the first frame after opening the literal")
+        try await wait("hold OLS after parsing the compound literal") { held && highlighting.syntaxCoveredRangeForCheck != nil }
+        try checkType("with the new parse and OLS held")
+        release.finish()
+        try await wait("install OLS after opening the literal") { !highlighting.needsFullSemanticTokensForCheck }
+        try require(highlighting.semanticSpansForCheck.contains { $0.range == name && $0.color == .type },
+                    "decode the OLS type range for \(type) without including the braces")
+        try checkType("with updated OLS")
+        editor.deleteBackward(nil)
+        try require(editor.string == source, "Backspace removes the brace pair")
+        try checkType("on the first frame after deleting the braces")
+        try await wait("recolor the restored bare type") { !highlighting.needsFullSemanticTokensForCheck }
+        try checkType("after removing the braces")
         editor.breakUndoCoalescing()
     }
 

@@ -104,12 +104,39 @@ struct LSPTextIndex: @unchecked Sendable {
         return NSRange(location: start, length: end - start)
     }
 
-    func semanticTokenRange(line: Int, column: Int, length: Int) -> NSRange? {
+    func semanticTokenRange(line: Int, column: Int, length: Int, lengthIsUTF8: Bool = false) -> NSRange? {
         guard lineStarts.indices.contains(line), column < lineEnds[line] - lineStarts[line] else { return nil }
         let start = lineStarts[line] + column
-        let end = start + min(length, lineEnds[line] - start)
-        guard start < end, isScalarBoundary(start), isScalarBoundary(end) else { return nil }
+        guard isScalarBoundary(start) else { return nil }
+        let lineEnd = lineEnds[line]
+        let end: Int
+        if lengthIsUTF8 {
+            guard let offset = utf8TokenEnd(from: start, to: lineEnd, bytes: length) else { return nil }
+            end = offset
+        } else {
+            end = start + min(length, lineEnd - start)
+        }
+        guard start < end, isScalarBoundary(end) else { return nil }
         return NSRange(location: start, length: end - start)
+    }
+
+    private func utf8TokenEnd(from start: Int, to lineEnd: Int, bytes: Int) -> Int? {
+        var offset = start
+        var remaining = bytes
+        while offset < lineEnd, remaining > 0 {
+            let unit = text.character(at: offset)
+            let pair = (0xD800...0xDBFF).contains(unit)
+            let width = switch unit {
+            case 0..<0x80: 1
+            case 0x80..<0x800: 2
+            case 0xD800...0xDBFF: 4
+            default: 3
+            }
+            guard remaining >= width else { return nil }
+            remaining -= width
+            offset += pair ? 2 : 1
+        }
+        return offset
     }
 
     func substring(in range: NSRange) -> String { text.substring(with: range) }

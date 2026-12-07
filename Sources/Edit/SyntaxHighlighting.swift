@@ -457,7 +457,7 @@ final class SyntaxHighlighting: NSObject, @MainActor NSTextContentStorageDelegat
               let text = editor?.textStorage?.mutableString else { return }
         // Check the removed characters while they can still tell us whether this was part of a word.
         for range in ranges where range.location != NSNotFound && range.length > 0 && range.upperBound <= text.length {
-            if (range.location..<range.upperBound).allSatisfy({ Self.isWord(text.character(at: $0)) }) {
+            if Self.isWord(range, in: text, language: editor?.syntaxLanguage) {
                 wordDeletions.insert(range)
             }
         }
@@ -1017,6 +1017,19 @@ final class SyntaxHighlighting: NSObject, @MainActor NSTextContentStorageDelegat
     private static func isLetter(_ unit: UInt16) -> Bool { (65...90).contains(unit) || (97...122).contains(unit) || unit == 95 }
     private static func isWord(_ unit: UInt16) -> Bool { isLetter(unit) || (48...57).contains(unit) }
 
+    // Odin admits Unicode letters and underscore, and decimal digits after the first letter.
+    private static let odinIdentifierStart = CharacterSet.letters.subtracting(.nonBaseCharacters)
+        .union(CharacterSet(charactersIn: "_"))
+    private static let odinIdentifierCharacters = odinIdentifierStart.union(.decimalDigits)
+
+    private static func isWord(_ range: NSRange, in text: NSString, language: SyntaxLanguage?) -> Bool {
+        if language == .odin {
+            return text.rangeOfCharacter(from: odinIdentifierCharacters.inverted, options: [], range: range)
+                .location == NSNotFound
+        }
+        return (range.location..<range.upperBound).allSatisfy { isWord(text.character(at: $0)) }
+    }
+
     private func colorAfterBoundaryEdit(to span: SyntaxSpan, appended: Int, in text: NSString) -> SyntaxSpan? {
         switch span.color {
         case .plain, .keyword, .control, .type, .function, .property: break
@@ -1024,7 +1037,7 @@ final class SyntaxHighlighting: NSObject, @MainActor NSTextContentStorageDelegat
         }
         guard let language = editor?.syntaxLanguage else { return nil }
         switch language {
-        case .c, .cpp, .go, .javascript, .javascriptJSX, .lua, .objectiveC, .objectiveCPP, .python, .rust,
+        case .c, .cpp, .go, .javascript, .javascriptJSX, .lua, .objectiveC, .objectiveCPP, .odin, .python, .rust,
              .solidity, .swift, .typescript, .tsx, .zig: break
         default: return nil
         }
@@ -1032,17 +1045,27 @@ final class SyntaxHighlighting: NSObject, @MainActor NSTextContentStorageDelegat
 
         func isWordBoundary(at offset: Int) -> Bool {
             guard offset >= 0, offset < text.length else { return true }
+            if language == .odin {
+                let adjacent = text.rangeOfComposedCharacterSequence(at: offset)
+                return text.rangeOfCharacter(from: Self.odinIdentifierCharacters, options: [], range: adjacent)
+                    .location == NSNotFound
+            }
             return Self.bareWordSeparators.contains(text.character(at: offset))
         }
 
-        guard Self.isLetter(text.character(at: span.start)), isWordBoundary(at: span.start - 1),
-              (span.start..<span.end).allSatisfy({ Self.isWord(text.character(at: $0)) }) else { return nil }
+        let startsWithLetter = if language == .odin {
+            text.rangeOfCharacter(from: Self.odinIdentifierStart, options: [], range: span.range).location == span.start
+        } else {
+            Self.isLetter(text.character(at: span.start))
+        }
+        guard startsWithLetter, isWordBoundary(at: span.start - 1),
+              Self.isWord(span.range, in: text, language: language) else { return nil }
         if isWordBoundary(at: span.end) { return span }
         // If deleting a separator joins words, the old ranges are no longer tokens.
         // When typing an identifier continuation, carry its color on the new whole range.
         let end = span.end + appended
         guard appended > 0, isWordBoundary(at: end),
-              (span.end..<end).allSatisfy({ Self.isWord(text.character(at: $0)) }) else { return nil }
+              Self.isWord(NSRange(span.end..<end), in: text, language: language) else { return nil }
         return SyntaxSpan(start: span.start, end: end, color: span.color, isKeyword: span.isKeyword, provisional: true,
                           embeddedLanguage: span.embeddedLanguage)
     }
