@@ -100,9 +100,8 @@ final class EditorInlayHints {
               let viewport = layout.textViewportLayoutController.viewportRange else { return [] }
         let visible = editor.charRange(viewport, in: layout)
         let messages = editor.diagnosticMessageFrames(in: visible)
-        let sourceFont = editor.font ?? EditorTextView.defaultFont
-        let font = MonospaceFont.regular.at(sourceFont.pointSize * 0.75)
-        let gap = ("0000000000" as NSString).size(withAttributes: [.font: sourceFont]).width
+        let font = editor.font ?? EditorTextView.defaultFont
+        let gap = ("0000000000" as NSString).size(withAttributes: [.font: font]).width
         // The scroll view extends under glass panels. Measure from the exposed buffer’s leading edge.
         let scroll = editor.enclosingScrollView
         let left = scroll?.visibleContentOrigin.x ?? editor.visibleRect.minX

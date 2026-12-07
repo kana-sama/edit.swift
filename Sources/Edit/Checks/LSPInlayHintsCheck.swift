@@ -105,7 +105,7 @@ extension LanguageServerCheck {
             let width = scroll.contentView.bounds.width - scroll.contentInsets.left - scroll.contentInsets.right
             return ceil(scroll.visibleContentOrigin.x + width * 0.75)
         }
-        try expect(frame.minX > row.maxX && x.minX == hintColumn() && x.minX == y.minX && y.minX == z.minX
+        try expect(frame.minX > row.maxX && x.minX == hintColumn() && x.minX == z.minX
                    && firstFrame(following)?.minX == x.minX && frame.minX == x.minX,
                    "keep short rows in one column across gaps and wide calls")
         try expect(longRow.maxX > hintColumn() && longFrame.minX > longRow.maxX,
@@ -113,6 +113,9 @@ extension LanguageServerCheck {
         let binding = (source as NSString).range(of: "long_name_for_the_right_column_alignment_check").location
         let shifted = frames(binding)
         let rightEdge = scroll.contentView.bounds.maxX - scroll.contentInsets.right - 8
+        let nestedFrames = frames(callOffset)
+        try expect(nestedFrames.count == 2 && y.minX <= hintColumn() && nestedFrames[1].maxX <= rightEdge + 0.01,
+                   "fit the nested signature beside its inferred type at the editor font size")
         try expect(shifted.count == 2 && shifted[0].minX < hintColumn() && abs(shifted[1].maxX - rightEdge) < 1,
                    "slide the type and call left together to fit both without moving their neighbors")
         try expect(!editor.inlayHints.hints.contains { $0.label.hasPrefix("abc:") },
@@ -120,8 +123,10 @@ extension LanguageServerCheck {
         for (offset, name) in [(callOffset + 2, "name"), (callOffset + 5, "surname"), (nested, "age"),
                                (nested + 2, "gender")] {
             editor.setSelectedRange(caret(offset))
-            try expect(editor.inlayHints.activeForCheck == [name] && firstFrame(callOffset) == y,
-                       "highlight only \(name) without moving the hint: \(editor.inlayHints.activeForCheck)")
+            let highlighted = frames(callOffset)
+            try expect(editor.inlayHints.activeForCheck == [name] && highlighted.count == nestedFrames.count &&
+                       zip(highlighted, nestedFrames).allSatisfy { abs($0.minX - $1.minX) < 0.01 && $0.minY == $1.minY },
+                       "highlight only \(name) without moving the hint: \(editor.inlayHints.activeForCheck), \(nestedFrames) -> \(highlighted)")
         }
         let mixed = (source as NSString).range(of: "f(solve1, 10)").location
         let parse = (source as NSString).range(of: "parseInt").location
