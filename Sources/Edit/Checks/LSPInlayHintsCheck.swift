@@ -88,10 +88,11 @@ extension LanguageServerCheck {
         try expect(hasHint("g(name, surname, age: h(gender))", at: callOffset)
                    && hasHint("h(gender)", at: single) && hasHint("y: u32", at: callOffset - 4),
                    "combine type, single and nested signatures: \(editor.inlayHints.hints.map(\.label))")
-        func firstFrame(_ offset: Int) -> NSRect? {
-            guard let row = editor.laidOutLineBounds(at: offset) else { return nil }
-            return editor.inlayHints.framesForCheck.first { $0.minY <= row.midY && row.midY < $0.maxY }
+        func frames(_ offset: Int) -> [NSRect] {
+            guard let row = editor.laidOutLineBounds(at: offset) else { return [] }
+            return editor.inlayHints.framesForCheck.filter { $0.minY <= row.midY && row.midY < $0.maxY }
         }
+        func firstFrame(_ offset: Int) -> NSRect? { frames(offset).first }
         guard let frame = firstFrame(parameterOffset), let row = editor.laidOutLineBounds(at: parameterOffset),
               let x = firstFrame(clickedHint), let y = firstFrame(callOffset), let z = firstFrame(single) else {
             throw Failure("locate the inferred types and signatures beside their source rows")
@@ -109,6 +110,11 @@ extension LanguageServerCheck {
                    "keep short rows in one column across gaps and wide calls")
         try expect(longRow.maxX > hintColumn() && longFrame.minX > longRow.maxX,
                    "move only the wide call’s labels past its code")
+        let binding = (source as NSString).range(of: "long_name_for_the_right_column_alignment_check").location
+        let shifted = frames(binding)
+        let rightEdge = scroll.contentView.bounds.maxX - scroll.contentInsets.right - 8
+        try expect(shifted.count == 2 && shifted[0].minX < hintColumn() && abs(shifted[1].maxX - rightEdge) < 1,
+                   "slide the type and call left together to fit both without moving their neighbors")
         try expect(!editor.inlayHints.hints.contains { $0.label.hasPrefix("abc:") },
                    "leave an explicitly typed binding unannotated")
         for (offset, name) in [(callOffset + 2, "name"), (callOffset + 5, "surname"), (nested, "age"),
@@ -191,14 +197,22 @@ extension LanguageServerCheck {
         toggle.run(in: document)
         try await wait("re-enable hints without restarting zig-analyzer") { hasHint("inferred: u32", at: typeOffset) }
         let originalFrame = document.window.frame
+        document.window.setContentSize(NSSize(width: 845, height: 675))
+        editor.layoutViewportPreservingScroll()
+        guard let bindingRow = editor.laidOutLineBounds(at: binding), let limited = firstFrame(binding) else {
+            throw Failure("locate the wide type in the narrower buffer")
+        }
+        let tenColumns = ("0000000000" as NSString).size(withAttributes: [.font: editor.font ?? EditorTextView.defaultFont]).width
+        try expect(abs(limited.minX - bindingRow.maxX - tenColumns) < 1 && limited.width < shifted[0].width,
+                   "truncate only after preserving ten source characters between the code and the shifted type")
         document.window.setContentSize(NSSize(width: 460, height: 470))
         editor.setWordWrap(true)
         editor.layoutViewportPreservingScroll()
         let initializerEnd = (source as NSString).range(of: "u32, 4").upperBound
         let wrapped = editor.laidOutLineBounds(at: initializerEnd)
         try expect(hintColumn() < x.minX && firstFrame(clickedHint)?.minX == hintColumn()
-                   && editor.inlayHints.framesForCheck.allSatisfy { $0.minX >= hintColumn() },
-                   "keep truncated hints in the right quarter after resizing")
+                   && editor.inlayHints.framesForCheck.allSatisfy { $0.maxX <= editor.visibleRect.maxX },
+                   "keep short hints aligned and all visible hints inside the resized editor")
         toggle.run(in: document)
         editor.layoutViewportPreservingScroll()
         try expect(wrapped != nil && wrapped == editor.laidOutLineBounds(at: initializerEnd),

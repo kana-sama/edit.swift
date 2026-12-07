@@ -77,9 +77,9 @@ final class EditorInlayHints {
     }
 
     private struct Placement {
-        let frame: NSRect
+        var frame: NSRect
         let baseline: CGFloat
-        let line: CTLine
+        var line: CTLine
         let active: [NSRange]
         let label: String
     }
@@ -100,7 +100,9 @@ final class EditorInlayHints {
               let viewport = layout.textViewportLayoutController.viewportRange else { return [] }
         let visible = editor.charRange(viewport, in: layout)
         let messages = editor.diagnosticMessageFrames(in: visible)
-        let font = MonospaceFont.regular.at((editor.font ?? EditorTextView.defaultFont).pointSize * 0.75)
+        let sourceFont = editor.font ?? EditorTextView.defaultFont
+        let font = MonospaceFont.regular.at(sourceFont.pointSize * 0.75)
+        let gap = ("0000000000" as NSString).size(withAttributes: [.font: sourceFont]).width
         // The scroll view extends under glass panels. Measure from the exposed buffer’s leading edge.
         let scroll = editor.enclosingScrollView
         let left = scroll?.visibleContentOrigin.x ?? editor.visibleRect.minX
@@ -111,17 +113,38 @@ final class EditorInlayHints {
             .font: font, .foregroundColor: NSColor.secondaryLabelColor,
         ]))
         var result: [Placement] = []
+        var pending: [Placement] = []
+        var contentEnd: CGFloat = 0
+
+        // Measure the complete row before deciding whether to borrow space from the left.
+        func finishRow() {
+            guard let width = pending.last?.frame.maxX else { return }
+            let preferred = max(column, contentEnd + 20)
+            let start = min(preferred, max(left, contentEnd + gap, edge - width))
+            for var item in pending {
+                item.frame.origin.x += start
+                let available = edge - item.frame.minX
+                if item.frame.width > available {
+                    guard available > font.pointSize * 2,
+                          let truncated = CTLineCreateTruncatedLine(item.line, available, .end, ellipsis) else { break }
+                    item.line = truncated
+                    item.frame.size.width = CTLineGetTypographicBounds(truncated, nil, nil, nil)
+                }
+                result.append(item)
+            }
+            pending.removeAll(keepingCapacity: true)
+        }
+
         for hint in hints[firstHint(at: visible.location)..<firstHint(at: visible.upperBound)] {
             guard let row = editor.laidOutLineMetrics(at: hint.offset) else { continue }
-            let x: CGFloat
-            if let previous = result.last, previous.frame.minY == row.bounds.minY {
-                x = previous.frame.maxX + font.pointSize * 1.2
-            } else {
+            if pending.last?.frame.minY != row.bounds.minY {
+                finishRow()
                 let lens = editor.testCodeLens?.trailingEdge(on: row.bounds) ?? 0
                 let message = messages[row.bounds.minY] ?? 0
-                x = max(column, max(row.bounds.maxX, lens, message) + 20)
+                contentEnd = max(row.bounds.maxX, lens, message)
             }
-            guard x < edge else { continue }
+            guard contentEnd + 20 < edge else { continue }
+            let x = pending.last.map { $0.frame.maxX + font.pointSize * 1.2 } ?? 0
             let text = NSMutableAttributedString(string: hint.label, attributes: [
                 .font: font, .foregroundColor: NSColor.secondaryLabelColor,
             ])
@@ -135,18 +158,12 @@ final class EditorInlayHints {
                                     .font: MonospaceFont.bold.at(font.pointSize)], range: match.name)
                 active.append(match.name)
             }
-            var line = CTLineCreateWithAttributedString(text)
-            var width = CTLineGetTypographicBounds(line, nil, nil, nil)
-            let available = edge - x
-            if width > available {
-                guard available > font.pointSize * 2,
-                      let truncated = CTLineCreateTruncatedLine(line, available, .end, ellipsis) else { continue }
-                line = truncated
-                width = CTLineGetTypographicBounds(line, nil, nil, nil)
-            }
+            let line = CTLineCreateWithAttributedString(text)
+            let width = CTLineGetTypographicBounds(line, nil, nil, nil)
             let frame = NSRect(x: x, y: row.bounds.minY, width: width, height: row.bounds.height)
-            result.append(Placement(frame: frame, baseline: row.baseline, line: line, active: active, label: hint.label))
+            pending.append(Placement(frame: frame, baseline: row.baseline, line: line, active: active, label: hint.label))
         }
+        finishRow()
         return result
     }
 
