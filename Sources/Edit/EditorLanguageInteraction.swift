@@ -153,13 +153,13 @@ final class EditorLanguageInteraction: NSObject {
         return true
     }
 
-    func showFeedback(_ message: String, at range: NSRange) {
+    func showFeedback(_ message: String, at range: NSRange, duration: Duration) {
         cancelHoverRequest()
         closePopover(restoreFocus: true)
         let presentation = EditorHoverPresentation(text: message, isMarkdown: false)
         show(presentation, at: range, fallback: range)
         feedbackTask = Task { [weak self] in
-            do { try await Task.sleep(for: .milliseconds(1400)) } catch { return }
+            do { try await Task.sleep(for: duration) } catch { return }
             self?.closePopover(restoreFocus: true)
         }
     }

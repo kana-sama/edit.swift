@@ -11,7 +11,7 @@ In an editable Lean buffer, use the range supplied by Lean and accept Lean ident
 - Command-Backspace deletes from the start of the draft name to the caret or the end of the selection. Command-Forward Delete removes the suffix from the selection to the end of the name. Command-Z and Shift-Command-Z undo and redo draft edits while rename stays active.
 - Press Escape to discard the draft and restore the original selection. Clicking outside the name or leaving the editor also cancels the draft. An active input method handles Return and Escape before the rename command does.
 - Press Return to submit the new name. Keep the draft visible while the same server responds, and keep the caret at the position it held in the name when Return was pressed. Follow that position through any quoting or escaping the server adds. An unchanged name ends the session with the caret at that position. An empty name leaves the session active.
-- Discard the operation if the source buffer, server, or open request changes while the rename is pending. Report an unsuccessful request at the symbol when the source is still current.
+- Discard the operation if the source buffer, server, or open request changes while the rename is pending. Report an unsuccessful request at the symbol when the source is still current. Use a 4.2-second timeout for rename feedback.
 
 ## Applying the rename
 

@@ -94,6 +94,8 @@ final class DocumentSymbolRename {
         init(_ message: String) { errorDescription = message }
     }
 
+    private static let feedbackDuration: Duration = .milliseconds(4200)
+
     private weak var document: DocumentWindow?
     private weak var app: Edit?
     private var task: Task<Void, Never>?
@@ -145,7 +147,7 @@ final class DocumentSymbolRename {
                 guard let prepared, let range = index.nsRange(prepared.range, clampingColumns: false),
                       range.length > 0, editor.focusAllowsEdits([range]) else {
                     finish()
-                    editor.showLanguageFeedback("No symbol to rename", at: anchor)
+                    editor.showLanguageFeedback("No symbol to rename", at: anchor, duration: Self.feedbackDuration)
                     return
                 }
                 let text = source.text as NSString
@@ -161,13 +163,13 @@ final class DocumentSymbolRename {
                 }
                 if source.language == .swift, !SwiftRenameName.isValid(sourceName) {
                     finish()
-                    editor.showLanguageFeedback("Select a Swift symbol name to rename", at: anchor)
+                    editor.showLanguageFeedback("Select a Swift symbol name to rename", at: anchor, duration: Self.feedbackDuration)
                     return
                 }
                 if source.language != .swift, source.language != .zig,
                    !IdentifierRenameName.isIdentifier(sourceName, language: source.language) {
                     finish()
-                    editor.showLanguageFeedback("Select a single identifier to rename", at: anchor)
+                    editor.showLanguageFeedback("Select a single identifier to rename", at: anchor, duration: Self.feedbackDuration)
                     return
                 }
                 guard editor.beginSymbolRename(in: range, source: source.text) else {
@@ -178,7 +180,7 @@ final class DocumentSymbolRename {
             } catch {
                 let report = isCurrent(id, source: source)
                 if operation == id { finish() }
-                if report { editor.showLanguageFeedback(error.localizedDescription, at: anchor) }
+                if report { editor.showLanguageFeedback(error.localizedDescription, at: anchor, duration: Self.feedbackDuration) }
             }
         }
         return true
@@ -255,7 +257,7 @@ final class DocumentSymbolRename {
             } catch {
                 if operation == id, !Task.isCancelled {
                     finish()
-                    document.editor.showLanguageFeedback(error.localizedDescription, at: target.range)
+                    document.editor.showLanguageFeedback(error.localizedDescription, at: target.range, duration: Self.feedbackDuration)
                 }
             }
         }

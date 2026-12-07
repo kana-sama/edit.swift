@@ -1987,8 +1987,8 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
         if hasPointerHovers { languageInteraction.invalidate() }
     }
 
-    func showLanguageFeedback(_ message: String, at range: NSRange) {
-        if languageInteractionEnabled { languageInteraction.showFeedback(message, at: range) }
+    func showLanguageFeedback(_ message: String, at range: NSRange, duration: Duration = .milliseconds(1400)) {
+        if languageInteractionEnabled { languageInteraction.showFeedback(message, at: range, duration: duration) }
     }
 
 #if EDIT_AGENT_CHECKS
