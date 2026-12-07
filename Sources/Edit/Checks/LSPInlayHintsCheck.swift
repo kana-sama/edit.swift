@@ -159,9 +159,11 @@ extension LanguageServerCheck {
             editor.inlayHints.visibleForCheck.filter { $0.frame.minY == frame.minY }.map(\.opacity)
         }
         let resting = opacities(y)
-        try expect(resting == [0.05, 0.05],
+        try expect(resting == [0.02, 0.02],
                    "leave a faint trace of both labels without the pointer")
-        try movePointer(NSPoint(x: row.minX, y: y.minY - 2 * y.height))
+        try movePointer(NSPoint(x: row.minX, y: y.minY - 8 * y.height))
+        try expect(opacities(y) == resting, "return to resting opacity eight line heights away")
+        try movePointer(NSPoint(x: row.minX, y: y.minY - 4 * y.height))
         let halfway = opacities(y)
         try expect(halfway.count == 2 && halfway.allSatisfy { abs($0 - (1 + resting[0]) / 2) < 0.01 },
                    "fade both labels together halfway through the vertical radius")

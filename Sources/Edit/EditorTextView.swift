@@ -2213,7 +2213,7 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
     func invalidateInlayHints(near point: NSPoint) {
         guard let textForeground else { return }
         let y = textForeground.convert(point, from: nil).y
-        let padding = 5 * (defaultParagraphStyle?.maximumLineHeight ?? 0)
+        let padding = (EditorInlayHints.pointerRadiusInLines + 1) * (defaultParagraphStyle?.maximumLineHeight ?? 0)
         textForeground.setNeedsDisplay(NSRect(x: 0, y: y - padding, width: textForeground.bounds.width, height: 2 * padding))
     }
 

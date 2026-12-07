@@ -4,6 +4,7 @@ import CoreText
 /// Paint beside laid-out source rows. Hints never participate in TextKit measurement or hit testing.
 @MainActor
 final class EditorInlayHints {
+    static let pointerRadiusInLines: CGFloat = 8
     private weak var editor: EditorTextView?
     private(set) var hints: [LSPInlayHint] = []
     private var transientBaseline: [LSPInlayHint]?
@@ -138,10 +139,10 @@ final class EditorInlayHints {
 
         func opacity(for row: NSRect) -> CGFloat {
             if caretRows.contains(row.minY) { return 1 }
-            let minimum: CGFloat = 0.05
+            let minimum: CGFloat = 0.02
             guard let pointerY else { return minimum }
             let distance = max(0, row.minY - pointerY, pointerY - row.maxY)
-            let t = max(0, 1 - distance / (4 * row.height))
+            let t = max(0, 1 - distance / (Self.pointerRadiusInLines * row.height))
             return minimum + (1 - minimum) * t * t * (3 - 2 * t)
         }
 
