@@ -23,6 +23,9 @@ final class SyntaxHighlighting: NSObject, @MainActor NSTextContentStorageDelegat
     private weak var editor: EditorTextView?
     private var treeSpans: [SyntaxSpan] = []
     private var semanticSpans: [SyntaxSpan] = []
+    // Font weight belongs to the laid-out paragraphs. A viewport token cache miss
+    // does not change the weight of text outside that query.
+    private var paragraphKeywords = IndexSet()
     private var treeSpansAreStale = false
     private var semanticSpansAreStale = false
     private var treeSitterEnabled = true
@@ -143,8 +146,11 @@ final class SyntaxHighlighting: NSObject, @MainActor NSTextContentStorageDelegat
                 try? await Task.sleep(for: .milliseconds(1500))
                 guard !Task.isCancelled, let self else { return }
                 self.semanticExpiry = nil
-                guard self.semanticSpans.contains(where: \.provisional) else { return }
-                self.updateLayers { self.semanticSpans.removeAll(where: \.provisional) }
+                guard let first = self.semanticSpans.first(where: \.provisional),
+                      let last = self.semanticSpans.last(where: \.provisional) else { return }
+                self.updateLayers(in: NSUnionRange(first.range, last.range)) {
+                    self.semanticSpans.removeAll(where: \.provisional)
+                }
             }
         }
 
@@ -156,7 +162,7 @@ final class SyntaxHighlighting: NSObject, @MainActor NSTextContentStorageDelegat
                 let spans = try? await session.semanticTokens(visibleRange: visible)
                 guard !Task.isCancelled, let self, self.semanticRequest == request else { return }
                 self.semanticPreviewTask = nil
-                if let spans, !spans.isEmpty { self.displaySemantic(spans) }
+                if let spans, !spans.isEmpty { self.displaySemantic(spans, in: visible) }
             }
         }
 
@@ -257,7 +263,7 @@ final class SyntaxHighlighting: NSObject, @MainActor NSTextContentStorageDelegat
             guard let self, !Task.isCancelled, self.generation == request, let spans else { return }
             self.syntaxCoveredRange = range
             // Refresh the installed viewport. Scrolling will request its own slice of this tree.
-            self.displayTree(spans)
+            self.displayTree(spans, in: range)
         }
         if treeSpans.isEmpty {
             progressTask = Task { [weak self] in
@@ -276,6 +282,7 @@ final class SyntaxHighlighting: NSObject, @MainActor NSTextContentStorageDelegat
         treeLanguage = nil
         syntaxCoveredRange = nil
         editedKeywordLayoutRange = nil
+        paragraphKeywords = []
         treeSpans = []
         semanticSpans = []
         clearColors()
@@ -320,18 +327,16 @@ final class SyntaxHighlighting: NSObject, @MainActor NSTextContentStorageDelegat
         stopProgress()
     }
 
-    private func displayTree(_ spans: [SyntaxSpan]) {
-        guard !treeSpans.isEmpty || !spans.isEmpty else { return }
-        updateLayers {
+    private func displayTree(_ spans: [SyntaxSpan], in range: NSRange? = nil) {
+        updateLayers(in: range) {
             treeSpansAreStale = false
             if semanticSpansAreStale { discardOverriddenColors(in: &semanticSpans, with: spans) }
             treeSpans = spans
         }
     }
 
-    private func displaySemantic(_ spans: [SyntaxSpan]) {
-        guard !semanticSpans.isEmpty || !spans.isEmpty else { return }
-        updateLayers {
+    private func displaySemantic(_ spans: [SyntaxSpan], in range: NSRange? = nil) {
+        updateLayers(in: range) {
             semanticSpansAreStale = false
             if treeSpansAreStale { discardOverriddenColors(in: &treeSpans, with: spans) }
             semanticSpans = spans
@@ -346,17 +351,33 @@ final class SyntaxHighlighting: NSObject, @MainActor NSTextContentStorageDelegat
         }
     }
 
-    private func updateLayers(_ update: () -> Void) {
-        let document = NSRange(location: 0, length: editor?.textStorage?.length ?? 0)
-        let oldKeywords = keywords(in: document)
+    private func updateLayers(in range: NSRange? = nil, _ update: () -> Void) {
         update()
-        let changed = oldKeywords.symmetricDifference(keywords(in: document))
+        let changed = updateKeywordWeights(in: range)
         if let first = changed.first, let last = changed.last {
             invalidateKeywordLayout(in: NSRange(location: first, length: last - first + 1))
         }
         if hasRenderingColors || !treeSpans.isEmpty || !semanticSpans.isEmpty {
             refreshColors()
         }
+    }
+
+    private func updateKeywordWeights(in range: NSRange?) -> IndexSet {
+        guard let range else {
+            let previous = paragraphKeywords
+            paragraphKeywords = keywords(in: NSRange(location: 0, length: editor?.textStorage?.length ?? 0))
+            return previous.symmetricDifference(paragraphKeywords)
+        }
+        let offsets = range.location..<range.upperBound
+        var previous = IndexSet()
+        for run in paragraphKeywords.rangeView(of: offsets) { previous.insert(integersIn: run) }
+        let current = keywords(in: range)
+        let changed = previous.symmetricDifference(current)
+        if !changed.isEmpty {
+            paragraphKeywords.remove(integersIn: offsets)
+            for run in current.rangeView { paragraphKeywords.insert(integersIn: run) }
+        }
+        return changed
     }
 
     private func keywords(in range: NSRange) -> IndexSet {
@@ -376,7 +397,7 @@ final class SyntaxHighlighting: NSObject, @MainActor NSTextContentStorageDelegat
     }
 
     func textContentStorage(_ storage: NSTextContentStorage, textParagraphWith range: NSRange) -> NSTextParagraph? {
-        let keywordRanges = keywords(in: range).rangeView
+        let keywordRanges = paragraphKeywords.rangeView(of: range.location..<range.upperBound)
         guard !keywordRanges.isEmpty, let editor, let backing = storage.textStorage else { return nil }
         // TextKit uses font attributes during layout. Style the displayed paragraph without editing the buffer.
         let paragraph = NSMutableAttributedString(attributedString: backing.attributedSubstring(from: range))
@@ -460,11 +481,18 @@ final class SyntaxHighlighting: NSObject, @MainActor NSTextContentStorageDelegat
               edit.length <= storage.length - edit.location, replacedLength >= 0 else {
             treeSpans = []
             semanticSpans = []
+            paragraphKeywords = []
             return NSRange(location: 0, length: storage.length)
         }
 
         let edits = replacements?.map { EditorTextChange(range: $0.range, delta: $0.lengthChange) }
             ?? [EditorTextChange(range: NSRange(location: edit.location, length: replacedLength), delta: delta)]
+        // All replacement offsets refer to the old text. Move surviving styles once
+        // per replacement, starting at the end so earlier offsets remain valid.
+        for edit in edits.reversed() {
+            paragraphKeywords.remove(integersIn: edit.range.location..<edit.range.upperBound)
+            paragraphKeywords.shift(startingAt: edit.range.upperBound, by: edit.delta)
+        }
         var invalidated = invalidatedColorRange(after: edits, lengthChange: delta)
         let firstEditRange = treeLanguage.flatMap { SyntaxEngine.supportsIncremental($0) ? edit : nil }
         if let visible = visibleRange() ?? firstEditRange {
@@ -498,6 +526,11 @@ final class SyntaxHighlighting: NSObject, @MainActor NSTextContentStorageDelegat
                         ?? (edits.count == 1 ? refreshOdinQuote(edit, in: text) : nil)
                 }
             }
+            let changed = updateKeywordWeights(in: updated.map { NSUnionRange(coverage, $0) } ?? coverage)
+            if !treeSpansAreStale, let first = changed.first, let last = changed.last {
+                let changedRange = NSRange(location: first, length: last - first + 1)
+                editedKeywordLayoutRange = editedKeywordLayoutRange.map { NSUnionRange($0, changedRange) } ?? changedRange
+            }
             if let updated {
                 invalidated = invalidated.map { NSUnionRange($0, updated) } ?? updated
             }
@@ -526,18 +559,12 @@ final class SyntaxHighlighting: NSObject, @MainActor NSTextContentStorageDelegat
         // Retire a cached semantic color if it competes with the new syntax at the edit.
         let start = max(0, edit.location - 1)
         let touched = NSRange(location: start, length: min(edit.upperBound + 1, text.length) - start)
-        let oldKeywords = keywords(in: range)
         let affected = Array(spans(overlapping: touched, from: treeSpans)) + spans(overlapping: touched, from: fresh)
         semanticSpans.removeAll { cached in
             affected.contains { NSIntersectionRange(cached.range, $0.range).length > 0 }
         }
         treeSpans = fresh
         treeSpansAreStale = false
-        let changed = oldKeywords.symmetricDifference(keywords(in: range))
-        if let first = changed.first, let last = changed.last {
-            let changedRange = NSRange(location: first, length: last - first + 1)
-            editedKeywordLayoutRange = editedKeywordLayoutRange.map { NSUnionRange($0, changedRange) } ?? changedRange
-        }
         return range
     }
 

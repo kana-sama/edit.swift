@@ -889,6 +889,64 @@ extension LanguageServerCheck {
             try await wait("apply semantic tokens to the saved test declaration") { !syntax.needsFullSemanticTokensForCheck }
         }
         if let mismatch { throw Failure("align the caret, highlight and Run test in each frame: \(mismatch)") }
+        editor.didRefreshLinesForCheck = nil
+
+        // Only the bottom of a tall viewport could disappear after semantic tokens
+        // arrived. The caret, scroll origin and the next few lines all stayed put.
+        window.setContentSize(NSSize(width: 750, height: 923))
+        let second = root.appending(path: "indent.zig")
+        let lines = (0..<76).map { "const input\($0): usize = \($0); // input data\n" }.joined()
+            + String(repeating: "\n", count: 41)
+            + (0..<12).map { "const output\($0): usize = input\($0) + 12;\n" }.joined()
+        let before = lines + "fn example() usize {\n"
+        let after = "\n\n    const x = input1;\n    const y = input2;\n    const z = input3; // "
+            + String(repeating: "Z", count: 100) + "\n\n    return x + y + z + ();\n}\n\n"
+            + (0..<33).map { "// Lower line \($0)\n" }.joined()
+        try (before + "        " + after).write(to: second, atomically: true, encoding: .utf8)
+        try expect(try await app.openFile(second, in: document) === document, "open the tall indentation fixture")
+        document.setSaveCleanupEnabled(true)
+        document.focusContent()
+        window.layoutIfNeeded()
+        let indent = NSRange(location: before.utf16.count + 8, length: 0)
+        editor.setCaretSelections([indent], record: false)
+        editor.revealNavigationSelection(indent)
+        try await wait("show the invalid expression and semantic highlighting") {
+            !editor.diagnostics.isEmpty && !syntax.needsFullSemanticTokensForCheck
+        }
+        guard let indentRow = editor.laidOutLineBounds(at: indent.location) else { throw Failure("locate the indentation") }
+        scroll.scrollToVisibleContentOrigin(NSPoint(x: 0, y: indentRow.midY - 588))
+        editor.textLayoutManager?.textViewportLayoutController.layoutViewport()
+        try await wait("install the scrolled syntax query") {
+            syntax.syntaxCoveredRangeForCheck.map { NSLocationInRange(indent.location, $0) } == true
+        }
+        let top = scroll.contentView.bounds.minY
+        let bottomY = Int(indentRow.minY + 16 * indentRow.height - top)
+        var hold = true
+        var pending = false
+        syntax.beforeInstallSemanticTokensForCheck = {
+            pending = true
+            while hold && !Task.isCancelled { try? await Task.sleep(for: .milliseconds(4)) }
+            pending = false
+        }
+        defer {
+            hold = false
+            syntax.beforeInstallSemanticTokensForCheck = nil
+        }
+        func checkBottom(after action: String) async throws {
+            try await wait("hold the semantic response after \(action)") { pending }
+            try expect(try painted(at: bottomY), "paint the bottom while waiting after \(action)")
+            hold = false
+            try await wait("install full tokens after \(action)") { !pending && !syntax.needsFullSemanticTokensForCheck }
+            try expect(try scroll.contentView.bounds.minY == top && painted(at: bottomY),
+                       "keep the last visible lines painted after \(action) and the full semantic response")
+            hold = true
+        }
+        try press("\u{7f}", code: 51)
+        try await checkBottom(after: "Backspace")
+        try press("\t", code: 48)
+        try await checkBottom(after: "Tab")
+        try expect(await document.save() && editor.string == before + after, "clean the indentation on Save")
+        try await checkBottom(after: "Save")
     }
 
     private static func checkZigSemanticHandoff(in document: DocumentWindow, at call: NSRange,
