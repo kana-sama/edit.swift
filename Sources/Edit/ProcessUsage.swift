@@ -6,11 +6,26 @@ struct ProcessUsage: Sendable {
     let cpuPercent: Double?
 }
 
+enum ProcessUsageGroup: Hashable, Sendable {
+    case edit
+    case terminals
+    case languageServer(pid_t)
+}
+
 struct ProcessUsageSnapshot: Sendable {
     private struct ProcessSample: Sendable {
         let startTime: UInt64
         let cpuTime: UInt64
         let memoryBytes: UInt64
+    }
+
+    private struct Totals {
+        var memory: UInt64 = 0
+        var cpu: UInt64 = 0
+
+        func usage(elapsed: Double?) -> ProcessUsage {
+            ProcessUsage(memoryBytes: memory, cpuPercent: elapsed.map { Double(cpu) / $0 * 100 })
+        }
     }
 
     private let processes: [pid_t: ProcessSample]
@@ -42,31 +57,41 @@ struct ProcessUsageSnapshot: Sendable {
         return Self(processes: processes, children: children, sampledAt: sampledAt)
     }
 
-    func usage(for root: pid_t, since previous: Self?) -> ProcessUsage? {
-        guard let rootSample = processes[root] else { return nil }
+    func survivingGroups(_ groups: [pid_t: ProcessUsageGroup], since previous: Self?) -> [pid_t: ProcessUsageGroup] {
+        groups.filter { pid, _ in
+            guard let sample = processes[pid] else { return false }
+            return sample.startTime == previous?.processes[pid]?.startTime
+        }
+    }
+
+    func usage(for root: pid_t, since previous: Self?, grouping roots: [pid_t: ProcessUsageGroup] = [:])
+        -> [ProcessUsageGroup: ProcessUsage] {
+        guard let rootSample = processes[root] else { return [:] }
         var elapsed: Double?
         // libproc reports CPU time in the same absolute time units as mach_absolute_time.
         if let previous, previous.processes[root]?.startTime == rootSample.startTime, sampledAt > previous.sampledAt {
             elapsed = Double(sampledAt - previous.sampledAt)
         }
-        var pending = [root]
+        var pending = [(pid: root, group: ProcessUsageGroup.edit)]
         var visited: Set<pid_t> = []
-        var memory: UInt64 = 0
-        var cpu: UInt64 = 0
-        while let pid = pending.popLast() {
+        var totals: [ProcessUsageGroup: Totals] = [.edit: Totals(), .terminals: Totals()]
+        while let (pid, parentGroup) = pending.popLast() {
             guard visited.insert(pid).inserted else { continue }
-            pending.append(contentsOf: children[pid] ?? [])
+            let group = parentGroup == .edit ? roots[pid] ?? .edit : parentGroup
+            for child in children[pid] ?? [] { pending.append((child, group)) }
             guard let sample = processes[pid] else { continue }
-            memory += sample.memoryBytes
+            var cpu: UInt64 = 0
             if let previous, elapsed != nil {
                 if let old = previous.processes[pid], old.startTime == sample.startTime {
-                    cpu += sample.cpuTime - min(old.cpuTime, sample.cpuTime)
+                    cpu = sample.cpuTime - min(old.cpuTime, sample.cpuTime)
                 } else if sample.startTime >= previous.sampledAt {
-                    cpu += sample.cpuTime
+                    cpu = sample.cpuTime
                 }
             }
+            totals[group, default: Totals()].memory += sample.memoryBytes
+            totals[group, default: Totals()].cpu += cpu
         }
-        return ProcessUsage(memoryBytes: memory, cpuPercent: elapsed.map { Double(cpu) / $0 * 100 })
+        return totals.mapValues { $0.usage(elapsed: elapsed) }
     }
 
     private static func childPIDs(of pid: pid_t) -> [pid_t] {
@@ -91,24 +116,25 @@ final class ProcessUsageMonitor {
 
     let root = getpid()
     private let interval: Duration
+    private let processGroups: () -> [pid_t: ProcessUsageGroup]
     private let observers = NSHashTable<Observation>.weakObjects()
-    private var previous: ProcessUsageSnapshot?
     private var current: ProcessUsageSnapshot?
+    private var sampledGroups: [pid_t: ProcessUsageGroup] = [:]
+    private var trackedGroups: [pid_t: ProcessUsageGroup] = [:]
+    private(set) var readings: [ProcessUsageGroup: ProcessUsage] = [:]
     private var timer: Task<Void, Never>?
     private var measurement: Task<Void, Never>?
 
-    init(interval: Duration = .seconds(5)) {
+    init(interval: Duration = .seconds(5), processGroups: @escaping () -> [pid_t: ProcessUsageGroup] = { [:] }) {
         self.interval = interval
+        self.processGroups = processGroups
     }
 
     var sampleTime: UInt64? { current?.sampledAt }
 
-    func usage(for pid: pid_t) -> ProcessUsage? {
-        current?.usage(for: pid, since: previous)
-    }
-
     func hasReadings(for pids: [pid_t]) -> Bool {
-        usage(for: root)?.cpuPercent != nil && pids.allSatisfy { usage(for: $0)?.cpuPercent != nil }
+        sampledGroups == processGroups() && readings[.edit]?.cpuPercent != nil &&
+            pids.allSatisfy { readings[.languageServer($0)]?.cpuPercent != nil }
     }
 
     func observe(_ update: @escaping () -> Void) -> Observation {
@@ -147,12 +173,20 @@ final class ProcessUsageMonitor {
 
     private func measure() async {
         if let measurement { await measurement.value; return }
-        let root = root
+        let (root, previous, previousGroups) = (root, current, trackedGroups)
         let task = Task { [weak self] in
-            let sample = await Task.detached(priority: .utility) { ProcessUsageSnapshot.read(root: root) }.value
+            guard let groups = self?.processGroups() else { return }
+            let (sample, tracked, readings) = await Task.detached(priority: .utility) {
+                let sample = ProcessUsageSnapshot.read(root: root)
+                // Keep already sampled processes in their group while they shut down.
+                let tracked = sample.survivingGroups(previousGroups, since: previous).merging(groups) { _, live in live }
+                return (sample, tracked, sample.usage(for: root, since: previous, grouping: tracked))
+            }.value
             guard !Task.isCancelled, let self else { return }
-            previous = current
             current = sample
+            sampledGroups = groups
+            trackedGroups = tracked
+            self.readings = readings
             measurement = nil
             for observer in observers.allObjects { observer.update() }
         }

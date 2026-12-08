@@ -42,6 +42,7 @@ final class DocumentLanguageFeatures: NSObject, NSUserInterfaceValidations {
     private unowned let document: DocumentWindow
     private unowned let app: Edit
     private let sessions: [LanguageServerSession]
+    var languageServerProcessIDs: [pid_t] { sessions.compactMap(\.processIdentifier) }
     var workspaceSessions: [LanguageServerSession] {
         let candidates = sessions.filter(\.supportsWorkspaceSymbols)
         let zig = candidates.first { $0.server.handles(.zig) }
@@ -397,7 +398,6 @@ final class DocumentLanguageFeatures: NSObject, NSUserInterfaceValidations {
                   enabled: Set(LanguageServerCommand.allCases.filter { canPerform($0, in: session) }),
                   processIdentifier: { [weak session] in session?.processIdentifier })
         })
-        document.titleBar.languageServerStatusChanged()
     }
 
     func canPerform(_ command: LanguageServerCommand) -> Bool {

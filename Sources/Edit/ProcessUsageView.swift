@@ -5,9 +5,10 @@ final class ProcessUsageView: NSView {
     private let cpu = Metric(id: "cpu", name: "CPU", color: .systemTeal, minimumHistorySpan: 5,
                              help: "Average CPU since the previous sample. A full bar is one logical CPU (100%).")
     private let memory = Metric(id: "memory", name: "RAM", color: .systemPurple, minimumHistorySpan: 1_048_576,
-                                help: "Physical memory footprint. The bar shows the share of Edit's total, including child processes.")
+                                help: "Physical memory footprint. The bar shows the share of the sum of the cards in this window.")
     private var pid: pid_t?
     private var sampleTime: UInt64?
+    private var totalMemory: UInt64?
 
     init() {
         super.init(frame: .zero)
@@ -36,24 +37,26 @@ final class ProcessUsageView: NSView {
         if self.pid != pid { update(nil, pid: pid) }
     }
 
-    func update(_ usage: ProcessUsage?, editMemory: UInt64? = nil, pid: pid_t? = nil, sampleTime: UInt64? = nil) {
-        if let sampleTime, self.sampleTime == sampleTime, pid == self.pid { return }
+    func update(_ usage: ProcessUsage?, totalMemory: UInt64? = nil, pid: pid_t? = nil, sampleTime: UInt64? = nil) {
+        let sameSample = sampleTime != nil && sampleTime == self.sampleTime && pid == self.pid
+        if sameSample && self.totalMemory == totalMemory { return }
         if usage == nil || self.pid != pid {
             cpu.clearHistory()
             memory.clearHistory()
         }
         self.pid = pid
         self.sampleTime = sampleTime
+        self.totalMemory = totalMemory
         let percent = usage?.cpuPercent
         cpu.update(percent, text: percent.map { String(format: "%.1f%%", $0) },
-                   fraction: percent.map { $0 / 100 })
+                   fraction: percent.map { $0 / 100 }, recordSample: !sameSample)
         let bytes = usage?.memoryBytes
         let memoryShare = bytes.flatMap { bytes in
-            editMemory.map { Double(bytes) / Double(max(1, $0)) }
+            totalMemory.map { Double(bytes) / Double(max(1, $0)) }
         }
         memory.update(bytes.map(Double.init), text: bytes.map {
             ByteCountFormatter.string(fromByteCount: Int64(clamping: $0), countStyle: .memory)
-        }, fraction: memoryShare)
+        }, fraction: memoryShare, recordSample: !sameSample)
         needsDisplay = true
     }
 
@@ -106,10 +109,10 @@ final class ProcessUsageView: NSView {
             samples.removeAll(keepingCapacity: true)
         }
 
-        func update(_ value: Double?, text: String?, fraction: Double?) {
+        func update(_ value: Double?, text: String?, fraction: Double?, recordSample: Bool) {
             reading.stringValue = text ?? "—"
             self.fraction = fraction
-            if let value {
+            if recordSample, let value {
                 samples.append(value)
                 if samples.count > Self.sampleLimit { samples.removeFirst() }
             }

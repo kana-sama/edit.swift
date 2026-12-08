@@ -32,11 +32,14 @@ final class LanguageServerStatusPopover: NSObject, NSPopoverDelegate {
     private let scroll = NSScrollView()
     enum EditorAction: Equatable { case hotSwap, restart }
 
-    private lazy var total = EditUsageCard { [weak self] action in
+    private lazy var editCard = EditUsageCard { [weak self] action in
         guard let self, editorActionsEnabled() else { return }
         close()
         performEditorAction(action)
     }
+    private let terminalCard = ProcessCard(id: "terminals", title: "Terminals",
+                                           icon: NSImage(systemSymbolName: "terminal", accessibilityDescription: nil),
+                                           hasActions: false)
     private let editorActionsEnabled: () -> Bool
     private let performEditorAction: (EditorAction) -> Void
     private let perform: (LanguageServer, LanguageServerCommand) -> Void
@@ -73,7 +76,8 @@ final class LanguageServerStatusPopover: NSObject, NSPopoverDelegate {
         button.imagePosition = .imageOnly
         button.target = self
         button.action = #selector(toggle(_:))
-        button.isHidden = true
+        button.setAccessibilityLabel("Process Usage and Language Servers")
+        button.toolTip = "Process Usage and Language Servers"
 
         grid.orientation = .vertical
         grid.alignment = .width
@@ -89,12 +93,11 @@ final class LanguageServerStatusPopover: NSObject, NSPopoverDelegate {
         popover.contentViewController = controller
         popover.behavior = .transient
         popover.delegate = self
+        arrangeCards()
     }
 
     func update(_ statuses: [ServerStatus]) {
         self.statuses = statuses
-        if statuses.isEmpty { close() }
-        button.isHidden = statuses.isEmpty
         statusButton.indicator = Indicator(states: statuses.map(\.state), hasProgress: statuses.contains { !$0.progress.isEmpty })
         let servers = statuses.map(\.server)
         let descriptions = statuses.map { status in
@@ -103,7 +106,7 @@ final class LanguageServerStatusPopover: NSObject, NSPopoverDelegate {
             cards[server] = card
             return card.update(status)
         }
-        let summary = (["Language Servers"] + descriptions).joined(separator: ", ")
+        let summary = (["Process Usage and Language Servers"] + descriptions).joined(separator: ", ")
         button.setAccessibilityLabel(summary)
         button.toolTip = summary
 
@@ -116,7 +119,7 @@ final class LanguageServerStatusPopover: NSObject, NSPopoverDelegate {
         if popover.isShown { displayReadings() }
     }
 
-    private var orderedCards: [ProcessCard] { [total] + visibleServers.compactMap { cards[$0] } }
+    private var orderedCards: [ProcessCard] { [editCard, terminalCard] + visibleServers.compactMap { cards[$0] } }
 
     private func arrangeCards() {
         for row in grid.arrangedSubviews {
@@ -180,7 +183,7 @@ final class LanguageServerStatusPopover: NSObject, NSPopoverDelegate {
 
     private func present(from sender: NSButton) {
         guard sender.window != nil, !sender.isHiddenOrHasHiddenAncestor else { return }
-        total.setActionsEnabled(editorActionsEnabled())
+        editCard.setActionsEnabled(editorActionsEnabled())
         displayReadings()
         sizeContent()
         scroll.contentView.scroll(to: .zero)
@@ -200,12 +203,16 @@ final class LanguageServerStatusPopover: NSObject, NSPopoverDelegate {
     func popoverDidClose(_ notification: Notification) { observation = nil }
 
     private func displayReadings() {
-        let editUsage = monitor.usage(for: monitor.root)
-        total.usage.update(editUsage, editMemory: editUsage?.memoryBytes, pid: monitor.root, sampleTime: monitor.sampleTime)
-        for status in statuses {
-            let pid = status.processIdentifier()
-            cards[status.server]?.usage.update(pid.flatMap { monitor.usage(for: $0) }, editMemory: editUsage?.memoryBytes, pid: pid,
-                                               sampleTime: monitor.sampleTime)
+        let readings = monitor.readings
+        let servers = statuses.map { (server: $0.server, pid: $0.processIdentifier()) }
+        let visibleGroups = Set([.edit, .terminals] + servers.compactMap { $0.pid.map(ProcessUsageGroup.languageServer) })
+        let totalMemory = visibleGroups.reduce(UInt64(0)) { $0 + (readings[$1]?.memoryBytes ?? 0) }
+        let sampleTime = monitor.sampleTime
+        editCard.usage.update(readings[.edit], totalMemory: totalMemory, pid: monitor.root, sampleTime: sampleTime)
+        terminalCard.usage.update(readings[.terminals], totalMemory: totalMemory, pid: monitor.root, sampleTime: sampleTime)
+        for (server, pid) in servers {
+            let usage = pid.flatMap { readings[.languageServer($0)] }
+            cards[server]?.usage.update(usage, totalMemory: totalMemory, pid: pid, sampleTime: sampleTime)
         }
     }
 
@@ -272,10 +279,10 @@ private enum LanguageServerLogo {
 @MainActor
 private class ProcessCard: NSView {
     let usage = ProcessUsageView()
-    let primary = CardActionButton()
-    let secondary = CardActionButton()
+    lazy var primary = CardActionButton()
+    lazy var secondary = CardActionButton()
 
-    init(id: String, title: String, icon: NSImage?, status: NSView? = nil) {
+    init(id: String, title: String, icon: NSImage?, status: NSView? = nil, hasActions: Bool = true) {
         super.init(frame: .zero)
         identifier = .init("Edit.LanguageServer.card.\(id)")
         setAccessibilityRole(.group)
@@ -300,12 +307,13 @@ private class ProcessCard: NSView {
         labels.alignment = .leading
         labels.spacing = 2
         let inset: CGFloat = 12
-        for view in [usage, logo, labels, primary, secondary] {
+        for view in [usage, logo, labels] {
             view.translatesAutoresizingMaskIntoConstraints = false
             addSubview(view)
         }
         NSLayoutConstraint.activate([
             widthAnchor.constraint(equalToConstant: LanguageServerStatusPopover.cardWidth),
+            heightAnchor.constraint(equalToConstant: 90),
             logo.leadingAnchor.constraint(equalTo: leadingAnchor, constant: inset),
             logo.centerYAnchor.constraint(equalTo: usage.centerYAnchor),
             logo.widthAnchor.constraint(equalToConstant: 22),
@@ -316,16 +324,23 @@ private class ProcessCard: NSView {
             usage.leadingAnchor.constraint(equalTo: leadingAnchor, constant: inset),
             usage.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -inset),
             usage.topAnchor.constraint(equalTo: topAnchor, constant: 9),
-            primary.leadingAnchor.constraint(equalTo: leadingAnchor, constant: inset),
-            primary.topAnchor.constraint(equalTo: usage.bottomAnchor, constant: 6),
-            primary.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -9),
-            primary.heightAnchor.constraint(equalToConstant: 28),
-            secondary.leadingAnchor.constraint(equalTo: primary.trailingAnchor, constant: 7),
-            secondary.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -inset),
-            secondary.widthAnchor.constraint(equalTo: primary.widthAnchor),
-            secondary.topAnchor.constraint(equalTo: primary.topAnchor),
-            secondary.bottomAnchor.constraint(equalTo: primary.bottomAnchor),
         ])
+        if hasActions {
+            for button in [primary, secondary] {
+                button.translatesAutoresizingMaskIntoConstraints = false
+                addSubview(button)
+            }
+            NSLayoutConstraint.activate([
+                primary.leadingAnchor.constraint(equalTo: leadingAnchor, constant: inset),
+                primary.topAnchor.constraint(equalTo: usage.bottomAnchor, constant: 6),
+                primary.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -9),
+                secondary.leadingAnchor.constraint(equalTo: primary.trailingAnchor, constant: 7),
+                secondary.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -inset),
+                secondary.widthAnchor.constraint(equalTo: primary.widthAnchor),
+                secondary.topAnchor.constraint(equalTo: primary.topAnchor),
+                secondary.bottomAnchor.constraint(equalTo: primary.bottomAnchor),
+            ])
+        }
         if let status { status.widthAnchor.constraint(lessThanOrEqualTo: labels.widthAnchor).isActive = true }
     }
 

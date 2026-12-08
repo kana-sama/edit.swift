@@ -76,6 +76,13 @@ final class TerminalPanel: NSObject {
         })
     }
 
+    var terminalProcessIDs: [pid_t] {
+        spaces.flatMap(\.frames).compactMap { frame in
+            guard let pid = frame.terminalPane?.terminal.process.shellPid, pid > 0 else { return nil }
+            return pid
+        }
+    }
+
     static func loginShell(forAgentCheck isAgentCheck: Bool) -> String? {
 #if EDIT_AGENT_CHECKS
         if isAgentCheck { return shellForCheck }

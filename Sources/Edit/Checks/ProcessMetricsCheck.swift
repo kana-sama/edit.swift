@@ -18,19 +18,25 @@ enum ProcessMetricsCheck {
         var errorDescription: String? { message }
     }
 
-    static func run(capture: (NSView) throws -> Void = { _ in }) async throws {
+    static func run(in app: Edit, document: DocumentWindow, capture: (NSView) throws -> Void = { _ in }) async throws {
+        let fixture = URL(filePath: NSTemporaryDirectory()).appending(path: "metrics-shell")
+        try #"""
+            #!/bin/sh
+            (while :; do :; done) &
+            worker=$!
+            trap 'kill "$worker" 2>/dev/null; wait "$worker" 2>/dev/null || true' EXIT
+            trap 'exit 0' HUP TERM
+            printf '%s\n' "$worker" > "$0.$$.ready"
+            printf '%s\n' "$worker"
+            read -r stop
+            """#.write(to: fixture, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: fixture.path)
+
         let server = Process()
         let stdin = Pipe()
         let stdout = Pipe()
         server.executableURL = URL(filePath: "/bin/sh")
-        server.arguments = ["-c", #"""
-            (while :; do :; done) &
-            worker=$!
-            printf '%s\n' "$worker"
-            read -r stop
-            kill "$worker"
-            wait "$worker" 2>/dev/null || true
-            """#]
+        server.arguments = [fixture.path]
         server.standardInput = stdin
         server.standardOutput = stdout
         try server.run()
@@ -45,25 +51,80 @@ enum ProcessMetricsCheck {
             guard let pid = pid_t(text), pid > 0 else { throw Failure(message: "Load the process metrics fixture") }
             return pid
         }.value
+        let peerServer = Process()
+        peerServer.executableURL = URL(filePath: "/bin/sleep")
+        peerServer.arguments = ["30"]
+        try peerServer.run()
+        defer {
+            if peerServer.isRunning { peerServer.terminate() }
+            peerServer.waitUntilExit()
+        }
+
+        let peer = app.makeDocument()
+        let originalShell = TerminalPanel.shellForCheck
+        TerminalPanel.shellForCheck = fixture.path
+        defer {
+            if app.documents.contains(where: { $0 === peer }) { peer.window.close() }
+            document.closeTerminalSessions()
+            TerminalPanel.shellForCheck = originalShell
+        }
+        document.showTerminal()
+        peer.showTerminal()
+        let clock = ContinuousClock()
+        let terminalDeadline = clock.now + .seconds(5)
+        func readyWorkers() -> [pid_t] {
+            app.processUsageGroups.keys.compactMap { pid in
+                let marker = fixture.appendingPathExtension("\(pid).ready")
+                guard let content = try? String(contentsOf: marker, encoding: .utf8) else { return nil }
+                return pid_t(content.trimmingCharacters(in: .whitespacesAndNewlines))
+            }
+        }
+        var terminalWorkers = readyWorkers()
+        while terminalWorkers.count < 2 {
+            guard clock.now < terminalDeadline else { throw Failure(message: "Start both terminal commands before measuring their processes") }
+            try await Task.sleep(for: .milliseconds(10))
+            terminalWorkers = readyWorkers()
+        }
+        let terminalRoots = app.processUsageGroups
+        peer.togglePanel(.below)
+        guard !peer.isTerminalVisible, app.processUsageGroups == terminalRoots,
+              document.languageFeatures.statusButton.window === document.window,
+              document.languageFeatures.statusIndicatorForCheck == nil else {
+            throw Failure(message: "Include the hidden terminal in the other window and expose metrics without LSP")
+        }
 
         let root = getpid()
         let serverPID = server.processIdentifier
+        let peerServerPID = peerServer.processIdentifier
+        let serverGroups: [pid_t: ProcessUsageGroup] = [
+            serverPID: .languageServer(serverPID), peerServerPID: .languageServer(peerServerPID),
+        ]
+        let groups = terminalRoots.merging(serverGroups) { current, _ in current }
         let previous = await Task.detached { ProcessUsageSnapshot.read(root: root) }.value
         try await Task.sleep(for: .milliseconds(120))
         let current = await Task.detached { ProcessUsageSnapshot.read(root: root) }.value
-        guard let edit = current.usage(for: root, since: previous),
-              let serverUsage = current.usage(for: serverPID, since: previous),
-              let worker = current.usage(for: workerPID, since: previous),
-              worker.memoryBytes > 0, let workerCPU = worker.cpuPercent, (30...115).contains(workerCPU),
-              serverUsage.memoryBytes > worker.memoryBytes, edit.memoryBytes > serverUsage.memoryBytes,
-              (edit.cpuPercent ?? 0) >= (serverUsage.cpuPercent ?? 0),
-              (serverUsage.cpuPercent ?? 0) >= (worker.cpuPercent ?? 0),
-              previous.usage(for: serverPID, since: nil)?.cpuPercent == nil else {
-            throw Failure(message: "Attribute physical footprint and CPU time across the process tree")
+        let split = current.usage(for: root, since: previous, grouping: groups)
+        let separateTerminals = terminalRoots.keys.compactMap { current.usage(for: $0, since: previous)[.edit] }
+        guard let total = current.usage(for: root, since: previous)[.edit],
+              let edit = split[.edit], let terminals = split[.terminals],
+              let visibleServer = split[.languageServer(serverPID)], let hiddenServer = split[.languageServer(peerServerPID)],
+              let worker = current.usage(for: workerPID, since: previous)[.edit],
+              worker.memoryBytes > 0, visibleServer.memoryBytes > worker.memoryBytes, hiddenServer.memoryBytes > 0,
+              let totalCPU = total.cpuPercent, let workerCPU = worker.cpuPercent, workerCPU > 5,
+              let visibleServerCPU = visibleServer.cpuPercent, visibleServerCPU >= workerCPU,
+              let hiddenServerCPU = hiddenServer.cpuPercent, let editCPU = edit.cpuPercent,
+              let terminalCPU = terminals.cpuPercent, terminalCPU > 5,
+              terminalWorkers.allSatisfy({ (current.usage(for: $0, since: previous)[.edit]?.memoryBytes ?? 0) > 0 }),
+              separateTerminals.count == 2, terminals.memoryBytes == separateTerminals.reduce(0, { $0 + $1.memoryBytes }),
+              abs(terminalCPU - separateTerminals.reduce(0.0, { $0 + ($1.cpuPercent ?? 0) })) < 0.001,
+              edit.memoryBytes + terminals.memoryBytes + visibleServer.memoryBytes == total.memoryBytes - hiddenServer.memoryBytes,
+              abs(editCPU + terminalCPU + visibleServerCPU - (totalCPU - hiddenServerCPU)) < 0.001,
+              previous.usage(for: serverPID, since: nil)[.edit]?.cpuPercent == nil else {
+            throw Failure(message: "Attribute CPU and memory to non-overlapping cards (usage by group: \(split))")
         }
 
         let native = UnorderedPopover()
-        let monitor = ProcessUsageMonitor()
+        let monitor = ProcessUsageMonitor(processGroups: { app.processUsageGroups.merging(serverGroups) { current, _ in current } })
         var actions: [LanguageServerStatusPopover.EditorAction] = []
         let popover = LanguageServerStatusPopover(popover: native, monitor: monitor, editorActionsEnabled: { true },
                                                   performEditorAction: { actions.append($0) }, perform: { _, _ in })
@@ -85,11 +146,16 @@ enum ProcessMetricsCheck {
         ])
         let grid = popover.cardGridForCheck
         guard !popover.isObservingForCheck,
-              popover.cardsForCheck.map(\.identifier?.rawValue) == ["edit", "zls", "zig-analyzer", "ols"].map({ "Edit.LanguageServer.card.\($0)" }),
+              popover.cardsForCheck.map(\.identifier?.rawValue) ==
+                ["edit", "terminals", "zls", "zig-analyzer", "ols"].map({ "Edit.LanguageServer.card.\($0)" }),
               let editCard: NSView = LanguageServerCheck.statusView("card.edit", in: grid),
+              let terminalCard: NSView = LanguageServerCheck.statusView("card.terminals", in: grid),
               let serverCard: NSView = LanguageServerCheck.statusView("card.zls", in: grid),
               let stoppedCard: NSView = LanguageServerCheck.statusView("card.zig-analyzer", in: grid),
               let editCPU: NSTextField = LanguageServerCheck.statusView("usage.cpu", in: editCard),
+              let editMemory: NSTextField = LanguageServerCheck.statusView("usage.memory", in: editCard),
+              let terminalCPU: NSTextField = LanguageServerCheck.statusView("usage.cpu", in: terminalCard),
+              let terminalMemory: NSTextField = LanguageServerCheck.statusView("usage.memory", in: terminalCard),
               let editIcon: NSImageView = LanguageServerCheck.statusView("logo", in: editCard),
               let swap: NSButton = LanguageServerCheck.statusView("hot-swap", in: editCard),
               let restart: NSButton = LanguageServerCheck.statusView("restart", in: editCard),
@@ -102,12 +168,12 @@ enum ProcessMetricsCheck {
         var shownWithReadings: [Bool] = []
         native.onShow = {
             shownWithReadings.append(editCPU.stringValue.contains("%") && serverCPU.stringValue.contains("%") &&
-                                     serverMemory.stringValue != "—")
+                                     serverMemory.stringValue != "—" && terminalMemory.stringValue != "—" &&
+                                     terminalCPU.stringValue.contains("%"))
         }
 
         popover.button.performClick(nil)
         guard !native.isShown else { throw Failure(message: "Wait for a cold sample before showing any cards") }
-        let clock = ContinuousClock()
         let deadline = clock.now + .seconds(2)
         while !native.isShown {
             guard clock.now < deadline else { throw Failure(message: "Present the popover after warming up its first readings") }
@@ -116,6 +182,13 @@ enum ProcessMetricsCheck {
         guard shownWithReadings == [true], popover.isObservingForCheck, stoppedMemory.stringValue == "—",
               !anchor.isVisible, !NSApp.isActive else {
             throw Failure(message: "Show ready CPU and memory on the first presentation")
+        }
+        for (group, field) in [(ProcessUsageGroup.edit, editMemory), (.terminals, terminalMemory),
+                               (.languageServer(serverPID), serverMemory)] {
+            guard let bytes = monitor.readings[group]?.memoryBytes,
+                  field.stringValue == ByteCountFormatter.string(fromByteCount: Int64(clamping: bytes), countStyle: .memory) else {
+                throw Failure(message: "Show only the footprint attributed to each visible card")
+            }
         }
 
         let frames = popover.cardsForCheck.map { $0.convert($0.bounds, to: grid) }
@@ -148,11 +221,24 @@ enum ProcessMetricsCheck {
         guard serverCPU.stringValue == "—", serverMemory.stringValue == "—" else {
             throw Failure(message: "Clear measurements immediately when the server stops")
         }
+        popover.update([])
+        peer.window.close()
+        document.closeTerminalSessions()
+        let stopDeadline = clock.now + .seconds(2)
+        while terminalRoots.keys.contains(where: { kill($0, 0) == 0 }) {
+            guard clock.now < stopDeadline else { throw Failure(message: "Reap both terminal fixture shells") }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        await monitor.prepareReadings(for: [])
+        guard native.isShown, popover.cardsForCheck.count == 2, terminalCPU.stringValue == "0.0%",
+              app.processUsageGroups.isEmpty else {
+            throw Failure(message: "Keep the usage cards available with zero terminal CPU after all terminals close")
+        }
         native.close()
         popover.popoverDidClose(Notification(name: NSPopover.didCloseNotification, object: native))
         guard !popover.isObservingForCheck, editCPU.stringValue.contains("%") else {
             throw Failure(message: "Stop updating the closed popover and keep its readings")
         }
-        print("Edit process metrics passed for first presentation, the card grid and both Edit actions.")
+        print("Edit process metrics passed for terminal attribution, first presentation, the card grid and both Edit actions.")
     }
 }

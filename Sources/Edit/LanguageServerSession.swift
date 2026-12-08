@@ -87,7 +87,7 @@ final class LanguageServerSession {
     var supportsFormatting: Bool { isReady && capabilities?.formatting == true }
     var supportsDidSave: Bool { isReady && server.sendsDidSave && capabilities.map { $0.save != .none } == true }
     var workspaceRoot: URL? { root }
-    var processIdentifier: pid_t? { connection?.processIdentifier }
+    var processIdentifier: pid_t? { connection?.processIdentifier ?? stoppingConnection?.processIdentifier }
 
     private var canControl: Bool { isEligible && rootLookup?.blocksServer != true }
     var isServerReady: Bool { canControl && phase == .ready }
@@ -122,6 +122,7 @@ final class LanguageServerSession {
     private var diagnosticsTask: Task<Void, Never>?
     private var documentErrors: LSPDocumentErrors?
     private var connection: LanguageServerConnection?
+    private var stoppingConnection: LanguageServerConnection?
     private var capabilities: LSPCapabilities?
     private var semanticTokenResult: LSPSemanticTokens?
 #if EDIT_AGENT_CHECKS
@@ -438,6 +439,7 @@ final class LanguageServerSession {
         previousTransition?.cancel()
         sync?.cancel()
         sync = nil
+        if let previous { stoppingConnection = previous }
         connection = nil
         indexMonitor = nil
         capabilities = nil
@@ -450,6 +452,7 @@ final class LanguageServerSession {
             await previous?.stop()
             await previousTransition?.value
             guard !Task.isCancelled, let self, self.generation == generation else { return }
+            self.stoppingConnection = nil
             if let root {
                 self.setPhase(.starting)
                 await self.launch(in: root, generation: generation)

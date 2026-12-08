@@ -80,7 +80,8 @@ enum LanguageServerCheck {
         guard let zls = lsp.session(for: .zls) else { throw Failure("find the ZLS fixture session") }
         document.setFolder(empty)
         try await wait("finish discovering an unrelated folder") { lsp.session.state == .stopped }
-        try expect(lsp.statusButton.isHidden && lsp.statusIndicatorForCheck == nil, "omit LSP controls in a folder without a project")
+        try expect(!lsp.statusButton.isHidden && lsp.statusIndicatorForCheck == nil,
+                   "keep process usage available without a language server")
         document.setFolder(root)
         try await wait("discover ZLS while an untitled buffer is active") { lsp.statusIndicatorForCheck == .partial }
         try expect(try await app.openFile(notes, in: document) === document, "open a non-Zig file in the project folder")
@@ -92,6 +93,10 @@ enum LanguageServerCheck {
                    "plain text keeps only editor commands when AppKit prepares the contextual menu")
         try expect(try await app.openFile(main, in: document) === document, "open the Zig fixture")
         try await wait("initialize ZLS from PATH (\(lsp.session.state.title))") { lsp.session.supportsDefinition }
+        guard let zlsPID = zls.processIdentifier else { throw Failure("find the running ZLS process") }
+        await app.processUsage.prepareReadings(for: [zlsPID])
+        try expect((app.processUsage.readings[.languageServer(zlsPID)]?.memoryBytes ?? 0) > 0,
+                   "attribute the live ZLS process to its own card")
         document.window.layoutIfNeeded()
         let button = lsp.statusButton
         try expect(!button.isHidden && button.title.isEmpty && button.image != nil && lsp.statusIndicatorForCheck == .partial,
@@ -477,7 +482,7 @@ enum LanguageServerCheck {
             popover.button.performClick(nil)
             let grid = popover.cardGridForCheck
             let frames = popover.cardsForCheck.map { $0.convert($0.bounds, to: grid) }
-            guard native.isShown, frames.count == servers.count + 1
+            guard native.isShown, frames.count == servers.count + 2
             else { throw Failure("prepare the server cards for presentation") }
             for (index, frame) in frames.enumerated() {
                 let margin = index.isMultiple(of: 2) ? frame.minX - grid.bounds.minX : grid.bounds.maxX - frame.maxX

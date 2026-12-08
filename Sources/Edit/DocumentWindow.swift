@@ -1077,6 +1077,8 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
         playdateSession = nil
     }
 
+    var terminalProcessIDs: [pid_t] { panels.values.flatMap(\.terminalProcessIDs) }
+
     func runtimeWindow() -> EditorRuntimeWindow {
         var terminals: [UUID: TerminalSessionView] = [:]
         for panel in panels.values { terminals.merge(panel.liveTerminalViews) { current, _ in current } }

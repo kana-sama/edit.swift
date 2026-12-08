@@ -126,7 +126,9 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
     private weak var openPanelDocument: DocumentWindow?
     private(set) lazy var recentFiles = RecentFiles(url: recentHistoryURL)
     lazy var jjChanges = JJChangeMonitor()
-    let processUsage = ProcessUsageMonitor()
+    private(set) lazy var processUsage = ProcessUsageMonitor { [weak self] in
+        self?.processUsageGroups ?? [:]
+    }
     lazy var sourceControlRevsets = SourceControlRevsetStore(url: storageFolder.appending(path: "jujutsu-revsets.json"))
     lazy var scratchStore = ScratchStore(
         root: storageFolder.appending(path: "Scratches", directoryHint: .isDirectory),
@@ -156,6 +158,14 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
     private weak var enteringFullScreen: DocumentWindow?
 
     private(set) var documents: [DocumentWindow] = []
+    var processUsageGroups: [pid_t: ProcessUsageGroup] {
+        var groups: [pid_t: ProcessUsageGroup] = [:]
+        for document in documents {
+            for pid in document.terminalProcessIDs { groups[pid] = .terminals }
+            for pid in document.languageFeatures.languageServerProcessIDs { groups[pid] = .languageServer(pid) }
+        }
+        return groups
+    }
     private(set) var isQuitting = false
     private var awaitingTerminationReply = false
     private var restartRequested = false
@@ -2031,7 +2041,7 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
         let screenshot = arguments.dropFirst().first
         switch scope {
         case "process-metrics":
-            try await ProcessMetricsCheck.run { view in
+            try await ProcessMetricsCheck.run(in: self, document: document) { view in
                 if let screenshot { try captureCheckView(view, screenshot: screenshot) }
             }
         case "restart":

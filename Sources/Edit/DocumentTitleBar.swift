@@ -36,7 +36,6 @@ final class DocumentTitleBar: NSObject, NSToolbarDelegate {
     private weak var sidebar: DocumentSidebar?
     private var sidebarHeaderVisible = false
     private var terminalDocked = false
-    private var languageServerVisible = false
     private weak var bottomPanelButton: NSButton?
     private weak var rightPanelButton: NSButton?
     private let dividerContinuation = TitleBarDividers(frame: .zero)
@@ -122,9 +121,8 @@ final class DocumentTitleBar: NSObject, NSToolbarDelegate {
             sidebarHeaderVisible ? Self.sidebarItemIdentifiers : [.sidebarTrackingSeparator]
         let trailing = terminalDocked ? Self.inspectorItemIdentifiers : []
         let conflicts = conflictControls == nil ? [] : [Self.conflictsItemIdentifier]
-        let server = languageServerVisible ? [Self.languageServerItemIdentifier] : []
-        return leading + [Self.fileItemIdentifier, .flexibleSpace] + conflicts + server +
-            [Self.panelButtonsItemIdentifier] + trailing + [Self.rightPanelItemIdentifier]
+        return leading + [Self.fileItemIdentifier, .flexibleSpace] + conflicts +
+            [Self.languageServerItemIdentifier, Self.panelButtonsItemIdentifier] + trailing + [Self.rightPanelItemIdentifier]
     }
 
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
@@ -385,9 +383,10 @@ final class DocumentTitleBar: NSObject, NSToolbarDelegate {
         let zoom = window.standardWindowButton(.zoomButton)
         let controls = zoom.map { $0.convert($0.bounds, to: nil).maxX + 8 } ?? 84
         let button = document.languageFeatures.statusButton
-        let serverWidth = languageServerVisible ? ceil(button.intrinsicContentSize.width) + 12 : 0
-        // Leave room for native toolbar item spacing and the language icon.
-        let buttonsWidth = (Self.panelButtonWidth + 8) * (terminalDocked ? 1 : 2)
+        // Each accessory button reserves one native toolbar item gap.
+        let buttonSpacing: CGFloat = 8
+        let serverWidth = ceil(button.intrinsicContentSize.width) + buttonSpacing
+        let buttonsWidth = (Self.panelButtonWidth + buttonSpacing) * (terminalDocked ? 1 : 2)
         let iconSpacing = document.showsEmptyFolder ? 0 : Self.iconSpacing
         let width = max(0, floor(exposed.maxX - max(exposed.minX, controls) - 40 - iconSpacing - serverWidth - buttonsWidth))
         let fileIdeal = document.showsEmptyFolder ? 0 : fileLabel?.intrinsicContentSize.width ?? 0
@@ -464,21 +463,6 @@ final class DocumentTitleBar: NSObject, NSToolbarDelegate {
 
     private func installRevisionStatus(in title: NSStackView) {
         if let revisionStatus { title.addArrangedSubview(revisionStatus) }
-    }
-
-    func languageServerStatusChanged() {
-        let visible = !document.languageFeatures.statusButton.isHidden
-        guard languageServerVisible != visible else { return }
-        languageServerVisible = visible
-        updateItems {
-            if visible {
-                let index = toolbar.items.firstIndex { $0.itemIdentifier == Self.panelButtonsItemIdentifier } ?? toolbar.items.count
-                changeItem(Self.languageServerItemIdentifier, in: toolbar, visible: true, at: index)
-            } else {
-                changeItem(Self.languageServerItemIdentifier, in: toolbar, visible: false, at: 0)
-            }
-            fitLabels()
-        }
     }
 
     func update() {
