@@ -28,6 +28,7 @@ enum ProcessMetricsCheck {
             trap 'exit 0' HUP TERM
             printf '%s\n' "$worker" > "$0.$$.ready"
             printf '%s\n' "$worker"
+            printf 'MetricsShellHistory\n'
             read -r stop
             """#.write(to: fixture, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: fixture.path)
@@ -282,10 +283,19 @@ enum ProcessMetricsCheck {
         guard !popover.isObservingForCheck, editCPU.stringValue.contains("%") else {
             throw Failure(message: "Stop updating the closed popover and keep its readings")
         }
+        for stopped in [document, peer] {
+            guard case .pane(let pane) = stopped.sessionDocument().terminal?.panel.spaces.first?.layout,
+                  pane.isShellFrozen == true, pane.transcript.contains("MetricsShellHistory") else {
+                throw Failure(message: "Keep the stopped shell's history in each window, including the hidden terminal")
+            }
+        }
         document.showTerminal()
+        guard let restart = PanelSessionCheck.find("Edit.Terminal.RestartShell", in: document.window.contentView) as? NSButton,
+              !restart.isHidden, restart.isEnabled else { throw Failure(message: "Offer Restart for the frozen shell") }
+        restart.performClick(nil)
         let reopenDeadline = clock.now + .seconds(2)
         while document.terminalProcessIDs.isEmpty {
-            guard clock.now < reopenDeadline else { throw Failure(message: "Start a fresh shell in the existing panel after Stop") }
+            guard clock.now < reopenDeadline else { throw Failure(message: "Restart the shell in the existing panel after Stop") }
             try await Task.sleep(for: .milliseconds(10))
         }
         guard app.canStopTerminalSessions, !document.terminalProcessIDs.contains(where: { stoppedPIDs.contains($0) }) else {

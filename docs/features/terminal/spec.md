@@ -16,7 +16,7 @@ Keep up to 2,000 recent scrollback rows and the last visible alternate screen in
 
 Leave the trailing input prompt out of saved history when its single line is identified by OSC 133 or matches the prompt observed at shell startup while bracketed paste is enabled. Preserve output, lines with typed input, and history saved by older versions.
 
-Quitting ends the shell processes. Reopening Edit starts a fresh login shell in every terminal frame of the window’s current context, including hidden panels and unselected spaces. Start shells for inactive contexts when those contexts open again in the same window. Replay the saved output before the shell starts. Use the saved directory when available and the home directory if it no longer exists. Closing an individual window closes all its terminal spaces. If a file is missing at startup, keep its window available when it has terminal history to restore.
+Quitting ends the shell processes. Reopening Edit starts fresh login shells in the window’s current context, including hidden panels and unselected spaces. Start shells for inactive contexts when those contexts open again in the same window. Restore frozen terminals with their history and the Restart button. Replay the saved output before the shell starts. Use the saved directory when available and the home directory if it no longer exists. Closing an individual window closes all its terminal spaces. If a file is missing at startup, keep its window available when it has terminal history to restore.
 
 ## Shell and display
 
@@ -28,7 +28,7 @@ Command-click a [local file link](../terminal-file-links/spec.md) in terminal ou
 
 A terminal uses the same emphasized header on focus as every other [panel frame](../panel-spaces/spec.md#arranging-a-space). Inset the shell and Tests viewport by 8 points on either side and 5 points vertically. The vertical inset yields in a short frame so the last available row stays readable. Fit the terminal grid and horizontal scrolling to that viewport. Focus changes preserve the terminal grid size.
 
-When a shell exits, fails to start, or is killed through its context menu, the frame becomes empty. All other frames keep their sizes and running processes. Use Close Frame in the frame header to remove its place in the layout and end its shell.
+When a shell exits normally, including with a nonzero exit status, or fails to start, the frame becomes empty. A shell that ends by a signal, through Kill Terminal, or through [Stop in the Terminals card](../process-metrics/spec.md) leaves its frame frozen. Keep its scrollback available to read and copy. Block input and Clear Terminal while frozen. Show Restart below the output to start a fresh login shell in the same frame and working directory with its previous output. All other frames keep their sizes and running processes when one shell ends. Use Close Frame in the frame header to remove its place in the layout and end its shell.
 
 The terminal's context menu offers Copy, Paste, split right or down, Wrap Lines, Clear Terminal and Kill Terminal. Each action targets the clicked terminal. Splitting adds an empty frame. Copy uses the selection and Paste sends clipboard text to its running PTY. Clear Terminal uses the same behavior as Command-K. Use Shift with the contextual click if a terminal application has taken over mouse events.
 
@@ -42,6 +42,7 @@ With a terminal focused, Command-Plus or Command-Equal increases its text size, 
 
 - Open a shell with Control and the physical key above Tab. Click the buffer or sidebar and use the shortcut again. Repeat from Control. Verify focus, hiding and restoring the same terminal.
 - Run a command and move the frame within and between panels. Check its PID, directory, scrollback and input. Run `exit` in a split. Verify the chooser appears there and its sibling keeps running.
+- Kill a shell by PID. Check that its frame keeps both scrollback and the last full-screen output, blocks input, and stays frozen on reopen. Click Restart and check that a fresh shell accepts input below the retained output.
 - Start a shell while Edit holds an open pipe. Close Edit's writer and verify the reader sees end of file while the shell stays alive.
 - Start separate shells in two windows on the same folder. Switch folders or close the workspace in one window. Check that only its outgoing processes exit. Return and verify the fresh shells with their saved history. Include a shell in a hidden panel.
 - Print indexed and true-color text, change wrap and font size, scroll horizontally and quit. Reopen the folder and check the colors, history, viewport, settings and new prompt. Exercise Command-K and Option-Z in the restored terminal.

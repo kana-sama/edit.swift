@@ -57,4 +57,5 @@ struct TerminalPaneState: Codable, Sendable, Equatable {
     let fixedColumns: Int?
     let horizontalOffset: CGFloat?
     let isTestOutput: Bool?
+    var isShellFrozen: Bool? = nil
 }

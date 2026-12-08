@@ -177,6 +177,7 @@ enum TerminalCheck {
         try await PanelSessionCheck.run(in: app, captureOverview: captureOverview)
         try checkFrameMenu(in: app)
         try await checkShellExit(in: app)
+        try await checkFrozenShell(in: app)
         try await checkFrameTitlesAndContextActions(in: app)
         try checkImmediateTerminalToggles(in: app)
         try checkDetachedInspectorDivider(in: app)
@@ -483,8 +484,7 @@ enum TerminalCheck {
 
         document.showTerminal()
         let panel = try require(view("Edit.Terminal.Panel", in: window.contentView), "find the bottom panel")
-        var terminal: LocalProcessTerminalView! = try require(window.firstResponder as? LocalProcessTerminalView,
-                                                              "focus the first terminal")
+        let terminal = try require(window.firstResponder as? LocalProcessTerminalView, "focus the first terminal")
         let controller = try panelController(in: panel)
         let original = try require(controller.snapshot().selectedSpace, "identify the first space")
         let frame = try require(PanelFrameView.containing(terminal), "find the terminal's titled frame")
@@ -493,9 +493,9 @@ enum TerminalCheck {
         let state = controller.snapshot()
         try expect(state.spaces.map(\.name) == ["Space 1", "Space 2"] && state.selectedSpace != original &&
                    duplicate !== terminal, "distinguish two spaces with terminals in the same directory")
-        try expect(menuAction("Kill Terminal", in: contextMenu(for: duplicate)) && duplicate.window == nil &&
-                   controller.snapshot().spaces.count == 2 && view("Edit.Panel.ChooseContent", in: panel) != nil,
-                   "keep the second space when its shell is killed")
+        try expect(menuAction("Kill Terminal", in: contextMenu(for: duplicate)) && duplicate.window === window &&
+                   controller.snapshot().spaces.count == 2 && view("Edit.Terminal.RestartShell", in: panel)?.isHidden == false,
+                   "keep the second space and its frozen terminal")
         try PanelSessionCheck.select(0, in: panel)
         try expect(controller.snapshot().selectedSpace == original && window.firstResponder === terminal,
                    "select the original space with its running shell")
@@ -503,7 +503,7 @@ enum TerminalCheck {
         terminal.startProcess(executable: "/bin/bash", args: ["--noprofile", "--norc", "-i"],
                               environment: ["HOME=\(folder.path)", "PATH=/usr/bin:/bin", "TERM=xterm-256color", "PS1=EditPrompt> "],
                               currentDirectory: folder.path)
-        defer { terminal?.terminate() }
+        defer { terminal.terminate() }
         try await waitFor("name the idle terminal frame after its actual folder") {
             frame.accessibilityLabel() == folder.lastPathComponent && containsText("EditPrompt>", in: terminal)
         }
@@ -544,15 +544,15 @@ enum TerminalCheck {
                    "place the new pane below the clicked terminal and keep its space and shell")
         try expect(menuAction("Kill Terminal", in: contextMenu(for: below)) &&
                    menuAction("Kill Terminal", in: contextMenu(for: right)) && terminal.window === window,
-                   "close both added splits and return to the original terminal")
+                   "stop the added shells while keeping the original terminal")
 
         let shellPID = terminal.process.shellPid
         try expect(shellPID > 0 && menuAction("Kill Terminal", in: contextMenu(for: terminal)),
                    "kill the clicked pane through the context menu")
-        try expect(document.isPanelVisible(.below) && terminal.window == nil, "preserve the visible space after killing its terminal")
-        terminal = nil
+        try expect(document.isPanelVisible(.below) && terminal.window === window,
+                   "preserve the visible terminal after killing its shell")
         try await waitFor("stop the clicked pane's process") {
-            kill(shellPID, 0) == -1 && errno == ESRCH
+            !terminal.process.running && terminal.process.shellPid == 0 && kill(shellPID, 0) == -1 && errno == ESRCH
         }
     }
 
@@ -1394,6 +1394,75 @@ enum TerminalCheck {
                    "create a fresh pane after reopening the emptied panel")
     }
 
+    private static func checkFrozenShell(in app: Edit) async throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "terminal-freeze-\(UUID())")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let shell = folder.appending(path: "fixture-shell")
+        try #"""
+        #!/bin/sh
+        printf 'Fixture ready\n'
+        while IFS= read -r line; do
+            if [ "$line" = exit ]; then exit 7; fi
+            printf 'Output:%s\n' "$line"
+        done
+        """#.write(to: shell, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: shell.path)
+        let originalShell = TerminalPanel.shellForCheck
+        TerminalPanel.shellForCheck = shell.path
+        defer { TerminalPanel.shellForCheck = originalShell }
+
+        let document = app.makeDocument()
+        defer { document.window.close() }
+        document.showTerminal()
+        let terminal = try require(document.window.firstResponder as? LocalProcessTerminalView, "focus the signal test terminal")
+        try await waitFor("start the shell before sending a signal") { containsText("Fixture ready", in: terminal) }
+        terminal.send(txt: "OriginalHistory\r")
+        try await waitFor("write history before sending a signal") { containsText("Output:OriginalHistory", in: terminal) }
+        terminal.feed(text: "\u{1B}[?1049h\u{1B}[?1002hFullScreenHistory")
+        let pid = terminal.process.shellPid
+        try expect(pid > 0 && kill(pid, SIGKILL) == 0, "signal the fixture by PID")
+        let pane = try require(PanelFrameView.containing(terminal), "find the frozen terminal frame")
+        try await waitFor("freeze the signaled shell in place") {
+            let restart = view("Edit.Terminal.RestartShell", in: pane) as? NSButton
+            return restart?.isEnabled == true && terminal.window === document.window && !terminal.process.running
+        }
+        let restart = try require(view("Edit.Terminal.RestartShell", in: pane) as? NSButton, "find Restart below the terminal")
+        try expect(windowPosition(of: restart).maxY <= windowPosition(of: terminal.enclosingScrollView ?? terminal).minY,
+                   "place Restart below the output without covering it")
+        let saved = document.sessionDocument()
+        let restored = app.makeDocument()
+        defer { restored.window.close() }
+        restored.restoreTerminals(from: saved, useLegacyWorkspaceLayout: false)
+        restored.showTerminal()
+        let transcript = try require(restored.window.firstResponder as? LocalProcessTerminalView, "restore the frozen terminal")
+        let restoredRestart = try require(view("Edit.Terminal.RestartShell", in: restored.window.contentView) as? NSButton,
+                                          "restore Restart")
+        let history = transcript.terminalContentSnapshot(region: .all)?.rows.map(\.text).joined(separator: "\n") ?? ""
+        try expect(!transcript.process.running && !restoredRestart.isHidden && restoredRestart.isEnabled &&
+                   history.contains("Output:OriginalHistory") && history.contains("FullScreenHistory"),
+                   "restore both normal scrollback and the last alternate screen in the frozen pane")
+
+        try expect(contextMenu(for: terminal).item(withTitle: "Paste")?.isEnabled == false &&
+                   contextMenu(for: terminal).item(withTitle: "Clear Terminal")?.isEnabled == false,
+                   "protect frozen history from paste and clear")
+        terminal.insertText("IgnoredInput\r", replacementRange: NSRange(location: NSNotFound, length: 0))
+        restart.performClick(nil)
+        try await waitFor("restart a fresh shell in the same terminal") {
+            terminal.process.shellPid > 0 && terminal.process.shellPid != pid && restart.isHidden
+        }
+        terminal.send(txt: "AfterRestart\r")
+        try await waitFor("accept new input after Restart") { containsText("Output:AfterRestart", in: terminal) }
+        let restartedHistory = terminal.terminalContentSnapshot(region: .all)?.rows.map(\.text).joined(separator: "\n") ?? ""
+        try expect(restartedHistory.contains("Output:OriginalHistory") && restartedHistory.contains("FullScreenHistory") &&
+                   !restartedHistory.contains("IgnoredInput"), "retain scrollback and discard input typed while frozen")
+        terminal.send(txt: "exit\r")
+        try await waitFor("empty the frame after exiting from inside the restarted shell") {
+            terminal.window == nil && view("Edit.Panel.ChooseContent", in: pane) != nil
+        }
+        try expect(document.isPanelVisible(.below), "keep the panel open on explicit shell exit")
+    }
+
     private static func checkRestoration(in app: Edit, visible: DocumentWindow, controller: TerminalPanel,
                                          pane: LocalProcessTerminalView) async throws {
         let fixture = FileManager.default.temporaryDirectory.appending(path: "terminal-restore-\(UUID())", directoryHint: .isDirectory)
@@ -1527,14 +1596,18 @@ enum TerminalCheck {
                    view("Edit.Terminal.CloseShell", in: restoredPanel) == nil,
                    "present the restored terminal without stopped-shell controls")
         try await checkFullScreenRestoration(in: restored[2], saved: saved)
-        try expect(menuAction("Kill Terminal", in: contextMenu(for: restoredPane)) && restoredPane.window == nil,
-                   "close a restored pane through the terminal menu")
-        try expect(active.isPanelVisible(.right) && view("Edit.Panel.ChooseContent", in: restoredPanel) != nil,
-                   "preserve the frame of the closed restored shell")
-        try expect(menuAction("Kill Terminal", in: contextMenu(for: reopened)) && reopened.window == nil,
-                   "close the restored pane in the previously hidden panel")
-        try expect(inactive.isPanelVisible(.below) && view("Edit.Panel.ChooseContent", in: inactive.window.contentView) != nil,
-                   "keep the final frame open after closing its terminal")
+        try expect(menuAction("Kill Terminal", in: contextMenu(for: restoredPane)),
+                   "stop a restored shell through the terminal menu")
+        try await waitFor("freeze the restored shell in its frame") {
+            !restoredPane.process.running && restoredPane.window === active.window &&
+                view("Edit.Terminal.RestartShell", in: restoredPanel) != nil
+        }
+        try expect(menuAction("Kill Terminal", in: contextMenu(for: reopened)),
+                   "stop the restored shell in the previously hidden panel")
+        try await waitFor("keep the final terminal frozen in its visible panel") {
+            !reopened.process.running && reopened.window === inactive.window && inactive.isPanelVisible(.below) &&
+                view("Edit.Terminal.RestartShell", in: inactive.window.contentView) != nil
+        }
     }
 
     private static func paneCount(in layout: TerminalLayoutState) -> Int {

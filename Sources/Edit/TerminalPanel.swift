@@ -86,7 +86,9 @@ final class TerminalPanel: NSObject {
 
     private var terminalPanes: [TerminalPane] { spaces.flatMap(\.frames).compactMap(\.terminalPane) }
     private var stoppableTerminals: [TerminalPane] {
-        terminalPanes.filter { !$0.isTestOutput || $0.isRunningCommand }
+        terminalPanes.filter { pane in
+            pane.isTestOutput ? pane.isRunningCommand : !pane.terminal.isShellFrozen && !pane.terminal.isStoppingShell
+        }
     }
 
     var hasStoppableTerminals: Bool { !stoppableTerminals.isEmpty }
@@ -95,7 +97,10 @@ final class TerminalPanel: NSObject {
         let panes = stoppableTerminals
         guard !panes.isEmpty else { return }
         cancelFrameDrag()
-        for pane in panes { pane.onClose?(pane) }
+        for pane in panes {
+            if pane.isTestOutput { pane.onClose?(pane) }
+            else { pane.stopShell() }
+        }
     }
 
     static func loginShell(forAgentCheck isAgentCheck: Bool) -> String? {
@@ -466,6 +471,12 @@ final class TerminalPanel: NSObject {
         pane.onTitleChange = { [weak frame, weak pane] in
             guard let frame, let pane else { return }
             frame.updateTitle(pane.title)
+        }
+        pane.onShellStateChange = { [weak frame] in
+            guard let frame, let panel = frame.panel else { return }
+            panel.invalidateThumbnail(containing: frame)
+            panel.refreshOverview()
+            panel.onLayoutChange?()
         }
         if pane.isTestOutput {
             pane.onRunStateChange = { [weak frame, weak pane] in
@@ -1416,6 +1427,7 @@ final class TerminalPane: NSView, LocalProcessTerminalViewDelegate {
     var onClose: ((TerminalPane) -> Void)?
     var onSplit: ((TerminalPane, TerminalSplitDirection) -> Void)?
     var onTitleChange: (() -> Void)?
+    var onShellStateChange: (() -> Void)?
     var onRunStateChange: (() -> Void)?
     var onRerun: ((TerminalPane, RunTarget) -> Void)?
     private(set) var workingDirectory: URL {
@@ -1440,6 +1452,14 @@ final class TerminalPane: NSView, LocalProcessTerminalViewDelegate {
 
     private let shell: String?
     private let scrollView = TerminalScrollView()
+    private lazy var restartButton: NSButton = {
+        let button = NSButton(title: "Restart", target: self, action: #selector(restartShell(_:)))
+        button.identifier = .init("Edit.Terminal.RestartShell")
+        button.setAccessibilityLabel("Restart Shell")
+        button.controlSize = .small
+        button.sizeToFit()
+        return button
+    }()
     private var fixedColumns: Int?
     private var pendingHorizontalOffset: CGFloat?
     private var closed = false
@@ -1477,6 +1497,7 @@ final class TerminalPane: NSView, LocalProcessTerminalViewDelegate {
         terminal.onShellEnvironment = { [weak self] shell, values in
             self?.startShell(shell, environment: values)
         }
+        if liveTerminal == nil, restoredState?.isShellFrozen == true { terminal.freezeShell() }
         if liveTerminal == nil {
             terminal.configureNativeColors()
             terminal.backgroundOpacity = 0
@@ -1489,6 +1510,8 @@ final class TerminalPane: NSView, LocalProcessTerminalViewDelegate {
         scrollView.verticalScrollElasticity = .none
         scrollView.documentView = terminal
         addSubview(scrollView)
+        addSubview(restartButton)
+        layoutTerminal()
     }
 
     required init?(coder: NSCoder) { nil }
@@ -1544,7 +1567,18 @@ final class TerminalPane: NSView, LocalProcessTerminalViewDelegate {
         let font = terminal.font
         let lineHeight = ceil(font.ascender - font.descender + font.leading)
         let verticalInset = min(5, max(0, floor((bounds.height - lineHeight) / 2)))
-        let viewport = bounds.insetBy(dx: horizontalInset, dy: verticalInset)
+        var viewport = bounds.insetBy(dx: horizontalInset, dy: verticalInset)
+        restartButton.isHidden = !terminal.isShellFrozen
+        restartButton.isEnabled = !terminal.isStoppingShell && shell != nil
+        if terminal.isShellFrozen {
+            let buttonSize = restartButton.intrinsicContentSize
+            let width = min(viewport.width, buttonSize.width)
+            restartButton.frame = NSRect(x: viewport.maxX - width, y: viewport.minY,
+                                         width: width, height: buttonSize.height)
+            let footerHeight = min(buttonSize.height + 4, viewport.height)
+            viewport.origin.y += footerHeight
+            viewport.size.height -= footerHeight
+        }
         scrollView.layoutViewport(viewport, minimumColumns: fixedColumns)
     }
 
@@ -1589,7 +1623,8 @@ final class TerminalPane: NSView, LocalProcessTerminalViewDelegate {
                                  fixedColumns: fixedColumns,
                                  horizontalOffset: fixedColumns.map { _ in
                                      pendingHorizontalOffset ?? scrollView.contentView.bounds.minX
-                                 }, isTestOutput: isTestOutput ? true : nil)
+                                 }, isTestOutput: isTestOutput ? true : nil,
+                                 isShellFrozen: terminal.isShellFrozen || terminal.isStoppingShell ? true : nil)
     }
 
     private func currentHistory() -> (transcript: TerminalTranscript, scrollbackOffset: Int) {
@@ -1606,7 +1641,7 @@ final class TerminalPane: NSView, LocalProcessTerminalViewDelegate {
             let viewedRow = max(normal.capturedRange.lowerBound, viewport?.capturedRange.lowerBound ?? normal.liveTopRow)
             scrollbackOffset = max(0, normal.liveTopRow - viewedRow)
         }
-        let promptRow = terminal.process.running
+        let promptRow = terminal.process.running && !terminal.isShellFrozen && !terminal.isStoppingShell
             ? terminal.trailingPromptRow(in: normal, atShellPrompt: foregroundCommand == nil) : nil
         let transcript = TerminalTranscript(snapshots: snapshots, omittingNormalRowsFrom: promptRow,
                                             useBrightColors: terminal.useBrightColors,
@@ -1618,10 +1653,12 @@ final class TerminalPane: NSView, LocalProcessTerminalViewDelegate {
         guard let pendingTranscript else { return }
         self.pendingTranscript = nil
         let transcript = pendingTranscript.replayText
-        guard !transcript.isEmpty else { return }
-        // A narrower restored pane can reflow the saved text into more physical rows.
-        terminal.changeScrollback(Self.maximumSavedScrollbackRows)
-        terminal.feed(text: "\u{1B}[?7h" + transcript + "\r\n")
+        if !transcript.isEmpty {
+            // A narrower restored pane can reflow the saved text into more physical rows.
+            terminal.changeScrollback(Self.maximumSavedScrollbackRows)
+            terminal.feed(text: "\u{1B}[?7h" + transcript + "\r\n")
+        }
+        if terminal.isShellFrozen { terminal.feed(text: "\u{1B}[?25l") }
     }
 
     private func restoreScrollPositionIfReady() {
@@ -1656,7 +1693,8 @@ final class TerminalPane: NSView, LocalProcessTerminalViewDelegate {
         copy.isEnabled = terminal.selectionActive
         let paste = NSMenuItem(title: "Paste", action: #selector(TerminalSessionView.paste(_:)), keyEquivalent: "v")
         paste.target = terminal
-        paste.isEnabled = terminal.process.running && NSPasteboard.general.availableType(from: [.string]) != nil
+        paste.isEnabled = !terminal.isShellFrozen && !terminal.isStoppingShell && terminal.process.running &&
+            NSPasteboard.general.availableType(from: [.string]) != nil
         let splitRight = NSMenuItem(title: "Split Frame Right", action: #selector(splitFromMenu(_:)), keyEquivalent: "")
         splitRight.target = self
         splitRight.representedObject = TerminalSplitDirection.right
@@ -1668,8 +1706,10 @@ final class TerminalPane: NSView, LocalProcessTerminalViewDelegate {
         wrap.state = wrapsLines ? .on : .off
         let clear = NSMenuItem(title: "Clear Terminal", action: #selector(clearFromMenu(_:)), keyEquivalent: "k")
         clear.target = self
+        clear.isEnabled = !terminal.isShellFrozen && !terminal.isStoppingShell
         let kill = NSMenuItem(title: "Kill Terminal", action: #selector(killFromMenu(_:)), keyEquivalent: "")
         kill.target = self
+        kill.isEnabled = !terminal.isShellFrozen && !terminal.isStoppingShell
         let split = PanelFrameAction.splitRow(right: splitRight, down: splitDown)
         for item in [copy, paste, .separator(), split, .separator(), wrap, clear, .separator(), kill] {
             menu.addItem(item)
@@ -1691,12 +1731,16 @@ final class TerminalPane: NSView, LocalProcessTerminalViewDelegate {
     }
 
     @objc private func killFromMenu(_ sender: NSMenuItem) {
-        // SwiftTerm's reaper escalates securely when releasing the closed pane's process.
-        terminal.process?.killEscalationDelay = 0
-        onClose?(self)
+        if isTestOutput {
+            terminal.process.killEscalationDelay = 0
+            onClose?(self)
+        } else {
+            stopShell()
+        }
     }
 
     func clear() {
+        guard !terminal.isShellFrozen, !terminal.isStoppingShell else { return }
         pendingTranscript = nil
         pendingScrollbackOffset = nil
         pendingHorizontalOffset = nil
@@ -1738,7 +1782,8 @@ final class TerminalPane: NSView, LocalProcessTerminalViewDelegate {
     }
 
     func startShellIfNeeded() {
-        guard !isTestOutput, let shell, !terminal.startedShell, !terminal.process.running, !closed else { return }
+        guard !isTestOutput, let shell, !terminal.startedShell, !terminal.process.running,
+              !terminal.isShellFrozen, !terminal.isStoppingShell, !closed else { return }
         terminal.startedShell = true
         // Replay history before the new PTY can emit output, including in detached spaces.
         if pendingTranscript != nil && terminal.bounds.isEmpty {
@@ -1779,6 +1824,49 @@ final class TerminalPane: NSView, LocalProcessTerminalViewDelegate {
         terminal.startTerminalProcess(executable: shell, environment: environment.map { "\($0.key)=\($0.value)" },
                                       execName: shellName.map { "-" + $0 }, currentDirectory: workingDirectory.path)
         terminal.sendPendingInput()
+    }
+
+    func stopShell() {
+        guard !closed, !terminal.isShellFrozen, !terminal.isStoppingShell else { return }
+        terminal.stopShell()
+        if !terminal.isStoppingShell { showFrozenShell() }
+    }
+
+    private func showFrozenShell() {
+        terminal.freezeShell()
+        foregroundCommand = nil
+        // Move a stopped full-screen app's last screen into regular scrollback.
+        if let screen = terminal.terminalContentSnapshot(region: .viewport, buffer: .alt),
+           screen.inputState.isAlternateBuffer {
+            let transcript = TerminalTranscript(snapshots: [screen], useBrightColors: terminal.useBrightColors,
+                                                collapseBrightColorsToBase: terminal.collapseBrightColorsToBase)
+            terminal.feed(text: "\u{1B}[?1049l")
+            terminal.softReset()
+            moveBelowOutput()
+            terminal.feed(text: transcript.replayText)
+        }
+        layoutTerminal()
+        terminal.feed(text: "\u{1B}[?25l")
+        onShellStateChange?()
+    }
+
+    private func moveBelowOutput() {
+        guard let screen = terminal.terminalContentSnapshot(region: .history(maximumScrollbackRows: -1)),
+              let last = screen.rows.last(where: { $0.cells.contains { !$0.isBlank } }) else { return }
+        terminal.feed(text: "\u{1B}[\(last.absoluteRow - screen.liveTopRow + 1);1H\r\n")
+    }
+
+    @objc private func restartShell(_ sender: NSButton) {
+        guard terminal.isShellFrozen, !terminal.isStoppingShell, !closed else { return }
+        restoreTranscript()
+        terminal.prepareShellRestart()
+        layoutTerminal()
+        terminal.softReset()
+        terminal.feed(text: "\u{1B}[?1000;1002;1003;1004;1007;2004l\u{1B}[<32u")
+        moveBelowOutput()
+        startShellIfNeeded()
+        focus()
+        onShellStateChange?()
     }
 
     func run(_ invocation: RunInvocation) {
@@ -1833,7 +1921,8 @@ final class TerminalPane: NSView, LocalProcessTerminalViewDelegate {
             terminal.feed(text: "\r\n\(status)\r\n")
             return
         }
-        onClose?(self)
+        if terminal.isShellFrozen || exitCode == nil { showFrozenShell() }
+        else { onClose?(self) }
     }
 
     func processFailedToStart(source: TerminalView, error: LocalProcessError) {

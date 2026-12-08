@@ -1,4 +1,5 @@
 import AppKit
+import Darwin
 import SwiftTerm
 
 /// Keeps SwiftTerm's renderer, PTY and subprocess alive while a document rebuilds its panels.
@@ -20,8 +21,11 @@ public final class TerminalSessionView: LocalProcessTerminalView {
     public var runLifetime: AnyObject?
     public var lastRunTarget: Data?
     public private(set) var isPermanentlyClosed = false
+    public private(set) var isShellFrozen = false
+    public private(set) var isStoppingShell = false
     private var detachOwner: (() -> Void)?
     private var shellEnvironment: Task<Void, Never>?
+    private var shellStopEscalation: Task<Void, Never>?
     private var inputAwaitingShell: [UInt8]?
     private var commandClick: NSPoint?
     private var linkClick: NSPoint?
@@ -60,14 +64,52 @@ public final class TerminalSessionView: LocalProcessTerminalView {
 
     public func closeSession() {
         isPermanentlyClosed = true
-        shellEnvironment?.cancel()
-        shellEnvironment = nil
-        inputAwaitingShell = nil
+        cancelShellLaunch()
+        shellStopEscalation?.cancel()
         stopLearningStartupPrompt()
         promptObservation?.cancel()
         detachPane()
         terminate()
         updateUiClosed()
+    }
+
+    private func cancelShellLaunch() {
+        shellEnvironment?.cancel()
+        shellEnvironment = nil
+        inputAwaitingShell = nil
+    }
+
+    public func stopShell() {
+        guard !isShellFrozen, !isStoppingShell else { return }
+        cancelShellLaunch()
+        guard process.running || process.windingDown else { return }
+        isStoppingShell = true
+        process.terminate()
+        // Interactive shells can ignore TERM. Give their signal handlers time to clean up.
+        let pid = process.shellPid
+        guard pid > 0 else { return }
+        shellStopEscalation = Task { [weak self] in
+            do { try await Task.sleep(for: .milliseconds(300)) } catch { return }
+            guard let self, isStoppingShell, process.shellPid == pid else { return }
+            _ = kill(pid, SIGKILL)
+        }
+    }
+
+    public func freezeShell() {
+        isShellFrozen = true
+        cancelShellLaunch()
+        stopLearningStartupPrompt()
+        unmarkText()
+        allowMouseReporting = false
+    }
+
+    public func prepareShellRestart() {
+        isShellFrozen = false
+        startedShell = false
+        allowMouseReporting = true
+        hasRemoteDirectory = false
+        prompt = TerminalPrompt()
+        startupPrompt = nil
     }
 
     public func resolveShellEnvironment(_ shell: String,
@@ -88,6 +130,7 @@ public final class TerminalSessionView: LocalProcessTerminalView {
     }
 
     public override func send(source: TerminalView, data: ArraySlice<UInt8>) {
+        guard !isShellFrozen, !isStoppingShell else { return }
         if inputAwaitingShell != nil {
             inputAwaitingShell?.append(contentsOf: data)
         } else {
@@ -125,6 +168,12 @@ public final class TerminalSessionView: LocalProcessTerminalView {
         let lifetime = runLifetime
         runLifetime = nil
         defer { withExtendedLifetime(lifetime) {} }
+        shellStopEscalation?.cancel()
+        shellStopEscalation = nil
+        if isStoppingShell {
+            isStoppingShell = false
+            freezeShell()
+        }
         super.processTerminated(source, exitCode: exitCode)
     }
 
@@ -134,8 +183,19 @@ public final class TerminalSessionView: LocalProcessTerminalView {
     }
 
     public override func paste(_ sender: Any) {
+        guard !isShellFrozen, !isStoppingShell else { return }
         stopLearningStartupPrompt()
         super.paste(sender)
+    }
+
+    public override func insertText(_ string: Any, replacementRange: NSRange) {
+        guard !isShellFrozen, !isStoppingShell else { return }
+        super.insertText(string, replacementRange: replacementRange)
+    }
+
+    public override func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
+        guard !isShellFrozen, !isStoppingShell else { return }
+        super.setMarkedText(string, selectedRange: selectedRange, replacementRange: replacementRange)
     }
 
     public override func mouseDown(with event: NSEvent) {
