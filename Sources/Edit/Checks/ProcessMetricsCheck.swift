@@ -124,7 +124,8 @@ enum ProcessMetricsCheck {
         }
 
         let native = UnorderedPopover()
-        let monitor = ProcessUsageMonitor(processGroups: { app.processUsageGroups.merging(serverGroups) { current, _ in current } })
+        let monitor = ProcessUsageMonitor(interval: .milliseconds(100),
+                                          processGroups: { app.processUsageGroups.merging(serverGroups) { current, _ in current } })
         var actions: [LanguageServerStatusPopover.EditorAction] = []
         let popover = LanguageServerStatusPopover(popover: native, monitor: monitor, editorActionsEnabled: { true },
                                                   performEditorAction: { actions.append($0) },
@@ -154,6 +155,9 @@ enum ProcessMetricsCheck {
               let terminalCard: NSView = LanguageServerCheck.statusView("card.terminals", in: grid),
               let serverCard: NSView = LanguageServerCheck.statusView("card.zls", in: grid),
               let stoppedCard: NSView = LanguageServerCheck.statusView("card.zig-analyzer", in: grid),
+              let editUsage: ProcessUsageView = LanguageServerCheck.statusView("usage", in: editCard),
+              let terminalUsage: ProcessUsageView = LanguageServerCheck.statusView("usage", in: terminalCard),
+              let serverUsage: ProcessUsageView = LanguageServerCheck.statusView("usage", in: serverCard),
               let editCPU: NSTextField = LanguageServerCheck.statusView("usage.cpu", in: editCard),
               let editMemory: NSTextField = LanguageServerCheck.statusView("usage.memory", in: editCard),
               let terminalCPU: NSTextField = LanguageServerCheck.statusView("usage.cpu", in: terminalCard),
@@ -168,23 +172,47 @@ enum ProcessMetricsCheck {
               let stoppedMemory: NSTextField = LanguageServerCheck.statusView("usage.memory", in: stoppedCard) else {
             throw Failure(message: "Build the grid with Edit first and show CPU and memory values")
         }
+
+        func waitForHistory(_ failure: String, until condition: () -> Bool) async throws {
+            let deadline = clock.now + .seconds(2)
+            while !condition() {
+                guard clock.now < deadline else { throw Failure(message: failure) }
+                try await Task.sleep(for: .milliseconds(10))
+            }
+        }
+        let serverGroup = ProcessUsageGroup.languageServer(serverPID)
+        let plots = [(ProcessUsageGroup.edit, editUsage), (.terminals, terminalUsage), (serverGroup, serverUsage)]
+        monitor.start()
+        try await waitForHistory("Sample all three groups before opening the popover") {
+            !native.isShown && !popover.isObservingForCheck && plots.allSatisfy {
+                (monitor.history[$0.0]?.compactMap(\.usage.cpuPercent).count ?? 0) >= 2
+            } && (monitor.readings[serverGroup]?.cpuPercent ?? 0) > 5
+        }
+        guard kill(workerPID, SIGSTOP) == 0 else { throw Failure(message: "Pause the fixture's CPU load") }
+        defer { _ = kill(workerPID, SIGCONT) }
+        try await waitForHistory("Sample the drop in CPU load while the popover is closed") {
+            (monitor.readings[serverGroup]?.cpuPercent ?? 100) < 5
+        }
+
         var shownWithReadings: [Bool] = []
         native.onShow = {
+            let chartsAreCurrent = plots.allSatisfy { group, view in
+                let samples = monitor.history[group] ?? []
+                let chart = view.chartSamplesForCheck
+                return chart.cpu.count >= 2 && chart.cpu == samples.compactMap(\.usage.cpuPercent) &&
+                    chart.memory == samples.map { Double($0.usage.memoryBytes) }
+            }
+            let serverCPUHistory = serverUsage.chartSamplesForCheck.cpu
             shownWithReadings.append(editCPU.stringValue.contains("%") && serverCPU.stringValue.contains("%") &&
                                      serverMemory.stringValue != "—" && terminalMemory.stringValue != "—" &&
-                                     terminalCPU.stringValue.contains("%"))
+                                     terminalCPU.stringValue.contains("%") && chartsAreCurrent &&
+                                     serverCPUHistory.contains(where: { $0 > 5 }) && (serverCPUHistory.last ?? 100) < 5)
         }
 
         popover.button.performClick(nil)
-        guard !native.isShown else { throw Failure(message: "Wait for a cold sample before showing any cards") }
-        let deadline = clock.now + .seconds(2)
-        while !native.isShown {
-            guard clock.now < deadline else { throw Failure(message: "Present the popover after warming up its first readings") }
-            try await Task.sleep(for: .milliseconds(10))
-        }
-        guard shownWithReadings == [true], popover.isObservingForCheck, stoppedMemory.stringValue == "—",
+        guard native.isShown, shownWithReadings == [true], popover.isObservingForCheck, stoppedMemory.stringValue == "—",
               !anchor.isVisible, !NSApp.isActive else {
-            throw Failure(message: "Show ready CPU and memory on the first presentation")
+            throw Failure(message: "Show previous CPU peaks and current values on the first presentation")
         }
         for (group, field) in [(ProcessUsageGroup.edit, editMemory), (.terminals, terminalMemory),
                                (.languageServer(serverPID), serverMemory)] {
@@ -212,6 +240,10 @@ enum ProcessMetricsCheck {
         guard actions == [.hotSwap], !native.isShown, !popover.isObservingForCheck, editCPU.stringValue.contains("%") else {
             throw Failure(message: "Close before Hot Swap and keep the last readings")
         }
+        let lastShownSample = monitor.history[.edit]?.last?.uptimeNanoseconds
+        try await waitForHistory("Keep sampling without an open popover") {
+            monitor.history[.edit]?.last?.uptimeNanoseconds != lastShownSample && !popover.isObservingForCheck
+        }
         popover.button.performClick(nil)
         guard native.isShown, shownWithReadings == [true, true] else {
             throw Failure(message: "Reopen immediately with the cached values")
@@ -221,7 +253,8 @@ enum ProcessMetricsCheck {
 
         popover.button.performClick(nil)
         popover.update([.init(server: .zls, state: .stopped, progress: [], enabled: [.start])])
-        guard serverCPU.stringValue == "—", serverMemory.stringValue == "—" else {
+        guard serverCPU.stringValue == "—", serverMemory.stringValue == "—",
+              serverUsage.chartSamplesForCheck.cpu.isEmpty else {
             throw Failure(message: "Clear measurements immediately when the server stops")
         }
         popover.update([])
@@ -237,10 +270,12 @@ enum ProcessMetricsCheck {
             guard clock.now < stopDeadline else { throw Failure(message: "Reap both terminal shells and their commands") }
             try await Task.sleep(for: .milliseconds(10))
         }
-        await monitor.prepareReadings(for: [])
+        try await waitForHistory("Update the terminal card after its processes stop") {
+            terminalCPU.stringValue == "0.0%"
+        }
         guard native.isShown, popover.cardsForCheck.count == 2, terminalCPU.stringValue == "0.0%",
-              app.processUsageGroups.isEmpty else {
-            throw Failure(message: "Keep the usage cards available with zero terminal CPU after all terminals close")
+              terminalUsage.chartSamplesForCheck.cpu.contains(where: { $0 > 5 }), app.processUsageGroups.isEmpty else {
+            throw Failure(message: "Keep previous terminal CPU peaks after the terminal usage drops to zero")
         }
         native.close()
         popover.popoverDidClose(Notification(name: NSPopover.didCloseNotification, object: native))
@@ -256,6 +291,6 @@ enum ProcessMetricsCheck {
         guard app.canStopTerminalSessions, !document.terminalProcessIDs.contains(where: { stoppedPIDs.contains($0) }) else {
             throw Failure(message: "Make Stop available for the newly opened session")
         }
-        print("Edit process metrics passed for terminal attribution and Stop, first presentation, the card grid and both Edit actions.")
+        print("Edit process metrics passed for background history, first presentation, terminal attribution and Stop, and both Edit actions.")
     }
 }

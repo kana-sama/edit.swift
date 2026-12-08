@@ -34,31 +34,39 @@ final class ProcessUsageView: NSView {
     var readingsLeadingAnchor: NSLayoutXAxisAnchor { cpu.leadingAnchor }
 
     func clearIfProcessChanged(to pid: pid_t?) {
-        if self.pid != pid { update(nil, pid: pid) }
+        if self.pid != pid { update([], pid: pid) }
     }
 
-    func update(_ usage: ProcessUsage?, totalMemory: UInt64? = nil, pid: pid_t? = nil, sampleTime: UInt64? = nil) {
-        let sameSample = sampleTime != nil && sampleTime == self.sampleTime && pid == self.pid
-        if sameSample && self.totalMemory == totalMemory { return }
-        if usage == nil || self.pid != pid {
-            cpu.clearHistory()
-            memory.clearHistory()
-        }
+    func update(_ history: [ProcessUsageSample], totalMemory: UInt64? = nil, pid: pid_t? = nil) {
+        let latest = history.last
+        let sampleTime = latest?.uptimeNanoseconds
+        if sampleTime == self.sampleTime && pid == self.pid && totalMemory == self.totalMemory { return }
         self.pid = pid
         self.sampleTime = sampleTime
         self.totalMemory = totalMemory
-        let percent = usage?.cpuPercent
-        cpu.update(percent, text: percent.map { String(format: "%.1f%%", $0) },
-                   fraction: percent.map { $0 / 100 }, recordSample: !sameSample)
-        let bytes = usage?.memoryBytes
+        let percent = latest?.usage.cpuPercent
+        let bytes = latest?.usage.memoryBytes
         let memoryShare = bytes.flatMap { bytes in
             totalMemory.map { Double(bytes) / Double(max(1, $0)) }
         }
-        memory.update(bytes.map(Double.init), text: bytes.map {
+        let points = history.map { sample in
+            let age = (sampleTime ?? sample.uptimeNanoseconds) - sample.uptimeNanoseconds
+            let position = 1 - Double(age) / Double(ProcessUsageSample.historyDurationNanoseconds)
+            return (position, sample.usage)
+        }
+        cpu.update(text: percent.map { String(format: "%.1f%%", $0) }, fraction: percent.map { $0 / 100 },
+                   samples: points.compactMap { position, usage in usage.cpuPercent.map { (position, $0) } })
+        memory.update(text: bytes.map {
             ByteCountFormatter.string(fromByteCount: Int64(clamping: $0), countStyle: .memory)
-        }, fraction: memoryShare, recordSample: !sameSample)
+        }, fraction: memoryShare, samples: points.map { (position, usage) in (position, Double(usage.memoryBytes)) })
         needsDisplay = true
     }
+
+#if EDIT_AGENT_CHECKS
+    var chartSamplesForCheck: (cpu: [Double], memory: [Double]) {
+        (cpu.samples.map(\.value), memory.samples.map(\.value))
+    }
+#endif
 
     override func draw(_ dirtyRect: NSRect) {
         for metric in [cpu, memory] {
@@ -71,9 +79,8 @@ final class ProcessUsageView: NSView {
         private let color: NSColor
         private let minimumHistorySpan: Double
         private let reading = NSTextField(labelWithString: "—")
-        private var samples: [Double] = []
+        private(set) var samples: [(position: Double, value: Double)] = []
         private var fraction: Double?
-        private static let sampleLimit = 24
 
         init(id: String, name: String, color: NSColor, minimumHistorySpan: Double, help: String) {
             self.color = color
@@ -105,17 +112,10 @@ final class ProcessUsageView: NSView {
 
         required init?(coder: NSCoder) { nil }
 
-        func clearHistory() {
-            samples.removeAll(keepingCapacity: true)
-        }
-
-        func update(_ value: Double?, text: String?, fraction: Double?, recordSample: Bool) {
+        func update(text: String?, fraction: Double?, samples: [(position: Double, value: Double)]) {
             reading.stringValue = text ?? "—"
             self.fraction = fraction
-            if recordSample, let value {
-                samples.append(value)
-                if samples.count > Self.sampleLimit { samples.removeFirst() }
-            }
+            self.samples = samples
             needsDisplay = true
         }
 
@@ -132,22 +132,22 @@ final class ProcessUsageView: NSView {
         }
 
         func drawHistory(in row: NSRect) {
-            guard samples.count > 1, let low = samples.min(), let high = samples.max(),
+            let values = samples.map(\.value)
+            guard samples.count > 1, let low = values.min(), let high = values.max(),
                   let context = NSGraphicsContext.current?.cgContext else { return }
             let span = max(high - low, minimumHistorySpan)
             let midpoint = (high + low) / 2
-            let step = row.width / CGFloat(Self.sampleLimit - 1)
-            let start = row.maxX - CGFloat(samples.count - 1) * step
-            let points = samples.enumerated().map { index, value in
-                NSPoint(x: start + CGFloat(index) * step, y: row.midY + (row.height - 3) * (value - midpoint) / span)
+            let points = samples.map { position, value in
+                NSPoint(x: row.minX + position * row.width, y: row.midY + (row.height - 3) * (value - midpoint) / span)
             }
+            guard let first = points.first, let last = points.last else { return }
             let line = NSBezierPath()
-            line.move(to: points[0])
+            line.move(to: first)
             for point in points.dropFirst() { line.line(to: point) }
             let fill = NSBezierPath()
             fill.append(line)
-            fill.line(to: NSPoint(x: row.maxX, y: row.minY))
-            fill.line(to: NSPoint(x: start, y: row.minY))
+            fill.line(to: NSPoint(x: last.x, y: row.minY))
+            fill.line(to: NSPoint(x: first.x, y: row.minY))
             fill.close()
 
             func draw(_ path: CGPath, opacity: CGFloat) {

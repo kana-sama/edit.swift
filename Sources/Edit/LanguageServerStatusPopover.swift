@@ -218,12 +218,12 @@ final class LanguageServerStatusPopover: NSObject, NSPopoverDelegate {
         let servers = statuses.map { (server: $0.server, pid: $0.processIdentifier()) }
         let visibleGroups = Set([.edit, .terminals] + servers.compactMap { $0.pid.map(ProcessUsageGroup.languageServer) })
         let totalMemory = visibleGroups.reduce(UInt64(0)) { $0 + (readings[$1]?.memoryBytes ?? 0) }
-        let sampleTime = monitor.sampleTime
-        editCard.usage.update(readings[.edit], totalMemory: totalMemory, pid: monitor.root, sampleTime: sampleTime)
-        terminalCard.usage.update(readings[.terminals], totalMemory: totalMemory, pid: monitor.root, sampleTime: sampleTime)
+        let history = monitor.history
+        editCard.usage.update(history[.edit] ?? [], totalMemory: totalMemory)
+        terminalCard.usage.update(history[.terminals] ?? [], totalMemory: totalMemory)
         for (server, pid) in servers {
-            let usage = pid.flatMap { readings[.languageServer($0)] }
-            cards[server]?.usage.update(usage, totalMemory: totalMemory, pid: pid, sampleTime: sampleTime)
+            let samples = pid.flatMap { history[.languageServer($0)] }
+            cards[server]?.usage.update(samples ?? [], totalMemory: totalMemory, pid: pid)
         }
     }
 

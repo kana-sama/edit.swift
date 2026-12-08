@@ -6,6 +6,12 @@ struct ProcessUsage: Sendable {
     let cpuPercent: Double?
 }
 
+struct ProcessUsageSample: Sendable {
+    static let historyDurationNanoseconds: UInt64 = 120_000_000_000
+    let uptimeNanoseconds: UInt64
+    let usage: ProcessUsage
+}
+
 enum ProcessUsageGroup: Hashable, Sendable {
     case edit
     case terminals
@@ -114,7 +120,7 @@ final class ProcessUsageMonitor {
         init(_ update: @escaping () -> Void) { self.update = update }
     }
 
-    let root = getpid()
+    private let root = getpid()
     private let interval: Duration
     private let processGroups: () -> [pid_t: ProcessUsageGroup]
     private let observers = NSHashTable<Observation>.weakObjects()
@@ -122,6 +128,7 @@ final class ProcessUsageMonitor {
     private var sampledGroups: [pid_t: ProcessUsageGroup] = [:]
     private var trackedGroups: [pid_t: ProcessUsageGroup] = [:]
     private(set) var readings: [ProcessUsageGroup: ProcessUsage] = [:]
+    private(set) var history: [ProcessUsageGroup: [ProcessUsageSample]] = [:]
     private var timer: Task<Void, Never>?
     private var measurement: Task<Void, Never>?
 
@@ -129,8 +136,6 @@ final class ProcessUsageMonitor {
         self.interval = interval
         self.processGroups = processGroups
     }
-
-    var sampleTime: UInt64? { current?.sampledAt }
 
     func hasReadings(for pids: [pid_t]) -> Bool {
         sampledGroups == processGroups() && readings[.edit]?.cpuPercent != nil &&
@@ -176,21 +181,39 @@ final class ProcessUsageMonitor {
         let (root, previous, previousGroups) = (root, current, trackedGroups)
         let task = Task { [weak self] in
             guard let groups = self?.processGroups() else { return }
-            let (sample, tracked, readings) = await Task.detached(priority: .utility) {
+            let (sample, time, surviving, tracked, readings) = await Task.detached(priority: .utility) {
+                let time = DispatchTime.now().uptimeNanoseconds
                 let sample = ProcessUsageSnapshot.read(root: root)
                 // Keep already sampled processes in their group while they shut down.
-                let tracked = sample.survivingGroups(previousGroups, since: previous).merging(groups) { _, live in live }
-                return (sample, tracked, sample.usage(for: root, since: previous, grouping: tracked))
+                let surviving = sample.survivingGroups(previousGroups, since: previous)
+                let tracked = surviving.merging(groups) { _, live in live }
+                return (sample, time, surviving, tracked, sample.usage(for: root, since: previous, grouping: tracked))
             }.value
             guard !Task.isCancelled, let self else { return }
             current = sample
             sampledGroups = groups
             trackedGroups = tracked
             self.readings = readings
+            record(readings, at: time, surviving: surviving)
             measurement = nil
             for observer in observers.allObjects { observer.update() }
         }
         measurement = task
         await task.value
+    }
+
+    private func record(_ readings: [ProcessUsageGroup: ProcessUsage], at time: UInt64,
+                        surviving: [pid_t: ProcessUsageGroup]) {
+        let limit = 32
+        var nextHistory: [ProcessUsageGroup: [ProcessUsageSample]] = [:]
+        for (group, usage) in readings {
+            var samples = history[group] ?? []
+            if case let .languageServer(pid) = group, surviving[pid] != group { samples.removeAll() }
+            samples.removeAll { time - $0.uptimeNanoseconds > ProcessUsageSample.historyDurationNanoseconds }
+            samples.append(ProcessUsageSample(uptimeNanoseconds: time, usage: usage))
+            if samples.count > limit { samples.removeFirst(samples.count - limit) }
+            nextHistory[group] = samples
+        }
+        history = nextHistory
     }
 }
