@@ -1,13 +1,15 @@
 # Restart Edit
 
-After running `./script/install`, choose **Edit → Restart Edit** or search for **Restart Edit** in [Command Mode](../control-commands/spec.md). Restart the whole application from its original launch path, where the installer publishes the updated bundle. With no update, reopen the same build. Leave other copies of Edit alone.
+After running `./script/install`, choose **Edit → Restart Edit** or search for **Restart Edit** in [Command Mode](../control-commands/spec.md). Load the editor module from the bundle at the application's original launch path. The host owns the native windows, the application event loop, and the live SwiftTerm views. The installed editor module uses a distinct Swift module name, so it can create its own controllers in the existing process.
 
-Use the normal [quit and restore](../files/spec.md#new-close-and-restore) sequence for all document windows. Finish pending writes and save the session before launching one new instance. Restore the active window, frames, full-screen state, workspaces, files, drafts, selections, scroll positions and panels. [Terminals](../terminal/spec.md#quit-and-reopen) restore history and start fresh shells. Do not replay the original command-line file requests.
+Finish pending writes and save the window session. Keep the existing editor and title visible until the new presentation is ready, then install it in the same native windows in one main-thread update. Preserve their positions, ordering, full-screen state and Spaces. Restore workspaces, files, drafts, selections, scroll positions and panels. Reattach each live terminal view by pane ID so its PTY, process, terminal screen and output survive. Resume normal terminal ownership in the replacement window. Closing a pane, switching its workspace, or quitting still ends its shell.
 
-Keep Restart unavailable during startup, shutdown and operations that block quitting. If saving the session or launching the replacement fails, report the error and keep the existing windows editable. A subsequent ordinary quit must remain an ordinary quit.
+Language server connections belong to the editor module. Retiring it closes its sessions, and the replacement starts the applicable servers. The old Swift code remains mapped until the application quits. If the installed host changed, show that the update requires an ordinary quit and reopen. If saving the session or preparing the replacement fails, report the error and keep the existing windows editable.
+
+Keep Restart unavailable during startup, shutdown and operations that block quitting.
 
 ## Acceptance
 
-- Run `./script/check --only restart`. Replace the running test bundle at its launch path. Search for the command and press Return. Verify the updated build restores two distinct window frames, a named edit, its folder and selection, and an untitled draft.
-- Block the session write, then try an incomplete replacement bundle. Verify that the windows stay editable after each failure and that a subsequent restart succeeds.
-- Run `./script/check --only files` to check the first presentation of restored windows with delayed reads and full-screen staging.
+- Run `./script/check --only restart`. Publish a second Swift module at the running test bundle's path, search for the command and press Return. Verify the original document and title while preparation is paused. Check the new module, the same windows and frames, a named edit with its selection, and an untitled draft. Send a command to the original shell after the swap and check its output, PID and PTY.
+- Block the session write and try an incomplete replacement bundle. Verify that the windows remain editable after each failure.
+- Run `./script/check --only terminal` to verify terminal handoff also keeps an active alternate screen and a subsequent close ends the process.

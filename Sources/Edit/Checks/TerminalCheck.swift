@@ -7,6 +7,7 @@ enum TerminalCheck {
     static func run(in app: Edit, captureOverview: (NSWindow) throws -> Void = { _ in },
                     capture: (NSWindow) throws -> Void = { _ in }) async throws {
         try await checkShellDescriptorInheritance(in: app)
+        try await checkLiveSessionAdoption(in: app)
         let document = app.makeDocument()
         let window = document.window
         defer { window.close() }
@@ -1655,6 +1656,54 @@ enum TerminalCheck {
         var byte: UInt8 = 0
         try expect(read(reader, &byte, 1) == 0 && terminal.process.running,
                    "reach EOF after Edit closes its writer while the new shell is still running")
+    }
+
+    private static func checkLiveSessionAdoption(in app: Edit) async throws {
+        let document = app.makeDocument()
+        defer { document.window.close() }
+        document.showTerminal()
+        let terminal = try require(document.window.firstResponder as? LocalProcessTerminalView, "focus the transferable terminal")
+        let root = try require(document.window.contentView, "find the terminal's document")
+        let panelView = try require(view("Edit.Terminal.Panel", in: root), "find the source terminal panel")
+        let oldPanel = try panelController(in: panelView)
+        let area = panelView.convert(panelView.bounds, to: root)
+        terminal.startProcess(executable: "/bin/sh", args: ["-c", """
+            printf '\\033[?1049hBefore transfer\\n'
+            IFS= read -r line
+            printf 'After transfer: %s\\n' "$line"
+            IFS= read -r hold
+            """])
+        try await waitFor("draw the running command in the alternate screen before moving it") {
+            containsText("Before transfer", in: terminal)
+                && terminal.terminalInputStateSnapshot()?.isAlternateBuffer == true
+        }
+        let pid = terminal.process.shellPid
+        let pty = terminal.process.childfd
+        let views = oldPanel.liveTerminalViews
+        let id = try require(views.keys.first, "take the live terminal by its frame ID")
+        let replacement = TerminalPanel(dock: .below, directory: { document.relativeFileDirectory },
+                                        onFileLink: { _ in }, shell: "/bin/zsh",
+                                        restoredState: oldPanel.snapshot(), liveTerminals: views,
+                                        leanInfoview: document.leanInfoview.model,
+                                        playdateSession: { fatalError("Unexpected Playdate frame") })
+        defer { replacement.close() }
+        replacement.view.frame = area
+        root.addSubview(replacement.view)
+        replacement.view.layoutSubtreeIfNeeded()
+        replacement.setVisible(true)
+        replacement.startSavedShells()
+        oldPanel.close()
+        try expect(pid > 0 && pty >= 0 && terminal.process.shellPid == pid && terminal.process.childfd == pty &&
+                   replacement.liveTerminalViews[id] === terminal && terminal.window === document.window &&
+                   terminal.terminalInputStateSnapshot()?.isAlternateBuffer == true &&
+                   containsText("Before transfer", in: terminal),
+                   "adopt the same terminal and PTY with its alternate screen after retiring the old panel")
+        terminal.send(source: terminal, data: Array("alive\n".utf8)[...])
+        try await waitFor("send input and receive fresh output from the same process after transfer") {
+            containsText("After transfer: alive", in: terminal) && terminal.process.shellPid == pid
+        }
+        replacement.close()
+        try await waitFor("end the adopted session when its replacement panel actually closes") { !terminal.process.running }
     }
 
     private static func waitFor(_ description: String, interval: Duration = .milliseconds(20), until predicate: () -> Bool) async throws {

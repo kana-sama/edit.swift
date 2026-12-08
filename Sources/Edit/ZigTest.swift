@@ -1,6 +1,6 @@
 import Foundation
 
-struct ZigTestDeclaration: Equatable, Sendable {
+struct ZigTestDeclaration: Codable, Equatable, Sendable {
     struct Captures {
         struct Test {
             let scope: UInt32
@@ -26,7 +26,7 @@ struct ZigTestDeclaration: Equatable, Sendable {
         var scopes: [Scope] = []
     }
 
-    private struct Namespace: Equatable, Sendable {
+    private struct Namespace: Codable, Equatable, Sendable {
         var names: [String] = []
         var isPublic = true
     }

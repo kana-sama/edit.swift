@@ -1,5 +1,6 @@
 import AppKit
 import Darwin
+import EditHost
 import SwiftTerm
 
 enum TerminalDock: String, Codable, Sendable {
@@ -12,6 +13,12 @@ enum TerminalSplitDirection: String, Codable, Sendable {
 
 enum TerminalZoom {
     case increase, decrease, reset
+}
+
+enum TerminalSnapshotContents {
+    case layout
+    case session
+    case liveTransfer
 }
 
 @MainActor
@@ -35,6 +42,7 @@ final class TerminalPanel: NSObject {
     private let playdateSession: () -> PlaydatePanelSession
     private let leanInfoview: LeanInfoviewModel
     private let shell: String?
+    private var liveTerminals: [UUID: TerminalSessionView]
     private var spaces: [TerminalSpace] = []
     private var selectedSpace: TerminalSpace?
     private var spaceRecency: [UUID] = []
@@ -46,17 +54,26 @@ final class TerminalPanel: NSObject {
     private var closed = false
 
     init(dock: TerminalDock, directory: @escaping () -> URL, onFileLink: @escaping (FileReference) -> Void,
-         shell: String?, restoredState: TerminalPanelState? = nil, leanInfoview: LeanInfoviewModel,
+         shell: String?, restoredState: TerminalPanelState? = nil, liveTerminals: [UUID: TerminalSessionView] = [:],
+         leanInfoview: LeanInfoviewModel,
          playdateSession: @escaping () -> PlaydatePanelSession) {
         self.dock = dock
         self.directory = directory
         self.onFileLink = onFileLink
         self.shell = shell
+        self.liveTerminals = liveTerminals
         self.playdateSession = playdateSession
         self.leanInfoview = leanInfoview
         super.init()
         configureView()
         if let restoredState { restore(restoredState) }
+        self.liveTerminals.removeAll()
+    }
+
+    var liveTerminalViews: [UUID: TerminalSessionView] {
+        Dictionary(uniqueKeysWithValues: spaces.flatMap(\.frames).compactMap { frame in
+            frame.terminalPane.map { (frame.id, $0.terminal) }
+        })
     }
 
     static func loginShell(forAgentCheck isAgentCheck: Bool) -> String? {
@@ -73,9 +90,9 @@ final class TerminalPanel: NSObject {
         }
     }
 
-    func snapshot(includingTerminalHistory: Bool = true) -> TerminalPanelState {
+    func snapshot(_ contents: TerminalSnapshotContents = .session) -> TerminalPanelState {
         TerminalPanelState(dock: dock, spaces: spaces.enumerated().compactMap { index, space in
-            guard let layout = space.root.snapshot(includingTerminalHistory: includingTerminalHistory) else { return nil }
+            guard let layout = space.root.snapshot(contents) else { return nil }
             return TerminalSpaceState(id: space.id, name: "Space \(index + 1)", layout: layout, lastPane: space.last.id,
                                       lastTerminal: space.lastTerminal)
         }, selectedSpace: selectedSpace?.id, nextSpaceNumber: spaces.count + 1, spaceRecency: spaceRecency)
@@ -110,7 +127,10 @@ final class TerminalPanel: NSObject {
         switch layout {
         case .pane(let state):
             let frame = makeFrame(id: state.id, directory: state.workingDirectory)
-            installTerminal(in: frame, state: state)
+            // A shell can exit by itself while the replacement prepares its documents.
+            if liveTerminals[state.id]?.isPermanentlyClosed != true {
+                installTerminal(in: frame, state: state)
+            }
             return frame
         case let .frame(id, kind, directory):
             let frame = makeFrame(id: id, directory: directory)
@@ -402,8 +422,13 @@ final class TerminalPanel: NSObject {
 
     private func installTerminal(in frame: PanelFrame, state: TerminalPaneState? = nil, isTestOutput: Bool = false) {
         let pane = TerminalPane(id: frame.id, directory: state?.workingDirectory ?? frame.startDirectory ?? directory(),
-                                shell: shell, restoredState: state, isTestOutput: isTestOutput)
-        pane.terminal.onFileLink = onFileLink
+                                shell: shell, restoredState: state, isTestOutput: isTestOutput,
+                                liveTerminal: liveTerminals.removeValue(forKey: frame.id))
+        pane.terminal.onFileLink = { [onFileLink, weak pane] point, request in
+            guard let pane, let link = pane.fileLink(at: point, request: request) else { return false }
+            onFileLink(link)
+            return true
+        }
         pane.onClose = { [weak frame] pane in
             guard let frame, let panel = frame.panel, pane === frame.terminalPane else { return }
             let hadFocus = panel.frame(containing: panel.view.window?.firstResponder) === frame
@@ -426,7 +451,7 @@ final class TerminalPanel: NSObject {
             }
             pane.onRerun = { [weak frame] pane, target in frame?.panel?.onRerun?(pane, target) }
         }
-        frame.header.setRerunEnabled(false)
+        frame.header.setRerunEnabled(pane.canRerun, main: pane.rerunsMain)
         frame.display(pane, kind: pane.isTestOutput ? .tests : .terminal, title: pane.title)
     }
 
@@ -1023,8 +1048,10 @@ private final class PanelFrame: PanelFrameView {
     var terminalPane: TerminalPane? { body as? TerminalPane }
     var leanView: LeanInfoviewView? { body as? LeanInfoviewView }
     var deviceView: PlaydateDevicePanelView? { body as? PlaydateDevicePanelView }
-    func snapshot(includingTerminalHistory: Bool) -> TerminalLayoutState {
-        if includingTerminalHistory, let terminalPane { return .pane(terminalPane.snapshot()) }
+    func snapshot(_ contents: TerminalSnapshotContents) -> TerminalLayoutState {
+        if contents != .layout, let terminalPane {
+            return .pane(terminalPane.snapshot(includingHistory: contents == .session))
+        }
         return .frame(id: id, content: kind, directory: startDirectory)
     }
 }
@@ -1123,9 +1150,9 @@ private final class TerminalSlot: NSView {
         return []
     }
 
-    func snapshot(includingTerminalHistory: Bool) -> TerminalLayoutState? {
-        if let frame = content as? PanelFrame { return frame.snapshot(includingTerminalHistory: includingTerminalHistory) }
-        return split?.snapshot(includingTerminalHistory: includingTerminalHistory)
+    func snapshot(_ contents: TerminalSnapshotContents) -> TerminalLayoutState? {
+        if let frame = content as? PanelFrame { return frame.snapshot(contents) }
+        return split?.snapshot(contents)
     }
 
     func previewLayout(for leaf: (PanelFrame) -> PanelSpacePreview.Layout) -> PanelSpacePreview.Layout? {
@@ -1186,9 +1213,9 @@ private final class TerminalSplitView: NSSplitView, NSSplitViewDelegate {
         max(0, (isVertical ? bounds.width : bounds.height) - dividerThickness)
     }
 
-    func snapshot(includingTerminalHistory: Bool) -> TerminalLayoutState? {
-        guard let first = first.snapshot(includingTerminalHistory: includingTerminalHistory),
-              let second = second.snapshot(includingTerminalHistory: includingTerminalHistory) else { return nil }
+    func snapshot(_ contents: TerminalSnapshotContents) -> TerminalLayoutState? {
+        guard let first = first.snapshot(contents),
+              let second = second.snapshot(contents) else { return nil }
         return .split(direction: direction, firstFraction: firstFraction, first: first, second: second)
     }
 
@@ -1305,92 +1332,6 @@ extension LocalProcessTerminalView {
 }
 
 @MainActor
-private final class TerminalSessionView: LocalProcessTerminalView {
-    var onFileLink: ((FileReference) -> Void)?
-    var hasRemoteDirectory = false
-    private var commandClick: NSPoint?
-    private var linkClick: NSPoint?
-    private var activatedLink = false
-    weak var pane: TerminalPane?
-    var inputAwaitingShell: [UInt8]?
-
-    override func send(source: TerminalView, data: ArraySlice<UInt8>) {
-        if inputAwaitingShell != nil {
-            inputAwaitingShell?.append(contentsOf: data)
-        } else {
-            super.send(source: source, data: data)
-        }
-    }
-
-    override func paste(_ sender: Any) {
-        pane?.stopLearningStartupPrompt()
-        super.paste(sender)
-    }
-
-    override func mouseDown(with event: NSEvent) {
-        commandClick = event.clickCount == 1 && event.modifierFlags.contains(.command) ? event.locationInWindow : nil
-        window?.makeFirstResponder(self)
-        super.mouseDown(with: event)
-    }
-
-    override func mouseDragged(with event: NSEvent) {
-        commandClick = nil
-        super.mouseDragged(with: event)
-    }
-
-    override func mouseUp(with event: NSEvent) {
-        activatedLink = false
-        let point = event.locationInWindow
-        if !hasRemoteDirectory, let down = commandClick, event.modifierFlags.contains(.command),
-           hypot(down.x - point.x, down.y - point.y) < 3, currentMouseMode == .off,
-           visibleRect.contains(convert(point, from: nil)) {
-            linkClick = point
-        }
-        defer {
-            commandClick = nil
-            linkClick = nil
-        }
-        super.mouseUp(with: event)
-        if !activatedLink, let token = clickedFileToken(), let link = TerminalFileLink.reference(for: token) {
-            onFileLink?(link)
-        }
-    }
-
-    private func clickedFileToken() -> String? {
-        guard let linkClick else { return nil }
-        let index = characterIndex(for: linkClick)
-        guard index >= 0, let screen = terminalContentSnapshot(region: .viewport), screen.dimensions.cols > 0 else { return nil }
-        return TerminalFileLink.token(in: screen, row: index / screen.dimensions.cols, column: index % screen.dimensions.cols)
-    }
-
-    override func requestOpenLink(source: TerminalView, request: TerminalLinkRequest) {
-        activatedLink = true
-        guard !hasRemoteDirectory else {
-            super.requestOpenLink(source: source, request: request)
-            return
-        }
-        let path = request.link.trimmingCharacters(in: .whitespaces)
-        if !request.isExplicit, let token = clickedFileToken(),
-           token.hasSuffix(path) || path.hasPrefix(token + ":"),
-           let link = TerminalFileLink.reference(for: token), link.hasPosition {
-            // SwiftTerm can match only a suffix of the printed path or include diagnostic text after it.
-            onFileLink?(link)
-        } else if let link = TerminalFileLink.reference(for: request.isExplicit ? request.link : path,
-                                                        isExplicit: request.isExplicit) {
-            onFileLink?(link)
-        } else {
-            super.requestOpenLink(source: source, request: request)
-        }
-    }
-
-    override func menu(for event: NSEvent) -> NSMenu? {
-        guard let pane else { return super.menu(for: event) }
-        window?.makeFirstResponder(self)
-        return pane.makeContextMenu()
-    }
-}
-
-@MainActor
 final class TerminalScrollView: NSScrollView {
     static func routeWheel(_ event: NSEvent, in window: NSWindow, at location: NSPoint) -> Bool {
         let dx = abs(event.scrollingDeltaX)
@@ -1449,7 +1390,7 @@ final class TerminalPane: NSView, LocalProcessTerminalViewDelegate {
     private static let defaultFixedColumns = 240
     private static let maximumFixedColumns = 1_024
     let id: UUID
-    fileprivate let terminal = TerminalSessionView(frame: .zero)
+    fileprivate let terminal: TerminalSessionView
     var onClose: ((TerminalPane) -> Void)?
     var onSplit: ((TerminalPane, TerminalSplitDirection) -> Void)?
     var onTitleChange: (() -> Void)?
@@ -1458,7 +1399,7 @@ final class TerminalPane: NSView, LocalProcessTerminalViewDelegate {
     private(set) var workingDirectory: URL {
         didSet { if workingDirectory != oldValue { onTitleChange?() } }
     }
-    private(set) var shellName: String?
+    var shellName: String? { terminal.shellName }
     private var foregroundCommand: String? {
         didSet { if foregroundCommand != oldValue { onTitleChange?() } }
     }
@@ -1470,29 +1411,22 @@ final class TerminalPane: NSView, LocalProcessTerminalViewDelegate {
     }
     var wrapsLines: Bool { fixedColumns == nil }
     let isTestOutput: Bool
-    private var activeRun: RunInvocation? {
-        didSet { onRunStateChange?() }
-    }
     private var lastRun: RunTarget?
     fileprivate var rerunsMain: Bool { lastRun?.declaration.isMain == true }
-    var isRunningCommand: Bool { activeRun != nil }
+    var isRunningCommand: Bool { terminal.runLifetime != nil }
     var canRerun: Bool { !closed && !isRunningCommand && lastRun != nil }
 
     private let shell: String?
     private let scrollView = TerminalScrollView()
     private var fixedColumns: Int?
     private var pendingHorizontalOffset: CGFloat?
-    private var startedShell = false
     private var closed = false
     private var pendingTranscript: TerminalTranscript?
     private var pendingScrollbackOffset: Int?
-    private var promptObservation: TerminalOscObservation?
-    private var prompt = TerminalPrompt()
-    private var startupPrompt: TerminalPrompt.Line?
-    private var learningStartupPrompt = false
-
-    init(id: UUID, directory: URL, shell: String?, restoredState: TerminalPaneState?, isTestOutput: Bool = false) {
+    init(id: UUID, directory: URL, shell: String?, restoredState: TerminalPaneState?, isTestOutput: Bool = false,
+         liveTerminal: TerminalSessionView? = nil) {
         self.id = id
+        terminal = liveTerminal ?? TerminalSessionView(frame: .zero)
         workingDirectory = directory
         foregroundCommand = restoredState?.foregroundCommand
         self.shell = shell
@@ -1501,24 +1435,33 @@ final class TerminalPane: NSView, LocalProcessTerminalViewDelegate {
             fixedColumns = min(Self.maximumFixedColumns, max(1, restoredState.fixedColumns ?? Self.defaultFixedColumns))
             pendingHorizontalOffset = restoredState.horizontalOffset
         }
-        pendingTranscript = restoredState.map {
-            TerminalTranscript(text: $0.transcript, styles: $0.transcriptStyles ?? [])
+        if liveTerminal == nil {
+            pendingTranscript = restoredState.map {
+                TerminalTranscript(text: $0.transcript, styles: $0.transcriptStyles ?? [])
+            }
+            pendingScrollbackOffset = restoredState?.scrollbackOffset
+        } else if let data = terminal.lastRunTarget {
+            lastRun = try? JSONDecoder().decode(RunTarget.self, from: data)
         }
-        pendingScrollbackOffset = restoredState?.scrollbackOffset
         super.init(frame: .zero)
         identifier = .init("Edit.Terminal.Pane")
         clipsToBounds = true
-        terminal.pane = self
-        terminal.processDelegate = self
-        promptObservation = terminal.observeOscEvents { [weak self] event in
-            guard event.code == 133 else { return }
-            DispatchQueue.main.async { [weak self] in self?.prompt.observe(event) }
+        terminal.attachPane(delegate: self) { [weak self] in
+            guard let self else { return }
+            closed = true
+            scrollView.documentView = nil
         }
-        terminal.configureNativeColors()
-        terminal.backgroundOpacity = 0
-        terminal.scrollerStyle = .overlay
-        let pointSize = restoredState?.pointSize ?? Self.defaultFontSize
-        setFontSize(pointSize.isFinite ? min(72, max(6, pointSize)) : Self.defaultFontSize)
+        terminal.makeContextMenu = { [weak self] in self?.makeContextMenu() }
+        terminal.onShellEnvironment = { [weak self] shell, values in
+            self?.startShell(shell, environment: values)
+        }
+        if liveTerminal == nil {
+            terminal.configureNativeColors()
+            terminal.backgroundOpacity = 0
+            terminal.scrollerStyle = .overlay
+            let pointSize = restoredState?.pointSize ?? Self.defaultFontSize
+            setFontSize(pointSize.isFinite ? min(72, max(6, pointSize)) : Self.defaultFontSize)
+        }
         scrollView.drawsBackground = false
         scrollView.horizontalScrollElasticity = .none
         scrollView.verticalScrollElasticity = .none
@@ -1527,6 +1470,24 @@ final class TerminalPane: NSView, LocalProcessTerminalViewDelegate {
     }
 
     required init?(coder: NSCoder) { nil }
+
+    fileprivate func fileLink(at point: NSPoint?, request: TerminalLinkRequest?) -> FileReference? {
+        let token = point.flatMap { point -> String? in
+            let index = terminal.characterIndex(for: point)
+            guard index >= 0, let screen = terminal.terminalContentSnapshot(region: .viewport),
+                  screen.dimensions.cols > 0 else { return nil }
+            return TerminalFileLink.token(in: screen, row: index / screen.dimensions.cols,
+                                          column: index % screen.dimensions.cols)
+        }
+        guard let request else { return token.flatMap { TerminalFileLink.reference(for: $0) } }
+        let path = request.link.trimmingCharacters(in: .whitespaces)
+        if !request.isExplicit, let token, token.hasSuffix(path) || path.hasPrefix(token + ":"),
+           let link = TerminalFileLink.reference(for: token), link.hasPosition {
+            // SwiftTerm can match only a suffix of the printed path or include diagnostic text after it.
+            return link
+        }
+        return TerminalFileLink.reference(for: request.isExplicit ? request.link : path, isExplicit: request.isExplicit)
+    }
 
     override func mouseDown(with event: NSEvent) {
         focus()
@@ -1593,8 +1554,10 @@ final class TerminalPane: NSView, LocalProcessTerminalViewDelegate {
         return terminal.visibleRowsText(0..<rows).lazy.filter { !$0.isEmpty }.suffix(4).map { String($0.prefix(60)) }
     }
 
-    func snapshot() -> TerminalPaneState {
-        let history = pendingTranscript.map { (transcript: $0, scrollbackOffset: 0) } ?? currentHistory()
+    func snapshot(includingHistory: Bool = true) -> TerminalPaneState {
+        let history = includingHistory
+            ? pendingTranscript.map { (transcript: $0, scrollbackOffset: 0) } ?? currentHistory()
+            : (transcript: TerminalTranscript(text: ""), scrollbackOffset: 0)
         return TerminalPaneState(id: id, workingDirectory: workingDirectory, foregroundCommand: foregroundCommand,
                                  pointSize: terminal.font.pointSize,
                                  wrapsLines: wrapsLines,
@@ -1621,8 +1584,8 @@ final class TerminalPane: NSView, LocalProcessTerminalViewDelegate {
             let viewedRow = max(normal.capturedRange.lowerBound, viewport?.capturedRange.lowerBound ?? normal.liveTopRow)
             scrollbackOffset = max(0, normal.liveTopRow - viewedRow)
         }
-        let unmarkedPrompt = foregroundCommand == nil ? startupPrompt : nil
-        let promptRow = terminal.process.running ? prompt.trailingRow(in: normal, startupLine: unmarkedPrompt) : nil
+        let promptRow = terminal.process.running
+            ? terminal.trailingPromptRow(in: normal, atShellPrompt: foregroundCommand == nil) : nil
         let transcript = TerminalTranscript(snapshots: snapshots, omittingNormalRowsFrom: promptRow,
                                             useBrightColors: terminal.useBrightColors,
                                             collapseBrightColorsToBase: terminal.collapseBrightColorsToBase)
@@ -1744,12 +1707,7 @@ final class TerminalPane: NSView, LocalProcessTerminalViewDelegate {
     func close() {
         guard !closed else { return }
         closed = true
-        stopLearningStartupPrompt()
-        promptObservation?.cancel()
-        terminal.processDelegate = nil
-        terminal.terminate()
-        activeRun = nil
-        terminal.updateUiClosed()
+        terminal.closeSession()
     }
 
     private func setFontSize(_ size: CGFloat) {
@@ -1758,8 +1716,8 @@ final class TerminalPane: NSView, LocalProcessTerminalViewDelegate {
     }
 
     func startShellIfNeeded() {
-        guard !isTestOutput, let shell, !startedShell, !closed else { return }
-        startedShell = true
+        guard !isTestOutput, let shell, !terminal.startedShell, !terminal.process.running, !closed else { return }
+        terminal.startedShell = true
         // Replay history before the new PTY can emit output, including in detached spaces.
         if pendingTranscript != nil && terminal.bounds.isEmpty {
             scrollView.layoutViewport(terminal.getOptimalFrameSize(), minimumColumns: fixedColumns)
@@ -1771,12 +1729,7 @@ final class TerminalPane: NSView, LocalProcessTerminalViewDelegate {
             let essentials = ["HOME", "USER", "LOGNAME", "SHELL", "TMPDIR", "PATH"]
             startShell(shell, environment: environment.inherited.filter { essentials.contains($0.key) })
         } else if let resolution = environment.resolution {
-            terminal.inputAwaitingShell = []
-            Task { [weak self] in
-                let values = await resolution.value.values
-                guard let self, !closed else { return }
-                startShell(shell, environment: values)
-            }
+            terminal.resolveShellEnvironment(shell) { await resolution.value.values }
         } else {
             startShell(shell, environment: environment.inherited)
         }
@@ -1784,9 +1737,9 @@ final class TerminalPane: NSView, LocalProcessTerminalViewDelegate {
 
     private func startShell(_ shell: String, environment inheritedEnvironment: [String: String]) {
         let fileManager = FileManager.default
-        shellName = URL(fileURLWithPath: shell).lastPathComponent
+        terminal.shellName = URL(fileURLWithPath: shell).lastPathComponent
         if shellName == "zsh" || shellName == "bash" || shellName == "fish" {
-            learnStartupPrompt()
+            terminal.learnStartupPrompt()
         }
         foregroundCommand = nil
         var isDirectory: ObjCBool = false
@@ -1803,16 +1756,15 @@ final class TerminalPane: NSView, LocalProcessTerminalViewDelegate {
         ]) { _, value in value }
         terminal.startTerminalProcess(executable: shell, environment: environment.map { "\($0.key)=\($0.value)" },
                                       execName: shellName.map { "-" + $0 }, currentDirectory: workingDirectory.path)
-        if let input = terminal.inputAwaitingShell {
-            terminal.inputAwaitingShell = nil
-            if !input.isEmpty { terminal.send(source: terminal, data: input[...]) }
-        }
+        terminal.sendPendingInput()
     }
 
     func run(_ invocation: RunInvocation) {
-        guard isTestOutput, !closed, activeRun == nil else { return }
+        guard isTestOutput, !closed, !isRunningCommand else { return }
         lastRun = invocation.target
-        activeRun = invocation
+        terminal.lastRunTarget = try? JSONEncoder().encode(invocation.target)
+        terminal.runLifetime = invocation
+        onRunStateChange?()
         if pendingTranscript != nil && terminal.bounds.isEmpty {
             scrollView.layoutViewport(terminal.getOptimalFrameSize(), minimumColumns: fixedColumns)
         }
@@ -1830,24 +1782,8 @@ final class TerminalPane: NSView, LocalProcessTerminalViewDelegate {
         onRerun?(self, lastRun)
     }
 
-    private func learnStartupPrompt() {
-        learningStartupPrompt = true
-        terminal.setProcessOutputHandler { [weak self, weak terminal] in
-            guard terminal?.terminalInputStateSnapshot()?.bracketedPasteMode == true else { return }
-            DispatchQueue.main.async { [weak self] in
-                guard let self, learningStartupPrompt,
-                      let snapshot = self.terminal.terminalContentSnapshot(region: .history(maximumScrollbackRows: -1)),
-                      snapshot.inputState.bracketedPasteMode, let line = TerminalPrompt.Line(snapshot) else { return }
-                startupPrompt = line
-                stopLearningStartupPrompt()
-            }
-        }
-    }
-
     fileprivate func stopLearningStartupPrompt() {
-        guard learningStartupPrompt else { return }
-        learningStartupPrompt = false
-        terminal.setProcessOutputHandler(nil)
+        terminal.stopLearningStartupPrompt()
     }
 
     func sizeChanged(source: LocalProcessTerminalView, newCols: Int, newRows: Int) {}
@@ -1869,7 +1805,7 @@ final class TerminalPane: NSView, LocalProcessTerminalViewDelegate {
     func processTerminated(source: TerminalView, exitCode: Int32?) {
         guard !closed else { return }
         if isTestOutput {
-            activeRun = nil
+            onRunStateChange?()
             let tool = lastRun?.declaration.tool ?? "Process"
             let status = exitCode.map { "\(tool) exited with status \($0)." } ?? "\(tool) stopped."
             terminal.feed(text: "\r\n\(status)\r\n")
@@ -1881,7 +1817,7 @@ final class TerminalPane: NSView, LocalProcessTerminalViewDelegate {
     func processFailedToStart(source: TerminalView, error: LocalProcessError) {
         guard !closed else { return }
         if isTestOutput {
-            activeRun = nil
+            onRunStateChange?()
             terminal.feed(text: "\r\nCould not start \(lastRun?.declaration.tool ?? "process"): \(error)\r\n")
             return
         }

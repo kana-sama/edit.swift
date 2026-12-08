@@ -129,6 +129,7 @@ enum PanelSessionCheck {
         let frame = PanelFrameView(id: UUID())
         let window = EditorDocumentWindow(contentRect: NSRect(x: 0, y: 0, width: 800, height: 150),
                                           styleMask: .borderless, backing: .buffered, defer: false)
+        window.connectEditorBehavior()
         window.showPanelControlFocusForCheck = true
         window.isReleasedWhenClosed = false
         window.alphaValue = 0

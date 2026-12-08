@@ -30,22 +30,12 @@ profile="$(mktemp -d)"
 trap 'rm -rf -- "$profile"' EXIT
 export JJ_CONFIG= JJ_USER="Edit Agent" JJ_EMAIL=edit-agent@example.invalid GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
 if [[ "${agent_args[2]:-}" == restart ]]; then
-    # Swap two disposable builds at the original launch path, just like script/install.
+    # Publish two independently named Swift modules with the same host.
     cp -cR "$agent_app" "$profile/Edit Agent.app"
-    cp -cR "$agent_app" "$profile/Update.app"
-    /usr/libexec/PlistBuddy -c 'Set :EditCommitID updated' "$profile/Update.app/Contents/Info.plist"
-    /usr/bin/codesign --force --sign - "$profile/Update.app"
+    EDIT_BUILD_DIR="$profile/update-build" EDIT_AGENT_BUILD=1 EDIT_AGENT_CORE_GENERATION=update ./script/build "$configuration"
+    cp -cR "$profile/update-build/app/$configuration/Edit Agent.app" "$profile/Update.app"
     TMPDIR="$profile/" "$profile/Edit Agent.app/Contents/MacOS/Edit" "${agent_args[@]}"
-    for ((i=0; i<200; i++)); do
-        if [[ -f "$profile/restored" ]]; then
-            cat "$profile/restored"
-            grep -q '^Restart passed' "$profile/restored"
-            exit
-        fi
-        sleep 0.05
-    done
-    echo "The replacement did not report its restored session." >&2
-    exit 1
+    exit
 fi
 TMPDIR="$profile/" "$agent_app/Contents/MacOS/Edit" "${agent_args[@]}"
 if [[ "${agent_args[2]:-}" == lsp-state || "${agent_args[2]:-}" == lsp-zig-analyzer ]]; then

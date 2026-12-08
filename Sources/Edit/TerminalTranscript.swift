@@ -1,57 +1,6 @@
 import Foundation
 import SwiftTerm
 
-struct TerminalPrompt {
-    struct Line: Equatable {
-        let cells: ArraySlice<TerminalCellSnapshot>
-        let cursorColumn: Int
-
-        init?(_ snapshot: TerminalContentSnapshot) {
-            guard !snapshot.inputState.isAlternateBuffer, snapshot.cursorColumn > 0,
-                  let row = snapshot.rows.last(where: { $0.cells.contains { !$0.isBlank } }),
-                  row.absoluteRow == snapshot.cursorRow, !row.isWrapped,
-                  row.cells.dropFirst(snapshot.cursorColumn).allSatisfy(\.isBlank) else { return nil }
-            guard !row.text.trimmingCharacters(in: .whitespaces).isEmpty else { return nil }
-            cells = row.cells.prefix(snapshot.cursorColumn)
-            cursorColumn = snapshot.cursorColumn
-        }
-    }
-
-    private var start: Position?
-    private var end: Position?
-    private var shellMarksPrompts = false
-
-    mutating func observe(_ event: TerminalOscEvent) {
-        let fields = String(decoding: event.payload, as: UTF8.self).split(separator: ";")
-        switch fields.first {
-        case "A", "N", "P":
-            if let kind = fields.dropFirst().first(where: { $0.hasPrefix("k=") }), kind != "k=i" { return }
-            shellMarksPrompts = true
-            start = event.cursor.col == 0 ? event.cursor : nil
-            end = nil
-        case "B", "I":
-            end = event.cursor
-        case "C", "D":
-            start = nil
-            end = nil
-        default:
-            break
-        }
-    }
-
-    func trailingRow(in snapshot: TerminalContentSnapshot, startupLine: Line?) -> Int? {
-        guard let line = Line(snapshot) else { return nil }
-        if shellMarksPrompts {
-            // OSC reports live-screen coordinates. Limit detection to a complete single row.
-            guard let start, let end, start.row == end.row, end.col == line.cursorColumn,
-                  snapshot.liveTopRow + end.row == snapshot.cursorRow else { return nil }
-        } else {
-            guard snapshot.inputState.bracketedPasteMode, line == startupLine else { return nil }
-        }
-        return snapshot.cursorRow
-    }
-}
-
 struct TerminalTranscript {
     struct Style: Codable, Sendable, Equatable {
         let byteOffset: Int

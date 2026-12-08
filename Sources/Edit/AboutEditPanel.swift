@@ -1,11 +1,12 @@
 import AppKit
+import EditHost
 
 final class AboutEditPanel: NSPanel {
     let details: NSGridView
     let github = NSTextField(labelWithString: "")
 
     init() {
-        let info = Bundle.main.infoDictionary ?? [:]
+        let info = EditorRuntimeLoader.shared.buildInfo
         let change = info["EditChangeID"] as? String ?? ""
         let commit = info["EditCommitID"] as? String ?? "unknown"
         let built = (info["EditBuildTime"] as? NSNumber).map {

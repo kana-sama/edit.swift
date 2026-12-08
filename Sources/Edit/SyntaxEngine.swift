@@ -164,8 +164,10 @@ enum SyntaxEngine {
     // The signed library is loaded only when the first supported file needs highlighting.
     // The handle is intentionally kept for the process lifetime with the function pointer.
     nonisolated(unsafe) private static let library: UnsafeMutableRawPointer? = {
+        let module = String(reflecting: SyntaxEngine.self).prefix(while: { $0 != "." })
+        let filename = "lib\(module)Syntax.dylib"
         guard let directory = Bundle.main.privateFrameworksURL,
-              let handle = dlopen(directory.appending(path: "libEditSyntax.dylib").path, RTLD_LOCAL | RTLD_NOW) else {
+              let handle = dlopen(directory.appending(path: filename).path, RTLD_LOCAL | RTLD_NOW | RTLD_FIRST) else {
             return nil
         }
         return handle

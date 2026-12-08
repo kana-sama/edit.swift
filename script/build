@@ -12,10 +12,8 @@ esac
 build_dir="${EDIT_BUILD_DIR:-$PWD/.build}"
 sdk_cache="${EDIT_SDK_CACHE_DIR:-$PWD/.local/swift-sdk}"
 bundle_name=Edit
-product=Edit
 if [[ "${EDIT_AGENT_BUILD:-0}" == 1 ]]; then
     bundle_name='Edit Agent'
-    product=EditAgent
 else
     # Keep the manifest environment stable for ordinary builds.
     unset EDIT_AGENT_BUILD
@@ -48,7 +46,7 @@ elif [[ "$compiler" == /Library/Developer/CommandLineTools/* ]]; then
     swiftpm_scratch="$sdk_cache/swiftpm-native"
 fi
 # EDIT_AGENT_BUILD changes the package graph even when the configuration is the same.
-if [[ "$product" == EditAgent ]]; then
+if [[ "$bundle_name" == "Edit Agent" ]]; then
     swiftpm_scratch="$swiftpm_scratch-agent"
 fi
 # Include toolchain and SDK identities so updates invalidate the finished bundle.
@@ -59,10 +57,11 @@ build_fingerprint() (
     while IFS= read -r -d '' path; do
         if [[ "$bundle_name" == Edit && "$path" == Sources/Edit/Checks/* ]]; then continue; fi
         sources+=("$path")
-    done < <(/usr/bin/find -s Sources/Edit -type f -name '*.swift' -print0)
+    done < <(/usr/bin/find -s Sources/Edit Sources/EditHost Sources/EditLauncher -type f -name '*.swift' -print0)
 
     {
         printf '%s\n' "$configuration" "$bundle_name" "$target" "$compiler" "$sdk" "$build_system" "$change_id" "$commit_id" &&
+        printf '%s\n' "${EDIT_AGENT_CORE_GENERATION:-}" &&
         /usr/bin/stat -L -f '%i:%m:%c:%z' "$compiler" "$sdk/SDKSettings.plist" &&
         /usr/bin/shasum -a 256 "${sources[@]}" Package.swift Package.resolved resources/Info.plist resources/Edit.icns \
             script/build script/build-syntax script/app-bundle.sh script/publish-app.c Sources/Edit/Resources/Seti/* \
@@ -75,6 +74,17 @@ build_fingerprint() (
 )
 
 fingerprint="$(build_fingerprint)"
+product="EditCore${fingerprint%% *}"
+product="${product:0:24}"
+host_version="$(
+    {
+        printf '%s\n' "$configuration" "$target" "$compiler" "$sdk"
+        /usr/bin/stat -L -f '%i:%m:%c:%z' "$compiler" "$sdk/SDKSettings.plist"
+        /usr/bin/shasum -a 256 Package.resolved Sources/EditHost/Package.swift Sources/EditHost/Runtime/*.swift Sources/EditLauncher/*.swift
+    } |
+        /usr/bin/shasum -a 256
+)"
+host_version="${host_version%% *}"
 output="$build_dir/app/$configuration"
 destination="$output/$bundle_name.app"
 prune_retired_apps "$output"
@@ -101,7 +111,7 @@ trap 'exit 143' TERM
 
 # SwiftPM links the editor product and its pinned dependencies. Package the
 # executable under the same native bundle layout used by the app and checks.
-editor_build=(/usr/bin/env "EDIT_SWIFTPM_BUILD_SYSTEM=$build_system" "SWIFTPM_MODULECACHE_OVERRIDE=$sdk_cache/clang"
+editor_build=(/usr/bin/env "EDIT_CORE_MODULE=$product" "EDIT_SWIFTPM_BUILD_SYSTEM=$build_system" "SWIFTPM_MODULECACHE_OVERRIDE=$sdk_cache/clang"
     "$(xcrun --find swift)" build
     --build-system "$build_system"
     --no-color-diagnostics
@@ -114,21 +124,35 @@ editor_build=(/usr/bin/env "EDIT_SWIFTPM_BUILD_SYSTEM=$build_system" "SWIFTPM_MO
 ./script/build-syntax "$sdk_cache" "$sdk" "$target" > "$stage/syntax-library" &
 syntax_pid=$!
 "${editor_build[@]}" --product "$product" >&2
+"${editor_build[@]}" --product EditLauncher >&2
 wait "$syntax_pid"
 syntax_pid=
 
 products="$swiftpm_scratch/$configuration"
-if [[ "$build_system" != native || ! -x "$products/$product" ]]; then
+if [[ "$build_system" != native || ! -x "$products/EditLauncher" ]]; then
     products="$("${editor_build[@]}" --show-bin-path)"
+fi
+if ! /usr/bin/nm -gU "$products/lib$product.dylib" |
+    /usr/bin/awk '$NF == "_edit_create_runtime_v1" { found = 1 } END { exit !found }'; then
+    printf 'The editor module is missing its exported entry point.\n' >&2
+    exit 1
 fi
 
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources/syntax" "$app/Contents/Frameworks"
-cp -p "$products/$product" "$app/Contents/MacOS/Edit"
+cp -p "$products/EditLauncher" "$app/Contents/MacOS/Edit"
+cp -p "$products/lib$product.dylib" "$products/libEditHost.dylib" "$app/Contents/Frameworks/"
+xcrun install_name_tool -add_rpath '@executable_path/../Frameworks' "$app/Contents/MacOS/Edit"
+for library in "$app/Contents/Frameworks/"*.dylib; do
+    /usr/bin/codesign --force --sign - "$library"
+done
 xcrun --sdk macosx clang -target "$target" -isysroot "$sdk" -O2 -Wall -Wextra -Werror \
     Sources/EditTerminalLauncher/main.c -o "$app/Contents/MacOS/EditTerminalLauncher"
 /usr/bin/codesign --force --sign - "$app/Contents/MacOS/EditTerminalLauncher"
 syntax_library="$(<"$stage/syntax-library")"
-cp -p "$syntax_library" "$app/Contents/Frameworks/libEditSyntax.dylib"
+syntax_framework="lib${product}Syntax.dylib"
+cp -p "$syntax_library" "$app/Contents/Frameworks/$syntax_framework"
+xcrun install_name_tool -id "@rpath/$syntax_framework" "$app/Contents/Frameworks/$syntax_framework"
+/usr/bin/codesign --force --sign - "$app/Contents/Frameworks/$syntax_framework"
 cp -R resources/syntax/queries resources/syntax/licenses resources/syntax/README.md "$app/Contents/Resources/syntax/"
 mkdir "$app/Contents/Resources/markdown"
 /usr/bin/tar -xzf resources/markdown/assets.tar.gz -C "$app/Contents/Resources/markdown"
@@ -137,6 +161,8 @@ cp "$swiftpm_scratch/checkouts/SwiftTerm/LICENSE" "$app/Contents/Resources/Swift
 cp resources/Info.plist "$app/Contents/Info.plist"
 /usr/libexec/PlistBuddy \
     -c "Add :EditChangeID string $change_id" \
+    -c "Add :EditCoreModule string $product" \
+    -c "Add :EditHostVersion string $host_version" \
     -c "Add :EditCommitID string $commit_id" \
     -c "Add :EditBuildTime integer $(date +%s)" \
     "$app/Contents/Info.plist"

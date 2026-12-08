@@ -40,6 +40,7 @@ enum PanelSpaceOverviewCheck {
         let rightSize = NSSize(width: 340, height: 640)
         let window = EditorDocumentWindow(contentRect: NSRect(origin: .zero, size: bottomSize),
                                              styleMask: .borderless, backing: .buffered, defer: false)
+        window.connectEditorBehavior()
         window.isReleasedWhenClosed = false
         window.alphaValue = 0
         window.ignoresMouseEvents = true

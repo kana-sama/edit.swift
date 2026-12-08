@@ -1,0 +1,231 @@
+import AppKit
+import SwiftTerm
+
+/// Keeps SwiftTerm's renderer, PTY and subprocess alive while a document rebuilds its panels.
+@MainActor
+public final class TerminalSessionView: LocalProcessTerminalView {
+    // SwiftTerm invokes output observers off the main actor. ARC guards weak loads,
+    // and this reference is assigned only when it is created.
+    private final class WeakReference: @unchecked Sendable {
+        weak var view: TerminalSessionView?
+        init(_ view: TerminalSessionView) { self.view = view }
+    }
+
+    public var onFileLink: ((NSPoint?, TerminalLinkRequest?) -> Bool)?
+    public var makeContextMenu: (() -> NSMenu?)?
+    public var onShellEnvironment: ((String, [String: String]) -> Void)?
+    public var hasRemoteDirectory = false
+    public var startedShell = false
+    public var shellName: String?
+    public var runLifetime: AnyObject?
+    public var lastRunTarget: Data?
+    public private(set) var isPermanentlyClosed = false
+    private var detachOwner: (() -> Void)?
+    private var shellEnvironment: Task<Void, Never>?
+    private var inputAwaitingShell: [UInt8]?
+    private var commandClick: NSPoint?
+    private var linkClick: NSPoint?
+    private var activatedLink = false
+    private var promptObservation: TerminalOscObservation?
+    private var prompt = TerminalPrompt()
+    private var startupPrompt: TerminalPrompt.Line?
+    private var learningStartupPrompt = false
+
+    public override init(frame: CGRect) {
+        super.init(frame: frame)
+        let reference = WeakReference(self)
+        promptObservation = observeOscEvents { event in
+            guard event.code == 133 else { return }
+            DispatchQueue.main.async { reference.view?.prompt.observe(event) }
+        }
+    }
+
+    public required init?(coder: NSCoder) { nil }
+
+    public func attachPane(delegate: any LocalProcessTerminalViewDelegate, detach: @escaping () -> Void) {
+        detachPane()
+        processDelegate = delegate
+        detachOwner = detach
+    }
+
+    private func detachPane() {
+        let detach = detachOwner
+        detachOwner = nil
+        processDelegate = nil
+        onFileLink = nil
+        makeContextMenu = nil
+        onShellEnvironment = nil
+        detach?()
+    }
+
+    public func closeSession() {
+        isPermanentlyClosed = true
+        shellEnvironment?.cancel()
+        shellEnvironment = nil
+        inputAwaitingShell = nil
+        stopLearningStartupPrompt()
+        promptObservation?.cancel()
+        detachPane()
+        terminate()
+        updateUiClosed()
+    }
+
+    public func resolveShellEnvironment(_ shell: String,
+                                        resolve: @escaping @Sendable () async -> [String: String]) {
+        inputAwaitingShell = []
+        shellEnvironment = Task { [weak self] in
+            let values = await resolve()
+            guard !Task.isCancelled, let self else { return }
+            shellEnvironment = nil
+            onShellEnvironment?(shell, values)
+        }
+    }
+
+    public func sendPendingInput() {
+        guard let input = inputAwaitingShell else { return }
+        inputAwaitingShell = nil
+        if !input.isEmpty { send(source: self, data: input[...]) }
+    }
+
+    public override func send(source: TerminalView, data: ArraySlice<UInt8>) {
+        if inputAwaitingShell != nil {
+            inputAwaitingShell?.append(contentsOf: data)
+        } else {
+            super.send(source: source, data: data)
+        }
+    }
+
+    public func learnStartupPrompt() {
+        learningStartupPrompt = true
+        let reference = WeakReference(self)
+        setProcessOutputHandler {
+            guard reference.view?.terminalInputStateSnapshot()?.bracketedPasteMode == true else { return }
+            DispatchQueue.main.async {
+                guard let view = reference.view, view.learningStartupPrompt,
+                      let snapshot = view.terminalContentSnapshot(region: .history(maximumScrollbackRows: -1)),
+                      snapshot.inputState.bracketedPasteMode, let line = TerminalPrompt.Line(snapshot) else { return }
+                view.startupPrompt = line
+                view.stopLearningStartupPrompt()
+            }
+        }
+    }
+
+    public func stopLearningStartupPrompt() {
+        guard learningStartupPrompt else { return }
+        learningStartupPrompt = false
+        setProcessOutputHandler(nil)
+    }
+
+    public func trailingPromptRow(in snapshot: TerminalContentSnapshot, atShellPrompt: Bool) -> Int? {
+        prompt.trailingRow(in: snapshot, startupLine: atShellPrompt ? startupPrompt : nil)
+    }
+
+    public override func processTerminated(_ source: LocalProcess, exitCode: Int32?) {
+        // A running test can own a temporary executable that must survive until it exits.
+        let lifetime = runLifetime
+        runLifetime = nil
+        defer { withExtendedLifetime(lifetime) {} }
+        super.processTerminated(source, exitCode: exitCode)
+    }
+
+    public override func processFailedToStart(_ source: LocalProcess, error: LocalProcessError) {
+        runLifetime = nil
+        super.processFailedToStart(source, error: error)
+    }
+
+    public override func paste(_ sender: Any) {
+        stopLearningStartupPrompt()
+        super.paste(sender)
+    }
+
+    public override func mouseDown(with event: NSEvent) {
+        commandClick = event.clickCount == 1 && event.modifierFlags.contains(.command) ? event.locationInWindow : nil
+        window?.makeFirstResponder(self)
+        super.mouseDown(with: event)
+    }
+
+    public override func mouseDragged(with event: NSEvent) {
+        commandClick = nil
+        super.mouseDragged(with: event)
+    }
+
+    public override func mouseUp(with event: NSEvent) {
+        activatedLink = false
+        let point = event.locationInWindow
+        if !hasRemoteDirectory, let down = commandClick, event.modifierFlags.contains(.command),
+           hypot(down.x - point.x, down.y - point.y) < 3, currentMouseMode == .off,
+           visibleRect.contains(convert(point, from: nil)) {
+            linkClick = point
+        }
+        defer {
+            commandClick = nil
+            linkClick = nil
+        }
+        super.mouseUp(with: event)
+        if !activatedLink, let linkClick { _ = onFileLink?(linkClick, nil) }
+    }
+
+    public override func requestOpenLink(source: TerminalView, request: TerminalLinkRequest) {
+        activatedLink = true
+        if !hasRemoteDirectory, onFileLink?(linkClick, request) == true { return }
+        super.requestOpenLink(source: source, request: request)
+    }
+
+    public override func menu(for event: NSEvent) -> NSMenu? {
+        guard let makeContextMenu else { return super.menu(for: event) }
+        window?.makeFirstResponder(self)
+        return makeContextMenu()
+    }
+}
+
+private struct TerminalPrompt {
+    struct Line: Equatable {
+        let cells: ArraySlice<TerminalCellSnapshot>
+        let cursorColumn: Int
+
+        init?(_ snapshot: TerminalContentSnapshot) {
+            guard !snapshot.inputState.isAlternateBuffer, snapshot.cursorColumn > 0,
+                  let row = snapshot.rows.last(where: { $0.cells.contains { !$0.isBlank } }),
+                  row.absoluteRow == snapshot.cursorRow, !row.isWrapped,
+                  row.cells.dropFirst(snapshot.cursorColumn).allSatisfy(\.isBlank) else { return nil }
+            guard !row.text.trimmingCharacters(in: .whitespaces).isEmpty else { return nil }
+            cells = row.cells.prefix(snapshot.cursorColumn)
+            cursorColumn = snapshot.cursorColumn
+        }
+    }
+
+    private var start: Position?
+    private var end: Position?
+    private var shellMarksPrompts = false
+
+    mutating func observe(_ event: TerminalOscEvent) {
+        let fields = String(decoding: event.payload, as: UTF8.self).split(separator: ";")
+        switch fields.first {
+        case "A", "N", "P":
+            if let kind = fields.dropFirst().first(where: { $0.hasPrefix("k=") }), kind != "k=i" { return }
+            shellMarksPrompts = true
+            start = event.cursor.col == 0 ? event.cursor : nil
+            end = nil
+        case "B", "I":
+            end = event.cursor
+        case "C", "D":
+            start = nil
+            end = nil
+        default:
+            break
+        }
+    }
+
+    func trailingRow(in snapshot: TerminalContentSnapshot, startupLine: Line?) -> Int? {
+        guard let line = Line(snapshot) else { return nil }
+        if shellMarksPrompts {
+            // OSC reports live-screen coordinates. Limit detection to a complete single row.
+            guard let start, let end, start.row == end.row, end.col == line.cursorColumn,
+                  snapshot.liveTopRow + end.row == snapshot.cursorRow else { return nil }
+        } else {
+            guard snapshot.inputState.bracketedPasteMode, line == startupLine else { return nil }
+        }
+        return snapshot.cursorRow
+    }
+}
+

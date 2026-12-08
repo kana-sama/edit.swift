@@ -1,6 +1,6 @@
 import Foundation
 
-enum RunDeclaration: Equatable, Sendable {
+enum RunDeclaration: Codable, Equatable, Sendable {
     case zig(ZigTestDeclaration)
     case odin(OdinProcedure)
 
@@ -33,14 +33,14 @@ enum RunDeclaration: Equatable, Sendable {
     }
 }
 
-struct OdinProcedure: Equatable, Sendable {
+struct OdinProcedure: Codable, Equatable, Sendable {
     var range: NSRange
     let package: String
     let name: String
     let isTest: Bool
 }
 
-struct RunTarget: Sendable {
+struct RunTarget: Codable, Sendable {
     let declaration: RunDeclaration
     let file: URL
     let folder: URL?

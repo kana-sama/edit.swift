@@ -1,4 +1,5 @@
 import AppKit
+import EditHost
 import UniformTypeIdentifiers
 
 struct OpenFilePreview: Sendable {
@@ -63,9 +64,14 @@ enum OpenedFile: Sendable {
     }
 }
 
-@main
+@_cdecl("edit_create_runtime_v1")
 @MainActor
-final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, NSMenuDelegate {
+public func createEditorRuntime() -> UnsafeMutableRawPointer {
+    Unmanaged.passRetained(Edit()).toOpaque()
+}
+
+@MainActor
+final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, NSMenuDelegate, EditorRuntime {
     private struct OpenRequest {
         let document: DocumentWindow
         let generation: UInt64
@@ -87,6 +93,7 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
     var holdSessionFileReadForCheck: ((URL) async -> Void)?
     var observeStartupPresentationForCheck: ((DocumentWindow) -> Void)?
     var observeOpenPresentationForCheck: ((DocumentWindow, Bool) -> Void)?
+    var beforeCommitRuntimeForCheck: (() async -> Void)?
     var receivedExternalOpenForCheck = 0
     var externalOpenIdleForCheck: Bool { externalRequests.isEmpty && !processingExternalRequests }
 #else
@@ -142,15 +149,14 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
     private var worktreeMutationGeneration: UInt64 = 0
     private(set) var isPerformingScratchOperation = false
     private var lastPlacement: WindowPlacement?
-    // The installer moves the running bundle aside and publishes the update at this path.
-    private let launchPath = Bundle.main.bundlePath
-    private var restartRequested = false
+    private let runtimeLoader = EditorRuntimeLoader.shared
     private var sessionReadFailed = false
     private var pendingFullScreen: [DocumentWindow] = []
     private weak var enteringFullScreen: DocumentWindow?
 
     private(set) var documents: [DocumentWindow] = []
     private(set) var isQuitting = false
+    private var awaitingTerminationReply = false
     private(set) var aboutPanel: AboutEditPanel?
 
     private var focusedDocument: DocumentWindow? {
@@ -168,13 +174,13 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
             ?? documents.last
     }
 
-    static func main() throws {
+    func run() throws {
         if try ShellEnvironment.printIfRequested() { return }
         if OpenFilePanelHelper.runIfRequested() { return }
         let app = EditApplication.shared
-        let delegate = Edit()
-        app.delegate = delegate
-        app.setActivationPolicy(delegate.isAgentCheck ? .prohibited : .regular)
+        app.delegate = self
+        (app as? EditApplication)?.resolveClickCursor = EditApplication.clickCursor
+        app.setActivationPolicy(isAgentCheck ? .prohibited : .regular)
         app.run()
     }
 
@@ -183,11 +189,7 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
         // Begin reading the one atomic session file before building the launch UI.
         let saved = isAgentCheck ? nil : readStartupSession(from: sessionStore)
         let shellResolution = ShellEnvironment.shared.resolution
-        installMenus(in: app)
-        windowEventMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .leftMouseDown, .rightMouseDown]) { [weak self] event in
-            guard let self else { return event }
-            return routeWindowEvent(event)
-        }
+        connectApplication(app)
 #if EDIT_AGENT_CHECKS
         if isAgentCheck {
             receivedInitialSession = true
@@ -270,6 +272,16 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
                 await activeDocument?.showError("Could Not Load Shell Environment",
                     detail: "\(warning) Edit is using its launch environment. Check your shell startup files and restart Edit.")
             }
+        }
+    }
+
+    private func connectApplication(_ app: NSApplication) {
+        app.delegate = self
+        (app as? EditApplication)?.resolveClickCursor = EditApplication.clickCursor
+        installMenus(in: app)
+        windowEventMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .leftMouseDown, .rightMouseDown]) { [weak self] event in
+            guard let self else { return event }
+            return routeWindowEvent(event)
         }
     }
 
@@ -1102,49 +1114,131 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
     }
 
     private var canRestart: Bool {
-        !isQuitting && startup == nil && !documents.isEmpty && canTerminate
+        !isQuitting && startup == nil && !documents.isEmpty && canTerminate &&
+            enteringFullScreen == nil && pendingFullScreen.isEmpty && !processingExternalRequests &&
+            !documents.contains(where: \.isChangingFullScreen)
     }
 
     @objc func restartEdit(_ sender: Any?) {
         guard canRestart else { return }
-        restartRequested = true
-        defer { restartRequested = false }
-        NSApp.terminate(sender)
+        Task { await replaceEditorRuntime() }
     }
 
-    private func launchReplacement() async throws {
-        let url = URL(filePath: launchPath, directoryHint: .isDirectory)
-        // Bundle.main still describes the old build. Check the replacement on disk.
-        let identifier = try await Task.detached {
-            let data = try Data(contentsOf: url.appending(path: "Contents/Info.plist"))
-            let info = try PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any]
-            return info?["CFBundleIdentifier"] as? String
-        }.value
-        guard let identifier, identifier == Bundle.main.bundleIdentifier else {
-            throw CocoaError(.executableLoad, userInfo: [NSLocalizedDescriptionKey: "The application at \(launchPath) is not Edit."])
+    func replaceEditorRuntime() async {
+        guard canRestart else { return }
+        isQuitting = true
+        openFilePanel?.cancel()
+        controlPanel?.dismiss(restoreFocus: true)
+        for document in documents {
+            if document.editor.hasMarkedText() { document.editor.unmarkText() }
+            document.editor.isEditable = false
         }
-        let configuration = NSWorkspace.OpenConfiguration()
-        configuration.createsNewApplicationInstance = true
+        do {
+            let info = try runtimeLoader.readBuildInfo()
+            guard let hostVersion = info["EditHostVersion"] as? String,
+                  hostVersion == runtimeLoader.buildInfo["EditHostVersion"] as? String else {
+                throw RestartFailure("This update changes the window and terminal host. Quit and reopen Edit to use it.")
+            }
+            let next = try runtimeLoader.makeRuntime(from: info)
+            for document in documents { await document.flushAutosave() }
+            for document in documents { document.finishWorkspacePanelSave() }
+            await recentFiles.finishWrites()
+            let snapshot = sessionSnapshot()
+            let revisions = documents.map(\.editGeneration)
+            let openGenerations = documents.map(\.openRequestGeneration)
+            let documentIDs = documents.map(ObjectIdentifier.init)
+            let state = try JSONEncoder().encode(snapshot)
+            let activate = try await next.prepareUpdate(state)
 #if EDIT_AGENT_CHECKS
-        if isAgentCheck {
-            configuration.activates = false
-            configuration.addsToRecentItems = false
-            configuration.arguments = ["--agent-check", "--only", "restart-restore"]
-            configuration.environment = ["TMPDIR": storageFolder.path + "/"]
-        }
+            await beforeCommitRuntimeForCheck?()
 #endif
-        let replacement = try await NSWorkspace.shared.openApplication(at: url, configuration: configuration)
-        guard replacement.processIdentifier != getpid() else { throw CocoaError(.executableLoad) }
+            try await writeSession(snapshot)
+            guard externalRequests.isEmpty else { throw RestartFailure("A new file request arrived. Try Restart Edit again.") }
+            guard canTerminate, documents.map(ObjectIdentifier.init) == documentIDs,
+                  documents.map(\.editGeneration) == revisions, documents.map(\.openRequestGeneration) == openGenerations,
+                  !documents.contains(where: \.isChangingFullScreen) else {
+                throw RestartFailure("A window changed while preparing the update. Try Restart Edit again.")
+            }
+            let windows = documents.map { $0.runtimeWindow() }
+            if let windowEventMonitor { NSEvent.removeMonitor(windowEventMonitor) }
+            windowEventMonitor = nil
+            aboutPanel?.close()
+            let oldDocuments = documents
+            PanelLayout.withoutAnimation {
+                for document in oldDocuments { document.disconnectForUpdate() }
+                runtimeLoader.install(next, buildInfo: info)
+                activate(windows)
+                for document in oldDocuments { document.closeTerminalSessions() }
+                documents.removeAll()
+            }
+        } catch {
+            isQuitting = false
+            for document in documents { document.editor.isEditable = document.hasEditableTextDocument }
+            await activeDocument?.showError("Could Not Restart Edit", detail: error.localizedDescription)
+            processExternalRequests()
+        }
+    }
+
+    private struct RestartFailure: LocalizedError {
+        let errorDescription: String?
+        init(_ message: String) { errorDescription = message }
+    }
+
+    private func writeSession(_ session: EditorSession) async throws {
+        let store = sessionStore
+        let preserveUnreadableSession = sessionReadFailed
+        try await Task.detached {
+            if preserveUnreadableSession {
+                let backup = store.url.deletingLastPathComponent()
+                    .appendingPathComponent("unrestored-session-\(UUID().uuidString).json")
+                do {
+                    try FileManager.default.copyItem(at: store.url, to: backup)
+                } catch let error as CocoaError where error.code == .fileNoSuchFile || error.code == .fileReadNoSuchFile {
+                    // The file may have been removed after the error was shown.
+                }
+            }
+            try store.write(session)
+        }.value
+        await draftRecovery.removeSaved(in: session)
+    }
+
+    func prepareUpdate(_ state: Data) async throws -> @MainActor ([EditorRuntimeWindow]) -> Void {
+        let snapshot = try JSONDecoder().decode(EditorSession.self, from: state)
+        var prepared: [Int: SessionOpening] = [:]
+        try await withThrowingTaskGroup(of: (Int, SessionOpening).self) { group in
+            for (index, record) in snapshot.documents.enumerated() {
+                group.addTask {
+                    let (opening, warnings) = await self.prepareSessionOpening(record)
+                    guard let opening, warnings.isEmpty else {
+                        throw RestartFailure(warnings.first ?? "A window could not be prepared.")
+                    }
+                    return (index, opening)
+                }
+            }
+            for try await (index, opening) in group { prepared[index] = opening }
+        }
+        let openings = snapshot.documents.indices.compactMap { prepared[$0] }
+        return { [self] windows in
+            lastPlacement = snapshot.lastWindow
+            for (opening, transfer) in zip(openings, windows) {
+                let document = DocumentWindow(app: self, placement: opening.record.placement, reusing: transfer.window)
+                documents.append(document)
+                installSessionOpening(opening, in: document, useLegacyWorkspaceLayout: false, terminalTransfer: transfer)
+                document.showMarkdownDuringUpdate(transfer.renderedMarkdown)
+            }
+            receivedInitialSession = true
+            connectApplication(NSApp)
+        }
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        let restart = restartRequested
-        if isAgentCheck && !restart { return .terminateNow }
-        if isQuitting { return .terminateLater }
+        if isAgentCheck { return .terminateNow }
+        if isQuitting { return awaitingTerminationReply ? .terminateLater : .terminateCancel }
         guard canTerminate else { return .terminateCancel }
         // Quitting before any window has opened must not overwrite the saved session.
         if startup != nil && documents.isEmpty { return .terminateNow }
         isQuitting = true
+        awaitingTerminationReply = true
         openFilePanel?.cancel()
         controlPanel?.dismiss(restoreFocus: true)
         for document in documents {
@@ -1164,23 +1258,8 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
                 documents[index].rememberFilePosition(session.documents[index].editorPosition)
             }
             await recentFiles.finishWrites()
-            let store = sessionStore
-            let copyUnrestoredSession = sessionReadFailed
-            var failureTitle = "Could Not Save Session"
             do {
-                try await Task.detached {
-                    if copyUnrestoredSession {
-                        let backup = store.url.deletingLastPathComponent()
-                            .appendingPathComponent("unrestored-session-\(UUID().uuidString).json")
-                        do {
-                            try FileManager.default.copyItem(at: store.url, to: backup)
-                        } catch let error as CocoaError where error.code == .fileNoSuchFile || error.code == .fileReadNoSuchFile {
-                            // The file may have been removed after the error was shown.
-                        }
-                    }
-                    try store.write(session)
-                }.value
-                await draftRecovery.removeSaved(in: session)
+                try await writeSession(session)
                 if sender.isActive, let document = activeDocument {
                     let failures = documents.compactMap { $0.takeAutosaveFailure() }
                     if !failures.isEmpty {
@@ -1189,14 +1268,11 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
                                                     "\n\nYour edits are available as drafts the next time you open Edit.")
                     }
                 }
-                if restart {
-                    failureTitle = "Could Not Restart Edit"
-                    try await launchReplacement()
-                }
                 for document in documents { document.languageFeatures.close() }
                 sender.reply(toApplicationShouldTerminate: true)
             } catch {
                 isQuitting = false
+                awaitingTerminationReply = false
                 for document in documents {
                     document.editor.isEditable = document.hasEditableTextDocument
                     if !document.window.isVisible { document.window.orderFront(nil) }
@@ -1204,7 +1280,7 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
                 let document = activeDocument ?? makeDocument(placement: lastPlacement)
                 document.present()
                 sender.reply(toApplicationShouldTerminate: false)
-                await document.showError(failureTitle, detail: error.localizedDescription)
+                await document.showError("Could Not Save Session", detail: error.localizedDescription)
             }
         }
         return .terminateLater
@@ -1417,8 +1493,12 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
                                openingConflicts: openingConflicts, restoredConflicts: restoredConflicts), warnings)
     }
 
-    private func installSessionOpening(_ opening: SessionOpening, in document: DocumentWindow, useLegacyWorkspaceLayout: Bool) {
-        let record = opening.record
+    private func installSessionOpening(_ opening: SessionOpening, in document: DocumentWindow, useLegacyWorkspaceLayout: Bool,
+                                       terminalTransfer: EditorRuntimeWindow? = nil) {
+        var record = opening.record
+        if let data = terminalTransfer?.terminalState {
+            record.terminal = (try? JSONDecoder().decode(DocumentTerminalState?.self, from: data)) ?? nil
+        }
         let folder = opening.folder
         let scratch = opening.scratch
         if let folder { document.setFolder(folder, restoringSession: true) }
@@ -1446,7 +1526,8 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
             document.restoreDraft(record, text: "")
         }
         document.restoreSidebar(record)
-        document.restoreTerminals(from: record, useLegacyWorkspaceLayout: useLegacyWorkspaceLayout)
+        document.restoreTerminals(from: record, useLegacyWorkspaceLayout: useLegacyWorkspaceLayout,
+                                  liveTerminals: terminalTransfer?.terminals ?? [:])
         document.restoreEditorPosition(record.editorPosition)
     }
 
@@ -1907,12 +1988,12 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
         guard let scope = arguments.first, arguments.count <= 2 else { throw CheckError.unknownScope }
         let screenshot = arguments.dropFirst().first
         switch scope {
-        case "restart", "restart-restore":
-            try await RestartCheck.run(in: self, initial: document, store: sessionStore, restoring: scope == "restart-restore")
         case "process-metrics":
             try await ProcessMetricsCheck.run { view in
                 if let screenshot { try captureCheckView(view, screenshot: screenshot) }
             }
+        case "restart":
+            try await RestartCheck.run(in: self, initial: document, store: sessionStore)
         case "shell-environment":
             try await ShellEnvironmentCheck.run()
         case "editor":

@@ -1,4 +1,5 @@
 import AppKit
+import EditHost
 import UniformTypeIdentifiers
 
 @MainActor
@@ -32,111 +33,53 @@ enum PanelLayout {
     }
 }
 
+typealias EditorDocumentWindow = EditHost.EditorDocumentWindow
+
+private final class MarkdownUpdateCover: NSView {
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        super.hitTest(point) == nil ? nil : self
+    }
+}
+
 @MainActor
-final class EditorDocumentWindow: NSWindow {
-    private weak var titlebarTrackingView: NSView?
-    private var titlebarTrackingArea: NSTrackingArea?
-    private var titlebarLayoutObservation: NSKeyValueObservation?
-    private var panelSwipe = PanelSpaceSwipe()
-    var onResponderChanged: ((NSResponder?) -> Void)?
+extension EditorDocumentWindow {
+    var focusedPanelFrame: PanelFrameView? { focusedPanelView as? PanelFrameView }
 
-    func trackTitlebarPointer() {
-        titlebarLayoutObservation = observe(\.contentLayoutRect, options: [.initial]) { window, _ in
-            MainActor.assumeIsolated { window.updateTitlebarTrackingArea() }
+    func connectEditorBehavior() {
+        var panelSwipe = PanelSpaceSwipe()
+        focusedPanelView = nil
+        onScrollWheel = { [weak self] event, location in
+            guard let self else { return false }
+            return panelSwipe.route(event, in: self, at: location) ||
+                TerminalScrollView.routeWheel(event, in: self, at: location)
         }
-    }
-
-    override func becomeKey() {
-        updateTitlebarTrackingArea()
-        super.becomeKey()
-        PanelFocusRing.host(for: firstResponder)?.refreshFocusRing()
-    }
-
-    override func resignKey() {
-        panelSwipe.reset()
-        super.resignKey()
-        PanelFocusRing.host(for: firstResponder)?.refreshFocusRing()
-    }
-
-    private(set) weak var focusedPanelFrame: PanelFrameView?
-    var showsPanelControlFocus: Bool {
-#if EDIT_AGENT_CHECKS
-        if showPanelControlFocusForCheck { return true }
-#endif
-        return isKeyWindow
-    }
-#if EDIT_AGENT_CHECKS
-    var showPanelControlFocusForCheck = false
-#endif
-
-    @discardableResult
-    override func makeFirstResponder(_ responder: NSResponder?) -> Bool {
-        let previous = firstResponder
-        let previousFrame = focusedPanelFrame
-        let previousRingHost = PanelFocusRing.host(for: previous)
-        PanelFocusRing.suppressNativeRing(for: responder)
-        guard super.makeFirstResponder(responder) else { return false }
-        // AppKit can substitute the field editor or another view for the requested responder.
-        PanelFocusRing.suppressNativeRing(for: firstResponder)
-        let frame = PanelFrameView.containing(firstResponder)
-        if frame !== previousFrame {
-            focusedPanelFrame = frame
-            previousFrame?.header.isFocused = false
-            frame?.header.isFocused = true
+        onKeyStatusChange = { [weak self] key in
+            if !key { panelSwipe.reset() }
+            PanelFocusRing.host(for: self?.firstResponder)?.refreshFocusRing()
         }
-        frame?.onContentFocus?()
-        if firstResponder !== previous {
-            previousRingHost?.refreshFocusRing()
-            let host = PanelFocusRing.host(for: firstResponder)
-            if host !== previousRingHost { host?.refreshFocusRing() }
-            onResponderChanged?(firstResponder)
+        responderWillChange = { [weak self] responder in
+            let previous = self?.firstResponder
+            let previousFrame = self?.focusedPanelFrame
+            let previousRingHost = PanelFocusRing.host(for: previous)
+            PanelFocusRing.suppressNativeRing(for: responder)
+            return { [weak self] in
+                guard let self else { return }
+                PanelFocusRing.suppressNativeRing(for: firstResponder)
+                let frame = PanelFrameView.containing(firstResponder)
+                if frame !== previousFrame {
+                    focusedPanelView = frame
+                    previousFrame?.header.isFocused = false
+                    frame?.header.isFocused = true
+                }
+                frame?.onContentFocus?()
+                if firstResponder !== previous {
+                    previousRingHost?.refreshFocusRing()
+                    let host = PanelFocusRing.host(for: firstResponder)
+                    if host !== previousRingHost { host?.refreshFocusRing() }
+                    onResponderChanged?(firstResponder)
+                }
+            }
         }
-        return true
-    }
-
-    override func cursorUpdate(with event: NSEvent) {
-        if (NSApp as? EditApplication)?.updatePointerCursor(in: self) == true { return }
-        super.cursorUpdate(with: event)
-    }
-
-    private func updateTitlebarTrackingArea() {
-        guard let view = contentView?.superview else { return }
-        let top = contentLayoutRect.maxY
-        let titlebar = NSRect(x: 0, y: top, width: frame.width, height: max(0, frame.height - top))
-        let rect = view.convert(titlebar, from: nil).intersection(view.bounds)
-        if titlebarTrackingView === view, titlebarTrackingArea?.rect == rect { return }
-        if let area = titlebarTrackingArea { titlebarTrackingView?.removeTrackingArea(area) }
-        titlebarTrackingView = view
-        titlebarTrackingArea = nil
-        guard !rect.isEmpty else { return }
-        let area = NSTrackingArea(rect: rect, options: [.cursorUpdate, .activeInActiveApp], owner: self, userInfo: nil)
-        view.addTrackingArea(area)
-        titlebarTrackingArea = area
-    }
-
-    override func sendEvent(_ event: NSEvent) {
-        if event.type == .scrollWheel, routeScrollWheel(event, at: event.locationInWindow) { return }
-        super.sendEvent(event)
-    }
-
-    func routeScrollWheel(_ event: NSEvent, at location: NSPoint) -> Bool {
-        panelSwipe.route(event, in: self, at: location) ||
-            TerminalScrollView.routeWheel(event, in: self, at: location)
-    }
-
-    // Focused controls get Escape before it reaches these window-level fallbacks.
-    override func cancelOperation(_ sender: Any?) {
-        guard !isFullScreenEscape(NSApp.currentEvent) else { return }
-        super.cancelOperation(sender)
-    }
-
-    override func keyDown(with event: NSEvent) {
-        guard !isFullScreenEscape(event) else { return }
-        super.keyDown(with: event)
-    }
-
-    private func isFullScreenEscape(_ event: NSEvent?) -> Bool {
-        styleMask.contains(.fullScreen) && event?.type == .keyDown && event?.keyCode == 53
     }
 }
 
@@ -201,7 +144,7 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
     private var untitledIndentation = IndentationOverride()
     private var untitledSaveCleanupEnabled = true
 
-    private unowned let app: Edit
+    private let app: Edit
     private(set) var fileURL: URL? {
         didSet {
             if oldValue != fileURL {
@@ -217,6 +160,8 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
     private var filePreviewView: FilePreviewView?
     private var markdownTableContext: (source: String, caret: Int, table: MarkdownTable?)?
     private var markdownPreview: MarkdownPreviewView?
+    private var markdownUpdateCover: NSView?
+    private var markdownUpdateTask: Task<Void, Never>?
     private var markdownState = MarkdownViewState()
     private var markdownRender: Task<Void, Never>?
     private var markdownPage: (source: String, document: MarkdownDocument)?
@@ -391,6 +336,7 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
     private var fileUndoHistories: [FileUndoHistory] = []
     private var normalFrame: NSRect?
     private var pendingFullScreen = false
+    private(set) var isChangingFullScreen = false
     private let activity = DocumentActivity()
     private lazy var autosave = DocumentAutosave(document: self)
     private lazy var fileRefresh = DocumentFileRefresh(
@@ -565,16 +511,18 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
     }
 
     var openRequestGeneration: UInt64 { activity.openGeneration }
+    var editGeneration: UInt { autosave.generation }
     func beginOpenRequest() -> UInt64 { activity.beginOpenRequest() }
 
-    init(app: Edit, placement: WindowPlacement? = nil) {
+    init(app: Edit, placement: WindowPlacement? = nil, reusing existingWindow: EditorDocumentWindow? = nil) {
         self.app = app
-        window = EditorDocumentWindow(
+        window = existingWindow ?? EditorDocumentWindow(
             contentRect: NSRect(x: 0, y: 0, width: 720, height: 480),
             styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
             backing: .buffered,
             defer: false
         )
+        window.connectEditorBehavior()
         // SwiftTerm temporarily changes this window-wide setting and restores the value it found.
         window.acceptsMouseMovedEvents = true
         (scrollView, editor) = EditorTextView.scrollingEditor(in: window.contentLayoutRect)
@@ -642,7 +590,9 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
         for name in [Notification.Name.NSUndoManagerDidUndoChange, .NSUndoManagerDidRedoChange] {
             NotificationCenter.default.addObserver(self, selector: #selector(undoOrRedo(_:)), name: name, object: nil)
         }
-        if let placement {
+        if existingWindow != nil {
+            normalFrame = placement?.frame
+        } else if let placement {
             restorePlacement(placement)
         } else {
             window.center()
@@ -877,27 +827,28 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
         }
     }
 
-    func restoreTerminal(_ state: DocumentTerminalState?) {
+    func restoreTerminal(_ state: DocumentTerminalState?, liveTerminals: [UUID: TerminalSessionView] = [:]) {
         guard let state else { return }
         restoringPanelLayout = true
         defer {
             restoringPanelLayout = false
-            lastWorkspacePanelLayout = terminalSessionState(includingTerminalHistory: false)
+            lastWorkspacePanelLayout = terminalSessionState(.layout)
         }
-        preparePanels(restoring: state)
+        preparePanels(restoring: state, liveTerminals: liveTerminals)
         for saved in state.panels where saved.isVisible { pendingPanelFocus[saved.panel.dock] = saved.wasFocused }
         if pendingFullScreen && pendingPanelFocus[.right] != nil { _ = installDocumentSplit() }
         restoreVisiblePanelsIfReady()
         for panel in panels.values { panel.startSavedShells() }
     }
 
-    func restoreTerminals(from record: SessionDocument, useLegacyWorkspaceLayout: Bool) {
+    func restoreTerminals(from record: SessionDocument, useLegacyWorkspaceLayout: Bool,
+                          liveTerminals: [UUID: TerminalSessionView] = [:]) {
         for terminal in record.inactiveTerminals ?? [] where terminal.folderPath != folderURL?.path {
             inactiveTerminals[terminal.folderPath] = terminal.state
             if let path = terminal.folderPath { panelLayoutRevisions[path] = terminal.layoutRevision }
         }
         if let id = record.panelLayoutWindowID { panelLayoutWindowID = id }
-        if let folderURL, let saved = app.workspacePanelLayouts.read(for: folderURL),
+        if liveTerminals.isEmpty, let folderURL, let saved = app.workspacePanelLayouts.read(for: folderURL),
            saved.revision != record.panelLayoutRevision,
            saved.windowID == panelLayoutWindowID || (record.panelLayoutWindowID == nil && useLegacyWorkspaceLayout) {
             panelLayoutWindowID = saved.windowID
@@ -905,7 +856,7 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
             restoreTerminal(saved.state.restoringHistory(from: record.terminal))
         } else {
             if let folderURL { panelLayoutRevisions[folderURL.path] = record.panelLayoutRevision }
-            restoreTerminal(record.terminal)
+            restoreTerminal(record.terminal, liveTerminals: liveTerminals)
         }
     }
 
@@ -948,7 +899,7 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
         return session
     }
 
-    private func preparePanels(restoring saved: DocumentTerminalState? = nil) {
+    private func preparePanels(restoring saved: DocumentTerminalState? = nil, liveTerminals: [UUID: TerminalSessionView] = [:]) {
         guard panels.isEmpty else { return }
         lastUsedPanel = saved?.panel.dock ?? .below
         let sizes = saved?.sizes ?? TerminalDockSizes()
@@ -960,6 +911,7 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
                                           guard let self else { return }
                                           app.openTerminalLink(link, relativeTo: relativeFileDirectory, in: self)
                                       }, shell: shell, restoredState: saved?.panels.first(where: { $0.panel.dock == dock })?.panel,
+                                      liveTerminals: liveTerminals,
                                       leanInfoview: leanInfoview.model,
                                       playdateSession: { [unowned self] in sharedPlaydateSession() })
             panel.onFrameFocus = { [weak self] in self?.lastUsedPanel = dock }
@@ -990,13 +942,13 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
         scheduleWorkspacePanelSave()
     }
 
-    private func terminalSessionState(includingTerminalHistory: Bool = true) -> DocumentTerminalState? {
+    private func terminalSessionState(_ contents: TerminalSnapshotContents = .session) -> DocumentTerminalState? {
         guard let primary = panels[lastUsedPanel], let terminalDockView else { return nil }
         func snapshot(_ panel: TerminalPanel) -> DocumentTerminalState.SavedPanel {
             let pending = pendingPanelFocus[panel.dock]
-            return .init(panel: panel.snapshot(includingTerminalHistory: includingTerminalHistory),
+            return .init(panel: panel.snapshot(contents),
                          isVisible: isPanelVisible(panel.dock) || pending != nil,
-                         wasFocused: includingTerminalHistory && (pending ?? panel.containsFrameResponder(window.firstResponder)))
+                         wasFocused: contents != .layout && (pending ?? panel.containsFrameResponder(window.firstResponder)))
         }
         let sizes = TerminalDockSizes(belowHeight: terminalDockView.savedHeight, rightWidth: currentTerminalSidebarWidth)
         let saved = snapshot(primary)
@@ -1018,7 +970,7 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
         guard workspacePanelSave != nil else { return }
         workspacePanelSave?.cancel()
         workspacePanelSave = nil
-        guard let folderURL, let state = terminalSessionState(includingTerminalHistory: false),
+        guard let folderURL, let state = terminalSessionState(.layout),
               state != lastWorkspacePanelLayout else { return }
         do {
             let revision = UUID()
@@ -1140,6 +1092,50 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
         for panel in panels.values { panel.close() }
         playdateSession?.close()
         playdateSession = nil
+    }
+
+    func runtimeWindow() -> EditorRuntimeWindow {
+        var terminals: [UUID: TerminalSessionView] = [:]
+        for panel in panels.values { terminals.merge(panel.liveTerminalViews) { current, _ in current } }
+        let state = try? JSONEncoder().encode(terminalSessionState(.liveTransfer))
+        let rendered = markdownPreview.flatMap { $0.hasCurrentDocument ? $0 : nil }
+        return EditorRuntimeWindow(window: window, terminals: terminals, terminalState: state, renderedMarkdown: rendered)
+    }
+
+    func disconnectForUpdate() {
+        window.delegate = nil
+        window.onResponderChanged = nil
+        appearanceObservation?.invalidate()
+        NotificationCenter.default.removeObserver(self)
+        draftCheckpoint?.cancel()
+        conflictStyleTask?.cancel()
+        conflictApplyTask?.cancel()
+        stopDocumentActivity()
+    }
+
+    func showMarkdownDuringUpdate(_ previous: NSView?) {
+        guard let previous, let preview = markdownPreview else { return }
+        let cover = MarkdownUpdateCover(frame: editorContentView.bounds)
+        previous.removeFromSuperview()
+        previous.translatesAutoresizingMaskIntoConstraints = true
+        previous.autoresizingMask = [.width, .height]
+        previous.frame = cover.bounds
+        cover.addSubview(previous)
+        pinToEditorContent(cover)
+        markdownUpdateCover = cover
+        markdownUpdateTask = Task { [weak self, weak preview] in
+            guard let preview else { return }
+            _ = try? await preview.waitForPreparedFrame { [weak self] in self?.markdownPreview === preview }
+            guard !Task.isCancelled, let self, markdownPreview === preview else { return }
+            removeMarkdownUpdateCover()
+        }
+    }
+
+    private func removeMarkdownUpdateCover() {
+        markdownUpdateTask?.cancel()
+        markdownUpdateTask = nil
+        markdownUpdateCover?.removeFromSuperview()
+        markdownUpdateCover = nil
     }
 
     func canPerformFind(_ command: FindCommand) -> Bool {
@@ -1292,7 +1288,12 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
     }
 
     func windowWillEnterFullScreen(_ notification: Notification) {
+        isChangingFullScreen = true
         if normalFrame == nil { normalFrame = window.frame }
+    }
+
+    func windowWillExitFullScreen(_ notification: Notification) {
+        isChangingFullScreen = true
     }
 
     func window(_ window: NSWindow, willUseFullScreenPresentationOptions proposedOptions: NSApplication.PresentationOptions)
@@ -1301,18 +1302,25 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
     }
 
     func windowDidEnterFullScreen(_ notification: Notification) {
+        isChangingFullScreen = false
         finishFullScreenEntry()
     }
 
     func windowDidFailToEnterFullScreen(_ window: NSWindow) {
+        isChangingFullScreen = false
         normalFrame = nil
         finishFullScreenEntry()
     }
 
     func windowDidExitFullScreen(_ notification: Notification) {
+        isChangingFullScreen = false
         normalFrame = nil
         titleBar.resize()
         titleBar.fullScreenTransitionDidFinish()
+    }
+
+    func windowDidFailToExitFullScreen(_ window: NSWindow) {
+        isChangingFullScreen = false
     }
 
     func windowDidResignKey(_ notification: Notification) {
@@ -2817,21 +2825,26 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
         finishWorkspacePanelSave()
         app.recordClosedFile(in: self)
         if !app.isQuitting { discardDraftCheckpoint() }
+        closeTerminalSessions()
+        rememberFilePosition()
+        stopDocumentActivity()
+        app.didClose(self)
+    }
+
+    private func stopDocumentActivity() {
+        removeMarkdownUpdateCover()
         fileRefresh.stop()
         leanInfoview.close()
         languageFeatures.close()
         runStart?.cancel()
         editor.testCodeLens?.reset()
-        closeTerminalSessions()
         jjDocumentChanges?.stop()
         clearSourceControlFile()
-        rememberFilePosition()
         editor.exitFocus(notify: false)
         filePreviewView?.stop()
         markdownRender?.cancel()
         syntaxHighlighting?.cancel(clearingColors: false)
         autosave.reset()
-        app.didClose(self)
     }
 
     func showError(_ title: String, detail: String = "") async {
@@ -3418,8 +3431,8 @@ extension DocumentWindow {
     }
 
     func handleMarkdownUndo(redo: Bool) -> Bool {
-        guard let preview = markdownPreview, window.attachedSheet == nil, preview.containsResponder(window.firstResponder),
-              !preview.isFinding, markdownTasksAreWritable, let manager = editor.undoManager else { return false }
+        guard !app.isQuitting, let preview = markdownPreview, window.attachedSheet == nil,
+              preview.containsResponder(window.firstResponder), !preview.isFinding, markdownTasksAreWritable, let manager = editor.undoManager else { return false }
         if redo { manager.redo() } else { manager.undo() }
         return true
     }
@@ -3447,6 +3460,7 @@ extension DocumentWindow {
             scrollView.isHidden = true
             refreshMarkdown(immediate: true)
         } else if !enabled, let view = markdownPreview {
+            removeMarkdownUpdateCover()
             markdownPreview = nil
             view.removeFromSuperview()
             scrollView.isHidden = isShowingFilePreview || showsEmptyFolder
@@ -3619,7 +3633,7 @@ extension DocumentWindow {
     }
 
     private func toggleMarkdownTask(at offset: Int, checked: Bool) {
-        guard markdownPreview != nil, markdownTasksAreWritable, canReplaceBuffer, !editor.hasMarkedText(),
+        guard !app.isQuitting, markdownPreview != nil, markdownTasksAreWritable, canReplaceBuffer, !editor.hasMarkedText(),
               let markdownPage, markdownPage.source == editor.string else { return }
         let text = markdownPage.source as NSString
         guard offset > 0, offset + 1 < text.length, text.character(at: offset - 1) == 91,

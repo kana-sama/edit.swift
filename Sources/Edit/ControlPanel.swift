@@ -668,7 +668,7 @@ final class ControlPanel: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSTab
               let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
                   windowNumber: panel.windowNumber, context: nil, characters: "\r", charactersIgnoringModifiers: "\r",
                   isARepeat: false, keyCode: 36) else { throw CheckFailure.invalidPanel }
-        await RestartCheck.send { _ = self.intercept(event) }
+        guard intercept(event) == nil else { throw CheckFailure.invalidPanel }
     }
 
     func checkTerminalCommands(in document: DocumentWindow, expected: Bool, executing id: String? = nil) throws {
