@@ -151,6 +151,7 @@ private enum LanguageServerLogo {
         var logos: [LanguageServer: NSImage] = [:]
         logos[.zls] = load("zls.svg")
         logos[.zigAnalyzer] = load("zig-analyzer.svg")
+        logos[.odin] = load("odin.png")
         if let swiftlang = load("swiftlang.png"), let clangd = load("clangd.svg") {
             let height: CGFloat = 16
             let spacing: CGFloat = 4
