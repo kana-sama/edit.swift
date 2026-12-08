@@ -117,12 +117,6 @@ final class DocumentTitleBar: NSObject, NSToolbarDelegate {
         }
     }
 
-    private func finishSidebarHeaderLayout() {
-        guard let item = toolbar.items.first(where: { $0.itemIdentifier == Self.sidebarItemIdentifier }),
-              !item.isHidden else { return }
-        PanelLayout.finishHeaderLayout(item, in: document.window)
-    }
-
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
         let leading: [NSToolbarItem.Identifier] = sidebar == nil ? [] :
             sidebarHeaderVisible ? Self.sidebarItemIdentifiers : [.sidebarTrackingSeparator]
@@ -229,6 +223,12 @@ final class DocumentTitleBar: NSObject, NSToolbarDelegate {
         title.setClippingResistancePriority(.fittingSizeCompression, for: .horizontal)
         title.setVisibilityPriority(.detachOnlyIfNecessary, for: path)
         title.onLayout = { [weak self] in self?.updateDividerContinuation() }
+        title.onWindowChange = { [weak self] in
+            guard let self, let host = toolbarWindow, host !== document.window,
+                  !document.isChangingFullScreen else { return }
+            // AppKit may attach the title row after the window delegate callback.
+            fullScreenTransitionDidFinish()
+        }
         fileTitle = title
         item.view = title
         installRevisionStatus(in: title)
@@ -305,8 +305,26 @@ final class DocumentTitleBar: NSObject, NSToolbarDelegate {
     }
 
     func fullScreenTransitionDidFinish() {
-        finishSidebarHeaderLayout()
-        updateDividerContinuation()
+        // AppKit can leave reveal animations on the whole row or on individual
+        // item containers when moving the toolbar between windows.
+        func finishReveal(_ view: NSView?) {
+            view?.layer?.removeAnimation(forKey: #keyPath(CALayer.transform))
+            view?.layer?.removeAnimation(forKey: #keyPath(CALayer.opacity))
+            view?.needsDisplay = true
+        }
+
+        updateItems {
+            if !toolbar.isVisible { toolbar.isVisible = true }
+            fitLabels()
+        }
+        for item in toolbar.items where !item.isHidden {
+            finishReveal(item.view)
+            finishReveal(item.view?.superview)
+        }
+        if let bottomPanelButton {
+            finishReveal(fileTitle?.ancestorShared(with: bottomPanelButton))
+        }
+        toolbarWindow?.displayIfNeeded()
     }
 
     private func updateDividerContinuation() {
@@ -722,10 +740,16 @@ private final class ProjectButton: NSButton {
 @MainActor
 private final class FileTitleView: NSStackView {
     var onLayout: (() -> Void)?
+    var onWindowChange: (() -> Void)?
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        Task { @MainActor [weak self] in self?.onLayout?() }
+        guard let window else { return }
+        Task { @MainActor [weak self, weak window] in
+            guard let self, let window, self.window === window else { return }
+            onLayout?()
+            onWindowChange?()
+        }
     }
 
     override func viewDidChangeBackingProperties() {

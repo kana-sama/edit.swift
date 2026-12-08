@@ -4,17 +4,6 @@ import UniformTypeIdentifiers
 
 @MainActor
 enum PanelLayout {
-    static func finishHeaderLayout(_ item: NSToolbarItem, in window: NSWindow) {
-        let previousLayer = item.view?.superview?.layer
-        withoutAnimation {
-            window.layoutIfNeeded()
-            if let host = item.view?.window, host !== window { host.layoutIfNeeded() }
-        }
-        removeHeaderAnimations(from: previousLayer)
-        removeHeaderAnimations(from: item.view?.layer)
-        removeHeaderAnimations(from: item.view?.superview?.layer)
-    }
-
     static func withoutAnimation(_ update: () -> Void) {
         NSAnimationContext.runAnimationGroup { context in
             context.duration = 0
@@ -24,12 +13,6 @@ enum PanelLayout {
             update()
             CATransaction.commit()
         }
-    }
-
-    private static func removeHeaderAnimations(from layer: CALayer?) {
-        // AppKit can animate a toolbar item when it moves to another title-bar host.
-        layer?.removeAnimation(forKey: #keyPath(CALayer.transform))
-        layer?.removeAnimation(forKey: #keyPath(CALayer.opacity))
     }
 }
 
@@ -1259,6 +1242,9 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
         window.alphaValue = 0
         window.ignoresMouseEvents = true
         window.orderFront(nil)
+        // AppKit can move the toolbar to its own window before the first display pass.
+        window.layoutIfNeeded()
+        window.displayIfNeeded()
         if !app.isAgentCheck { window.toggleFullScreen(nil) }
         return true
     }
@@ -1267,7 +1253,6 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
         let wasRestoring = pendingFullScreen
         pendingFullScreen = false
         restoreVisiblePanelsIfReady()
-        titleBar.resize()
         titleBar.fullScreenTransitionDidFinish()
         if wasRestoring && !app.isAgentCheck {
             window.ignoresMouseEvents = false
@@ -1315,7 +1300,6 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
     func windowDidExitFullScreen(_ notification: Notification) {
         isChangingFullScreen = false
         normalFrame = nil
-        titleBar.resize()
         titleBar.fullScreenTransitionDidFinish()
     }
 
