@@ -37,11 +37,13 @@ final class LanguageServerStatusPopover: NSObject, NSPopoverDelegate {
         close()
         performEditorAction(action)
     }
-    private let terminalCard = ProcessCard(id: "terminals", title: "Terminals",
-                                           icon: NSImage(systemSymbolName: "terminal", accessibilityDescription: nil),
-                                           hasActions: false)
+    private lazy var terminalCard = TerminalUsageCard { [weak self] in
+        self?.stopTerminalSessions()
+    }
     private let editorActionsEnabled: () -> Bool
     private let performEditorAction: (EditorAction) -> Void
+    private let terminalStopEnabled: () -> Bool
+    private let stopTerminals: () -> Void
     private let perform: (LanguageServer, LanguageServerCommand) -> Void
     private var cards: [LanguageServer: ServerPopoverCard] = [:]
     private var visibleServers: [LanguageServer] = []
@@ -60,11 +62,14 @@ final class LanguageServerStatusPopover: NSObject, NSPopoverDelegate {
 
     init(popover: NSPopover = NSPopover(), monitor: ProcessUsageMonitor = ProcessUsageMonitor(),
          editorActionsEnabled: @escaping () -> Bool = { false }, performEditorAction: @escaping (EditorAction) -> Void = { _ in },
+         terminalStopEnabled: @escaping () -> Bool = { false }, stopTerminals: @escaping () -> Void = {},
          perform: @escaping (LanguageServer, LanguageServerCommand) -> Void) {
         self.popover = popover
         self.monitor = monitor
         self.editorActionsEnabled = editorActionsEnabled
         self.performEditorAction = performEditorAction
+        self.terminalStopEnabled = terminalStopEnabled
+        self.stopTerminals = stopTerminals
         self.perform = perform
         super.init()
 
@@ -202,7 +207,13 @@ final class LanguageServerStatusPopover: NSObject, NSPopoverDelegate {
 
     func popoverDidClose(_ notification: Notification) { observation = nil }
 
+    private func stopTerminalSessions() {
+        if terminalStopEnabled() { stopTerminals() }
+        terminalCard.primary.isEnabled = terminalStopEnabled()
+    }
+
     private func displayReadings() {
+        terminalCard.primary.isEnabled = terminalStopEnabled()
         let readings = monitor.readings
         let servers = statuses.map { (server: $0.server, pid: $0.processIdentifier()) }
         let visibleGroups = Set([.edit, .terminals] + servers.compactMap { $0.pid.map(ProcessUsageGroup.languageServer) })
@@ -282,7 +293,7 @@ private class ProcessCard: NSView {
     lazy var primary = CardActionButton()
     lazy var secondary = CardActionButton()
 
-    init(id: String, title: String, icon: NSImage?, status: NSView? = nil, hasActions: Bool = true) {
+    init(id: String, title: String, icon: NSImage?, status: NSView? = nil, hasSecondaryAction: Bool = true) {
         super.init(frame: .zero)
         identifier = .init("Edit.LanguageServer.card.\(id)")
         setAccessibilityRole(.group)
@@ -307,7 +318,7 @@ private class ProcessCard: NSView {
         labels.alignment = .leading
         labels.spacing = 2
         let inset: CGFloat = 12
-        for view in [usage, logo, labels] {
+        for view in [usage, logo, labels, primary] {
             view.translatesAutoresizingMaskIntoConstraints = false
             addSubview(view)
         }
@@ -324,22 +335,22 @@ private class ProcessCard: NSView {
             usage.leadingAnchor.constraint(equalTo: leadingAnchor, constant: inset),
             usage.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -inset),
             usage.topAnchor.constraint(equalTo: topAnchor, constant: 9),
+            primary.leadingAnchor.constraint(equalTo: leadingAnchor, constant: inset),
+            primary.topAnchor.constraint(equalTo: usage.bottomAnchor, constant: 6),
+            primary.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -9),
         ])
-        if hasActions {
-            for button in [primary, secondary] {
-                button.translatesAutoresizingMaskIntoConstraints = false
-                addSubview(button)
-            }
+        if hasSecondaryAction {
+            secondary.translatesAutoresizingMaskIntoConstraints = false
+            addSubview(secondary)
             NSLayoutConstraint.activate([
-                primary.leadingAnchor.constraint(equalTo: leadingAnchor, constant: inset),
-                primary.topAnchor.constraint(equalTo: usage.bottomAnchor, constant: 6),
-                primary.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -9),
                 secondary.leadingAnchor.constraint(equalTo: primary.trailingAnchor, constant: 7),
                 secondary.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -inset),
                 secondary.widthAnchor.constraint(equalTo: primary.widthAnchor),
                 secondary.topAnchor.constraint(equalTo: primary.topAnchor),
                 secondary.bottomAnchor.constraint(equalTo: primary.bottomAnchor),
             ])
+        } else {
+            primary.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -inset).isActive = true
         }
         if let status { status.widthAnchor.constraint(lessThanOrEqualTo: labels.widthAnchor).isActive = true }
     }
@@ -383,6 +394,24 @@ private final class EditUsageCard: ProcessCard {
 
     @objc private func hotSwap(_ sender: NSButton) { perform(.hotSwap) }
     @objc private func restart(_ sender: NSButton) { perform(.restart) }
+}
+
+private final class TerminalUsageCard: ProcessCard {
+    private let stop: () -> Void
+
+    init(stop: @escaping () -> Void) {
+        self.stop = stop
+        super.init(id: "terminals", title: "Terminals",
+                   icon: NSImage(systemSymbolName: "terminal", accessibilityDescription: nil), hasSecondaryAction: false)
+        primary.configure(id: "stop-terminals", target: self, action: #selector(stopSessions(_:)))
+        primary.display(title: "Stop", symbol: "stop", help: "Stop terminal sessions in all Edit windows",
+                        accessibilityLabel: "Stop All Terminal Sessions")
+        primary.isEnabled = false
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    @objc private func stopSessions(_ sender: NSButton) { stop() }
 }
 
 private final class ServerPopoverCard: ProcessCard {

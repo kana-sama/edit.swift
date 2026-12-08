@@ -1077,6 +1077,15 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
         playdateSession = nil
     }
 
+    var hasStoppableTerminalSessions: Bool {
+        runStart?.isCancelled == false || panels.values.contains(where: \.hasStoppableTerminals)
+    }
+
+    func stopTerminalSessions() {
+        runStart?.cancel()
+        for panel in panels.values { panel.stopTerminalSessions() }
+    }
+
     var terminalProcessIDs: [pid_t] { panels.values.flatMap(\.terminalProcessIDs) }
 
     func runtimeWindow() -> EditorRuntimeWindow {

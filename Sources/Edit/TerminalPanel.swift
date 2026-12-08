@@ -77,10 +77,25 @@ final class TerminalPanel: NSObject {
     }
 
     var terminalProcessIDs: [pid_t] {
-        spaces.flatMap(\.frames).compactMap { frame in
-            guard let pid = frame.terminalPane?.terminal.process.shellPid, pid > 0 else { return nil }
+        terminalPanes.compactMap { pane in
+            let pid = pane.terminal.process.shellPid
+            guard pid > 0 else { return nil }
             return pid
         }
+    }
+
+    private var terminalPanes: [TerminalPane] { spaces.flatMap(\.frames).compactMap(\.terminalPane) }
+    private var stoppableTerminals: [TerminalPane] {
+        terminalPanes.filter { !$0.isTestOutput || $0.isRunningCommand }
+    }
+
+    var hasStoppableTerminals: Bool { !stoppableTerminals.isEmpty }
+
+    func stopTerminalSessions() {
+        let panes = stoppableTerminals
+        guard !panes.isEmpty else { return }
+        cancelFrameDrag()
+        for pane in panes { pane.onClose?(pane) }
     }
 
     static func loginShell(forAgentCheck isAgentCheck: Bool) -> String? {
@@ -695,7 +710,7 @@ final class TerminalPanel: NSObject {
 #endif
 
     private func updateForegroundProcesses() async {
-        let panes = spaces.flatMap(\.frames).compactMap(\.terminalPane)
+        let panes = terminalPanes
         let requests = panes.compactMap { pane -> (UUID, pid_t, String?)? in
             guard let process = pane.terminal.process, process.running else { return nil }
             let pid = process.shellPid

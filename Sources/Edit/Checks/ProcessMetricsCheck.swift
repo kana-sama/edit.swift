@@ -127,7 +127,9 @@ enum ProcessMetricsCheck {
         let monitor = ProcessUsageMonitor(processGroups: { app.processUsageGroups.merging(serverGroups) { current, _ in current } })
         var actions: [LanguageServerStatusPopover.EditorAction] = []
         let popover = LanguageServerStatusPopover(popover: native, monitor: monitor, editorActionsEnabled: { true },
-                                                  performEditorAction: { actions.append($0) }, perform: { _, _ in })
+                                                  performEditorAction: { actions.append($0) },
+                                                  terminalStopEnabled: { app.canStopTerminalSessions },
+                                                  stopTerminals: { app.stopTerminalSessions() }, perform: { _, _ in })
         let anchor = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 100, height: 40),
                               styleMask: .borderless, backing: .buffered, defer: true)
         anchor.isReleasedWhenClosed = false
@@ -156,6 +158,7 @@ enum ProcessMetricsCheck {
               let editMemory: NSTextField = LanguageServerCheck.statusView("usage.memory", in: editCard),
               let terminalCPU: NSTextField = LanguageServerCheck.statusView("usage.cpu", in: terminalCard),
               let terminalMemory: NSTextField = LanguageServerCheck.statusView("usage.memory", in: terminalCard),
+              let terminalStop: NSButton = LanguageServerCheck.statusView("stop-terminals", in: terminalCard),
               let editIcon: NSImageView = LanguageServerCheck.statusView("logo", in: editCard),
               let swap: NSButton = LanguageServerCheck.statusView("hot-swap", in: editCard),
               let restart: NSButton = LanguageServerCheck.statusView("restart", in: editCard),
@@ -200,8 +203,8 @@ enum ProcessMetricsCheck {
               frames[2].minY == frames[3].minY, frames[0].maxX < frames[1].minX,
               cpu.minX > name.maxX, memory.maxX == cpu.maxX, cpu.midY > memory.midY,
               editIcon.image != nil, editDetail == nil, swap.title == "Hot Swap", restart.title == "Restart",
-              swap.frame.maxX < restart.frame.minX else {
-            throw Failure(message: "Lay out two columns, stack metrics beside the title, and show two actions on Edit")
+              swap.frame.maxX < restart.frame.minX, terminalStop.title == "Stop", terminalStop.isEnabled else {
+            throw Failure(message: "Lay out two columns with the editor actions and the terminal Stop button")
         }
 
         try capture(popover.contentForCheck)
@@ -222,11 +225,16 @@ enum ProcessMetricsCheck {
             throw Failure(message: "Clear measurements immediately when the server stops")
         }
         popover.update([])
-        peer.window.close()
-        document.closeTerminalSessions()
+        terminalStop.performClick(nil)
+        guard native.isShown, !terminalStop.isEnabled, !app.canStopTerminalSessions,
+              app.documents.contains(where: { $0 === peer }), app.documents.contains(where: { $0 === document }),
+              server.isRunning, peerServer.isRunning else {
+            throw Failure(message: "Stop sessions across both windows while keeping the editor and servers available")
+        }
         let stopDeadline = clock.now + .seconds(2)
-        while terminalRoots.keys.contains(where: { kill($0, 0) == 0 }) {
-            guard clock.now < stopDeadline else { throw Failure(message: "Reap both terminal fixture shells") }
+        let stoppedPIDs = Array(terminalRoots.keys) + terminalWorkers
+        while stoppedPIDs.contains(where: { kill($0, 0) == 0 }) {
+            guard clock.now < stopDeadline else { throw Failure(message: "Reap both terminal shells and their commands") }
             try await Task.sleep(for: .milliseconds(10))
         }
         await monitor.prepareReadings(for: [])
@@ -239,6 +247,15 @@ enum ProcessMetricsCheck {
         guard !popover.isObservingForCheck, editCPU.stringValue.contains("%") else {
             throw Failure(message: "Stop updating the closed popover and keep its readings")
         }
-        print("Edit process metrics passed for terminal attribution, first presentation, the card grid and both Edit actions.")
+        document.showTerminal()
+        let reopenDeadline = clock.now + .seconds(2)
+        while document.terminalProcessIDs.isEmpty {
+            guard clock.now < reopenDeadline else { throw Failure(message: "Start a fresh shell in the existing panel after Stop") }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        guard app.canStopTerminalSessions, !document.terminalProcessIDs.contains(where: { stoppedPIDs.contains($0) }) else {
+            throw Failure(message: "Make Stop available for the newly opened session")
+        }
+        print("Edit process metrics passed for terminal attribution and Stop, first presentation, the card grid and both Edit actions.")
     }
 }

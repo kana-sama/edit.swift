@@ -89,6 +89,8 @@ final class DocumentLanguageFeatures: NSObject, NSUserInterfaceValidations {
             case .restart: app?.restartEdit(nil)
             }
         },
+        terminalStopEnabled: { [weak app] in app?.canStopTerminalSessions == true },
+        stopTerminals: { [weak app] in app?.stopTerminalSessions() },
         perform: { [weak self] server, command in self?.perform(command, for: server) }
     )
     var statusButton: NSButton { status.button }

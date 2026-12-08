@@ -166,6 +166,16 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
         }
         return groups
     }
+
+    var canStopTerminalSessions: Bool {
+        !isQuitting && documents.contains(where: \.hasStoppableTerminalSessions)
+    }
+
+    func stopTerminalSessions() {
+        guard !isQuitting else { return }
+        for document in documents { document.stopTerminalSessions() }
+    }
+
     private(set) var isQuitting = false
     private var awaitingTerminationReply = false
     private var restartRequested = false
