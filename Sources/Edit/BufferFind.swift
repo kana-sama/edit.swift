@@ -1,15 +1,16 @@
 import AppKit
 
 @MainActor
-final class BufferFind: NSObject {
+final class BufferFind: NSObject, NSSearchFieldDelegate {
     private enum SearchAction {
         case locate, step(Int), selectAll
     }
 
     private unowned let document: DocumentWindow
     private let options = FindOptionButtons()
-    private lazy var field = FindInput(name: "Find in Current Buffer", options: options.buttons)
-    private let bar = BufferFindBar(frame: .zero)
+    private let field = NSSearchField()
+    private let input = InputFieldEditor.make()
+    private let bar = NSGlassEffectView()
     private let count = NSTextField(labelWithString: "")
     private lazy var previous = button("chevron.up", "Previous Match", #selector(goBackward(_:)))
     private lazy var next = button("chevron.down", "Next Match", #selector(goForward(_:)))
@@ -17,7 +18,7 @@ final class BufferFind: NSObject {
     private lazy var close = button("xmark", "Close Find", #selector(closeFind(_:)))
     private var worker: Task<FindSearch.Outcome, Never>?
     private var publication: Task<Void, Never>?
-    private var retainedHighlightTimeout: Task<Void, Never>?
+    private var pendingStatusTimeout: Task<Void, Never>?
     private var pendingAction: SearchAction?
     private var results: [NSRange]?
     private var selected: Int?
@@ -26,59 +27,105 @@ final class BufferFind: NSObject {
     private var changingQueryOnOpen = false
 
     var isVisible: Bool { !bar.isHidden }
-    var query: FindQuery { FindQuery(text: field.value, options: options.options) }
+    var query: FindQuery { FindQuery(text: field.stringValue, options: options.options) }
     private var editor: EditorTextView { document.editor }
 
     init(document: DocumentWindow) {
         self.document = document
         super.init()
         options.options = document.findSettings.options
-        field.load(document.findSettings.query)
-        field.onChange = { [weak self] in
-            guard let self, !changingQueryOnOpen else { return }
-            search(action: .locate)
-        }
-        options.onChange = { [weak self] _ in self?.search(action: .locate) }
-        field.onReturn = { [weak self] in self?.move(by: 1) }
-        field.onShiftReturn = { [weak self] in self?.move(by: -1) }
-        field.onEscape = { [weak self] in self?.dismiss() }
+        field.placeholderString = "Find in Current Buffer"
+        field.setAccessibilityLabel("Find in Current Buffer")
+        field.cell?.allowsUndo = true
+        field.usesSingleLineMode = false
+        field.cell?.isScrollable = true
+        field.sendsSearchStringImmediately = true
+        field.stringValue = document.findSettings.query
+        field.delegate = self
+        field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        options.onChange = { [weak self] _ in self?.search(action: .locate, keepingHighlights: true) }
 
         count.font = .monospacedDigitSystemFont(ofSize: NSFont.smallSystemFontSize, weight: .regular)
         count.textColor = .secondaryLabelColor
         count.lineBreakMode = .byTruncatingTail
         count.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        let actions = NSStackView(views: [count, previous, next, openSidebar, close])
-        actions.spacing = 1
-        actions.alignment = .centerY
-        bar.install(field, actions: actions)
+        let search = NSStackView(views: [field] + options.buttons)
+        let actions = NSStackView(views: [previous, next, openSidebar, close])
+        for row in [search, actions] {
+            row.distribution = .fill
+            row.alignment = .centerY
+            row.spacing = 3
+            row.translatesAutoresizingMaskIntoConstraints = false
+        }
+        for option in options.buttons {
+            option.bezelStyle = .push
+            option.widthAnchor.constraint(equalToConstant: 26).isActive = true
+            option.heightAnchor.constraint(equalToConstant: 24).isActive = true
+        }
+        let content = NSView()
+        content.addSubview(search)
+        count.translatesAutoresizingMaskIntoConstraints = false
+        content.addSubview(count)
+        content.addSubview(actions)
+        bar.cornerRadius = 20
+        bar.contentView = content
+        NSLayoutConstraint.activate([
+            search.topAnchor.constraint(equalTo: content.topAnchor, constant: 8),
+            search.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 8),
+            search.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -10),
+            actions.topAnchor.constraint(equalTo: search.bottomAnchor, constant: 4),
+            count.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 16),
+            count.trailingAnchor.constraint(lessThanOrEqualTo: actions.leadingAnchor, constant: -4),
+            count.centerYAnchor.constraint(equalTo: actions.centerYAnchor),
+            actions.trailingAnchor.constraint(equalTo: search.trailingAnchor),
+            actions.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -7),
+        ])
         bar.isHidden = true
     }
 
     deinit {
         worker?.cancel()
         publication?.cancel()
-        retainedHighlightTimeout?.cancel()
+        pendingStatusTimeout?.cancel()
+    }
+
+    func fieldEditor(for client: Any?) -> NSTextView? {
+        (client as? NSSearchField) === field ? input : nil
+    }
+
+    func controlTextDidChange(_ notification: Notification) {
+        guard !changingQueryOnOpen else { return }
+        search(action: .locate, keepingHighlights: true)
+    }
+
+    func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
+        switch selector {
+        case #selector(NSResponder.insertNewline(_:)): move(by: 1)
+        case #selector(NSResponder.cancelOperation(_:)): dismiss()
+        default: return false
+        }
+        return true
     }
 
     func show() {
         let wasVisible = isVisible
-        let previousQuery = field.value
+        let previousQuery = field.stringValue
         let seed = document.window.firstResponder === editor && document.hasTextDocument ? editorSeed() : nil
         if !wasVisible {
             document.installBufferFindBar(bar)
             bar.isHidden = false
         }
-        document.window.makeFirstResponder(field.input)
+        document.window.makeFirstResponder(field)
         if let seed {
             let query = options.options.regularExpression ? NSRegularExpression.escapedPattern(for: seed) : seed
             changingQueryOnOpen = true
-            field.input.replaceAllTextUndoably(with: query)
+            input.replaceAllTextUndoably(with: query)
             changingQueryOnOpen = false
         }
-        field.input.breakUndoCoalescing()
-        field.input.selectAll(nil)
+        input.breakUndoCoalescing()
+        field.selectText(nil)
         startPosition = editor.activeEnd(of: editor.selectedRange())
-        if !wasVisible || field.value != previousQuery { search() }
+        if !wasVisible || field.stringValue != previousQuery { search(keepingHighlights: wasVisible) }
     }
 
     func dismiss() {
@@ -110,15 +157,7 @@ final class BufferFind: NSObject {
         document.resultDecorations.overlaySourceDidEdit(storage, edits: edits, checkingBoundaries: checksBoundaries)
         guard !editPending else { return }
         editPending = true
-        if retainedHighlightTimeout == nil {
-            retainedHighlightTimeout = Task { [weak self] in
-                do { try await Task.sleep(for: .milliseconds(150)) } catch { return }
-                guard let self else { return }
-                retainedHighlightTimeout = nil
-                document.resultDecorations.showOverlayMatches(in: "", ranges: [], selected: nil)
-                showStatus(field.value.isEmpty ? "" : "Searching…")
-            }
-        }
+        schedulePendingStatus()
         // TextKit lays out the rebased ranges after its current edit notification.
         Task { [weak self] in
             guard let self, editPending else { return }
@@ -144,6 +183,13 @@ final class BufferFind: NSObject {
             dismiss()
             return true
         }
+        if (event.keyCode == 36 || event.keyCode == 76), responder === input {
+            if modifiers == .shift { move(by: -1); return true }
+            if modifiers == .control {
+                input.insertText("\n", replacementRange: input.selectedRange())
+                return true
+            }
+        }
         if (event.keyCode == 36 || event.keyCode == 76) && modifiers == .option {
             if let results { selectAll(in: results) }
             else if publication != nil || editPending { pendingAction = .selectAll }
@@ -162,7 +208,7 @@ final class BufferFind: NSObject {
     }
 
     private func contains(_ responder: NSResponder?) -> Bool {
-        (responder as? NSView)?.isDescendant(of: bar) == true
+        responder === input || (responder as? NSView)?.isDescendant(of: bar) == true
     }
 
     private func editorSeed() -> String? {
@@ -177,6 +223,16 @@ final class BufferFind: NSObject {
         return source.substring(with: word)
     }
 
+    private func schedulePendingStatus() {
+        guard isVisible, pendingStatusTimeout == nil else { return }
+        pendingStatusTimeout = Task { [weak self] in
+            do { try await Task.sleep(for: .milliseconds(150)) } catch { return }
+            guard let self else { return }
+            document.resultDecorations.showOverlayMatches(in: "", ranges: [], selected: nil)
+            showStatus("Searching…")
+        }
+    }
+
     private func search(action: SearchAction? = nil, keepingHighlights: Bool = false) {
         cancelSearch(keepingHighlights: keepingHighlights)
         editPending = false
@@ -185,7 +241,7 @@ final class BufferFind: NSObject {
         selected = nil
         if isVisible && !keepingHighlights {
             document.resultDecorations.showOverlayMatches(in: "", ranges: [], selected: nil)
-            showStatus(field.value.isEmpty ? "" : "Searching…")
+            showStatus("")
         }
         document.updateOccurrenceFindSettings()
         let query = query
@@ -193,6 +249,7 @@ final class BufferFind: NSObject {
             publish(.matches([]))
             return
         }
+        schedulePendingStatus()
         let text = editor.string
         let scope = editor.focusRanges
         let worker = Task.detached(priority: .userInitiated) {
@@ -201,6 +258,9 @@ final class BufferFind: NSObject {
         self.worker = worker
         publication = Task { [weak self] in
             let outcome = await worker.value
+            #if EDIT_AGENT_CHECKS
+            if !Task.isCancelled { await self?.document.beforePublishingBufferFindForCheck?() }
+            #endif
             guard let self, !Task.isCancelled else { return }
             publish(outcome)
         }
@@ -213,8 +273,8 @@ final class BufferFind: NSObject {
         publication = nil
         pendingAction = nil
         if !keepingHighlights {
-            retainedHighlightTimeout?.cancel()
-            retainedHighlightTimeout = nil
+            pendingStatusTimeout?.cancel()
+            pendingStatusTimeout = nil
         }
     }
 
@@ -287,13 +347,13 @@ final class BufferFind: NSObject {
         guard isVisible else { return }
         let total = matches.count == 1 ? "1 match" : "\(matches.count) matches"
         let detail = selected.map { "\($0 + 1) of \(matches.count)" } ?? total
-        showStatus(field.value.isEmpty ? "" : matches.isEmpty ? "No results" : detail, hasMatches: !matches.isEmpty)
+        showStatus(field.stringValue.isEmpty ? "" : matches.isEmpty ? "No results" : detail, hasMatches: !matches.isEmpty)
         document.resultDecorations.showOverlayMatches(in: editor.string, ranges: matches,
                                                       selected: selected.map { matches[$0] })
     }
 
     private func showStatus(_ text: String, hasMatches: Bool = false) {
-        count.stringValue = text
+        if count.stringValue != text { count.stringValue = text }
         previous.isEnabled = hasMatches
         next.isEnabled = hasMatches
     }
@@ -301,7 +361,7 @@ final class BufferFind: NSObject {
     private func button(_ symbol: String, _ label: String, _ action: Selector) -> NSButton {
         let button = NSButton(image: NSImage(systemSymbolName: symbol, accessibilityDescription: label)!,
                               target: self, action: action)
-        button.bezelStyle = .accessoryBarAction
+        button.isBordered = false
         button.controlSize = .small
         button.toolTip = label
         button.setAccessibilityLabel(label)
@@ -314,44 +374,4 @@ final class BufferFind: NSObject {
     @objc private func goForward(_ sender: Any?) { move(by: 1) }
     @objc private func showSidebar(_ sender: Any?) { document.performFind(.findInSidebar) }
     @objc private func closeFind(_ sender: Any?) { dismiss() }
-}
-
-private final class BufferFindBar: NSVisualEffectView {
-    private let row = NSStackView()
-    private var compactWidths: [NSLayoutConstraint] = []
-
-    func install(_ field: FindInput, actions: NSStackView) {
-        material = .popover
-        blendingMode = .withinWindow
-        state = .active
-        wantsLayer = true
-        layer?.cornerRadius = 10
-        layer?.masksToBounds = true
-        row.spacing = 4
-        row.alignment = .top
-        row.orientation = .horizontal
-        row.addArrangedSubview(field)
-        row.addArrangedSubview(actions)
-        row.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(row)
-        compactWidths = [field.widthAnchor.constraint(equalTo: row.widthAnchor),
-                         actions.widthAnchor.constraint(equalTo: row.widthAnchor)]
-        NSLayoutConstraint.activate([
-            row.topAnchor.constraint(equalTo: topAnchor, constant: 5),
-            row.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -5),
-            row.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 5),
-            row.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -5),
-        ])
-    }
-
-    override func setFrameSize(_ newSize: NSSize) {
-        super.setFrameSize(newSize)
-        guard newSize.width > 0 else { return }
-        let orientation: NSUserInterfaceLayoutOrientation = newSize.width < 330 ? .vertical : .horizontal
-        guard row.orientation != orientation else { return }
-        row.orientation = orientation
-        if orientation == .horizontal { NSLayoutConstraint.deactivate(compactWidths) }
-        row.alignment = orientation == .horizontal ? .top : .leading
-        if orientation == .vertical { NSLayoutConstraint.activate(compactWidths) }
-    }
 }

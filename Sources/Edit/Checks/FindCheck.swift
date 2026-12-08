@@ -128,27 +128,81 @@ enum FindCheck {
         }
 
         try openFind()
-        let input = try require(window.firstResponder as? FindFieldTextView, "Command-F focuses in-buffer Find")
-        try expect(input.placeholder == "Find in Current Buffer" && input.string == "cat" && input.selectedRange() == first,
+        let field = try require(descendant(of: window.contentView, type: NSSearchField.self) {
+            $0.currentEditor() === window.firstResponder
+        }, "Command-F focuses the native search field")
+        let input = try require(field.currentEditor() as? NSTextView, "in-buffer Find editor")
+        try expect(field.placeholderString == "Find in Current Buffer" && input.string == "cat" && input.selectedRange() == first,
                    "Command-F seeds a single-line selection and selects the whole query")
         window.layoutIfNeeded()
         try expect(!document.isSidebarVisible && scroll.visibleContentOrigin == viewport &&
                    scroll.convert(scroll.bounds, to: nil) == editorFrame && editor.selectedRange() == first,
                    "opening in-buffer Find keeps the editor position, size, and selection")
-        try expect(input.undoManager !== editor.undoManager, "the overlay owns its query Undo history")
+        let undo = try require(input.undoManager, "the overlay has query Undo")
+        try expect(undo !== editor.undoManager, "the overlay owns its query Undo history")
         try await waitUntil("initial active match and count") { status("1 of 3") }
+        let controls = try ["Match Case", "Whole Word", "Regular Expression", "Previous Match", "Next Match",
+                            "Open in Sidebar", "Close Find"].map { try button($0) }
+        func frames() -> [NSRect] {
+            window.layoutIfNeeded()
+            return ([field] + controls).map { $0.convert($0.bounds, to: nil) }
+        }
+        let initial = frames()
+        try expect(initial[1...3].allSatisfy { $0.minY <= initial[0].midY && $0.maxY >= initial[0].midY } &&
+                   initial[4...].allSatisfy { $0.maxY <= initial[0].minY },
+                   "options line up with the search field and navigation sits below it")
+        let highlights = document.resultDecorations.visibleHighlightsForCheck
+        let originalTitle = window.title
+        let (updates, resume) = AsyncStream<Void>.makeStream()
+        var held = false
+        document.beforePublishingBufferFindForCheck = {
+            held = true
+            for await _ in updates { break }
+        }
+        defer { resume.finish(); document.beforePublishingBufferFindForCheck = nil }
+        input.keyDown(with: try event(7, "x"))
+        try await waitUntil("hold the typed query") { held }
+        try expect(status("1 of 3") && !highlights.isEmpty && document.resultDecorations.visibleHighlightsForCheck == highlights &&
+                   frames() == initial && window.title == originalTitle,
+                   "typing retains the last complete count, highlights and control positions until publication")
+        resume.finish()
+        document.beforePublishingBufferFindForCheck = nil
+        try await waitUntil("publish no matches") { status("No results") }
+        try expect(frames() == initial && document.resultDecorations.visibleHighlightsForCheck.isEmpty &&
+                   window.title == originalTitle, "the first no-results frame updates highlights without moving controls")
+
+        let (slow, finish) = AsyncStream<Void>.makeStream()
+        document.beforePublishingBufferFindForCheck = { for await _ in slow { break } }
+        defer { finish.finish() }
+        input.insertText(String(repeating: "s", count: 80), replacementRange: input.selectedRange())
+        try expect(status("No results") && frames() == initial, "a longer miss never flashes Searching or resizes Find")
+        try await waitUntil("show pending feedback for a slow query") { status("Searching…") }
+        try expect(frames() == initial, "pending feedback keeps the same field and button positions")
+        finish.finish()
+        document.beforePublishingBufferFindForCheck = nil
+        try await waitUntil("finish the slow miss") { status("No results") }
+        try shortcut(36, "\r", .control)
+        try expect(input.string.hasSuffix("\n") && field.stringValue == input.string && frames() == initial,
+                   "Control-Return inserts a line break without growing Find")
+        input.replaceAllTextUndoably(with: "first\nsecond")
+        try await waitUntil("match a multiline query") { status("1 of 1") }
+        try expect(frames() == initial && editor.selectedRange() == (source as NSString).range(of: "first\nsecond"),
+                   "multiline text scrolls inside the same field")
+        input.replaceAllTextUndoably(with: "cat")
+        try await waitUntil("restore the initial matches") { status("1 of 3") }
         input.setSelectedRange(NSRange(location: 2, length: 0))
         try openFind()
         try expect(window.firstResponder === input && input.selectedRange() == first,
                    "repeated Command-F reselects the full query")
 
         try button("Match Case").performClick(nil)
+        try await waitUntil("case-insensitive substring count") { status("1 of 4") }
         try shortcut(13, "w", [.command, .option])
         try await waitUntil("whole-word, case-insensitive count") { status("1 of 3") }
         let uppercase = (source as NSString).range(of: "CAT")
         let last = (source as NSString).range(of: "cat.")
         let third = NSRange(location: last.location, length: 3)
-        input.keyDown(with: try event(36, "\r", .shift))
+        try shortcut(36, "\r", .shift)
         try expect(editor.selectedRange() == third, "Shift-Return wraps to the last match")
         input.keyDown(with: try event(36, "\r"))
         try expect(editor.selectedRange() == first && window.firstResponder === input,
@@ -157,10 +211,10 @@ enum FindCheck {
         try expect(editor.selectedRange() == uppercase, "Return advances to the next whole-word match")
         try shortcut(36, "\r", .option)
         try expect(window.firstResponder === editor && editor.selectedRange() == uppercase &&
-                   Set(editor.caretSelections) == Set([first, uppercase, third]) && !input.isHiddenOrHasHiddenAncestor,
+                   Set(editor.caretSelections) == Set([first, uppercase, third]) && !field.isHiddenOrHasHiddenAncestor,
                    "Option-Return selects all exact matches, keeps the primary match, and leaves Find visible")
         try shortcut(53, "\u{1b}", [])
-        try expect(input.isHiddenOrHasHiddenAncestor && window.firstResponder === editor &&
+        try expect(field.isHiddenOrHasHiddenAncestor && window.firstResponder === editor &&
                    editor.caretSelections.count == 3 && editor.string == source,
                    "Escape dismisses Find and preserves the multicursor selections")
         document.performFind(.next)
@@ -168,9 +222,20 @@ enum FindCheck {
 
         let second = (source as NSString).range(of: "second")
         editor.setCaretSelections([NSRange(location: second.location + 2, length: 0)])
+        // Synthetic commands can share an AppKit event group with the preceding typing.
+        undo.removeAllActions()
+        undo.groupsByEvent = false
+        undo.beginUndoGrouping()
         try openFind()
+        undo.endUndoGrouping()
+        undo.groupsByEvent = true
         try expect(input.string == "second" && input.selectedRange() == NSRange(location: 0, length: 6),
                    "Command-F seeds the word under the caret")
+        undo.undo()
+        try expect(input.string == "cat" && field.stringValue == "cat" && editor.string == source,
+                   "Undo after reopening restores the previous query without editing the document")
+        undo.redo()
+        try expect(input.string == "second", "Redo restores the seeded query")
         window.makeFirstResponder(editor)
         editor.setCaretSelections([(source as NSString).range(of: "first\nsecond")])
         try openFind()
@@ -184,6 +249,7 @@ enum FindCheck {
                    "regex seeding escapes a literal selection and selects the entire escaped query")
         input.replaceAllTextUndoably(with: "[")
         try await waitUntil("invalid in-buffer regex") { status("Invalid regex") }
+        try expect(frames() == initial, "an invalid regex leaves both rows in place")
         input.replaceAllTextUndoably(with: "cat")
         try await waitUntil("current query supersedes the invalid regex") { status("3 of 3") }
         window.layoutIfNeeded()
@@ -192,10 +258,10 @@ enum FindCheck {
         let normalSize = window.frame.size
         window.setContentSize(NSSize(width: 295, height: 385))
         window.layoutIfNeeded()
-        let narrowActions = try ["Match Case", "Whole Word", "Regular Expression", "Previous Match", "Next Match",
-                                 "Open in Sidebar", "Close Find"].map { try button($0) }
         let content = document.editorContentView
-        try expect(narrowActions.allSatisfy { content.bounds.contains($0.convert($0.bounds, to: content)) },
+        try expect(([field] + controls).allSatisfy {
+            !$0.isHiddenOrHasHiddenAncestor && !$0.bounds.isEmpty && content.bounds.contains($0.convert($0.bounds, to: content))
+        },
                    "every Find control stays inside a narrow editor pane")
         window.setFrame(NSRect(origin: window.frame.origin, size: normalSize), display: false)
 
@@ -237,7 +303,7 @@ enum FindCheck {
                    "Command-F leaves existing Workspace scope and layout in place")
         try button("Open in Sidebar").performClick(nil)
         let sidebarInput = try require(window.firstResponder as? FindFieldTextView, "handoff focuses sidebar Find")
-        try expect(input.isHiddenOrHasHiddenAncestor && sidebarInput !== input &&
+        try expect(field.isHiddenOrHasHiddenAncestor && sidebarInput !== input &&
                    document.findScope == .buffer && sidebarInput.string == "cat" &&
                    sidebarInput.selectedRange() == first &&
                    document.findSettings.options == FindOptions(caseSensitive: false, wholeWord: true, regularExpression: true),

@@ -2229,7 +2229,7 @@ final class ControlPanel: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSTab
         undo.groupsByEvent = true
         probe.window.makeFirstResponder(probe.editor)
         guard intercept(key("f", 3, .command)) == nil, document == nil,
-              let find = probe.window.firstResponder as? FindFieldTextView, find.string == "one",
+              let find = probe.window.firstResponder as? InputFieldEditor, find.string == "one",
               find.selectedRange() == NSRange(location: 0, length: 3) else {
             throw CheckFailure.shortcutEscaped
         }

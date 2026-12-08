@@ -1197,7 +1197,7 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
         let area = editorContentView.safeAreaLayoutGuide
         bar.translatesAutoresizingMaskIntoConstraints = false
         editorContentView.addSubview(bar, positioned: .above, relativeTo: nil)
-        let preferredWidth = bar.widthAnchor.constraint(equalToConstant: 400)
+        let preferredWidth = bar.widthAnchor.constraint(equalToConstant: 324)
         preferredWidth.priority = .defaultHigh
         NSLayoutConstraint.activate([
             bar.topAnchor.constraint(equalTo: area.topAnchor, constant: 8),
@@ -2771,7 +2771,7 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
 
     func windowWillReturnFieldEditor(_ sender: NSWindow, to client: Any?) -> Any? {
         if let field = client as? SidebarFileTree.NameField { return field.nameEditor }
-        return markdownPreview?.fieldEditor(for: client)
+        return bufferFind?.fieldEditor(for: client) ?? markdownPreview?.fieldEditor(for: client)
     }
 
     var canFocusSelection: Bool { markdownPreview == nil && canReplaceBuffer && hasEditableTextDocument && editor.canFocusSelection }

@@ -95,9 +95,6 @@ final class FindInput: NSView, NSTextViewDelegate {
     private lazy var inputHeight = heightAnchor.constraint(equalToConstant: rowHeight)
     var onChange: (() -> Void)?
     var onReturn: (() -> Void)?
-    var onShiftReturn: (() -> Void)? {
-        didSet { input.onShiftReturn = onShiftReturn }
-    }
     var onEscape: (() -> Void)?
 
     var value: String { input.string }
@@ -272,7 +269,6 @@ final class FindFieldTextView: NSTextView {
     var singleLine = false
     var onFocusChange: (() -> Void)?
     var onReturn: (() -> Void)?
-    var onShiftReturn: (() -> Void)?
     var onEscape: (() -> Void)?
 
     override func draw(_ dirtyRect: NSRect) {
@@ -325,12 +321,7 @@ final class FindFieldTextView: NSTextView {
                     return
                 }
                 if modifiers == .shift {
-                    if let onShiftReturn { onShiftReturn() }
-                    else if !singleLine { insertNewline(nil) }
-                    return
-                }
-                if modifiers == .control, onShiftReturn != nil, !singleLine {
-                    insertNewline(nil)
+                    if !singleLine { insertNewline(nil) }
                     return
                 }
             }

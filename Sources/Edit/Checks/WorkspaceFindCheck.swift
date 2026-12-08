@@ -43,12 +43,12 @@ enum WorkspaceFindCheck {
         }
         _ = try await app.openFile(root, in: document)
         document.performFind(.find)
-        let overlay = try require(window.firstResponder as? FindFieldTextView, "Command-F on No File Open")
+        let overlay = try require(window.firstResponder as? NSTextView, "Command-F on No File Open")
         let overlayRegex = try require(descendant(in: window.contentView, of: NSButton.self) {
             $0.toolTip == "Regular Expression" && !$0.isHiddenOrHasHiddenAncestor
         }, "regular expression option in the overlay")
         overlayRegex.performClick(nil)
-        set("^", in: overlay)
+        overlay.replaceAllTextUndoably(with: "^")
         try expect(document.showsEmptyFolder && !document.isSidebarVisible && fieldValue("No results", in: window),
                    "Command-F searches zero buffers on No File Open, including with a zero-width regex")
         overlayRegex.performClick(nil)
