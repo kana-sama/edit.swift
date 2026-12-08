@@ -6,6 +6,7 @@ import SwiftTerm
 enum TerminalCheck {
     static func run(in app: Edit, captureOverview: (NSWindow) throws -> Void = { _ in },
                     capture: (NSWindow) throws -> Void = { _ in }) async throws {
+        try await checkAppearance(in: app)
         try await checkShellDescriptorInheritance(in: app)
         try await checkLiveSessionAdoption(in: app)
         let document = app.makeDocument()
@@ -1689,6 +1690,81 @@ enum TerminalCheck {
         try await waitFor("read a real PTY command’s output in its requested directory") {
             containsText("edit-pty:terminal-pty", in: terminal) && terminal.process.running
         }
+    }
+
+    private static func checkAppearance(in app: Edit) async throws {
+        let document = app.makeDocument()
+        let window = document.window
+        defer { window.close() }
+        window.appearance = NSAppearance(named: .darkAqua)
+        document.showTerminal()
+        let shell = try require(window.firstResponder as? LocalProcessTerminalView, "find the shell for the appearance check")
+        try await checkShell(in: shell)
+        let pid = shell.process.shellPid
+        document.togglePanel(.right)
+        try PanelSessionCheck.fill(.tests, in: document)
+        let tests = try require(window.firstResponder as? LocalProcessTerminalView, "find the Tests terminal")
+        window.layoutIfNeeded()
+        let fixture = "\u{1B}[2J\u{1B}[HMMMMMMMM\r\n\u{1B}[38;2;15;200;220mMMMMMMMM\u{1B}[0m\r\n"
+        for terminal in [shell, tests] {
+            terminal.suspendsRenderingWhenNotVisible = false
+            terminal.setCursorStyle(.steadyBlock)
+            terminal.feed(text: fixture)
+        }
+
+        func renders(_ terminal: LocalProcessTerminalView, dark: Bool) -> Bool {
+            // An unordered window has no display link ticks. Prepare the frame as SwiftTerm does on reveal.
+            terminal.viewDidUnhide()
+            let cursor = terminal.caretFrame
+            guard abs(cursor.maxY + 2 * cursor.height - terminal.bounds.maxY) < 1,
+                  let layer = terminal.subviews.first(where: { $0.frame == cursor })?.layer,
+                  let space = CGColorSpace(name: CGColorSpace.sRGB),
+                  let context = CGContext(data: nil, width: Int(ceil(cursor.width)), height: Int(ceil(cursor.height)),
+                                          bitsPerComponent: 8, bytesPerRow: 0, space: space,
+                                          bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return false }
+            func samples(in bitmap: NSBitmapImageRep, matching predicate: (NSColor) -> Bool) -> Bool {
+                for y in 0..<bitmap.pixelsHigh {
+                    for x in 0..<bitmap.pixelsWide {
+                        guard let color = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB),
+                              color.alphaComponent > 0.7 else { continue }
+                        if predicate(color) { return true }
+                    }
+                }
+                return false
+            }
+            func isForeground(_ color: NSColor) -> Bool {
+                let level = color.redComponent
+                return abs(level - color.blueComponent) < 0.03 && (dark ? level > 0.8 : level < 0.2)
+            }
+            let text = NSRect(x: cursor.minX, y: cursor.minY + 2 * cursor.height,
+                              width: 8 * cursor.width, height: cursor.height)
+            let coloredText = text.offsetBy(dx: 0, dy: -cursor.height)
+            guard let regular = terminal.bitmapImageRepForCachingDisplay(in: text),
+                  let colored = terminal.bitmapImageRepForCachingDisplay(in: coloredText) else { return false }
+            terminal.cacheDisplay(in: text, to: regular)
+            terminal.cacheDisplay(in: coloredText, to: colored)
+            // The caret paints through its layer delegate, outside the view bitmap.
+            layer.delegate?.draw?(layer, in: context)
+            guard let caret = context.makeImage() else { return false }
+            return samples(in: regular, matching: isForeground)
+                && samples(in: NSBitmapImageRep(cgImage: caret), matching: isForeground)
+                && samples(in: colored) { color in
+                    let green = color.greenComponent
+                    return green - color.redComponent > 0.15 && (dark ? green > 0.65 : green < 0.62)
+                }
+        }
+
+        for appearance: NSAppearance.Name in [.darkAqua, .aqua, .darkAqua] {
+            window.appearance = NSAppearance(named: appearance)
+            window.layoutIfNeeded()
+            for (name, terminal) in [("shell", shell), ("Tests", tests)] {
+                try await waitFor("redraw existing \(name) text and cursor in \(appearance.rawValue)") {
+                    renders(terminal, dark: appearance == .darkAqua)
+                }
+            }
+        }
+        try expect(shell.process.running && shell.process.shellPid == pid && window.firstResponder === tests,
+                   "preserve the running shell and Tests focus through both appearance changes")
     }
 
     private static func checkShellDescriptorInheritance(in app: Edit) async throws {

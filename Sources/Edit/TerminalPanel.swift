@@ -1499,8 +1499,6 @@ final class TerminalPane: NSView, LocalProcessTerminalViewDelegate {
         }
         if liveTerminal == nil, restoredState?.isShellFrozen == true { terminal.freezeShell() }
         if liveTerminal == nil {
-            terminal.configureNativeColors()
-            terminal.backgroundOpacity = 0
             terminal.scrollerStyle = .overlay
             let pointSize = restoredState?.pointSize ?? Self.defaultFontSize
             setFontSize(pointSize.isFinite ? min(72, max(6, pointSize)) : Self.defaultFontSize)

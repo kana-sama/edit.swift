@@ -34,9 +34,12 @@ public final class TerminalSessionView: LocalProcessTerminalView {
     private var prompt = TerminalPrompt()
     private var startupPrompt: TerminalPrompt.Line?
     private var learningStartupPrompt = false
+    private var appearanceColors: (foreground: NSColor, background: NSColor, scheme: TerminalColorScheme)?
 
     public override init(frame: CGRect) {
         super.init(frame: frame)
+        effectiveAppearance.performAsCurrentDrawingAppearance { applyAppearanceColors() }
+        minimumContrastRatio = 4.5
         let reference = WeakReference(self)
         promptObservation = observeOscEvents { event in
             guard event.code == 133 else { return }
@@ -45,6 +48,39 @@ public final class TerminalSessionView: LocalProcessTerminalView {
     }
 
     public required init?(coder: NSCoder) { nil }
+
+    public override func viewDidChangeEffectiveAppearance() {
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            if appearanceColors != nil, !isPermanentlyClosed { applyAppearanceColors() }
+            super.viewDidChangeEffectiveAppearance()
+        }
+    }
+
+    private func applyAppearanceColors() {
+        guard let foreground = NSColor.textColor.usingColorSpace(.sRGB),
+              let background = NSColor.textBackgroundColor.usingColorSpace(.sRGB) else { return }
+        let previous = appearanceColors
+        // SwiftTerm stores the defaults as RGB and can echo them back as concrete colors.
+        if previous.map({ matchesDefault(nativeForegroundColor, $0.foreground) }) ?? true {
+            nativeForegroundColor = foreground
+        }
+        if previous.map({ matchesDefault(nativeBackgroundColor, $0.background) }) ?? true {
+            nativeBackgroundColor = background.withAlphaComponent(0)
+        }
+        let scheme: TerminalColorScheme = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            ? .dark : .light
+        appearanceColors = (foreground, background, scheme)
+        if previous?.scheme != scheme { updateColorScheme(scheme, notify: previous != nil) }
+    }
+
+    private func matchesDefault(_ color: NSColor, _ previousDefault: NSColor) -> Bool {
+        guard let color = color.usingColorSpace(.sRGB) else { return false }
+        // A terminal color round trip quantizes each RGB component to 16 bits.
+        let tolerance = 1.0 / 65_535
+        return abs(color.redComponent - previousDefault.redComponent) <= tolerance
+            && abs(color.greenComponent - previousDefault.greenComponent) <= tolerance
+            && abs(color.blueComponent - previousDefault.blueComponent) <= tolerance
+    }
 
     public func attachPane(delegate: any LocalProcessTerminalViewDelegate, detach: @escaping () -> Void) {
         detachPane()

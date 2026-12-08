@@ -28,6 +28,8 @@ Command-click a [local file link](../terminal-file-links/spec.md) in terminal ou
 
 A terminal uses the same emphasized header on focus as every other [panel frame](../panel-spaces/spec.md#arranging-a-space). Inset the shell and Tests viewport by 8 points on either side and 5 points vertically. The vertical inset yields in a short frame so the last available row stays readable. Fit the terminal grid and horizontal scrolling to that viewport. Focus changes preserve the terminal grid size.
 
+When macOS switches between light and dark appearance, update the default text and cursor colors in open shells and Tests, including their existing output. Keep the glass visible through the terminal background. Preserve the terminal's output and active processes. Adjust low-contrast text at render time while retaining the colors recorded in the terminal buffer.
+
 When a shell exits normally, including with a nonzero exit status, or fails to start, the frame becomes empty. A shell that ends by a signal, through Kill Terminal, or through [Stop in the Terminals card](../process-metrics/spec.md) leaves its frame frozen. Keep its scrollback available to read and copy. Block input and Clear Terminal while frozen. Show Restart below the output to start a fresh login shell in the same frame and working directory with its previous output. All other frames keep their sizes and running processes when one shell ends. Use Close Frame in the frame header to remove its place in the layout and end its shell.
 
 The terminal's context menu offers Copy, Paste, split right or down, Wrap Lines, Clear Terminal and Kill Terminal. Each action targets the clicked terminal. Splitting adds an empty frame. Copy uses the selection and Paste sends clipboard text to its running PTY. Clear Terminal uses the same behavior as Command-K. Use Shift with the contextual click if a terminal application has taken over mouse events.
@@ -41,6 +43,7 @@ With a terminal focused, Command-Plus or Command-Equal increases its text size, 
 ## Acceptance
 
 - Open a shell with Control and the physical key above Tab. Click the buffer or sidebar and use the shortcut again. Repeat from Control. Verify focus, hiding and restoring the same terminal.
+- Switch from light to dark appearance and back with a shell and a Tests frame open. Verify that existing output and the cursor stay readable and the shell keeps running.
 - Run a command and move the frame within and between panels. Check its PID, directory, scrollback and input. Run `exit` in a split. Verify the chooser appears there and its sibling keeps running.
 - Kill a shell by PID. Check that its frame keeps both scrollback and the last full-screen output, blocks input, and stays frozen on reopen. Click Restart and check that a fresh shell accepts input below the retained output.
 - Start a shell while Edit holds an open pipe. Close Edit's writer and verify the reader sees end of file while the shell stays alive.
