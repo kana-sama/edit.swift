@@ -96,7 +96,7 @@ enum RestartCheck {
         app.beforeCommitRuntimeForCheck = {
             await withCheckedContinuation { release = $0 }
         }
-        try await ControlPanel(app: app).checkRestart(in: draft)
+        try await ControlPanel(app: app).checkHotSwap(in: draft)
         do {
             try await wait("Hold the update before installing it") { release != nil }
             guard namedWindow.title == title, initial.editor.string == "Saved on restart\n",

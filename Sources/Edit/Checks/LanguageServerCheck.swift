@@ -10,7 +10,7 @@ enum LanguageServerCheck {
     static func run(in app: Edit, document: DocumentWindow, capture: (NSWindow) throws -> Void,
                     captureHover: (NSView, String) throws -> Void,
                     captureServers: (NSView, LanguageServerCommand) throws -> Void) async throws {
-        try checkCardMarginsOnOpen()
+        try await checkCardMarginsOnOpen()
         try checkHoverPlacement()
         try checkHoverLayout(in: document.window, capture: captureHover)
         try checkMarkdownBlocks(in: document.window, capture: captureHover)
@@ -453,7 +453,7 @@ enum LanguageServerCheck {
         try await wait("use PATH for a standalone document in the same project") { zls.supportsDefinition }
     }
 
-    private static func checkCardMarginsOnOpen() throws {
+    private static func checkCardMarginsOnOpen() async throws {
         // Stop at AppKit's presentation boundary, before it can order a separate window.
         final class UnorderedPopover: NSPopover {
             private var presented = false
@@ -462,7 +462,9 @@ enum LanguageServerCheck {
             override func close() { presented = false }
         }
         let native = UnorderedPopover()
-        let popover = LanguageServerStatusPopover(popover: native, perform: { _, _ in })
+        let monitor = ProcessUsageMonitor()
+        await monitor.prepareReadings(for: [])
+        let popover = LanguageServerStatusPopover(popover: native, monitor: monitor, perform: { _, _ in })
         let anchor = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 48, height: 32),
                               styleMask: .borderless, backing: .buffered, defer: true)
         anchor.isReleasedWhenClosed = false
@@ -470,18 +472,17 @@ enum LanguageServerCheck {
         anchor.ignoresMouseEvents = true
         anchor.contentView = popover.button
         defer { anchor.close() }
-        for servers: [LanguageServer] in [[.lean], [.lean], [.zls, .zigAnalyzer, .sourceKit]] {
+        for servers: [LanguageServer] in [[.lean], [.lean], [.zls, .zigAnalyzer, .sourceKit], [.zls, .odin]] {
             popover.update(servers.map { .init(server: $0, state: .ready, progress: [], enabled: [.stop, .restart]) })
             popover.button.performClick(nil)
-            let stack = popover.cardStackForCheck
-            guard native.isShown, stack.arrangedSubviews.count == servers.count + 1
+            let grid = popover.cardGridForCheck
+            let frames = popover.cardsForCheck.map { $0.convert($0.bounds, to: grid) }
+            guard native.isShown, frames.count == servers.count + 1
             else { throw Failure("prepare the server cards for presentation") }
-            for card in stack.arrangedSubviews {
-                let frame = card.convert(card.bounds, to: stack)
-                let leading = frame.minX - stack.bounds.minX
-                let trailing = stack.bounds.maxX - frame.maxX
-                try expect(!frame.isEmpty && leading > 0 && abs(leading - trailing) < 0.5,
-                           "keep equal outer margins on first open and reopen (left \(leading), right \(trailing))")
+            for (index, frame) in frames.enumerated() {
+                let margin = index.isMultiple(of: 2) ? frame.minX - grid.bounds.minX : grid.bounds.maxX - frame.maxX
+                try expect(!frame.isEmpty && abs(margin - 6) < 0.5,
+                           "keep equal outer grid margins on first open and reopen (margin \(margin))")
             }
             popover.close()
         }

@@ -7,17 +7,22 @@ final class ProcessUsageView: NSStackView {
     private let memory = Metric(name: "Memory", color: .systemPurple, minimumScale: 1,
                                 help: "Total physical memory footprint of the sampled processes.")
     private var pid: pid_t?
+    private var sampleTime: UInt64?
 
     init() {
         super.init(frame: .zero)
         identifier = .init("Edit.LanguageServer.usage")
-        orientation = .horizontal
-        alignment = .height
+        orientation = .vertical
+        alignment = .leading
         distribution = .fillEqually
-        spacing = 8
+        spacing = 4
         addArrangedSubview(cpu)
         addArrangedSubview(memory)
-        heightAnchor.constraint(equalToConstant: 22).isActive = true
+        NSLayoutConstraint.activate([
+            cpu.widthAnchor.constraint(equalTo: widthAnchor),
+            memory.widthAnchor.constraint(equalTo: widthAnchor),
+            heightAnchor.constraint(equalToConstant: 38),
+        ])
     }
 
     required init?(coder: NSCoder) { nil }
@@ -26,12 +31,14 @@ final class ProcessUsageView: NSStackView {
         if self.pid != pid { update(nil, pid: pid) }
     }
 
-    func update(_ usage: ProcessUsage?, pid: pid_t? = nil) {
+    func update(_ usage: ProcessUsage?, pid: pid_t? = nil, sampleTime: UInt64? = nil) {
+        if let sampleTime, self.sampleTime == sampleTime, pid == self.pid { return }
         if usage == nil || self.pid != pid {
             cpu.clear()
             memory.clear()
         }
         self.pid = pid
+        self.sampleTime = sampleTime
         let percent = usage?.cpuPercent
         cpu.update(percent, text: percent.map { String(format: "%.1f%%", $0) })
         let bytes = usage?.memoryBytes

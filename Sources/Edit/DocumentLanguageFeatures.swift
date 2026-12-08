@@ -79,9 +79,17 @@ final class DocumentLanguageFeatures: NSObject, NSUserInterfaceValidations {
     }
 
     private lazy var symbolRename = DocumentSymbolRename(document: document, app: app)
-    private lazy var status = LanguageServerStatusPopover(perform: { [weak self] server, command in
-        self?.perform(command, for: server)
-    })
+    private lazy var status = LanguageServerStatusPopover(
+        monitor: app.processUsage,
+        editorActionsEnabled: { [weak app] in app?.canRunEditorActions == true },
+        performEditorAction: { [weak app] action in
+            switch action {
+            case .hotSwap: app?.hotSwapEdit(nil)
+            case .restart: app?.restartEdit(nil)
+            }
+        },
+        perform: { [weak self] server, command in self?.perform(command, for: server) }
+    )
     var statusButton: NSButton { status.button }
 #if EDIT_AGENT_CHECKS
     var statusPopoverForCheck: NSView? { status.contentForCheck }

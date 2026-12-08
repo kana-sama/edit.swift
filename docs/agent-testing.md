@@ -26,7 +26,8 @@ Use separate fresh directories via `EDIT_BUILD_DIR` and `EDIT_SDK_CACHE_DIR` to 
 
 ## Focused checks
 
-- `./script/check --only restart` publishes a second editor module at the disposable agent bundle's launch path and runs Restart Edit from Command Mode. It checks the same windows and shell in the replacement editor, including input and output after the update.
+- `./script/check --only restart` publishes a second editor module at the disposable agent bundle's launch path and runs Hot Swap Edit from Command Mode. It checks the same windows and shell in the replacement editor, including input and output after the update.
+- `./script/check --only full-restart` chooses Restart Edit in the menu and verifies that a new process restores the session. It checks session-save and launch failures in the original process.
 - `./script/check --only process-metrics [screenshot-path]` checks the entire editor process tree, a server subtree, and starting and stopping native popover sampling. The optional PNG captures the cards with live measurements.
 - `./script/check --only editor [screenshot-path]` checks editing, multiple carets, viewport resizing, zoom, word wrap, and active-line painting. The optional PNG captures the initial editor fixture. The `-word-wrap.png` and `-word-wrap-sidebar.png` captures show the wrapped buffer at two widths.
 - `./script/check --only syntax [screenshot-path]` checks bundled grammars, first-frame drawing, and Tree-sitter-only editing in every syntax mode while a background result is held. With a screenshot path it captures the first edited JSON frame, plus `-starting.png` before typing and `-settled.png` after the background result arrives.

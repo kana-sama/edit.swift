@@ -1,0 +1,102 @@
+import AppKit
+import Darwin
+
+@MainActor
+enum FullRestartCheck {
+    private struct Failure: LocalizedError {
+        let errorDescription: String?
+
+        init(_ message: String) {
+            errorDescription = message
+        }
+    }
+
+    static func run(in app: Edit, initial: DocumentWindow, store: SessionStore, restoring: Bool) async throws {
+        let root = store.url.deletingLastPathComponent()
+        let bundle = root.appending(path: "Edit Agent.app", directoryHint: .isDirectory)
+        guard Bundle.main.bundleIdentifier == "dev.edit-swift.Edit.agent",
+              bundle.resolvingSymlinksInPath() == Bundle.main.bundleURL.resolvingSymlinksInPath(),
+              !NSApp.isActive, let screen = NSScreen.main?.visibleFrame else {
+            throw Failure("Expected the hidden full restart fixture and a display")
+        }
+        let pidFile = root.appending(path: "original-pid")
+        let file = FileBuffer.canonicalURL(root).appending(path: "Notes.txt")
+        let first = CGRect(x: screen.minX + 20, y: screen.minY + 40, width: 630, height: 400)
+        let second = CGRect(x: screen.minX + 95, y: screen.minY + 70, width: 710, height: 460)
+        let selection = NSRange(location: 2, length: 4)
+        if restoring {
+            let originalPID = try String(contentsOf: pidFile, encoding: .utf8)
+            initial.window.close()
+            await app.restoreStartupSession(from: app.readStartupSession(from: store))
+            let windows = app.documents
+            let restored = originalPID != String(getpid()) && windows.map(\.window.frame) == [first, second]
+                && windows.first?.fileURL == file && windows.first?.editor.string == "Saved on restart\n"
+                && windows.first?.editor.selectedRange() == selection
+                && windows.last?.editor.string == "Untitled draft" && windows.last?.window.isDocumentEdited == true
+                && !NSApp.isActive && windows.allSatisfy { !$0.window.isVisible }
+            let report = restored ? "Restarted in a new process with both windows, selection and draft.\n"
+                : "Full restart did not restore the new process, both windows, selection and draft.\n"
+            try report.write(to: root.appending(path: "full-restart-result"), atomically: true, encoding: .utf8)
+            return
+        }
+
+        try String(getpid()).write(to: pidFile, atomically: true, encoding: .utf8)
+        try Data().write(to: file)
+        guard await app.openFiles([file], in: initial) else { throw Failure("Open the full restart fixture") }
+        initial.editor.insertText("Saved on restart\n", replacementRange: .init(location: 0, length: 0))
+        initial.editor.setSelectedRange(selection)
+        initial.window.setFrame(first, display: false)
+        let draft = app.makeDocument()
+        draft.editor.insertText("Untitled draft", replacementRange: .init(location: 0, length: 0))
+        draft.window.setFrame(second, display: false)
+
+        // A directory at the session path prevents the atomic save.
+        try FileManager.default.createDirectory(at: store.url, withIntermediateDirectories: false)
+        try await runRestart()
+        guard !app.isQuitting, initial.editor.isEditable, draft.editor.isEditable else {
+            throw Failure("Continue editing when a full restart cannot save the session")
+        }
+        try FileManager.default.removeItem(at: store.url)
+
+        let incomplete = root.appending(path: "Incomplete.app", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: incomplete, withIntermediateDirectories: false)
+        try swap(incomplete, with: bundle)
+        do {
+            try await runRestart()
+        } catch {
+            try swap(incomplete, with: bundle)
+            throw error
+        }
+        try swap(incomplete, with: bundle)
+        guard !app.isQuitting, initial.editor.isEditable, draft.editor.isEditable,
+              try store.read()?.documents.last?.draft == "Untitled draft", !NSApp.isActive else {
+            throw Failure("Keep the windows, editable buffers and draft when launching fails")
+        }
+        try await runRestart()
+        throw Failure("The original process did not terminate after a full restart")
+    }
+
+    private static func swap(_ first: URL, with second: URL) throws {
+        guard renamex_np(first.path, second.path, UInt32(RENAME_SWAP)) == 0 else {
+            throw Failure("Swap the staged bundle with the launch path")
+        }
+    }
+
+    private static func runRestart() async throws {
+        // Deliver the action outside the main dispatch queue so AppKit's nested
+        // termination run loop can complete the asynchronous session save.
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            RunLoop.main.perform {
+                MainActor.assumeIsolated {
+                    guard let menu = NSApp.mainMenu?.items.first?.submenu,
+                          let item = menu.item(withTitle: "Restart Edit") else {
+                        continuation.resume(throwing: Failure("Find Restart Edit in the application menu"))
+                        return
+                    }
+                    menu.performActionForItem(at: menu.index(of: item))
+                    continuation.resume()
+                }
+            }
+        }
+    }
+}

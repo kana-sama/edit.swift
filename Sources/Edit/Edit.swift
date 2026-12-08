@@ -126,6 +126,7 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
     private weak var openPanelDocument: DocumentWindow?
     private(set) lazy var recentFiles = RecentFiles(url: recentHistoryURL)
     lazy var jjChanges = JJChangeMonitor()
+    let processUsage = ProcessUsageMonitor()
     lazy var sourceControlRevsets = SourceControlRevsetStore(url: storageFolder.appending(path: "jujutsu-revsets.json"))
     lazy var scratchStore = ScratchStore(
         root: storageFolder.appending(path: "Scratches", directoryHint: .isDirectory),
@@ -157,6 +158,7 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
     private(set) var documents: [DocumentWindow] = []
     private(set) var isQuitting = false
     private var awaitingTerminationReply = false
+    private var restartRequested = false
     private(set) var aboutPanel: AboutEditPanel?
 
     private var focusedDocument: DocumentWindow? {
@@ -277,6 +279,7 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
 
     private func connectApplication(_ app: NSApplication) {
         app.delegate = self
+        processUsage.start()
         (app as? EditApplication)?.resolveClickCursor = EditApplication.clickCursor
         installMenus(in: app)
         windowEventMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .leftMouseDown, .rightMouseDown]) { [weak self] event in
@@ -444,7 +447,9 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
     func menuWillOpen(_ menu: NSMenu) {
         activeDocument?.requestAutosave()
         if menu is ApplicationMenu {
-            menu.items.first { $0.action == #selector(restartEdit(_:)) }?.isEnabled = canRestart
+            for item in menu.items where item.action == #selector(hotSwapEdit(_:)) || item.action == #selector(restartEdit(_:)) {
+                item.isEnabled = canRunEditorActions
+            }
         }
         if menu === focusJujutsuItem?.menu || menu === findPreviousItem?.menu { updateJujutsuShortcut() }
         guard let recentMenu, menu === recentMenu || menu === recentMenu.supermenu else { return }
@@ -1072,7 +1077,7 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
         case #selector(showLanguageModes(_:)), #selector(showDocumentSymbols(_:)):
             return activeDocument.map { $0.hasTextDocument && $0.window.attachedSheet == nil } ?? false
         case #selector(newWindow(_:)), #selector(showAbout(_:)): return true
-        case #selector(restartEdit(_:)): return canRestart
+        case #selector(hotSwapEdit(_:)), #selector(restartEdit(_:)): return canRunEditorActions
         case #selector(openDocument(_:)):
             return openFilePanel?.isOpening == true || activeDocument?.canReplaceBuffer == true
         case #selector(openRecentDocument(_:)), #selector(openRecentWorktree(_:)):
@@ -1113,19 +1118,26 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
             !documents.contains { $0.isBusy || $0.window.attachedSheet != nil }
     }
 
-    private var canRestart: Bool {
+    var canRunEditorActions: Bool {
         !isQuitting && startup == nil && !documents.isEmpty && canTerminate &&
             enteringFullScreen == nil && pendingFullScreen.isEmpty && !processingExternalRequests &&
             !documents.contains(where: \.isChangingFullScreen)
     }
 
-    @objc func restartEdit(_ sender: Any?) {
-        guard canRestart else { return }
+    @objc func hotSwapEdit(_ sender: Any?) {
+        guard canRunEditorActions else { return }
         Task { await replaceEditorRuntime() }
     }
 
+    @objc func restartEdit(_ sender: Any?) {
+        guard canRunEditorActions else { return }
+        restartRequested = true
+        defer { restartRequested = false }
+        NSApp.terminate(sender)
+    }
+
     func replaceEditorRuntime() async {
-        guard canRestart else { return }
+        guard canRunEditorActions else { return }
         isQuitting = true
         openFilePanel?.cancel()
         controlPanel?.dismiss(restoreFocus: true)
@@ -1137,7 +1149,7 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
             let info = try runtimeLoader.readBuildInfo()
             guard let hostVersion = info["EditHostVersion"] as? String,
                   hostVersion == runtimeLoader.buildInfo["EditHostVersion"] as? String else {
-                throw RestartFailure("This update changes the window and terminal host. Quit and reopen Edit to use it.")
+                throw RestartFailure("This update changes the window and terminal host. Use Restart Edit to apply it.")
             }
             let next = try runtimeLoader.makeRuntime(from: info)
             for document in documents { await document.flushAutosave() }
@@ -1153,15 +1165,16 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
             await beforeCommitRuntimeForCheck?()
 #endif
             try await writeSession(snapshot)
-            guard externalRequests.isEmpty else { throw RestartFailure("A new file request arrived. Try Restart Edit again.") }
+            guard externalRequests.isEmpty else { throw RestartFailure("A new file request arrived. Try Hot Swap Edit again.") }
             guard canTerminate, documents.map(ObjectIdentifier.init) == documentIDs,
                   documents.map(\.editGeneration) == revisions, documents.map(\.openRequestGeneration) == openGenerations,
                   !documents.contains(where: \.isChangingFullScreen) else {
-                throw RestartFailure("A window changed while preparing the update. Try Restart Edit again.")
+                throw RestartFailure("A window changed while preparing the update. Try Hot Swap Edit again.")
             }
             let windows = documents.map { $0.runtimeWindow() }
             if let windowEventMonitor { NSEvent.removeMonitor(windowEventMonitor) }
             windowEventMonitor = nil
+            processUsage.stop()
             aboutPanel?.close()
             let oldDocuments = documents
             PanelLayout.withoutAnimation {
@@ -1174,7 +1187,7 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
         } catch {
             isQuitting = false
             for document in documents { document.editor.isEditable = document.hasEditableTextDocument }
-            await activeDocument?.showError("Could Not Restart Edit", detail: error.localizedDescription)
+            await activeDocument?.showError("Could Not Hot Swap Edit", detail: error.localizedDescription)
             processExternalRequests()
         }
     }
@@ -1231,8 +1244,27 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
         }
     }
 
+    private func launchReplacement() async throws {
+        // Resolve the current bundle on disk, which may have been replaced by the installer.
+        _ = try runtimeLoader.readBuildInfo()
+        let configuration = NSWorkspace.OpenConfiguration()
+        configuration.createsNewApplicationInstance = true
+#if EDIT_AGENT_CHECKS
+        if isAgentCheck {
+            configuration.activates = false
+            configuration.addsToRecentItems = false
+            configuration.arguments = ["--agent-check", "--only", "full-restart-restore"]
+            configuration.environment = ["TMPDIR": storageFolder.path + "/"]
+        }
+#endif
+        let replacement = try await NSWorkspace.shared.openApplication(at: runtimeLoader.applicationURL,
+                                                                        configuration: configuration)
+        guard replacement.processIdentifier != getpid() else { throw CocoaError(.executableLoad) }
+    }
+
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        if isAgentCheck { return .terminateNow }
+        let restart = restartRequested
+        if isAgentCheck && !restart { return .terminateNow }
         if isQuitting { return awaitingTerminationReply ? .terminateLater : .terminateCancel }
         guard canTerminate else { return .terminateCancel }
         // Quitting before any window has opened must not overwrite the saved session.
@@ -1258,6 +1290,7 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
                 documents[index].rememberFilePosition(session.documents[index].editorPosition)
             }
             await recentFiles.finishWrites()
+            var failureTitle = "Could Not Save Session"
             do {
                 try await writeSession(session)
                 if sender.isActive, let document = activeDocument {
@@ -1268,6 +1301,13 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
                                                     "\n\nYour edits are available as drafts the next time you open Edit.")
                     }
                 }
+                if restart {
+                    failureTitle = "Could Not Restart Edit"
+                    guard externalRequests.isEmpty else {
+                        throw RestartFailure("A new file request arrived. Try Restart Edit again.")
+                    }
+                    try await launchReplacement()
+                }
                 for document in documents { document.languageFeatures.close() }
                 sender.reply(toApplicationShouldTerminate: true)
             } catch {
@@ -1275,12 +1315,13 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
                 awaitingTerminationReply = false
                 for document in documents {
                     document.editor.isEditable = document.hasEditableTextDocument
-                    if !document.window.isVisible { document.window.orderFront(nil) }
+                    if !isAgentCheck && !document.window.isVisible { document.window.orderFront(nil) }
                 }
                 let document = activeDocument ?? makeDocument(placement: lastPlacement)
-                document.present()
+                if !isAgentCheck { document.present() }
                 sender.reply(toApplicationShouldTerminate: false)
-                await document.showError("Could Not Save Session", detail: error.localizedDescription)
+                await document.showError(failureTitle, detail: error.localizedDescription)
+                processExternalRequests()
             }
         }
         return .terminateLater
@@ -1857,6 +1898,7 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
         appMenu.autoenablesItems = false
         appMenu.addCommand("About Edit", #selector(showAbout(_:))).target = self
         appMenu.addItem(.separator())
+        appMenu.addCommand("Hot Swap Edit", #selector(hotSwapEdit(_:))).target = self
         appMenu.addCommand("Restart Edit", #selector(restartEdit(_:))).target = self
         appMenu.addItem(withTitle: "Quit Edit", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         menuBar.addItem(withTitle: appMenu.title, action: nil, keyEquivalent: "").submenu = appMenu
@@ -1994,6 +2036,9 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
             }
         case "restart":
             try await RestartCheck.run(in: self, initial: document, store: sessionStore)
+        case "full-restart", "full-restart-restore":
+            try await FullRestartCheck.run(in: self, initial: document, store: sessionStore,
+                                           restoring: scope == "full-restart-restore")
         case "shell-environment":
             try await ShellEnvironmentCheck.run()
         case "editor":

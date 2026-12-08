@@ -14,11 +14,11 @@ Edit runs [zig-analyzer and ZLS together](../zig-analyzer/spec.md) to show symbo
 
 Place an icon-only Language Servers button at the right edge of the document header. Show it when the folder has at least one recognized project. The glowing dot is green when all applicable servers are ready, red when all are stopped, unavailable, or failed, and yellow for partial readiness. Show [Language Server Progress](../lsp-progress/spec.md) while any server starts, stops, or reports work. Use the tooltip and accessibility label to expose the server state.
 
-Open one native popover anchored to the header button. Keep a 6-point margin around the cards from the first presentation. Stack a rounded card for each applicable server with 16 points of padding inside each card. Place the server name beside a 22-point icon, with a status dot and a secondary text label beneath the name. Preserve the proportions of each logo, including the ZLS wordmark. Use a neutral server symbol when there is no artwork. [ZLS artwork](https://github.com/zigtools/zls/blob/ef6c85fd73343603d7efde3447f425d8c775c83f/.github/assets/zls-opt.svg)
+Open one native popover anchored to the header button. Keep a 6-point margin around a two-column grid of rounded cards from the first presentation. Place Edit first, then one card per applicable server. Place the server name beside a 22-point icon, with a status dot and a secondary text label beneath the name. Preserve the proportions of each logo, including the ZLS wordmark. Use a neutral server symbol when there is no artwork. [ZLS artwork](https://github.com/zigtools/zls/blob/ef6c85fd73343603d7efde3447f425d8c775c83f/.github/assets/zls-opt.svg)
 
 Below the name and status, place two buttons side by side with icons and visible labels. **Restart** on the left resolves the executable again and starts a fresh session. **Start** on the right starts or retries the server and becomes **Stop** when the server is starting or ready. Each button acts on its own server. The tooltip for a failed server gives the reason. ZLS and zig-analyzer each have a card.
 
-Show [process metrics](../process-metrics/spec.md) for Edit above the server cards and for each language server above its actions.
+Stack [process metrics](../process-metrics/spec.md) on the right side of each card's header.
 
 Expose **Start LSP**, **Stop LSP**, and **Restart LSP** in [Control](../control-commands/spec.md). Keep the folder button and controls available while viewing a non-Zig file in a recognized project. Escape from the server overview dismisses the popover. [AppKit popover](https://developer.apple.com/documentation/appkit/nspopover)
 

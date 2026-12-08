@@ -659,12 +659,12 @@ final class ControlPanel: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSTab
         }
     }
 
-    func checkRestart(in document: DocumentWindow) async throws {
+    func checkHotSwap(in document: DocumentWindow) async throws {
         show(in: document, mode: .commands)
-        updateQuery("restart edit")
+        updateQuery("hot swap edit")
         search()
         while pending { await request?.value }
-        guard entries.first?.entry.title == "Restart Edit", table.selectedRow == 0,
+        guard entries.first?.entry.title == "Hot Swap Edit", table.selectedRow == 0,
               let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
                   windowNumber: panel.windowNumber, context: nil, characters: "\r", charactersIgnoringModifiers: "\r",
                   isARepeat: false, keyCode: 36) else { throw CheckFailure.invalidPanel }

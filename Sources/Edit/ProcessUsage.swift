@@ -1,4 +1,5 @@
 import Darwin
+import Foundation
 
 struct ProcessUsage: Sendable {
     let memoryBytes: UInt64
@@ -14,7 +15,7 @@ struct ProcessUsageSnapshot: Sendable {
 
     private let processes: [pid_t: ProcessSample]
     private let children: [pid_t: [pid_t]]
-    private let sampledAt: UInt64
+    let sampledAt: UInt64
 
     static func read(root: pid_t) -> Self {
         let sampledAt = mach_absolute_time()
@@ -77,5 +78,85 @@ struct ProcessUsageSnapshot: Sendable {
             if count < buffer.count { return Array(buffer.prefix(max(0, count)).filter { $0 > 0 }) }
             buffer = [pid_t](repeating: 0, count: buffer.count * 2)
         }
+    }
+}
+
+@MainActor
+final class ProcessUsageMonitor {
+    @MainActor
+    final class Observation {
+        let update: () -> Void
+        init(_ update: @escaping () -> Void) { self.update = update }
+    }
+
+    let root = getpid()
+    private let interval: Duration
+    private let observers = NSHashTable<Observation>.weakObjects()
+    private var previous: ProcessUsageSnapshot?
+    private var current: ProcessUsageSnapshot?
+    private var timer: Task<Void, Never>?
+    private var measurement: Task<Void, Never>?
+
+    init(interval: Duration = .seconds(5)) {
+        self.interval = interval
+    }
+
+    var sampleTime: UInt64? { current?.sampledAt }
+
+    func usage(for pid: pid_t) -> ProcessUsage? {
+        current?.usage(for: pid, since: previous)
+    }
+
+    func hasReadings(for pids: [pid_t]) -> Bool {
+        usage(for: root)?.cpuPercent != nil && pids.allSatisfy { usage(for: $0)?.cpuPercent != nil }
+    }
+
+    func observe(_ update: @escaping () -> Void) -> Observation {
+        let observation = Observation(update)
+        observers.add(observation)
+        return observation
+    }
+
+    func start() {
+        guard timer == nil else { return }
+        let interval = interval
+        timer = Task { [weak self] in
+            while !Task.isCancelled {
+                guard let hasSample = self.map({ $0.current != nil }) else { return }
+                await self?.measure()
+                let delay = hasSample ? interval : min(interval, .milliseconds(250))
+                do { try await Task.sleep(for: delay) } catch { return }
+            }
+        }
+    }
+
+    func stop() {
+        timer?.cancel()
+        timer = nil
+        measurement?.cancel()
+        measurement = nil
+    }
+
+    func prepareReadings(for pids: [pid_t]) async {
+        guard !hasReadings(for: pids), !Task.isCancelled else { return }
+        await measure()
+        guard !hasReadings(for: pids), !Task.isCancelled else { return }
+        do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
+        await measure()
+    }
+
+    private func measure() async {
+        if let measurement { await measurement.value; return }
+        let root = root
+        let task = Task { [weak self] in
+            let sample = await Task.detached(priority: .utility) { ProcessUsageSnapshot.read(root: root) }.value
+            guard !Task.isCancelled, let self else { return }
+            previous = current
+            current = sample
+            measurement = nil
+            for observer in observers.allObjects { observer.update() }
+        }
+        measurement = task
+        await task.value
     }
 }
