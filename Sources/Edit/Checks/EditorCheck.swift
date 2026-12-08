@@ -707,6 +707,24 @@ enum EditorCheck {
             window.displayIfNeeded()
             try expect(editor.string == source, "undo deletion in a long scrolled document")
         }
+
+        // A partial layout after invalidation can give the old viewport's first
+        // paragraph a provisional Y. Resolving it must not undo a wheel step.
+        scroll.scrollToVisibleContentOrigin(NSPoint(x: 0, y: 450))
+        window.displayIfNeeded()
+        guard let row = editor.laidOutLineBounds(at: starts[50]) else { throw Failure("visible reference row") }
+        for delta: Int32 in [70, 41, 29, 27, 20, 11, 6, 3, 1] {
+            guard let previous = viewport.viewportRange else { throw Failure("previous scroll viewport") }
+            let origin = scroll.contentView.bounds.minY
+            manager.invalidateLayout(for: manager.documentRange)
+            manager.ensureLayout(for: previous)
+            try scrollBy(delta)
+            let movement = scroll.contentView.bounds.minY - origin
+            try expect(abs(movement - CGFloat(delta)) < 1,
+                       "downward scroll after partial layout (requested \(delta), moved \(movement) pt)")
+            try expect(editor.laidOutLineBounds(at: starts[50])?.minY == row.minY,
+                       "the same row follows the scroll on the first displayed frame")
+        }
     }
 
     static func checkScrolledZoom(in document: DocumentWindow) async throws {

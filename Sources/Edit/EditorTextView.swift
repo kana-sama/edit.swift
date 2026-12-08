@@ -160,7 +160,9 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
 
     static func scrollingEditor(in frame: NSRect) -> (NSScrollView, EditorTextView) {
         let scrollView = EditorScrollView(frame: frame)
-        scrollView.contentView = EditorClipView(frame: scrollView.contentView.frame)
+        let clip = EditorClipView(frame: scrollView.contentView.frame)
+        scrollView.contentView = clip
+        clip.observeScrolling(in: scrollView)
         scrollView.hasVerticalScroller = true
         scrollView.hasHorizontalScroller = true
         scrollView.autohidesScrollers = true
@@ -1859,7 +1861,13 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
 
     override func textViewportLayoutControllerDidLayout(_ controller: NSTextViewportLayoutController) {
         defer { layingOutViewport = false }
-        super.textViewportLayoutControllerDidLayout(controller)
+        if let clip = enclosingScrollView?.contentView as? EditorClipView {
+            clip.finishLayout(fixedRows: !wrapsWords && layoutSpacing.reservedBlocks.isEmpty) {
+                super.textViewportLayoutControllerDidLayout(controller)
+            }
+        } else {
+            super.textViewportLayoutControllerDidLayout(controller)
+        }
         if !wrapsWords, let manager = controller.textLayoutManager {
             // TextKit can lay out a wider line while AppKit still keeps the document at the exposed width.
             let textEnd = manager.usageBoundsForTextContainer.maxX + textContainerOrigin.x
@@ -2315,6 +2323,40 @@ private final class EditorOverscrollBackground: NSView {
 
 @MainActor
 private final class EditorClipView: NSClipView {
+    private var trackingScroll = false
+    private var pendingScrollY: CGFloat?
+    private var finishingScrollLayout = false
+
+    func observeScrolling(in scroll: NSScrollView) {
+        let center = NotificationCenter.default
+        for name in [NSScrollView.willStartLiveScrollNotification, NSScrollView.didLiveScrollNotification,
+                     NSScrollView.didEndLiveScrollNotification] {
+            center.addObserver(self, selector: #selector(liveScroll(_:)), name: name, object: scroll)
+        }
+    }
+
+    @objc private func liveScroll(_ notification: Notification) {
+        switch notification.name {
+        case NSScrollView.willStartLiveScrollNotification: trackingScroll = true
+        case NSScrollView.didEndLiveScrollNotification: trackingScroll = false
+        default: pendingScrollY = bounds.minY // Wheel events can arrive without a tracking session.
+        }
+    }
+
+    func finishLayout(fixedRows: Bool, _ finish: () -> Void) {
+        finishingScrollLayout = fixedRows && (trackingScroll || pendingScrollY == bounds.minY)
+        pendingScrollY = nil
+        defer { finishingScrollLayout = false }
+        finish()
+    }
+
+    override func scroll(to newOrigin: NSPoint) {
+        // NSTextView can adjust the clip by the change in an estimated paragraph's Y
+        // at the end of layout. Fixed-height rows haven't moved during a scroll.
+        if finishingScrollLayout, newOrigin.x == bounds.minX, constrainBoundsRect(bounds).minY == bounds.minY { return }
+        super.scroll(to: newOrigin)
+    }
+
     override var contentInsets: NSEdgeInsets {
         get { super.contentInsets }
         set {
