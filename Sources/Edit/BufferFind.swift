@@ -49,35 +49,34 @@ final class BufferFind: NSObject, NSSearchFieldDelegate {
         count.textColor = .secondaryLabelColor
         count.lineBreakMode = .byTruncatingTail
         count.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        let search = NSStackView(views: [field] + options.buttons)
-        let actions = NSStackView(views: [previous, next, openSidebar, close])
-        for row in [search, actions] {
-            row.distribution = .fill
-            row.alignment = .centerY
-            row.spacing = 3
-            row.translatesAutoresizingMaskIntoConstraints = false
-        }
+        let actions = NSStackView(views: options.buttons + [previous, next, openSidebar, close])
+        actions.distribution = .fill
+        actions.alignment = .centerY
+        actions.spacing = 3
+        actions.translatesAutoresizingMaskIntoConstraints = false
         for option in options.buttons {
             option.bezelStyle = .push
-            option.widthAnchor.constraint(equalToConstant: 26).isActive = true
+            option.widthAnchor.constraint(equalToConstant: 25).isActive = true
             option.heightAnchor.constraint(equalToConstant: 24).isActive = true
         }
+        if let lastOption = options.buttons.last { actions.setCustomSpacing(6, after: lastOption) }
         let content = NSView()
-        content.addSubview(search)
+        field.translatesAutoresizingMaskIntoConstraints = false
+        content.addSubview(field)
         count.translatesAutoresizingMaskIntoConstraints = false
         content.addSubview(count)
         content.addSubview(actions)
         bar.cornerRadius = 20
         bar.contentView = content
         NSLayoutConstraint.activate([
-            search.topAnchor.constraint(equalTo: content.topAnchor, constant: 8),
-            search.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 8),
-            search.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -10),
-            actions.topAnchor.constraint(equalTo: search.bottomAnchor, constant: 4),
-            count.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 16),
+            field.topAnchor.constraint(equalTo: content.topAnchor, constant: 8),
+            field.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 8),
+            field.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -10),
+            actions.topAnchor.constraint(equalTo: field.bottomAnchor, constant: 4),
+            count.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 12),
             count.trailingAnchor.constraint(lessThanOrEqualTo: actions.leadingAnchor, constant: -4),
             count.centerYAnchor.constraint(equalTo: actions.centerYAnchor),
-            actions.trailingAnchor.constraint(equalTo: search.trailingAnchor),
+            actions.trailingAnchor.constraint(equalTo: field.trailingAnchor),
             actions.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -7),
         ])
         bar.isHidden = true

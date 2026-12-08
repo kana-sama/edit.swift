@@ -148,9 +148,11 @@ enum FindCheck {
             return ([field] + controls).map { $0.convert($0.bounds, to: nil) }
         }
         let initial = frames()
-        try expect(initial[1...3].allSatisfy { $0.minY <= initial[0].midY && $0.maxY >= initial[0].midY } &&
-                   initial[4...].allSatisfy { $0.maxY <= initial[0].minY },
-                   "options line up with the search field and navigation sits below it")
+        let lowerRow = initial.dropFirst()
+        try expect(lowerRow.allSatisfy {
+            $0.maxY <= initial[0].minY && abs($0.midY - initial[1].midY) <= 1 &&
+                $0.minX >= initial[0].minX && $0.maxX <= initial[0].maxX
+        }, "all seven buttons share the row below the full-width search field")
         let highlights = document.resultDecorations.visibleHighlightsForCheck
         let originalTitle = window.title
         let (updates, resume) = AsyncStream<Void>.makeStream()

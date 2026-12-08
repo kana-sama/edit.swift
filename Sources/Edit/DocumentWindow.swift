@@ -1197,7 +1197,7 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
         let area = editorContentView.safeAreaLayoutGuide
         bar.translatesAutoresizingMaskIntoConstraints = false
         editorContentView.addSubview(bar, positioned: .above, relativeTo: nil)
-        let preferredWidth = bar.widthAnchor.constraint(equalToConstant: 324)
+        let preferredWidth = bar.widthAnchor.constraint(equalToConstant: 284)
         preferredWidth.priority = .defaultHigh
         NSLayoutConstraint.activate([
             bar.topAnchor.constraint(equalTo: area.topAnchor, constant: 8),
