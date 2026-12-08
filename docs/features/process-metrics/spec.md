@@ -4,7 +4,9 @@ Place **Edit** first in a two-column grid in the [Language Servers popover](../l
 
 Show CPU as an average over the sample interval. A fully used logical CPU counts as 100%, so a process tree can exceed 100%. Count work from processes still present at the end of the interval. Show memory as the sum of each sampled process's physical memory footprint. Show a dash when a process is unavailable or CPU has no previous sample. Clear a server's history if its process changes.
 
-Stack CPU above memory to the right of the title and show recent samples as faint graphs behind the labels. Preserve the position of labels and actions as values change. Scroll within the popover when the cards exceed the available height.
+Stack CPU above RAM to the right of the title. Give each current value a matching scale underneath. The CPU scale fills at 100% and the numeric value still shows higher readings. The RAM scale shows the fraction of the current Edit total. A missing value leaves its scale empty.
+
+Draw recent CPU and RAM readings as faint, separate lines across the card header, with teal for CPU and purple for RAM. The history traces use their own vertical ranges to show changes over time. Keep them behind the title and the current readings. Preserve the position of labels and actions as values change. Scroll within the popover when the cards exceed the available height.
 
 Use one sampler for the running editor. Warm it up at startup, sample off the main thread and refresh every five seconds. Show cached measurements in the first presented frame. When a running process has no CPU measurement yet, collect two readings a quarter of a second apart before opening. Retain values and history when the popover closes and pause updates to its views until it reopens.
 

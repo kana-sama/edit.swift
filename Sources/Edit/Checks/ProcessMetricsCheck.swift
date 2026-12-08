@@ -102,7 +102,7 @@ enum ProcessMetricsCheck {
         var shownWithReadings: [Bool] = []
         native.onShow = {
             shownWithReadings.append(editCPU.stringValue.contains("%") && serverCPU.stringValue.contains("%") &&
-                                     serverMemory.stringValue != "Memory —")
+                                     serverMemory.stringValue != "—")
         }
 
         popover.button.performClick(nil)
@@ -113,7 +113,7 @@ enum ProcessMetricsCheck {
             guard clock.now < deadline else { throw Failure(message: "Present the popover after warming up its first readings") }
             try await Task.sleep(for: .milliseconds(10))
         }
-        guard shownWithReadings == [true], popover.isObservingForCheck, stoppedMemory.stringValue == "Memory —",
+        guard shownWithReadings == [true], popover.isObservingForCheck, stoppedMemory.stringValue == "—",
               !anchor.isVisible, !NSApp.isActive else {
             throw Failure(message: "Show ready CPU and memory on the first presentation")
         }
@@ -125,7 +125,7 @@ enum ProcessMetricsCheck {
         let editDetail: NSTextField? = LanguageServerCheck.statusView("detail", in: editCard)
         guard frames[0].minX == frames[2].minX, frames[1].minX == frames[3].minX, frames[0].minY == frames[1].minY,
               frames[2].minY == frames[3].minY, frames[0].maxX < frames[1].minX,
-              cpu.minX > name.maxX, memory.minX == cpu.minX, cpu.midY > memory.midY,
+              cpu.minX > name.maxX, memory.maxX == cpu.maxX, cpu.midY > memory.midY,
               editIcon.image != nil, editDetail == nil, swap.title == "Hot Swap", restart.title == "Restart",
               swap.frame.maxX < restart.frame.minX else {
             throw Failure(message: "Lay out two columns, stack metrics beside the title, and show two actions on Edit")
@@ -145,7 +145,7 @@ enum ProcessMetricsCheck {
 
         popover.button.performClick(nil)
         popover.update([.init(server: .zls, state: .stopped, progress: [], enabled: [.start])])
-        guard serverCPU.stringValue == "CPU —", serverMemory.stringValue == "Memory —" else {
+        guard serverCPU.stringValue == "—", serverMemory.stringValue == "—" else {
             throw Failure(message: "Clear measurements immediately when the server stops")
         }
         native.close()

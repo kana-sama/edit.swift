@@ -200,10 +200,11 @@ final class LanguageServerStatusPopover: NSObject, NSPopoverDelegate {
     func popoverDidClose(_ notification: Notification) { observation = nil }
 
     private func displayReadings() {
-        total.usage.update(monitor.usage(for: monitor.root), pid: monitor.root, sampleTime: monitor.sampleTime)
+        let editUsage = monitor.usage(for: monitor.root)
+        total.usage.update(editUsage, editMemory: editUsage?.memoryBytes, pid: monitor.root, sampleTime: monitor.sampleTime)
         for status in statuses {
             let pid = status.processIdentifier()
-            cards[status.server]?.usage.update(pid.flatMap { monitor.usage(for: $0) }, pid: pid,
+            cards[status.server]?.usage.update(pid.flatMap { monitor.usage(for: $0) }, editMemory: editUsage?.memoryBytes, pid: pid,
                                                sampleTime: monitor.sampleTime)
         }
     }
@@ -299,7 +300,7 @@ private class ProcessCard: NSView {
         labels.alignment = .leading
         labels.spacing = 2
         let inset: CGFloat = 12
-        for view in [logo, labels, usage, primary, secondary] {
+        for view in [usage, logo, labels, primary, secondary] {
             view.translatesAutoresizingMaskIntoConstraints = false
             addSubview(view)
         }
@@ -310,9 +311,9 @@ private class ProcessCard: NSView {
             logo.widthAnchor.constraint(equalToConstant: 22),
             logo.heightAnchor.constraint(equalTo: logo.widthAnchor),
             labels.leadingAnchor.constraint(equalTo: logo.trailingAnchor, constant: 8),
-            labels.trailingAnchor.constraint(lessThanOrEqualTo: usage.leadingAnchor, constant: -8),
+            labels.trailingAnchor.constraint(lessThanOrEqualTo: usage.readingsLeadingAnchor, constant: -8),
             labels.centerYAnchor.constraint(equalTo: usage.centerYAnchor),
-            usage.widthAnchor.constraint(equalToConstant: 104),
+            usage.leadingAnchor.constraint(equalTo: leadingAnchor, constant: inset),
             usage.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -inset),
             usage.topAnchor.constraint(equalTo: topAnchor, constant: 9),
             primary.leadingAnchor.constraint(equalTo: leadingAnchor, constant: inset),
