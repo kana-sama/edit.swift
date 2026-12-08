@@ -97,9 +97,9 @@ enum EditorCheck {
             throw Failure("find the application menu")
         }
         application.update()
-        try expect(application.items.map(\.title) == ["About Edit", "", "Quit Edit"] && application.items[1].isSeparatorItem,
+        try expect(application.items.map(\.title) == ["About Edit", "", "Restart Edit", "Quit Edit"] && application.items[1].isSeparatorItem,
                    "keep system editing commands out of the application menu")
-        let quit = application.items[2]
+        let quit = application.items[3]
         try expect(quit.isEnabled && quit.action == #selector(NSApplication.terminate(_:)) &&
                    quit.keyEquivalent == "q" && quit.keyEquivalentModifierMask == .command, "keep Command-Q active")
         application.performActionForItem(at: 0)

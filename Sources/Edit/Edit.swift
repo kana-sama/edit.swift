@@ -92,7 +92,9 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
 #else
     let isAgentCheck = false
 #endif
-    private lazy var sessionStore = SessionStore.application()
+    private lazy var sessionStore: SessionStore = isAgentCheck
+        ? SessionStore(url: storageFolder.appending(path: "session.json"))
+        : .application()
     lazy var draftRecovery = DraftRecoveryStore(directory: storageFolder.appending(path: "DraftRecovery", directoryHint: .isDirectory))
     lazy var syntaxOverrides = SyntaxLanguageOverrides(defaults: isAgentCheck ? nil : .standard)
     lazy var leanGoalPreferences = LeanGoalPreferences(defaults: isAgentCheck ? nil : .standard)
@@ -140,6 +142,9 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
     private var worktreeMutationGeneration: UInt64 = 0
     private(set) var isPerformingScratchOperation = false
     private var lastPlacement: WindowPlacement?
+    // The installer moves the running bundle aside and publishes the update at this path.
+    private let launchPath = Bundle.main.bundlePath
+    private var restartRequested = false
     private var sessionReadFailed = false
     private var pendingFullScreen: [DocumentWindow] = []
     private weak var enteringFullScreen: DocumentWindow?
@@ -426,6 +431,9 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
 
     func menuWillOpen(_ menu: NSMenu) {
         activeDocument?.requestAutosave()
+        if menu is ApplicationMenu {
+            menu.items.first { $0.action == #selector(restartEdit(_:)) }?.isEnabled = canRestart
+        }
         if menu === focusJujutsuItem?.menu || menu === findPreviousItem?.menu { updateJujutsuShortcut() }
         guard let recentMenu, menu === recentMenu || menu === recentMenu.supermenu else { return }
         let files = Array(recentFiles.entries(in: activeDocument?.folderURL).prefix(10))
@@ -1052,6 +1060,7 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
         case #selector(showLanguageModes(_:)), #selector(showDocumentSymbols(_:)):
             return activeDocument.map { $0.hasTextDocument && $0.window.attachedSheet == nil } ?? false
         case #selector(newWindow(_:)), #selector(showAbout(_:)): return true
+        case #selector(restartEdit(_:)): return canRestart
         case #selector(openDocument(_:)):
             return openFilePanel?.isOpening == true || activeDocument?.canReplaceBuffer == true
         case #selector(openRecentDocument(_:)), #selector(openRecentWorktree(_:)):
@@ -1087,13 +1096,52 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
         !isAgentCheck
     }
 
-    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        if isAgentCheck { return .terminateNow }
-        if isQuitting { return .terminateLater }
-        guard worktreeMutationPaths.isEmpty, !isPerformingScratchOperation,
-              !documents.contains(where: { $0.isBusy || $0.window.attachedSheet != nil }) else {
-            return .terminateCancel
+    private var canTerminate: Bool {
+        worktreeMutationPaths.isEmpty && !isPerformingScratchOperation &&
+            !documents.contains { $0.isBusy || $0.window.attachedSheet != nil }
+    }
+
+    private var canRestart: Bool {
+        !isQuitting && startup == nil && !documents.isEmpty && canTerminate
+    }
+
+    @objc func restartEdit(_ sender: Any?) {
+        guard canRestart else { return }
+        restartRequested = true
+        defer { restartRequested = false }
+        NSApp.terminate(sender)
+    }
+
+    private func launchReplacement() async throws {
+        let url = URL(filePath: launchPath, directoryHint: .isDirectory)
+        // Bundle.main still describes the old build. Check the replacement on disk.
+        let identifier = try await Task.detached {
+            let data = try Data(contentsOf: url.appending(path: "Contents/Info.plist"))
+            let info = try PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any]
+            return info?["CFBundleIdentifier"] as? String
+        }.value
+        guard let identifier, identifier == Bundle.main.bundleIdentifier else {
+            throw CocoaError(.executableLoad, userInfo: [NSLocalizedDescriptionKey: "The application at \(launchPath) is not Edit."])
         }
+        let configuration = NSWorkspace.OpenConfiguration()
+        configuration.createsNewApplicationInstance = true
+#if EDIT_AGENT_CHECKS
+        if isAgentCheck {
+            configuration.activates = false
+            configuration.addsToRecentItems = false
+            configuration.arguments = ["--agent-check", "--only", "restart-restore"]
+            configuration.environment = ["TMPDIR": storageFolder.path + "/"]
+        }
+#endif
+        let replacement = try await NSWorkspace.shared.openApplication(at: url, configuration: configuration)
+        guard replacement.processIdentifier != getpid() else { throw CocoaError(.executableLoad) }
+    }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        let restart = restartRequested
+        if isAgentCheck && !restart { return .terminateNow }
+        if isQuitting { return .terminateLater }
+        guard canTerminate else { return .terminateCancel }
         // Quitting before any window has opened must not overwrite the saved session.
         if startup != nil && documents.isEmpty { return .terminateNow }
         isQuitting = true
@@ -1118,6 +1166,7 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
             await recentFiles.finishWrites()
             let store = sessionStore
             let copyUnrestoredSession = sessionReadFailed
+            var failureTitle = "Could Not Save Session"
             do {
                 try await Task.detached {
                     if copyUnrestoredSession {
@@ -1140,6 +1189,10 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
                                                     "\n\nYour edits are available as drafts the next time you open Edit.")
                     }
                 }
+                if restart {
+                    failureTitle = "Could Not Restart Edit"
+                    try await launchReplacement()
+                }
                 for document in documents { document.languageFeatures.close() }
                 sender.reply(toApplicationShouldTerminate: true)
             } catch {
@@ -1151,7 +1204,7 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
                 let document = activeDocument ?? makeDocument(placement: lastPlacement)
                 document.present()
                 sender.reply(toApplicationShouldTerminate: false)
-                await document.showError("Could Not Save Session", detail: error.localizedDescription)
+                await document.showError(failureTitle, detail: error.localizedDescription)
             }
         }
         return .terminateLater
@@ -1723,6 +1776,7 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
         appMenu.autoenablesItems = false
         appMenu.addCommand("About Edit", #selector(showAbout(_:))).target = self
         appMenu.addItem(.separator())
+        appMenu.addCommand("Restart Edit", #selector(restartEdit(_:))).target = self
         appMenu.addItem(withTitle: "Quit Edit", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         menuBar.addItem(withTitle: appMenu.title, action: nil, keyEquivalent: "").submenu = appMenu
 
@@ -1853,6 +1907,8 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
         guard let scope = arguments.first, arguments.count <= 2 else { throw CheckError.unknownScope }
         let screenshot = arguments.dropFirst().first
         switch scope {
+        case "restart", "restart-restore":
+            try await RestartCheck.run(in: self, initial: document, store: sessionStore, restoring: scope == "restart-restore")
         case "shell-environment":
             try await ShellEnvironmentCheck.run()
         case "editor":

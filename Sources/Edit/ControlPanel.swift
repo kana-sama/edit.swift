@@ -659,6 +659,18 @@ final class ControlPanel: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSTab
         }
     }
 
+    func checkRestart(in document: DocumentWindow) async throws {
+        show(in: document, mode: .commands)
+        updateQuery("restart edit")
+        search()
+        while pending { await request?.value }
+        guard entries.first?.entry.title == "Restart Edit", table.selectedRow == 0,
+              let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+                  windowNumber: panel.windowNumber, context: nil, characters: "\r", charactersIgnoringModifiers: "\r",
+                  isARepeat: false, keyCode: 36) else { throw CheckFailure.invalidPanel }
+        await RestartCheck.send { _ = self.intercept(event) }
+    }
+
     func checkTerminalCommands(in document: DocumentWindow, expected: Bool, executing id: String? = nil) throws {
         show(in: document, mode: .commands)
         defer { dismiss(restoreFocus: false) }

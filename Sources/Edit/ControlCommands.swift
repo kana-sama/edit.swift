@@ -290,7 +290,8 @@ struct ControlCommand {
             let title: String
             if action == #selector(Edit.toggleFormatOnSave(_:)) {
                 title = "Toggle \(item.title)"
-            } else if action == #selector(Edit.goBack(_:)) || action == #selector(Edit.goForward(_:))
+            } else if action == #selector(Edit.restartEdit(_:))
+                        || action == #selector(Edit.goBack(_:)) || action == #selector(Edit.goForward(_:))
                         || action == #selector(Edit.toggleMarkdownPreview(_:)) || highlightingLayer(for: action) != nil
                         || action == #selector(Edit.toggleInlayHints(_:)) || assistance {
                 title = item.title

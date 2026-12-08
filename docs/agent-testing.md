@@ -26,6 +26,7 @@ Use separate fresh directories via `EDIT_BUILD_DIR` and `EDIT_SDK_CACHE_DIR` to 
 
 ## Focused checks
 
+- `./script/check --only restart` swaps two disposable agent bundles, runs Restart Edit from Command Mode and verifies the restored session in the replacement process.
 - `./script/check --only editor [screenshot-path]` checks editing, multiple carets, viewport resizing, zoom, word wrap, and active-line painting. The optional PNG captures the initial editor fixture. The `-word-wrap.png` and `-word-wrap-sidebar.png` captures show the wrapped buffer at two widths.
 - `./script/check --only syntax [screenshot-path]` checks bundled grammars, first-frame drawing, and Tree-sitter-only editing in every syntax mode while a background result is held. With a screenshot path it captures the first edited JSON frame, plus `-starting.png` before typing and `-settled.png` after the background result arrives.
 - `./script/check --only inline-diff [screenshot-path]` checks the inline diff, Escape priority, sidebar geometry, and overscroll. The optional PNG captures the viewport at the final right overscroll position, or the viewport where the geometry check failed.

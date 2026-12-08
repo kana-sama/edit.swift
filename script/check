@@ -1,14 +1,14 @@
 #!/bin/bash
 set -euo pipefail
 usage() {
-    printf 'Usage: %s [--only editor|syntax|inline-diff|files|external-open|shell-environment|terminal|panel-motion|playdate|playdate-live|zig-test|odin-run|markdown|results|workspace-search|control|jj|source-control|folder-settings|lsp|lsp-rename|lsp-zig-analyzer|lsp-progress|lsp-state|lsp-highlight|lsp-inlay|lsp-diagnostics|lsp-swift|lsp-c-family|lsp-lean|lsp-odin|lsp-solidity|lsp-editing|worktree] [screenshot-path]\n' "$0" >&2
+    printf 'Usage: %s [--only editor|syntax|inline-diff|files|restart|external-open|shell-environment|terminal|panel-motion|playdate|playdate-live|zig-test|odin-run|markdown|results|workspace-search|control|jj|source-control|folder-settings|lsp|lsp-rename|lsp-zig-analyzer|lsp-progress|lsp-state|lsp-highlight|lsp-inlay|lsp-diagnostics|lsp-swift|lsp-c-family|lsp-lean|lsp-odin|lsp-solidity|lsp-editing|worktree] [screenshot-path]\n' "$0" >&2
     exit 2
 }
 
 agent_args=(--agent-check)
 if [[ "${1:-}" == --only ]]; then
     case "${2:-}" in
-        editor|syntax|inline-diff|files|external-open|shell-environment|terminal|panel-motion|playdate|playdate-live|zig-test|odin-run|markdown|results|workspace-search|control|jj|source-control|folder-settings|lsp|lsp-rename|lsp-zig-analyzer|lsp-progress|lsp-state|lsp-highlight|lsp-inlay|lsp-diagnostics|lsp-swift|lsp-c-family|lsp-lean|lsp-odin|lsp-solidity|lsp-editing|worktree) agent_args+=(--only "$2") ;;
+        editor|syntax|inline-diff|files|restart|external-open|shell-environment|terminal|panel-motion|playdate|playdate-live|zig-test|odin-run|markdown|results|workspace-search|control|jj|source-control|folder-settings|lsp|lsp-rename|lsp-zig-analyzer|lsp-progress|lsp-state|lsp-highlight|lsp-inlay|lsp-diagnostics|lsp-swift|lsp-c-family|lsp-lean|lsp-odin|lsp-solidity|lsp-editing|worktree) agent_args+=(--only "$2") ;;
         *) usage ;;
     esac
     shift 2
@@ -29,6 +29,24 @@ agent_app="${EDIT_BUILD_DIR:-$PWD/.build}/app/$configuration/Edit Agent.app"
 profile="$(mktemp -d)"
 trap 'rm -rf -- "$profile"' EXIT
 export JJ_CONFIG= JJ_USER="Edit Agent" JJ_EMAIL=edit-agent@example.invalid GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
+if [[ "${agent_args[2]:-}" == restart ]]; then
+    # Swap two disposable builds at the original launch path, just like script/install.
+    cp -cR "$agent_app" "$profile/Edit Agent.app"
+    cp -cR "$agent_app" "$profile/Update.app"
+    /usr/libexec/PlistBuddy -c 'Set :EditCommitID updated' "$profile/Update.app/Contents/Info.plist"
+    /usr/bin/codesign --force --sign - "$profile/Update.app"
+    TMPDIR="$profile/" "$profile/Edit Agent.app/Contents/MacOS/Edit" "${agent_args[@]}"
+    for ((i=0; i<200; i++)); do
+        if [[ -f "$profile/restored" ]]; then
+            cat "$profile/restored"
+            grep -q '^Restart passed' "$profile/restored"
+            exit
+        fi
+        sleep 0.05
+    done
+    echo "The replacement did not report its restored session." >&2
+    exit 1
+fi
 TMPDIR="$profile/" "$agent_app/Contents/MacOS/Edit" "${agent_args[@]}"
 if [[ "${agent_args[2]:-}" == lsp-state || "${agent_args[2]:-}" == lsp-zig-analyzer ]]; then
     TMPDIR="$profile/" "$agent_app/Contents/MacOS/Edit" "${agent_args[@]}"
