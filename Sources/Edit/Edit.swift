@@ -1909,6 +1909,10 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
         switch scope {
         case "restart", "restart-restore":
             try await RestartCheck.run(in: self, initial: document, store: sessionStore, restoring: scope == "restart-restore")
+        case "process-metrics":
+            try await ProcessMetricsCheck.run { view in
+                if let screenshot { try captureCheckView(view, screenshot: screenshot) }
+            }
         case "shell-environment":
             try await ShellEnvironmentCheck.run()
         case "editor":

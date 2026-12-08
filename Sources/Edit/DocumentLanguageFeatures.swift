@@ -386,7 +386,8 @@ final class DocumentLanguageFeatures: NSObject, NSUserInterfaceValidations {
     private func updateServerStatus() {
         status.update(sessions.filter(\.isEligible).map { session in
             .init(server: session.server, state: session.state, progress: session.progress,
-                  enabled: Set(LanguageServerCommand.allCases.filter { canPerform($0, in: session) }))
+                  enabled: Set(LanguageServerCommand.allCases.filter { canPerform($0, in: session) }),
+                  processIdentifier: { [weak session] in session?.processIdentifier })
         })
         document.titleBar.languageServerStatusChanged()
     }

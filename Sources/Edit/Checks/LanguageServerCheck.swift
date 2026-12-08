@@ -473,8 +473,8 @@ enum LanguageServerCheck {
         for servers: [LanguageServer] in [[.lean], [.lean], [.zls, .zigAnalyzer, .sourceKit]] {
             popover.update(servers.map { .init(server: $0, state: .ready, progress: [], enabled: [.stop, .restart]) })
             popover.button.performClick(nil)
-            guard native.isShown, let stack = native.contentViewController?.view as? NSStackView,
-                  stack.arrangedSubviews.count == servers.count
+            let stack = popover.cardStackForCheck
+            guard native.isShown, stack.arrangedSubviews.count == servers.count + 1
             else { throw Failure("prepare the server cards for presentation") }
             for card in stack.arrangedSubviews {
                 let frame = card.convert(card.bounds, to: stack)

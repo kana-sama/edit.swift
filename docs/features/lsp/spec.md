@@ -18,6 +18,8 @@ Open one native popover anchored to the header button. Keep a 6-point margin aro
 
 Below the name and status, place two buttons side by side with icons and visible labels. **Restart** on the left resolves the executable again and starts a fresh session. **Start** on the right starts or retries the server and becomes **Stop** when the server is starting or ready. Each button acts on its own server. The tooltip for a failed server gives the reason. ZLS and zig-analyzer each have a card.
 
+Show [process metrics](../process-metrics/spec.md) for Edit above the server cards and for each language server above its actions.
+
 Expose **Start LSP**, **Stop LSP**, and **Restart LSP** in [Control](../control-commands/spec.md). Keep the folder button and controls available while viewing a non-Zig file in a recognized project. Escape from the server overview dismisses the popover. [AppKit popover](https://developer.apple.com/documentation/appkit/nspopover)
 
 ## Cmd-hover and Cmd-click

@@ -1,7 +1,8 @@
 import AppKit
 
 @MainActor
-final class LanguageServerStatusPopover: NSObject {
+final class LanguageServerStatusPopover: NSObject, NSPopoverDelegate {
+    fileprivate static let cardWidth: CGFloat = 266
     enum Indicator: Equatable {
         case ready, stopped, partial, busy
 
@@ -27,20 +28,28 @@ final class LanguageServerStatusPopover: NSObject {
     var button: NSButton { statusButton }
     var indicator: Indicator? { statusButton.indicator }
     private let popover: NSPopover
-    private let stack = NSStackView()
+    private let stack = ServerCardStack()
+    private let scroll = NSScrollView()
+    private let total = EditUsageCard()
     private let perform: (LanguageServer, LanguageServerCommand) -> Void
     private var cards: [LanguageServer: ServerPopoverCard] = [:]
     private var visibleServers: [LanguageServer] = []
+    private var statuses: [ServerStatus] = []
+    private var measurement: Task<Void, Never>?
+    private let metricsInterval: Duration
 
     struct ServerStatus {
         let server: LanguageServer
         let state: LanguageServerSession.State
         let progress: [LSPWorkDoneActivity]
         let enabled: Set<LanguageServerCommand>
+        var processIdentifier: @MainActor () -> pid_t? = { nil }
     }
 
-    init(popover: NSPopover = NSPopover(), perform: @escaping (LanguageServer, LanguageServerCommand) -> Void) {
+    init(popover: NSPopover = NSPopover(), metricsInterval: Duration = .seconds(5),
+         perform: @escaping (LanguageServer, LanguageServerCommand) -> Void) {
         self.popover = popover
+        self.metricsInterval = metricsInterval
         self.perform = perform
         super.init()
 
@@ -58,13 +67,21 @@ final class LanguageServerStatusPopover: NSObject {
         stack.alignment = .width
         stack.spacing = 6
         stack.edgeInsets = NSEdgeInsets(top: 6, left: 6, bottom: 6, right: 6)
+        stack.addArrangedSubview(total)
+        scroll.drawsBackground = false
+        scroll.borderType = .noBorder
+        scroll.scrollerStyle = .overlay
+        scroll.autohidesScrollers = true
+        scroll.documentView = stack
         let controller = NSViewController()
-        controller.view = stack
+        controller.view = scroll
         popover.contentViewController = controller
         popover.behavior = .transient
+        popover.delegate = self
     }
 
     func update(_ statuses: [ServerStatus]) {
+        self.statuses = statuses
         if statuses.isEmpty { close() }
         button.isHidden = statuses.isEmpty
         statusButton.indicator = Indicator(states: statuses.map(\.state), hasProgress: statuses.contains { !$0.progress.isEmpty })
@@ -87,9 +104,9 @@ final class LanguageServerStatusPopover: NSObject {
             }
         }
         for (index, key) in servers.enumerated() {
-            guard let card = cards[key], stack.arrangedSubviews.firstIndex(of: card) != index else { continue }
+            guard let card = cards[key], stack.arrangedSubviews.firstIndex(of: card) != index + 1 else { continue }
             if card.superview === stack { stack.removeArrangedSubview(card) }
-            stack.insertArrangedSubview(card, at: index)
+            stack.insertArrangedSubview(card, at: index + 1)
         }
         visibleServers = servers
         if popover.isShown { sizeContent() }
@@ -97,10 +114,14 @@ final class LanguageServerStatusPopover: NSObject {
 
     private func sizeContent() {
         let size = stack.fittingSize
-        // AppKit reads the content view's current frame when it first presents the popover.
+        // The same cards fit compact displays through AppKit's overlay scroller.
+        let heightLimit = button.window?.screen.map { $0.visibleFrame.height - 40 } ?? size.height
+        let visible = NSSize(width: size.width, height: min(size.height, heightLimit))
         stack.setFrameSize(size)
         stack.layoutSubtreeIfNeeded()
-        popover.contentSize = size
+        scroll.hasVerticalScroller = size.height > visible.height
+        scroll.setFrameSize(visible)
+        popover.contentSize = visible
     }
 
     @objc private func toggle(_ sender: NSButton) {
@@ -110,19 +131,62 @@ final class LanguageServerStatusPopover: NSObject {
         }
         guard sender.window != nil, !sender.isHiddenOrHasHiddenAncestor else { return }
         sizeContent()
+        scroll.contentView.scroll(to: .zero)
         popover.show(relativeTo: sender.bounds, of: sender, preferredEdge: .minY)
+        if popover.isShown { measureWhileOpen() }
     }
 
     func close() {
+        stopMeasuring()
         if popover.isShown { popover.close() }
+    }
+
+    func popoverDidClose(_ notification: Notification) { stopMeasuring() }
+
+    private func stopMeasuring() {
+        measurement?.cancel()
+        measurement = nil
+        total.usage.update(nil)
+        for card in cards.values { card.usage.update(nil) }
+    }
+
+    private func measureWhileOpen() {
+        measurement?.cancel()
+        let interval = metricsInterval
+        measurement = Task { [weak self] in
+            var previous: ProcessUsageSnapshot?
+            let root = getpid()
+            while !Task.isCancelled && self?.popover.isShown == true {
+                let snapshot = await Task.detached(priority: .utility) { ProcessUsageSnapshot.read(root: root) }.value
+                guard !Task.isCancelled, self?.popover.isShown == true else { return }
+                self?.display(snapshot, since: previous, root: root)
+                let delay = previous == nil ? min(.milliseconds(250), interval) : interval
+                previous = snapshot
+                do { try await Task.sleep(for: delay) } catch { return }
+            }
+        }
+    }
+
+    private func display(_ snapshot: ProcessUsageSnapshot, since previous: ProcessUsageSnapshot?, root: pid_t) {
+        total.usage.update(snapshot.usage(for: root, since: previous), pid: root)
+        for status in statuses {
+            let pid = status.processIdentifier()
+            cards[status.server]?.usage.update(pid.flatMap { snapshot.usage(for: $0, since: previous) }, pid: pid)
+        }
     }
 
 #if EDIT_AGENT_CHECKS
     var contentForCheck: NSView {
         sizeContent()
-        return stack
+        return scroll
     }
+    var isMeasuringForCheck: Bool { measurement != nil }
+    var cardStackForCheck: NSStackView { stack }
 #endif
+}
+
+private final class ServerCardStack: NSStackView {
+    override var isFlipped: Bool { true }
 }
 
 @MainActor
@@ -171,8 +235,53 @@ private enum LanguageServerLogo {
 }
 
 @MainActor
-private final class ServerPopoverCard: NSView {
+private class ServerCardBackground: NSView {
+    override func draw(_ dirtyRect: NSRect) {
+        let path = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: 12, yRadius: 12)
+        NSColor.labelColor.withAlphaComponent(0.05).setFill()
+        path.fill()
+        NSColor.separatorColor.withAlphaComponent(NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast ? 0.6 : 0.12).setStroke()
+        path.stroke()
+    }
+}
+
+private final class EditUsageCard: ServerCardBackground {
+    let usage = ProcessUsageView()
+
+    init() {
+        super.init(frame: .zero)
+        identifier = .init("Edit.LanguageServer.card.edit")
+        let title = NSTextField(labelWithString: "Edit")
+        title.font = .systemFont(ofSize: 15, weight: .semibold)
+        let detail = NSTextField(labelWithString: "All windows and child processes")
+        detail.font = .systemFont(ofSize: 12)
+        detail.textColor = .secondaryLabelColor
+        let labels = NSStackView(views: [title, detail])
+        labels.orientation = .vertical
+        labels.alignment = .leading
+        labels.spacing = 2
+        for view in [labels, usage] {
+            view.translatesAutoresizingMaskIntoConstraints = false
+            addSubview(view)
+        }
+        NSLayoutConstraint.activate([
+            widthAnchor.constraint(equalToConstant: LanguageServerStatusPopover.cardWidth),
+            labels.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 16),
+            labels.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -16),
+            labels.topAnchor.constraint(equalTo: topAnchor, constant: 12),
+            usage.leadingAnchor.constraint(equalTo: labels.leadingAnchor),
+            usage.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -16),
+            usage.topAnchor.constraint(equalTo: labels.bottomAnchor, constant: 6),
+            usage.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -10),
+        ])
+    }
+
+    required init?(coder: NSCoder) { nil }
+}
+
+private final class ServerPopoverCard: ServerCardBackground {
     private let server: LanguageServer
+    let usage = ProcessUsageView()
     private let logo = NSImageView()
     private let name = NSTextField(labelWithString: "")
     private let detail = NSTextField(labelWithString: "")
@@ -190,8 +299,8 @@ private final class ServerPopoverCard: NSView {
         setAccessibilityRole(.group)
         setAccessibilityElement(true)
         setAccessibilityLabel(server.name)
-        widthAnchor.constraint(equalToConstant: 266).isActive = true
-        heightAnchor.constraint(equalToConstant: 112).isActive = true
+        widthAnchor.constraint(equalToConstant: LanguageServerStatusPopover.cardWidth).isActive = true
+        heightAnchor.constraint(equalToConstant: 134).isActive = true
         configureContents()
     }
 
@@ -229,7 +338,7 @@ private final class ServerPopoverCard: NSView {
         }
         restart.configure(.restart, server: server, target: self, action: #selector(performRestart(_:)))
         toggle.configure(.start, server: server, target: self, action: #selector(performToggle(_:)))
-        for view in [header, restart, toggle] {
+        for view in [header, usage, restart, toggle] {
             view.translatesAutoresizingMaskIntoConstraints = false
             addSubview(view)
         }
@@ -237,7 +346,7 @@ private final class ServerPopoverCard: NSView {
             header.leadingAnchor.constraint(equalTo: leadingAnchor, constant: inset),
             header.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -inset),
             header.topAnchor.constraint(equalTo: topAnchor, constant: inset),
-            header.bottomAnchor.constraint(equalTo: restart.topAnchor, constant: -14),
+            header.bottomAnchor.constraint(equalTo: usage.topAnchor, constant: -4),
             logo.leadingAnchor.constraint(equalTo: header.leadingAnchor),
             logo.centerYAnchor.constraint(equalTo: header.centerYAnchor),
             logo.widthAnchor.constraint(equalToConstant: 22),
@@ -248,6 +357,9 @@ private final class ServerPopoverCard: NSView {
             statusLine.widthAnchor.constraint(lessThanOrEqualTo: labels.widthAnchor),
             dot.widthAnchor.constraint(equalToConstant: 6),
             dot.heightAnchor.constraint(equalTo: dot.widthAnchor),
+            usage.leadingAnchor.constraint(equalTo: header.leadingAnchor),
+            usage.trailingAnchor.constraint(equalTo: header.trailingAnchor),
+            usage.bottomAnchor.constraint(equalTo: restart.topAnchor, constant: -7),
             restart.leadingAnchor.constraint(equalTo: leadingAnchor, constant: inset),
             restart.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -inset),
             restart.heightAnchor.constraint(equalToConstant: 29),
@@ -261,6 +373,7 @@ private final class ServerPopoverCard: NSView {
 
     func update(_ status: LanguageServerStatusPopover.ServerStatus) -> String {
         let state = status.state
+        usage.clearIfProcessChanged(to: status.processIdentifier())
         let work = status.progress.map { activity in
             activity.title + (activity.percentage.map { " (\($0)%)" } ?? "")
         }
@@ -293,14 +406,6 @@ private final class ServerPopoverCard: NSView {
 
     @objc private func performToggle(_ sender: NSButton) { perform(server, toggleCommand) }
     @objc private func performRestart(_ sender: NSButton) { perform(server, .restart) }
-
-    override func draw(_ dirtyRect: NSRect) {
-        let path = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: 12, yRadius: 12)
-        NSColor.labelColor.withAlphaComponent(0.05).setFill()
-        path.fill()
-        NSColor.separatorColor.withAlphaComponent(NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast ? 0.6 : 0.12).setStroke()
-        path.stroke()
-    }
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()

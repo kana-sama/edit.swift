@@ -87,6 +87,7 @@ final class LanguageServerSession {
     var supportsFormatting: Bool { isReady && capabilities?.formatting == true }
     var supportsDidSave: Bool { isReady && server.sendsDidSave && capabilities.map { $0.save != .none } == true }
     var workspaceRoot: URL? { root }
+    var processIdentifier: pid_t? { connection?.processIdentifier }
 
     private var canControl: Bool { isEligible && rootLookup?.blocksServer != true }
     var isServerReady: Bool { canControl && phase == .ready }

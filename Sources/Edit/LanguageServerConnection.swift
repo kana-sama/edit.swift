@@ -287,6 +287,8 @@ final class LanguageServerConnection: @unchecked Sendable {
     private let diagnosticUpdates: AsyncStream<LSPDiagnosticUpdate>.Continuation
     private var diagnosticRevisions: [String: Int] = [:]
     private let decoder = JSONDecoder()
+    private let launchedPID = Mutex<pid_t?>(nil)
+    var processIdentifier: pid_t? { launchedPID.withLock { $0 } }
     private var process: Process?
     private var input: DispatchIO?
     private var output: DispatchIO?
@@ -854,6 +856,7 @@ final class LanguageServerConnection: @unchecked Sendable {
         }
         try process.run()
         self.process = process
+        launchedPID.withLock { $0 = process.processIdentifier }
         try? stdin.fileHandleForReading.close()
         try? stdout.fileHandleForWriting.close()
         try? stderr.fileHandleForWriting.close()
@@ -1139,6 +1142,7 @@ final class LanguageServerConnection: @unchecked Sendable {
         workDone.removeAll()
         process?.terminationHandler = nil
         process = nil
+        launchedPID.withLock { $0 = nil }
         input?.close(flags: .stop)
         output?.close(flags: .stop)
         standardError?.close(flags: .stop)
