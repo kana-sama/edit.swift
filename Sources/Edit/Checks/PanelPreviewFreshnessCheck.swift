@@ -9,6 +9,7 @@ enum PanelPreviewFreshnessCheck {
     }
 
     static func run(in app: Edit) async throws {
+        try await checkPreparedOverview(in: app)
         try await checkScrolledTerminals(in: app)
         let document = app.makeDocument()
         let window = document.window
@@ -29,6 +30,7 @@ enum PanelPreviewFreshnessCheck {
         guard let device = document.playdateSession?.device, let deviceID = panel.snapshot().selectedSpace else {
             throw Failure(description: "Create a device preview in the second space.")
         }
+        device.onConnection = nil
         device.onFrame?(Data(repeating: 0xff, count: 12_000))
         let gallery = try PanelSessionCheck.openOverview(in: host)
         window.layoutIfNeeded()
@@ -108,6 +110,89 @@ enum PanelPreviewFreshnessCheck {
         try await wait("Settle the inward pinch.", interval: .milliseconds(4)) { !canvas.isTransitioning }
         guard showsLatestOutput(in: card) else {
             throw Failure(description: "Keep the latest shell output in the first frame of the settled card.")
+        }
+    }
+
+    private static func checkPreparedOverview(in app: Edit) async throws {
+        let document = app.makeDocument()
+        let window = document.window
+        defer { window.close() }
+        window.setFrame(NSRect(x: -10_000, y: -10_000, width: 930, height: 710), display: false)
+        let empty = UUID(), playdate = UUID()
+        let state = TerminalPanelState(dock: .right, spaces: [
+            TerminalSpaceState(id: empty, name: "Space 1", layout: .frame(id: empty, content: .empty, directory: nil), lastPane: empty),
+            TerminalSpaceState(id: playdate, name: "Space 2", layout: .frame(id: playdate, content: .preview, directory: nil), lastPane: playdate),
+        ], selectedSpace: empty, nextSpaceNumber: 3)
+        document.restoreTerminal(.init(panel: state, sizes: .init(), isVisible: true, wasFocused: true))
+        window.layoutIfNeeded()
+        let host = try PanelSessionCheck.panelView(.right, in: window)
+        guard let canvas = PanelSessionCheck.find("Edit.Panel.Canvas", in: host) as? PanelSpaceCanvas,
+              let device = document.playdateSession?.device else { throw Failure(description: "Restore the inspector and its two spaces.") }
+        // Supply the frame directly without connection discovery changing the fixture's LCD.
+        device.onConnection = nil
+        let focus = window.firstResponder
+        window.orderBack(nil)
+        guard window.isVisible, window.alphaValue == 0, window.ignoresMouseEvents else {
+            throw Failure(description: "Isolate the ordered launch fixture.")
+        }
+        device.onFrame?(Data(repeating: 0xff, count: 12_000))
+        func image(_ id: UUID) -> NSImage? {
+            canvas.preparedOverviewForCheck?.spaces.first(where: { $0.id == id })?.snapshot
+        }
+        try await wait("Capture the restored spaces while the overview is still closed.") {
+            canvas.overview == nil && image(empty) != nil && image(playdate) != nil
+        }
+        guard window.firstResponder === focus, let light = image(playdate) else {
+            throw Failure(description: "Prepare background snapshots without changing the live focus.")
+        }
+
+        let capture = canvas.captureLiveThumbnail
+        var duration: TimeInterval = 0
+        canvas.captureLiveThumbnail = { gallery in
+            let start = CACurrentMediaTime()
+            capture?(gallery)
+            duration = CACurrentMediaTime() - start
+        }
+        canvas.open(from: .keyboard)
+        guard let gallery = canvas.overview else { throw Failure(description: "Open the warmed overview.") }
+        gallery.selectSpace(playdate, .keyboard)
+        device.onFrame?(Data(repeating: 0, count: 12_000))
+        let center = NSPoint(x: canvas.bounds.midX, y: canvas.bounds.midY)
+        canvas.magnify(state: .began, amount: 0, at: center)
+        canvas.magnify(state: .changed, amount: -0.38, at: center)
+        if let layer = canvas.zoomContentLayerForCheck, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
+           layer.isHidden || image(playdate) !== light {
+            throw Failure(description: "Keep the live device visible during the held pinch.")
+        }
+        canvas.magnify(state: .ended, amount: -0.38, at: center)
+        try await wait("Settle the Playdate pinch.", interval: .milliseconds(4)) { !canvas.isTransitioning }
+        guard let overview = canvas.overview, let current = image(playdate),
+              let pixels = overview.thumbnailPixels(for: playdate) else {
+            throw Failure(description: "Install the Playdate image in the card layer when the pinch settles.")
+        }
+        let before = countDarkLCDSamples(in: light)
+        let cardImage = NSImage(size: current.size)
+        cardImage.addRepresentation(NSBitmapImageRep(cgImage: pixels))
+        let after = countDarkLCDSamples(in: cardImage)
+        guard current !== light, after > before + 50 else {
+            throw Failure(description: "Install the live Playdate screen immediately when the pinch settles (dark samples \(before) → \(after), capture \(duration) s).")
+        }
+        print(String(format: "Playdate overview handoff capture: %.2f ms.", duration * 1000))
+
+        try PanelSessionCheck.press("Edit.Panel.NewSpace", in: overview.view)
+        try await wait("Create the new empty space.", interval: .milliseconds(4)) { !canvas.isTransitioning }
+        guard let newSpace = canvas.selectedID?(), canvas.overview == nil else {
+            throw Failure(description: "Open the new chooser before an idle capture.")
+        }
+        canvas.magnify(state: .began, amount: 0, at: center)
+        canvas.magnify(state: .changed, amount: -0.38, at: center)
+        if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion, image(newSpace) != nil {
+            throw Failure(description: "Exercise the inward pinch before the new empty space has a snapshot.")
+        }
+        canvas.magnify(state: .ended, amount: -0.38, at: center)
+        try await wait("Settle the new space's pinch.", interval: .milliseconds(4)) { !canvas.isTransitioning }
+        guard image(newSpace) != nil, canvas.overview?.thumbnailPixels(for: newSpace) != nil else {
+            throw Failure(description: "Install the new chooser's native thumbnail in the first settled frame.")
         }
     }
 

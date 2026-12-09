@@ -90,7 +90,8 @@ final class PanelSpaceOverviewController: NSViewController {
             RunLoop.current.currentMode != .eventTracking && ContinuousClock.now - resizedAt > .milliseconds(550)
     }
 
-    func stage(_ layout: NSView) {
+    func stage(_ layout: NSView, outsideGallery host: NSView? = nil) {
+        if let host { host.addSubview(captureHost, positioned: .below, relativeTo: nil) }
         captureHost.frame = view.bounds
         layout.isHidden = true
         layout.frame = captureHost.bounds
@@ -105,12 +106,15 @@ final class PanelSpaceOverviewController: NSViewController {
 
     func unstage(_ layout: NSView) {
         if isStaging(layout) { layout.removeFromSuperview() }
+        if captureHost.superview !== view { view.addSubview(captureHost, positioned: .below, relativeTo: scroll) }
     }
 
-    func updatePreview(_ preview: PanelSpacePreview) {
+    func updatePreview(_ preview: PanelSpacePreview, displayingImmediately: Bool = false) {
         guard let index = spaces.firstIndex(where: { $0.id == preview.id }) else { return }
         spaces[index] = preview
-        cards[index].open.update(preview, number: index + 1, current: selected == preview.id)
+        let card = cards[index].open
+        card.update(preview, number: index + 1, current: selected == preview.id)
+        if displayingImmediately { card.updateLayer() }
     }
 
     func setTransitionSpace(_ id: UUID?) {

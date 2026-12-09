@@ -86,6 +86,7 @@ final class PanelSpaceCanvas: NSView {
     }
 
     var makeOverview: ((_ reusable: PanelSpaceOverviewController?, _ presenting: Bool) -> PanelSpaceOverviewController?)?
+    var onOverviewPrepared: ((PanelSpaceOverviewController) -> Void)?
     var captureLiveThumbnail: ((PanelSpaceOverviewController) -> Void)?
     var selectedID: (() -> UUID?)?
     var makeSwipeDestination: ((PanelSpaceDirection) -> SwipeDestination?)?
@@ -215,13 +216,11 @@ final class PanelSpaceCanvas: NSView {
             while true {
                 do { try await Task.sleep(for: .milliseconds(160)) } catch { return }
                 guard let self else { return }
-                guard overview == nil, !isTransitioning, window?.isVisible == true else {
+                guard overview == nil, !isTransitioning else {
                     warmup = nil
                     return
                 }
-                if ContinuousClock.now - resizedAt >= .milliseconds(160),
-                   !inLiveResize, window?.inLiveResize != true, NSEvent.pressedMouseButtons == 0,
-                   RunLoop.main.currentMode != .eventTracking { break }
+                if readyToPrepareThumbnails { break }
             }
             guard let self else { return }
             warmup = nil
@@ -230,6 +229,7 @@ final class PanelSpaceCanvas: NSView {
             guard !bounds.isEmpty, let gallery = makeOverview?(cachedGallery, false) else { return }
             needsPreparation = false
             installGallery(gallery)
+            defer { onOverviewPrepared?(gallery) }
             if oldSize == bounds.size, oldIDs == gallery.spaces.map(\.id) { return }
             let view = gallery.view
             // Prepare the first backing layers without exposing the gallery or taking focus.
@@ -243,6 +243,12 @@ final class PanelSpaceCanvas: NSView {
             view.alphaValue = 1
             CATransaction.commit()
         }
+    }
+
+    var readyToPrepareThumbnails: Bool {
+        window?.isVisible == true && !isTransitioning && ContinuousClock.now - resizedAt >= .milliseconds(160) &&
+            !inLiveResize && window?.inLiveResize != true && NSEvent.pressedMouseButtons == 0 &&
+            RunLoop.main.currentMode != .eventTracking
     }
 
     private func showLiveLayout(_ visible: Bool) {
@@ -761,6 +767,7 @@ final class PanelSpaceCanvas: NSView {
     }
 
 #if EDIT_AGENT_CHECKS
+    var preparedOverviewForCheck: PanelSpaceOverviewController? { cachedGallery }
     var swipeLayerForCheck: CALayer? { plane.layer }
     var swipeSeparatorForCheck: CALayer? { swipeSeparator.superlayer == nil ? nil : swipeSeparator }
     var swipeIncomingSeparatorForCheck: CALayer? { swipeIncomingSeparator.superlayer == nil ? nil : swipeIncomingSeparator }
