@@ -34,9 +34,15 @@ enum RunCodeLensCheck {
         let file = folder.appending(path: "main.odin")
         let plain = root.appending(path: "notes.txt")
         let existing = folder.appending(path: "demo")
+        let library = root.appending(path: "shared library/numbers")
+        try files.createDirectory(at: library, withIntermediateDirectories: true)
+        try "package numbers\nanswer :: 42\n".write(to: library.appending(path: "numbers.odin"), atomically: true, encoding: .utf8)
+        let settings = #"{"collections":[{"name":"fixtures","path":"shared library"}],"checker_args":"-target:freestanding_arm32"}"#
+        try settings.write(to: root.appending(path: "ols.json"), atomically: true, encoding: .utf8)
         try "Existing build".write(to: existing, atomically: true, encoding: .utf8)
         try "Plain text".write(to: plain, atomically: true, encoding: .utf8)
-        try "package sample\nanswer :: 42\n".write(to: folder.appending(path: "helper.odin"), atomically: true, encoding: .utf8)
+        try "package sample\nimport \"fixtures:numbers\"\nanswer :: numbers.answer\n"
+            .write(to: folder.appending(path: "helper.odin"), atomically: true, encoding: .utf8)
         let fixture = #"""
         package sample
 
@@ -101,6 +107,7 @@ enum RunCodeLensCheck {
         try require(button("my_test", in: editor), "find the selected test").performClick(nil)
         try await waitForOutput("save and run just the chosen Odin test", in: window) { text in
             text.contains("odin test .") && text.contains("-tests:sample.my_test") && text.contains("SELECTED 42")
+                && text.contains("-collection:fixtures=") && !text.contains("-target:freestanding_arm32")
                 && text.contains("Odin exited with status 0.")
         }
         try expect(try String(contentsOf: file, encoding: .utf8) == editor.string && window.firstResponder === editor &&
@@ -142,6 +149,34 @@ enum RunCodeLensCheck {
             $0.components(separatedBy: "SAVED_PROGRAM 42").count == 3 && $0.components(separatedBy: "Odin exited with status 0.").count == 4
         }
         try expect(document.fileURL == plain && editor.string == "Plain text", "leave the current document open")
+
+        document.beforeInstallFileForCheck = nil
+        let game = root.appending(path: "game")
+        try files.createDirectory(at: game, withIntermediateDirectories: true)
+        try """
+        #!/usr/bin/env -S odin run -file
+        package build
+        main :: proc() {}
+        """.write(to: game.appending(path: "build.odin"), atomically: true, encoding: .utf8)
+        let gameFile = game.appending(path: "game.odin")
+        try """
+        package game
+        import "core:fmt"
+        import "core:testing"
+        import "fixtures:numbers"
+        @(test)
+        single_file :: proc(t: ^testing.T) {
+            fmt.println("SINGLE FILE", numbers.answer)
+            testing.expect(t, numbers.answer == 42)
+        }
+        """.write(to: gameFile, atomically: true, encoding: .utf8)
+        try expect(try await app.openFile(gameFile, in: document) === document, "open the single-file package")
+        try await wait("offer Run test beside the game test") { button("single_file", in: editor) != nil }
+        try require(button("single_file", in: editor), "find the game test").performClick(nil)
+        try await waitForOutput("run the game test with the collection despite its separate build script", in: window) {
+            $0.contains("game.odin' -file") && $0.contains("-tests:game.single_file") && $0.contains("SINGLE FILE 42")
+                && $0.components(separatedBy: "Odin exited with status 0.").count == 5
+        }
     }
 
     static func runZig(in app: Edit, document: DocumentWindow, capture: (NSWindow) throws -> Void) async throws {

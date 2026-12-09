@@ -82,13 +82,80 @@ final class RunInvocation: Sendable {
             return try await prepareZig(target, test: test, executable: executable, environment: environment,
                                         cacheRoot: ZigTestCache.location(isolated: isolated))
         case .odin(let procedure):
+            let directory = target.file.deletingLastPathComponent()
+            let folder = target.folder.flatMap { WorktreeFileOperations.contains(target.file, in: $0) ? $0 : nil }
+            let root = LanguageServer.odin.projectRoot(in: folder ?? directory, activeFile: target.file,
+                                                      previousRoot: nil, searchesParents: folder == nil) ?? directory
+            let collections = try odinCollections(in: root, environment: environment)
+            let singleFile = try isOdinSingleFile(target.file, in: directory)
             // Odin removes its executable after running. Never let it replace a user's existing build.
             let output = FileManager.default.temporaryDirectory.appending(path: "edit-odin-\(UUID())")
-            var arguments = [procedure.isTest ? "test" : "run", ".", "-out:\(output.path)"]
+            var arguments = [procedure.isTest ? "test" : "run", singleFile ? target.file.path : "."]
+            if singleFile { arguments.append("-file") }
+            arguments += collections + ["-out:\(output.path)"]
             if procedure.isTest { arguments += ["--", "-tests:\(procedure.package).\(procedure.name)"] }
             return RunInvocation(target: target, executable: executable, arguments: arguments, environment: environment,
-                                 directory: target.file.deletingLastPathComponent(), temporaryOutput: output)
+                                 directory: directory, temporaryOutput: output)
         }
+    }
+
+    private struct OLSSettings: Decodable {
+        struct Collection: Decodable {
+            let name: String
+            let path: String
+        }
+
+        let collections: [Collection]?
+    }
+
+    private static func odinCollections(in root: URL, environment: [String: String]) throws -> [String] {
+        let file = root.appending(path: "ols.json")
+        let settings: OLSSettings
+        do {
+            settings = try JSONDecoder().decode(OLSSettings.self, from: Data(contentsOf: file))
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile {
+            return []
+        } catch {
+            throw CouldNotReadOLSSettings(file: file, underlying: error)
+        }
+        var paths: [String: String] = [:]
+        let home = environment["HOME"] ?? FileManager.default.homeDirectoryForCurrentUser.path
+        for collection in settings.collections ?? [] {
+            var path = collection.path
+            if path == "~" || path.hasPrefix("~/") {
+                path = home + path.dropFirst()
+            } else if path == "$HOME" || path.hasPrefix("$HOME/") {
+                path = home + path.dropFirst(5)
+            }
+            let url = path.hasPrefix("/") ? URL(filePath: path) : root.appending(path: path)
+            paths[collection.name] = url.standardizedFileURL.path
+        }
+        return paths.keys.sorted().compactMap { name in paths[name].map { "-collection:\(name)=\($0)" } }
+    }
+
+    private static func isOdinSingleFile(_ file: URL, in directory: URL) throws -> Bool {
+        if isOdinScript(file) { return true }
+        var hasScript = false
+        let siblings = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.isDirectoryKey],
+                                                                   options: .skipsHiddenFiles)
+        for sibling in siblings where sibling.lastPathComponent != file.lastPathComponent && sibling.pathExtension == "odin" {
+            if try sibling.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true { continue }
+            // Keep compiling the directory if the package may need another source file.
+            guard isOdinScript(sibling) else { return false }
+            hasScript = true
+        }
+        return hasScript
+    }
+
+    private static func isOdinScript(_ file: URL) -> Bool {
+        guard let handle = try? FileHandle(forReadingFrom: file) else { return false }
+        defer { try? handle.close() }
+        guard let prefix = try? handle.read(upToCount: 1024), prefix.starts(with: [35, 33]) else { return false }
+        let line = String(decoding: prefix.dropFirst(2).prefix { $0 != 10 && $0 != 13 }, as: UTF8.self)
+        let words = line.split(whereSeparator: \.isWhitespace)
+        guard let odin = words.firstIndex(where: { $0.split(separator: "/").last == "odin" }),
+              words.dropFirst(odin + 1).first == "run" else { return false }
+        return words.dropFirst(odin + 2).contains("-file")
     }
 
     var displayCommand: String {
@@ -104,6 +171,12 @@ final class RunInvocation: Sendable {
     private struct ToolUnavailable: LocalizedError {
         let name: String
         var errorDescription: String? { "\(name) was not found on PATH." }
+    }
+
+    private struct CouldNotReadOLSSettings: LocalizedError {
+        let file: URL
+        let underlying: Error
+        var errorDescription: String? { "Could not read \(file.path). \(underlying.localizedDescription)" }
     }
 
     private static func shellArgument(_ argument: String) -> String {
