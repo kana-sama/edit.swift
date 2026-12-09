@@ -53,21 +53,21 @@ final class RunInvocation: Sendable {
     let environment: [String: String]
     let directory: URL
     private let cache: ZigTestCache?
-    private let temporaryOutput: URL?
+    private let temporaryDirectory: URL?
 
     init(target: RunTarget, executable: URL, arguments: [String], environment: [String: String], directory: URL,
-         cache: ZigTestCache? = nil, temporaryOutput: URL? = nil) {
+         cache: ZigTestCache? = nil, temporaryDirectory: URL? = nil) {
         self.target = target
         self.executable = executable
         self.arguments = arguments
         self.environment = environment
         self.directory = directory
         self.cache = cache
-        self.temporaryOutput = temporaryOutput
+        self.temporaryDirectory = temporaryDirectory
     }
 
     deinit {
-        if let temporaryOutput { try? FileManager.default.removeItem(at: temporaryOutput) }
+        if let temporaryDirectory { try? FileManager.default.removeItem(at: temporaryDirectory) }
     }
 
     @concurrent static func prepare(_ target: RunTarget, isolated: Bool) async throws -> RunInvocation {
@@ -87,15 +87,32 @@ final class RunInvocation: Sendable {
             let root = LanguageServer.odin.projectRoot(in: folder ?? directory, activeFile: target.file,
                                                       previousRoot: nil, searchesParents: folder == nil) ?? directory
             let collections = try odinCollections(in: root, environment: environment)
-            let singleFile = try isOdinSingleFile(target.file, in: directory)
-            // Odin removes its executable after running. Never let it replace a user's existing build.
-            let output = FileManager.default.temporaryDirectory.appending(path: "edit-odin-\(UUID())")
+            let singleFile = isOdinScript(target.file)
+            let scripts = singleFile ? [] : try odinScripts(in: directory)
+            let files = FileManager.default
+            let temporaryDirectory = files.temporaryDirectory.appending(path: "edit-odin-\(UUID())", directoryHint: .isDirectory)
+            try files.createDirectory(at: temporaryDirectory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
             var arguments = [procedure.isTest ? "test" : "run", singleFile ? target.file.path : "."]
             if singleFile { arguments.append("-file") }
+            do {
+                if !scripts.isEmpty {
+                    // An empty replacement hides a file from the compiler while keeping the original package path.
+                    let overlay = temporaryDirectory.appending(path: "overlay.json")
+                    let replacements = Dictionary(uniqueKeysWithValues: scripts.map { ($0.path, "") })
+                    try JSONEncoder().encode(["Replace": replacements]).write(to: overlay)
+                    arguments.append("-overlay:\(overlay.path)")
+                }
+                try Task.checkCancellation()
+            } catch {
+                try? files.removeItem(at: temporaryDirectory)
+                throw error
+            }
+            // Keep the compiler's output away from the user's existing builds.
+            let output = temporaryDirectory.appending(path: "program")
             arguments += collections + ["-out:\(output.path)"]
             if procedure.isTest { arguments += ["--", "-tests:\(procedure.package).\(procedure.name)"] }
             return RunInvocation(target: target, executable: executable, arguments: arguments, environment: environment,
-                                 directory: directory, temporaryOutput: output)
+                                 directory: directory, temporaryDirectory: temporaryDirectory)
         }
     }
 
@@ -133,18 +150,13 @@ final class RunInvocation: Sendable {
         return paths.keys.sorted().compactMap { name in paths[name].map { "-collection:\(name)=\($0)" } }
     }
 
-    private static func isOdinSingleFile(_ file: URL, in directory: URL) throws -> Bool {
-        if isOdinScript(file) { return true }
-        var hasScript = false
-        let siblings = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.isDirectoryKey],
-                                                                   options: .skipsHiddenFiles)
-        for sibling in siblings where sibling.lastPathComponent != file.lastPathComponent && sibling.pathExtension == "odin" {
-            if try sibling.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true { continue }
-            // Keep compiling the directory if the package may need another source file.
-            guard isOdinScript(sibling) else { return false }
-            hasScript = true
+    private static func odinScripts(in directory: URL) throws -> [URL] {
+        let sources = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.isDirectoryKey],
+                                                                  options: .skipsHiddenFiles)
+        return try sources.filter { file in
+            guard file.pathExtension == "odin", try file.resourceValues(forKeys: [.isDirectoryKey]).isDirectory != true else { return false }
+            return isOdinScript(file)
         }
-        return hasScript
     }
 
     private static func isOdinScript(_ file: URL) -> Bool {

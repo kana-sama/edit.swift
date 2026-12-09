@@ -153,30 +153,40 @@ enum RunCodeLensCheck {
         document.beforeInstallFileForCheck = nil
         let game = root.appending(path: "game")
         try files.createDirectory(at: game, withIntermediateDirectories: true)
-        try """
+        let script = game.appending(path: "build.odin")
+        let scriptSource = """
         #!/usr/bin/env -S odin run -file
         package build
         main :: proc() {}
-        """.write(to: game.appending(path: "build.odin"), atomically: true, encoding: .utf8)
+        """
+        try scriptSource.write(to: script, atomically: true, encoding: .utf8)
+        try "source asset".write(to: game.appending(path: "message.txt"), atomically: true, encoding: .utf8)
+        try """
+        package game
+        import "fixtures:numbers"
+        answer :: numbers.answer
+        message :: #load("message.txt", string)
+        """.write(to: game.appending(path: "helper.odin"), atomically: true, encoding: .utf8)
         let gameFile = game.appending(path: "game.odin")
         try """
         package game
         import "core:fmt"
         import "core:testing"
-        import "fixtures:numbers"
         @(test)
-        single_file :: proc(t: ^testing.T) {
-            fmt.println("SINGLE FILE", numbers.answer)
-            testing.expect(t, numbers.answer == 42)
+        game_test :: proc(t: ^testing.T) {
+            fmt.println("GAME", answer, message)
+            testing.expect(t, answer == 42 && message == "source asset")
         }
         """.write(to: gameFile, atomically: true, encoding: .utf8)
-        try expect(try await app.openFile(gameFile, in: document) === document, "open the single-file package")
-        try await wait("offer Run test beside the game test") { button("single_file", in: editor) != nil }
-        try require(button("single_file", in: editor), "find the game test").performClick(nil)
-        try await waitForOutput("run the game test with the collection despite its separate build script", in: window) {
-            $0.contains("game.odin' -file") && $0.contains("-tests:game.single_file") && $0.contains("SINGLE FILE 42")
+        try expect(try await app.openFile(gameFile, in: document) === document, "open the game package")
+        try await wait("offer Run test beside the game test") { button("game_test", in: editor) != nil }
+        try require(button("game_test", in: editor), "find the game test").performClick(nil)
+        try await waitForOutput("run the game test with the helper, collection and asset, excluding the build script", in: window) {
+            $0.contains("odin test .") && $0.contains("-overlay:") && $0.contains("-tests:game.game_test")
+                && $0.contains("GAME 42 source asset")
                 && $0.components(separatedBy: "Odin exited with status 0.").count == 5
         }
+        try expect(try String(contentsOf: script, encoding: .utf8) == scriptSource, "keep the build script on disk")
     }
 
     static func runZig(in app: Edit, document: DocumentWindow, capture: (NSWindow) throws -> Void) async throws {
