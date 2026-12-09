@@ -2,6 +2,13 @@ import AppKit
 
 @MainActor
 enum PanelThumbnail {
+    static func display(_ pixels: CGImage?, in layer: CALayer, backingScale: CGFloat) {
+        layer.contentsScale = backingScale
+        layer.contentsGravity = .resizeAspect
+        layer.minificationFilter = .trilinear
+        layer.contents = pixels
+    }
+
     /// Capture the live hierarchy at thumbnail resolution without changing its size or parent.
     static func capture(_ view: NSView, maxSize: NSSize, background: NSColor? = nil,
                         terminalViewports: [NSView] = []) -> NSImage? {

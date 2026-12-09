@@ -83,12 +83,6 @@ enum PanelPreviewFreshnessCheck {
             throw Failure(description: "Isolate the ordered pinch fixture.")
         }
         shell.feed(text: "\u{1b}[2J\u{1b}[H\u{1b}[48;2;210;30;170m    Latest result    \u{1b}[0m")
-        let center = NSPoint(x: canvas.bounds.midX, y: canvas.bounds.midY)
-        canvas.magnify(state: .began, amount: 0, at: center)
-        canvas.magnify(state: .changed, amount: -0.38, at: center)
-        guard let overview = panel.overviewForCheck, let card = overview.thumbnailRect(for: shellID, in: canvas) else {
-            throw Failure(description: "Find the shell's card during the inward pinch.")
-        }
         func showsLatestOutput(in rect: NSRect) -> Bool {
             window.displayIfNeeded()
             guard let layer = canvas.swipeLayerForCheck,
@@ -103,13 +97,36 @@ enum PanelPreviewFreshnessCheck {
                 $0.redComponent > 0.6 && $0.blueComponent > 0.4 && $0.greenComponent < 0.3
             } > 5
         }
+        try await wait("Paint the latest shell output at full size before pinching.") { showsLatestOutput(in: canvas.bounds) }
+        let center = NSPoint(x: canvas.bounds.midX, y: canvas.bounds.midY)
+        canvas.magnify(state: .began, amount: 0, at: center)
+        canvas.magnify(state: .changed, amount: -0.45, at: center)
+        guard let overview = panel.overviewForCheck, let card = overview.thumbnailRect(for: shellID, in: canvas) else {
+            throw Failure(description: "Find the shell's card during the inward pinch.")
+        }
+        let heldPixels = canvas.zoomBitmapForCheck
+        let heldFilter = canvas.zoomContentLayerForCheck?.minificationFilter
         if let rect = canvas.zoomFrameForCheck {
             try await wait("See the latest shell output during the held pinch.") { showsLatestOutput(in: rect) }
+            guard let heldPixels, heldPixels.width > Int(card.width * window.backingScaleFactor) else {
+                throw Failure(description: "Keep a native-resolution image when pinched to the card's size.")
+            }
         }
-        canvas.magnify(state: .ended, amount: -0.38, at: center)
+        canvas.magnify(state: .ended, amount: -0.45, at: center)
         try await wait("Settle the inward pinch.", interval: .milliseconds(4)) { !canvas.isTransitioning }
         guard showsLatestOutput(in: card) else {
             throw Failure(description: "Keep the latest shell output in the first frame of the settled card.")
+        }
+        if let heldPixels {
+            let cardView = PanelSessionCheck.find("Edit.Panel.SpaceCard.\(shellID.uuidString)", in: overview.view)
+            guard let displayed = cardView?.layer?.contents, (displayed as! CGImage) === heldPixels,
+                  cardView?.layer?.minificationFilter == heldFilter else {
+                throw Failure(description: "Keep the same terminal image and filter from the held pinch to the first settled frame.")
+            }
+            try await Task.sleep(for: .seconds(1))
+            guard overview.thumbnailPixels(for: shellID) === heldPixels else {
+                throw Failure(description: "Keep unchanged terminal pixels through the background refresh interval.")
+            }
         }
     }
 
@@ -153,8 +170,9 @@ enum PanelPreviewFreshnessCheck {
         var duration: TimeInterval = 0
         canvas.captureLiveThumbnail = { gallery in
             let start = CACurrentMediaTime()
-            capture?(gallery)
+            let pixels = capture?(gallery)
             duration = CACurrentMediaTime() - start
+            return pixels
         }
         canvas.open(from: .keyboard)
         guard let gallery = canvas.overview else { throw Failure(description: "Open the warmed overview.") }
@@ -170,9 +188,12 @@ enum PanelPreviewFreshnessCheck {
         let center = NSPoint(x: canvas.bounds.midX, y: canvas.bounds.midY)
         canvas.magnify(state: .began, amount: 0, at: center)
         canvas.magnify(state: .changed, amount: -0.38, at: center)
-        if let layer = canvas.zoomContentLayerForCheck, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
-           layer.isHidden || image(playdate) !== light {
-            throw Failure(description: "Keep the live device visible during the held pinch.")
+        let heldPixels = canvas.zoomBitmapForCheck
+        if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            guard heldPixels != nil, let current = image(playdate), current !== light,
+                  countDarkLCDSamples(in: current) > countDarkLCDSamples(in: light) + 50 else {
+                throw Failure(description: "Show the current device screen while the inward pinch is held.")
+            }
         }
         canvas.magnify(state: .ended, amount: -0.38, at: center)
         try await wait("Settle the Playdate pinch.", interval: .milliseconds(4)) { !canvas.isTransitioning }
@@ -187,7 +208,10 @@ enum PanelPreviewFreshnessCheck {
         guard current !== light, after > before + 50 else {
             throw Failure(description: "Install the live Playdate screen immediately when the pinch settles (dark samples \(before) → \(after), capture \(duration) s).")
         }
-        print(String(format: "Playdate overview handoff capture: %.2f ms.", duration * 1000))
+        if let heldPixels, pixels !== heldPixels {
+            throw Failure(description: "Keep the same device image after releasing the pinch.")
+        }
+        print(String(format: "Playdate overview capture: %.2f ms.", duration * 1000))
 
         window.setContentSize(NSSize(width: window.contentView?.bounds.width ?? 930, height: 660))
         window.layoutIfNeeded()
@@ -205,15 +229,22 @@ enum PanelPreviewFreshnessCheck {
         guard let newSpace = canvas.selectedID?(), canvas.overview == nil else {
             throw Failure(description: "Open the new chooser before an idle capture.")
         }
+        guard image(newSpace) == nil else {
+            throw Failure(description: "Exercise the inward pinch before the new empty space has a snapshot.")
+        }
         canvas.magnify(state: .began, amount: 0, at: center)
         canvas.magnify(state: .changed, amount: -0.38, at: center)
-        if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion, image(newSpace) != nil {
-            throw Failure(description: "Exercise the inward pinch before the new empty space has a snapshot.")
+        let heldChooser = canvas.zoomBitmapForCheck
+        if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion, heldChooser == nil {
+            throw Failure(description: "Render the new chooser during the pinch without waiting for idle capture.")
         }
         canvas.magnify(state: .ended, amount: -0.38, at: center)
         try await wait("Settle the new space's pinch.", interval: .milliseconds(4)) { !canvas.isTransitioning }
         guard image(newSpace) != nil, canvas.overview?.thumbnailPixels(for: newSpace) != nil else {
             throw Failure(description: "Install the new chooser's native thumbnail in the first settled frame.")
+        }
+        if let heldChooser, canvas.overview?.thumbnailPixels(for: newSpace) !== heldChooser {
+            throw Failure(description: "Keep the same chooser image after releasing the pinch.")
         }
     }
 
@@ -285,30 +316,15 @@ enum PanelPreviewFreshnessCheck {
                 canvas.magnify(state: .began, amount: 0, at: center)
                 canvas.magnify(state: .changed, amount: -0.38, at: center)
                 if !reduceMotion {
-                    guard testsHeader.previewFocus == true, !testsHeader.isFocused,
-                          let active = testsHeader.bitmapImageRepForCachingDisplay(in: testsHeader.bounds),
-                          let inactive = shellHeader.bitmapImageRepForCachingDisplay(in: shellHeader.bounds) else {
-                        throw Failure(description: "Keep the Tests header highlighted while the overview takes input during the inward pinch.")
+                    guard !testsHeader.isFocused, let held = canvas.zoomBitmapForCheck else {
+                        throw Failure(description: "Give the overview input while the inward pinch is held.")
                     }
-                    testsHeader.cacheDisplay(in: testsHeader.bounds, to: active)
-                    shellHeader.cacheDisplay(in: shellHeader.bounds, to: inactive)
-                    let activeAlpha = active.colorAt(x: active.pixelsWide / 2, y: active.pixelsHigh / 2)?.alphaComponent ?? 0
-                    let inactiveAlpha = inactive.colorAt(x: inactive.pixelsWide / 2, y: inactive.pixelsHigh / 2)?.alphaComponent ?? 0
-                    guard activeAlpha > inactiveAlpha + 0.06 else {
-                        throw Failure(description: "Paint the emphasized Tests header in the live layout during the inward pinch.")
+                    let bitmap = NSBitmapImageRep(cgImage: held)
+                    guard headerOpacity(testsHeader, in: bitmap) > headerOpacity(shellHeader, in: bitmap) + 0.06 else {
+                        throw Failure(description: "Paint the emphasized Tests header during the held pinch.")
                     }
                 }
                 canvas.magnify(state: .ended, amount: -0.38, at: center)
-                if !reduceMotion {
-                    try await wait("Blend the held layout into its ready thumbnail.", interval: .milliseconds(4)) {
-                        canvas.thumbnailFadeForCheck != nil
-                    }
-                    guard let fade = canvas.thumbnailFadeForCheck as? CABasicAnimation, fade.keyPath == "opacity",
-                          testsHeader.previewFocus == true, !testsHeader.isHiddenOrHasHiddenAncestor,
-                          canvas.overview?.spaces.first(where: { $0.id == selected })?.snapshotPixels != nil else {
-                        throw Failure(description: "Blend the still-highlighted live layout into a ready native thumbnail.")
-                    }
-                }
             } else {
                 document.toggleInspectorOverview(nil)
             }

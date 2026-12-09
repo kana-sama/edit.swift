@@ -119,9 +119,15 @@ final class PanelSpaceOverviewController: NSViewController {
 
     func setTransitionSpace(_ id: UUID?) {
         guard id != transitionSpace else { return }
-        if let previous = transitionSpace { cards.first { $0.open.space.id == previous }?.open.transitioning = false }
+        if let previous = transitionSpace, let card = cards.first(where: { $0.open.space.id == previous })?.open {
+            card.transitioning = false
+            card.updateLayer()
+        }
         transitionSpace = id
-        if let id { cards.first { $0.open.space.id == id }?.open.transitioning = true }
+        if let id, let card = cards.first(where: { $0.open.space.id == id })?.open {
+            card.transitioning = true
+            card.updateLayer()
+        }
     }
 
     func thumbnailRect(for id: UUID, in host: NSView) -> NSRect? {
@@ -132,12 +138,6 @@ final class PanelSpaceOverviewController: NSViewController {
 
     func thumbnailPixels(for id: UUID) -> CGImage? {
         cards.first { $0.open.space.id == id }?.open.preparedPixels
-    }
-
-    func nativeThumbnailLayer(for id: UUID) -> CALayer? {
-        guard let card = cards.first(where: { $0.open.space.id == id })?.open,
-              card.space.snapshot != nil, card.preparedPixels != nil else { return nil }
-        return card.layer
     }
 
     var newTileLayer: CALayer? { add.layer }
@@ -572,9 +572,7 @@ final class PanelSpaceOverviewController: NSViewController {
                     preparedPixels = illustration.cgImage(forProposedRect: nil, context: nil, hints: nil)
                 }
             }
-            layer.contents = preparedPixels
-            layer.contentsGravity = .resizeAspect
-            layer.minificationFilter = .trilinear
+            PanelThumbnail.display(preparedPixels, in: layer, backingScale: window?.backingScaleFactor ?? 1)
             layer.borderWidth = PanelFrameBorder.width
             layer.borderColor = PanelFrameBorder.restingDividerColor.cgColor
         }
