@@ -70,13 +70,52 @@ enum PanelPreviewFreshnessCheck {
         guard window.firstResponder === shell, shell.window === window else {
             throw Failure(description: "Return to the same live shell after resizing its preview.")
         }
+
+        guard let canvas = panel.view.subviews.compactMap({ $0 as? PanelSpaceCanvas }).first else {
+            throw Failure(description: "Find the canvas for the live shell.")
+        }
+        window.setFrameOrigin(NSPoint(x: -10_000, y: -10_000))
+        window.orderBack(nil)
+        guard window.isVisible, window.alphaValue == 0, window.ignoresMouseEvents else {
+            throw Failure(description: "Isolate the ordered pinch fixture.")
+        }
+        shell.feed(text: "\u{1b}[2J\u{1b}[H\u{1b}[48;2;210;30;170m    Latest result    \u{1b}[0m")
+        let center = NSPoint(x: canvas.bounds.midX, y: canvas.bounds.midY)
+        canvas.magnify(state: .began, amount: 0, at: center)
+        canvas.magnify(state: .changed, amount: -0.38, at: center)
+        guard let overview = panel.overviewForCheck, let card = overview.thumbnailRect(for: shellID, in: canvas) else {
+            throw Failure(description: "Find the shell's card during the inward pinch.")
+        }
+        func showsLatestOutput(in rect: NSRect) -> Bool {
+            window.displayIfNeeded()
+            guard let layer = canvas.swipeLayerForCheck,
+                  let bitmap = CGContext(data: nil, width: Int(ceil(rect.width * 2)), height: Int(ceil(rect.height * 2)),
+                                         bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                                         bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return false }
+            bitmap.scaleBy(x: 2, y: 2)
+            bitmap.translateBy(x: -rect.minX, y: -rect.minY)
+            layer.render(in: bitmap)
+            guard let pixels = bitmap.makeImage() else { return false }
+            return countSamples(in: NSBitmapImageRep(cgImage: pixels)) {
+                $0.redComponent > 0.6 && $0.blueComponent > 0.4 && $0.greenComponent < 0.3
+            } > 5
+        }
+        if let rect = canvas.zoomFrameForCheck {
+            try await wait("See the latest shell output during the held pinch.") { showsLatestOutput(in: rect) }
+        }
+        canvas.magnify(state: .ended, amount: -0.38, at: center)
+        try await wait("Settle the inward pinch.", interval: .milliseconds(4)) { !canvas.isTransitioning }
+        guard showsLatestOutput(in: card) else {
+            throw Failure(description: "Keep the latest shell output in the first frame of the settled card.")
+        }
     }
 
-    private static func wait(_ expectation: @autoclosure () -> String, until predicate: () -> Bool) async throws {
+    private static func wait(_ expectation: @autoclosure () -> String, interval: Duration = .milliseconds(80),
+                             until predicate: () -> Bool) async throws {
         let deadline = ContinuousClock.now + .seconds(6)
         while !predicate() {
             guard ContinuousClock.now < deadline else { throw Failure(description: expectation()) }
-            try await Task.sleep(for: .milliseconds(80))
+            try await Task.sleep(for: interval)
         }
     }
 
@@ -90,6 +129,10 @@ enum PanelPreviewFreshnessCheck {
 
     private static func countSamples(in image: NSImage, matching: (NSColor) -> Bool) -> Int {
         guard let bitmap = image.representations.first as? NSBitmapImageRep else { return 0 }
+        return countSamples(in: bitmap, matching: matching)
+    }
+
+    private static func countSamples(in bitmap: NSBitmapImageRep, matching: (NSColor) -> Bool) -> Int {
         var count = 0
         for y in stride(from: 0, to: bitmap.pixelsHigh, by: 5) {
             for x in stride(from: 0, to: bitmap.pixelsWide, by: 5) {

@@ -387,6 +387,11 @@ final class TerminalPanel: NSObject {
         canvas.install(content)
         canvas.selectedID = { [weak self] in self?.selectedSpace?.id }
         canvas.makeOverview = { [weak self] reusable, presenting in self?.makeOverview(reusing: reusable, presenting: presenting) }
+        canvas.captureLiveThumbnail = { [weak self] gallery in
+            guard let self, let space = selectedSpace, space.root.superview === content,
+                  space.frames.contains(where: { $0.terminalPane != nil }) else { return }
+            capturePreview(of: space, revision: previewRevision(of: space), in: gallery)
+        }
         canvas.makeSwipeDestination = { [weak self] direction in self?.swipeDestination(direction) }
         canvas.onSwipePresentationChange = { [weak self] in self?.updatePresentedFrames() }
         NSLayoutConstraint.activate([
@@ -640,29 +645,32 @@ final class TerminalPanel: NSObject {
 
     private func refreshPreview(of space: TerminalSpace, revision: SpacePreviewRevision,
                                 in gallery: PanelSpaceOverviewController) async {
-        guard let target = gallery.thumbnailRect(for: space.id, in: gallery.view) else { return }
         func prepareDeviceViews() {
             for frame in space.frames {
                 if let device = frame.deviceView { playdateSession().prepareForDisplay(device) }
             }
         }
-        let image: NSImage?
         if space === selectedSpace {
-            image = canvas.withLiveLayoutForCapture {
+            canvas.withLiveLayoutForCapture {
                 prepareDeviceViews()
-                return PanelThumbnail.capture(space.root, maxSize: target.size)
+                capturePreview(of: space, revision: revision, in: gallery)
             }
-        } else {
-            guard space.root.superview == nil else { return }
-            gallery.stage(space.root)
-            defer { gallery.unstage(space.root) }
-            prepareDeviceViews()
-            guard await nextPreviewFrame(in: gallery), space !== selectedSpace,
-                  canvas.bounds.size == revision.size, gallery.isStaging(space.root),
-                  gallery.visibleSpaceIDs.contains(space.id), spaces.contains(where: { $0 === space }) else { return }
-            image = PanelThumbnail.capture(space.root, maxSize: target.size)
+            return
         }
-        guard let image, let preview = preview(of: space, snapshot: image) else { return }
+        guard space.root.superview == nil else { return }
+        gallery.stage(space.root)
+        defer { gallery.unstage(space.root) }
+        prepareDeviceViews()
+        guard await nextPreviewFrame(in: gallery), space !== selectedSpace,
+              canvas.bounds.size == revision.size, gallery.isStaging(space.root),
+              gallery.visibleSpaceIDs.contains(space.id), spaces.contains(where: { $0 === space }) else { return }
+        capturePreview(of: space, revision: revision, in: gallery)
+    }
+
+    private func capturePreview(of space: TerminalSpace, revision: SpacePreviewRevision, in gallery: PanelSpaceOverviewController) {
+        guard let target = gallery.thumbnailRect(for: space.id, in: gallery.view),
+              let image = PanelThumbnail.capture(space.root, maxSize: target.size),
+              let preview = preview(of: space, snapshot: image) else { return }
         space.thumbnail = preview
         space.thumbnailRevision = revision
         gallery.updatePreview(preview)

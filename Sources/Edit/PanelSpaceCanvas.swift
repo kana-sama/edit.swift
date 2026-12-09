@@ -82,6 +82,7 @@ final class PanelSpaceCanvas: NSView {
     }
 
     var makeOverview: ((_ reusable: PanelSpaceOverviewController?, _ presenting: Bool) -> PanelSpaceOverviewController?)?
+    var captureLiveThumbnail: ((PanelSpaceOverviewController) -> Void)?
     var selectedID: (() -> UUID?)?
     var makeSwipeDestination: ((PanelSpaceDirection) -> SwipeDestination?)?
     var onSwipePresentationChange: (() -> Void)?
@@ -286,8 +287,12 @@ final class PanelSpaceCanvas: NSView {
             return
         }
         let interrupted = motion.map { $0.rect(using: $0.current) }
-        guard let gallery = mount(), let tile = gallery.thumbnailRect(for: id, in: self),
-              let zoom = prepare(in: gallery, id: id, tile: tile) else { return }
+        guard let gallery = mount() else { return }
+        guard let tile = gallery.thumbnailRect(for: id, in: self),
+              let zoom = prepare(in: gallery, id: id, tile: tile) else {
+            finishOpening(gallery)
+            return
+        }
         set(zoom, transform: Zoom.map(tile, to: interrupted ?? bounds, anchor: zoom.anchor))
         settle(zoom, at: 1)
     }
@@ -299,7 +304,7 @@ final class PanelSpaceCanvas: NSView {
         let tile = id.map { gallery.thumbnailRect(for: $0, in: self) } ?? gallery.newTileRect(in: self)
         let transform = motion?.current ?? .identity
         let reused = motion?.id == id ? motion : nil
-        if reused == nil { finishMotion() }
+        if reused == nil { finishMotion(capturingThumbnail: false) }
         overview = nil
         gallery.view.setAccessibilityHidden(true)
         let mountAtRest: (() -> Void)?
@@ -370,9 +375,14 @@ final class PanelSpaceCanvas: NSView {
         gallery.view.autoresizingMask = [.width, .height]
         gallery.view.isHidden = false
         gallery.view.setAccessibilityHidden(false)
-        showLiveLayout(false)
         gallery.focusSelection()
         return gallery
+    }
+
+    private func finishOpening(_ gallery: PanelSpaceOverviewController) {
+        // Replace the moving layout with a thumbnail of the same visible content.
+        if liveLayout?.isHidden == false { captureLiveThumbnail?(gallery) }
+        showLiveLayout(false)
     }
 
     private func installGallery(_ gallery: PanelSpaceOverviewController) {
@@ -514,7 +524,7 @@ final class PanelSpaceCanvas: NSView {
         CATransaction.commit()
     }
 
-    private func finishMotion() {
+    private func finishMotion(capturingThumbnail: Bool = true) {
         guard let zoom = motion else { return }
         motion = nil
         CATransaction.begin()
@@ -534,8 +544,12 @@ final class PanelSpaceCanvas: NSView {
         // Commit the destination with the retiring thumbnail. Revealing the old
         // space first would redraw both live hierarchies in the handoff frame.
         let focus = mountDestination()
-        showLiveLayout(overview == nil)
         zoom.gallery.setTransitionSpace(nil)
+        if overview === zoom.gallery, capturingThumbnail {
+            finishOpening(zoom.gallery)
+        } else {
+            showLiveLayout(overview == nil)
+        }
         if overview !== zoom.gallery { retireGallery() }
         CATransaction.commit()
         focus?()
@@ -696,7 +710,8 @@ final class PanelSpaceCanvas: NSView {
                     pinchStart = min(1, max(0, (zoom.full.width - zoom.rect(using: zoom.current).width) / (zoom.full.width - zoom.tile.width)))
                 } else {
                     guard let gallery = overview ?? mount() else { return }
-                    if let tile = gallery.thumbnailRect(for: id, in: self) { _ = prepare(in: gallery, id: id, tile: tile) }
+                    let zoom = gallery.thumbnailRect(for: id, in: self).flatMap { prepare(in: gallery, id: id, tile: $0) }
+                    if zoom == nil, opening { finishOpening(gallery) }
                     pinchStart = opening ? 0 : 1
                 }
                 pinchStarted = true
