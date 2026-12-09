@@ -1062,7 +1062,7 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
 
     @objc func showAllSpacesFromControl(_ item: NSMenuItem) {
         guard !app.isQuitting, window.attachedSheet == nil else { return }
-        panel(containing: window.firstResponder)?.showAllSpaces()
+        panel(containing: window.firstResponder)?.showAllSpacesFromKeyboard()
     }
 
     @objc func splitTerminalFromControl(_ item: NSMenuItem) {

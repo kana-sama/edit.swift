@@ -174,7 +174,7 @@ enum PanelSpaceSwipeCheck {
 
         if !reduceMotion {
             window.showPanelControlFocusForCheck = true
-            peer.focusPanel()
+            peer.focusPanel(from: .keyboard)
             guard let choice = window.firstResponder as? NSButton,
                   let nextChoice = PanelSessionCheck.find("Edit.Panel.Choose.preview", in: right) as? NSButton,
                   let chooser = choice.superview as? PanelFrameChooser, let chooserLayer = chooser.layer,

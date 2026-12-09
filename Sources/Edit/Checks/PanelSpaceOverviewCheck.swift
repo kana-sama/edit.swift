@@ -34,8 +34,8 @@ enum PanelSpaceOverviewCheck {
         var opened: [UUID] = [], closed: [UUID] = []
         var created = 0, dismissed = 0
         let controller = PanelSpaceOverviewController(spaces: spaces, selected: ids[0],
-            onSelect: { opened.append($0) }, onCreate: { created += 1 },
-            onDelete: { closed.append($0) }, onDismiss: { dismissed += 1 })
+            onSelect: { id, _ in opened.append(id) }, onCreate: { _ in created += 1 },
+            onDelete: { closed.append($0) }, onDismiss: { _ in dismissed += 1 })
         let bottomSize = NSSize(width: 920, height: 200)
         let rightSize = NSSize(width: 340, height: 640)
         let window = EditorDocumentWindow(contentRect: NSRect(origin: .zero, size: bottomSize),
@@ -76,12 +76,15 @@ enum PanelSpaceOverviewCheck {
             button.layer?.sublayers?.contains { $0 is CAShapeLayer && !$0.isHidden } == true
         }
         window.layoutIfNeeded()
-        controller.focusSelection()
+        controller.focusSelection(from: .pointer)
         let first = try button("SpaceCard", 0)
         guard window.firstResponder === first, first.accessibilityHelp()?.contains("Pong") == true,
-              showsFocusRing(first), !first.bounds.isEmpty, !window.isVisible else {
-            throw Failure("Focus the current space and describe its contents in the unordered overview.")
+              !showsFocusRing(first), first.subviews.contains(where: { $0 is NSImageView && !$0.isHidden }),
+              !first.bounds.isEmpty, !window.isVisible else {
+            throw Failure("Keep the current space's checkmark when opening without a keyboard outline.")
         }
+        try press(kVK_LeftArrow)
+        guard showsFocusRing(first) else { throw Failure("Reveal the ring with an arrow even at the edge of the grid.") }
         try capture(window)
         let normal = try image(of: first)
         spaces[0] = try device(true)
@@ -166,7 +169,7 @@ enum PanelSpaceOverviewCheck {
         guard window.firstResponder === (try button("SpaceCard", 11)), opened.isEmpty else {
             throw Failure("Move keyboard focus without activating another space.")
         }
-        try press(kVK_Return)
+        try press(kVK_Space)
         try press(kVK_Delete)
         try press(kVK_Escape)
         guard opened == [ids[11]], closed == [ids[11]], dismissed == 1 else {

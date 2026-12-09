@@ -1,4 +1,5 @@
 import AppKit
+import Carbon
 
 extension PanelFrameKind {
     var symbolName: String {
@@ -16,8 +17,9 @@ extension PanelFrameKind {
 @MainActor
 final class PanelFrameChooser: NSView, PanelFocusRingHost {
     private let buttons = PanelFrameKind.allCases.filter { $0 != .empty }.map { ContentButton($0) }
-    private let compact = NSPopUpButton(frame: .zero, pullsDown: true)
+    private let compact = CompactButton(frame: .zero, pullsDown: true)
     private let focusRing = PanelFocusRing()
+    private var showsKeyboardFocus = false
     private var columns = 0
     var onChoose: ((PanelFrameKind) -> Void)?
 
@@ -82,7 +84,7 @@ final class PanelFrameChooser: NSView, PanelFocusRingHost {
                                       width: buttonWidth, height: buttonHeight)
                 button.isHidden = false
             }
-            if hadFocus, focused === compact { focus() }
+            if hadFocus, focused === compact { focusVisibleControl() }
             return false
         }
 
@@ -98,11 +100,22 @@ final class PanelFrameChooser: NSView, PanelFocusRingHost {
         frame = NSRect(x: inHeader ? host.minX : floor(host.midX - size.width / 2),
                        y: floor(host.midY - size.height / 2), width: size.width, height: size.height)
         compact.frame = bounds
-        if hadFocus, focused !== compact { focus() }
+        if hadFocus, focused !== compact { focusVisibleControl() }
         return inHeader
     }
 
-    func focus() { window?.makeFirstResponder(columns == 0 ? compact : buttons[0]) }
+    func focus(from input: PanelSpaceInput) {
+        showKeyboardFocus(input == .keyboard)
+        focusVisibleControl()
+    }
+
+    private func focusVisibleControl() { window?.makeFirstResponder(columns == 0 ? compact : buttons[0]) }
+
+    private func showKeyboardFocus(_ visible: Bool) {
+        guard showsKeyboardFocus != visible else { return }
+        showsKeyboardFocus = visible
+        refreshFocusRing()
+    }
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
@@ -115,7 +128,7 @@ final class PanelFrameChooser: NSView, PanelFocusRingHost {
     }
 
     func refreshFocusRing() {
-        let control = PanelFocusRing.focusedView(in: window)
+        let control = showsKeyboardFocus ? PanelFocusRing.focusedView(in: window) : nil
         let rect = control?.superview === self ? control?.frame.insetBy(dx: -2, dy: -2) : nil
         focusRing.update(in: self, rect: rect, radius: control === compact ? 7 : 9)
     }
@@ -131,9 +144,38 @@ final class PanelFrameChooser: NSView, PanelFocusRingHost {
         onChoose?(kind)
     }
 
-    private func move(from button: ContentButton, by offset: Int) {
-        guard let index = buttons.firstIndex(of: button), buttons.indices.contains(index + offset) else { return }
-        window?.makeFirstResponder(buttons[index + offset])
+    private func handleKey(_ event: NSEvent, from button: NSButton) -> Bool {
+        let key = Int(event.keyCode)
+        guard event.modifierFlags.intersection([.command, .option, .control]).isEmpty else { return false }
+        if key == kVK_Tab { showKeyboardFocus(true); return false }
+        guard !event.modifierFlags.contains(.shift) else { return false }
+        let offset: Int
+        switch key {
+        case kVK_LeftArrow: offset = -1
+        case kVK_RightArrow: offset = 1
+        case kVK_UpArrow: offset = -columns
+        case kVK_DownArrow: offset = columns
+        case kVK_Return, kVK_ANSI_KeypadEnter:
+            guard button !== compact else { return false }
+            _ = button.sendAction(button.action, to: button.target)
+            return true
+        default: return false
+        }
+        showKeyboardFocus(true)
+        guard let index = buttons.firstIndex(where: { $0 === button }) else { return false }
+        if buttons.indices.contains(index + offset) { window?.makeFirstResponder(buttons[index + offset]) }
+        return true
+    }
+
+    private final class CompactButton: NSPopUpButton {
+        override func keyDown(with event: NSEvent) {
+            if (superview as? PanelFrameChooser)?.handleKey(event, from: self) != true { super.keyDown(with: event) }
+        }
+
+        override func mouseDown(with event: NSEvent) {
+            (superview as? PanelFrameChooser)?.showKeyboardFocus(false)
+            super.mouseDown(with: event)
+        }
     }
 
     private final class ContentButtonCell: NSButtonCell {
@@ -208,19 +250,12 @@ final class PanelFrameChooser: NSView, PanelFocusRingHost {
         }
 
         override func keyDown(with event: NSEvent) {
-            guard let chooser = superview as? PanelFrameChooser,
-                  event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty else {
-                super.keyDown(with: event)
-                return
-            }
-            switch event.keyCode {
-            case 123: chooser.move(from: self, by: -1)
-            case 124: chooser.move(from: self, by: 1)
-            case 125: chooser.move(from: self, by: chooser.columns)
-            case 126: chooser.move(from: self, by: -chooser.columns)
-            case 36, 76: _ = sendAction(action, to: target)
-            default: super.keyDown(with: event)
-            }
+            if (superview as? PanelFrameChooser)?.handleKey(event, from: self) != true { super.keyDown(with: event) }
+        }
+
+        override func mouseDown(with event: NSEvent) {
+            (superview as? PanelFrameChooser)?.showKeyboardFocus(false)
+            super.mouseDown(with: event)
         }
     }
 }

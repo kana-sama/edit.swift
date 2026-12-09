@@ -314,7 +314,9 @@ final class TerminalPanel: NSObject {
     func toggleContentWidth() { selectedSpace?.last.terminalPane?.toggleContentWidth() }
     func clear() { selectedSpace?.last.terminalPane?.clear() }
     func stopLearningStartupPrompt() { selectedSpace?.last.terminalPane?.stopLearningStartupPrompt() }
-    func focusPanel() { if let frame = selectedSpace?.last { focus(frame) } }
+    func focusPanel(from input: PanelSpaceInput = .pointer) {
+        if let frame = selectedSpace?.last { focus(frame, from: input) }
+    }
 
     private func remember(_ frame: PanelFrame) {
         guard frameDrag == nil, let space = selectedSpace, frame.panel === self, space.frames.contains(frame) else { return }
@@ -323,12 +325,12 @@ final class TerminalPanel: NSObject {
         onFrameFocus?()
     }
 
-    private func focus(_ frame: PanelFrame) {
+    private func focus(_ frame: PanelFrame, from input: PanelSpaceInput = .pointer) {
         remember(frame)
         if let pane = frame.terminalPane { pane.focus() }
         else if let device = frame.deviceView { device.focusControls() }
         else if let info = frame.leanView { info.focus() }
-        else { frame.focusChooser() }
+        else { frame.focusChooser(from: input) }
     }
 
     func setVisible(_ visible: Bool) {
@@ -677,14 +679,15 @@ final class TerminalPanel: NSObject {
     }
 
     @objc func showAllSpaces() { canvas.open() }
+    func showAllSpacesFromKeyboard() { canvas.open(from: .keyboard) }
 
     func toggleOverview() {
         if canvas.overview == nil { showAllSpaces() }
         else { dismissOverview() }
     }
 
-    private func dismissOverview() {
-        canvas.close(to: selectedSpace?.id, focus: { if self.visible { self.focusPanel() } }) {
+    private func dismissOverview(from input: PanelSpaceInput = .pointer) {
+        canvas.close(to: selectedSpace?.id, from: input, focus: { if self.visible { self.focusPanel(from: input) } }) {
             self.updatePresentedFrames()
         }
     }
@@ -701,24 +704,24 @@ final class TerminalPanel: NSObject {
             if presenting { followVisiblePreviews(in: reusable) }
             return reusable
         }
-        let gallery = PanelSpaceOverviewController(spaces: spacePreviews, selected: selectedSpace?.id) { [weak self] id in
+        let gallery = PanelSpaceOverviewController(spaces: spacePreviews, selected: selectedSpace?.id) { [weak self] id, input in
             guard let self, let space = spaces.first(where: { $0.id == id }) else { return }
-            canvas.close(to: id, select: {
+            canvas.close(to: id, from: input, select: {
                 rememberSelection(space)
             }, focus: {
-                if self.visible { self.focusPanel() }
+                if self.visible { self.focusPanel(from: input) }
             }) {
                 self.select(space)
             }
-        } onCreate: { [weak self] in
+        } onCreate: { [weak self] input in
             guard let self else { return }
-            canvas.close(to: nil, focus: { if self.visible { self.focusPanel() } }) {
+            canvas.close(to: nil, from: input, focus: { if self.visible { self.focusPanel(from: input) } }) {
                 self.addSpace()
             }
         } onDelete: { [weak self] id in
             self?.confirmDeleteSpace(id)
-        } onDismiss: { [weak self] in
-            self?.dismissOverview()
+        } onDismiss: { [weak self] input in
+            self?.dismissOverview(from: input)
         }
         if presenting { followVisiblePreviews(in: gallery) }
         return gallery

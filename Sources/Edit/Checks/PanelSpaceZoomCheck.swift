@@ -1,4 +1,5 @@
 import AppKit
+import Carbon
 
 @MainActor
 enum PanelSpaceZoomCheck {
@@ -55,7 +56,8 @@ enum PanelSpaceZoomCheck {
             PanelSpacePreview(id: UUID(), layout: .frame(kind: .empty, title: "Empty Frame"))
         }
         // Open one captured space and one restored space still using its drawn preview.
-        spaces[spaces.count - 2].snapshot = snapshot
+        let cachedSpace = spaces.count - 2
+        spaces[cachedSpace].snapshot = snapshot
         var selected = spaces[0].id
         canvas.selectedID = { selected }
         var builds = 0
@@ -66,17 +68,17 @@ enum PanelSpaceZoomCheck {
                 return cached
             }
             builds += 1
-            return PanelSpaceOverviewController(spaces: spaces, selected: selected) { id in
+            return PanelSpaceOverviewController(spaces: spaces, selected: selected) { id, input in
                 let responder: NSView = id == selected ? chooser : destination
-                canvas?.close(to: id, select: { selected = id },
+                canvas?.close(to: id, from: input, select: { selected = id },
                               focus: { window?.makeFirstResponder(responder) }) { mounted = id }
-            } onCreate: {
-                canvas?.close(to: nil, focus: { window?.makeFirstResponder(chooser) }) {
+            } onCreate: { input in
+                canvas?.close(to: nil, from: input, focus: { window?.makeFirstResponder(chooser) }) {
                     let created = PanelSpacePreview(id: UUID(), layout: .frame(kind: .empty, title: "Empty Frame"))
                     spaces.append(created)
                     selected = created.id
                 }
-            } onDelete: { _ in } onDismiss: { canvas?.close(to: selected) {} }
+            } onDelete: { _ in } onDismiss: { input in canvas?.close(to: selected, from: input) {} }
         }
         func find(_ id: String, in root: NSView) -> NSView? {
             if root.identifier?.rawValue == id { return root }
@@ -259,6 +261,22 @@ enum PanelSpaceZoomCheck {
         guard canvas.overview == nil, !live.isHidden, live.superview?.subviews.filter({ !$0.isHidden }) == [live],
               builds == 1, retained === find(firstID, in: canvas) else {
             throw Failure("Keep only the live layout visible after returning.")
+        }
+
+        let keyboardDestination = spaces[cachedSpace].id
+        canvas.open(from: .keyboard)
+        guard let gallery = canvas.overview, !canvas.isTransitioning,
+              let card = find("Edit.Panel.SpaceCard.\(keyboardDestination.uuidString)", in: gallery.view),
+              window.makeFirstResponder(card),
+              let key = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+                                         windowNumber: window.windowNumber, context: nil, characters: "\r",
+                                         charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: UInt16(kVK_Return)) else {
+            throw Failure("Open the keyboard overview and focus a different cached space immediately.")
+        }
+        window.sendEvent(key)
+        guard canvas.overview == nil, !canvas.isTransitioning, mounted == keyboardDestination,
+              window.firstResponder === destination else {
+            throw Failure("Mount and focus a different cached space in the Return key event.")
         }
     }
 }

@@ -5,6 +5,10 @@ enum PanelSpaceDirection: Int {
     case next = 1
 }
 
+enum PanelSpaceInput {
+    case pointer, keyboard
+}
+
 /// Keep the scroll sequence with the panel where the gesture began. Child views
 /// can consume scroll events before they reach the canvas's responder chain.
 @MainActor
@@ -273,16 +277,23 @@ final class PanelSpaceCanvas: NSView {
         return hit != nil && (motion != nil || swipe != nil) ? self : hit
     }
 
-    func open() {
+    func open(from input: PanelSpaceInput = .pointer) {
         cancelSwipe()
         finishPendingMount(restoringFocus: false)
         guard overview == nil, let id = selectedID?() else { return }
+        if input == .keyboard {
+            pinchOpening = nil
+            PanelLayout.withoutAnimation {
+                if let gallery = mount(from: input) { finishOpening(gallery) }
+            }
+            return
+        }
         if let zoom = motion, zoom.id == id {
             _ = makeOverview?(zoom.gallery, true)
             overview = zoom.gallery
             zoom.gallery.view.setAccessibilityHidden(false)
             showLiveLayout(zoom.tileImage == nil)
-            zoom.gallery.focusSelection()
+            zoom.gallery.focusSelection(from: input)
             settle(zoom, at: 1)
             return
         }
@@ -297,9 +308,23 @@ final class PanelSpaceCanvas: NSView {
         settle(zoom, at: 1)
     }
 
-    func close(to id: UUID?, select: () -> Void = {}, focus: @escaping () -> Void = {}, perform: @escaping () -> Void) {
+    func close(to id: UUID?, from input: PanelSpaceInput = .pointer, select: () -> Void = {},
+               focus: @escaping () -> Void = {}, perform: @escaping () -> Void) {
         pinchOpening = nil
         guard let gallery = overview else { select(); perform(); focus(); return }
+        if input == .keyboard {
+            PanelLayout.withoutAnimation {
+                overview = nil
+                finishMotion()
+                showLiveLayout(true)
+                select()
+                perform()
+                retireGallery()
+                focus()
+            }
+            return
+        }
+        gallery.showKeyboardFocus(false)
         // Measure the clicked card where it is, including a partially visible scrolled row.
         let tile = id.map { gallery.thumbnailRect(for: $0, in: self) } ?? gallery.newTileRect(in: self)
         let transform = motion?.current ?? .identity
@@ -364,7 +389,7 @@ final class PanelSpaceCanvas: NSView {
         showLiveLayout(true)
     }
 
-    private func mount() -> PanelSpaceOverviewController? {
+    private func mount(from input: PanelSpaceInput = .pointer) -> PanelSpaceOverviewController? {
         warmup?.cancel()
         warmup = nil
         finishMotion()
@@ -375,7 +400,7 @@ final class PanelSpaceCanvas: NSView {
         gallery.view.autoresizingMask = [.width, .height]
         gallery.view.isHidden = false
         gallery.view.setAccessibilityHidden(false)
-        gallery.focusSelection()
+        gallery.focusSelection(from: input)
         return gallery
     }
 
@@ -698,12 +723,13 @@ final class PanelSpaceCanvas: NSView {
             let amount = min(1, max(0, (opening ? -amount : amount) / 0.45))
             guard amount > 0.01 || pinchStarted else { return }
             if !pinchStarted {
+                overview?.showKeyboardFocus(false)
                 if let zoom = motion, zoom.id == id {
                     if overview == nil {
                         finishPendingMount(restoringFocus: false)
                         _ = makeOverview?(zoom.gallery, true)
                         zoom.gallery.view.setAccessibilityHidden(false)
-                        zoom.gallery.focusSelection()
+                        zoom.gallery.focusSelection(from: .pointer)
                     }
                     overview = zoom.gallery
                     showLiveLayout(zoom.tileImage == nil)
@@ -728,7 +754,7 @@ final class PanelSpaceCanvas: NSView {
             if opening ? commit : !commit {
                 if let motion { settle(motion, at: 1) }
             } else {
-                overview?.selectSpace(id)
+                overview?.selectSpace(id, .pointer)
             }
         default: break
         }

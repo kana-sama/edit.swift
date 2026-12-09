@@ -89,9 +89,9 @@ class PanelFrameView: NSView {
 
     override func mouseDown(with event: NSEvent) { onFocus?() }
 
-    func focusChooser() {
+    func focusChooser(from input: PanelSpaceInput = .pointer) {
         layoutSubtreeIfNeeded()
-        chooser.focus()
+        chooser.focus(from: input)
     }
 
     override func layout() {

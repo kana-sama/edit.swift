@@ -6,10 +6,11 @@ final class PanelSpaceOverviewController: NSViewController {
     private(set) var spaces: [PanelSpacePreview]
     private var selected: UUID?
     private var transitionSpace: UUID?
-    let selectSpace: (UUID) -> Void
-    private let onCreate: () -> Void
+    private var showsKeyboardFocus = false
+    let selectSpace: (UUID, PanelSpaceInput) -> Void
+    private let onCreate: (PanelSpaceInput) -> Void
     private let onDelete: (UUID) -> Void
-    private let onDismiss: () -> Void
+    private let onDismiss: (PanelSpaceInput) -> Void
     private let add = AddButton()
     private let captureHost = NSView()
     private let scroll = NSScrollView()
@@ -18,8 +19,9 @@ final class PanelSpaceOverviewController: NSViewController {
     private var columns = 1
     private var resizedAt = ContinuousClock.now
 
-    init(spaces: [PanelSpacePreview], selected: UUID?, onSelect: @escaping (UUID) -> Void,
-         onCreate: @escaping () -> Void, onDelete: @escaping (UUID) -> Void, onDismiss: @escaping () -> Void) {
+    init(spaces: [PanelSpacePreview], selected: UUID?, onSelect: @escaping (UUID, PanelSpaceInput) -> Void,
+         onCreate: @escaping (PanelSpaceInput) -> Void, onDelete: @escaping (UUID) -> Void,
+         onDismiss: @escaping (PanelSpaceInput) -> Void) {
         self.spaces = spaces
         self.selected = selected
         selectSpace = onSelect
@@ -252,6 +254,19 @@ final class PanelSpaceOverviewController: NSViewController {
         focus(at: index)
     }
 
+    func focusSelection(from input: PanelSpaceInput) {
+        showKeyboardFocus(input == .keyboard)
+        focusSelection()
+    }
+
+    func showKeyboardFocus(_ visible: Bool) {
+        guard showsKeyboardFocus != visible else { return }
+        showsKeyboardFocus = visible
+        if let button = view.window?.firstResponder as? OverviewButton, button.overview === self {
+            button.refreshFocusRing()
+        }
+    }
+
     private func reveal(_ button: NSView) {
         view.layoutSubtreeIfNeeded()
         grid.scrollToVisible(button.frame.insetBy(dx: -6, dy: -6))
@@ -264,31 +279,40 @@ final class PanelSpaceOverviewController: NSViewController {
         reveal(button)
     }
 
-    @objc private func create() { onCreate() }
-    @objc private func openSpace(_ sender: ThumbnailButton) { selectSpace(sender.space.id) }
+    @objc private func create() { onCreate(.pointer) }
+    @objc private func openSpace(_ sender: ThumbnailButton) { selectSpace(sender.space.id, .pointer) }
     @objc private func deleteSpace(_ sender: NSButton) {
         if spaces.indices.contains(sender.tag), sender.isEnabled { onDelete(spaces[sender.tag].id) }
     }
 
     private func handleKey(_ event: NSEvent, from button: OverviewButton) -> Bool {
-        guard event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty else { return false }
         let key = Int(event.keyCode)
-        if key == kVK_Escape { onDismiss(); return true }
-        if key == kVK_Return || key == kVK_ANSI_KeypadEnter {
-            button.performClick(nil)
+        guard event.modifierFlags.intersection([.command, .option, .control]).isEmpty else { return false }
+        if key == kVK_Tab { showKeyboardFocus(true); return false }
+        guard !event.modifierFlags.contains(.shift) else { return false }
+        if key == kVK_Escape { onDismiss(.keyboard); return true }
+        if key == kVK_Return || key == kVK_ANSI_KeypadEnter || key == kVK_Space {
+            guard !event.isARepeat else { return true }
+            if let card = button as? ThumbnailButton { selectSpace(card.space.id, .keyboard) }
+            else if button === add { onCreate(.keyboard) }
+            else { deleteSpace(button) }
             return true
         }
         let found = cards.firstIndex { $0.open === button || $0.close === button }
         guard let index = button === add ? cards.count : found else { return false }
+        let destination: Int
         switch key {
-        case kVK_LeftArrow: focus(at: max(0, index - 1))
-        case kVK_RightArrow: focus(at: min(cards.count, index + 1))
-        case kVK_UpArrow: if index >= columns { focus(at: index - columns) }
-        case kVK_DownArrow: if index / columns < cards.count / columns { focus(at: min(cards.count, index + columns)) }
+        case kVK_LeftArrow: destination = max(0, index - 1)
+        case kVK_RightArrow: destination = min(cards.count, index + 1)
+        case kVK_UpArrow: destination = index >= columns ? index - columns : index
+        case kVK_DownArrow: destination = index / columns < cards.count / columns ? min(cards.count, index + columns) : index
         case kVK_Delete, kVK_ForwardDelete:
             if cards.indices.contains(index), cards[index].close.isEnabled { onDelete(cards[index].open.space.id) }
+            return true
         default: return false
         }
+        showKeyboardFocus(true)
+        focus(at: destination)
         return true
     }
 
@@ -317,13 +341,18 @@ final class PanelSpaceOverviewController: NSViewController {
             if overview?.handleKey(event, from: self) != true { super.keyDown(with: event) }
         }
 
+        override func mouseDown(with event: NSEvent) {
+            overview?.showKeyboardFocus(false)
+            super.mouseDown(with: event)
+        }
+
         var focusOutline: (rect: NSRect, radius: CGFloat, opacity: CGFloat?) {
             (bounds.insetBy(dx: 1.5, dy: 1.5), 7, nil)
         }
 
         func refreshFocusRing() {
             let outline = focusOutline
-            let focused = PanelFocusRing.focusedView(in: window) === self
+            let focused = overview?.showsKeyboardFocus == true && PanelFocusRing.focusedView(in: window) === self
             focusRing.update(in: self, rect: focused ? outline.rect : nil, radius: outline.radius, opacity: outline.opacity)
         }
 

@@ -1,4 +1,5 @@
 import AppKit
+import Carbon
 import SwiftTerm
 
 @MainActor
@@ -42,16 +43,60 @@ enum PanelSessionCheck {
         try createSpace(in: right)
         try fill(.terminal, in: document)
         let control = ControlPanel(app: app)
+        let window = document.window
         for (host, index) in [(bottom, 0), (right, 1)] {
             try select(index, in: host)
-            guard let shell = document.window.firstResponder as? LocalProcessTerminalView,
-                  let panel = PanelFrameView.containing(shell)?.panel else { throw Failure("Focus the shell in this panel.") }
-            try control.checkTerminalCommands(in: document, expected: true, executing: "panel.show-all-spaces")
-            guard panel.overviewForCheck != nil, panel.peer?.overviewForCheck == nil else {
-                throw Failure("Open only the focused terminal's space overview from Command Mode.")
+            guard let shell = window.firstResponder as? LocalProcessTerminalView,
+                  let panel = PanelFrameView.containing(shell)?.panel,
+                  let canvas = find("Edit.Panel.Canvas", in: host) as? PanelSpaceCanvas else {
+                throw Failure("Focus the shell in this panel.")
             }
-            try select(index, in: host)
-            guard document.window.firstResponder === shell else { throw Failure("Return to the same shell after Command Mode.") }
+            let origin = window.frame.origin
+            window.setFrameOrigin(NSPoint(x: -10_000, y: -10_000))
+            window.orderBack(nil)
+            window.showPanelControlFocusForCheck = true
+            defer {
+                window.orderOut(nil)
+                window.setFrameOrigin(origin)
+                window.showPanelControlFocusForCheck = false
+            }
+            guard window.isVisible, window.alphaValue == 0, window.ignoresMouseEvents else {
+                throw Failure("Isolate the ordered overview fixture.")
+            }
+            try control.checkTerminalCommands(in: document, expected: true, executing: "panel.show-all-spaces")
+            guard panel.overviewForCheck != nil, panel.peer?.overviewForCheck == nil, !canvas.isTransitioning,
+                  let card = window.firstResponder as? NSButton, showsOverviewFocus(card) else {
+                throw Failure("Open the focused panel from Command Mode immediately with its keyboard outline.")
+            }
+            try pressPanelKey(index == 0 ? kVK_Return : kVK_Space, in: window)
+            guard window.firstResponder === shell, panel.overviewForCheck == nil, !canvas.isTransitioning else {
+                throw Failure("Return to the same shell synchronously with Return or Space.")
+            }
+            if host === right {
+                guard let toolbar = window.toolbar?.items.first(where: { $0.itemIdentifier == DocumentTitleBar.inspectorSpacesItemIdentifier }),
+                      let allSpaces = toolbar.view as? NSButton else { throw Failure("Find the inspector's All spaces button.") }
+                try activate(allSpaces)
+                guard let pointerCard = window.firstResponder as? NSButton, !showsOverviewFocus(pointerCard),
+                      canvas.isTransitioning != NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else {
+                    throw Failure("Open from All spaces with pointer motion and no keyboard outline.")
+                }
+                let deadline = ContinuousClock.now + .seconds(2)
+                while canvas.isTransitioning, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(8)) }
+                window.displayIfNeeded()
+                guard !canvas.isTransitioning, !showsOverviewFocus(pointerCard),
+                      pointerCard.subviews.contains(where: { $0 is NSImageView && !$0.isHidden }) else {
+                    throw Failure("Keep the selected checkmark and no focus outline when the pointer overview settles.")
+                }
+                try pressPanelKey(kVK_RightArrow, in: window)
+                try pressPanelKey(kVK_LeftArrow, in: window)
+                guard window.firstResponder === pointerCard, showsOverviewFocus(pointerCard) else {
+                    throw Failure("Restore the outline through keyboard navigation after opening with the toolbar.")
+                }
+                try pressPanelKey(kVK_Space, in: window)
+                guard window.firstResponder === shell, !canvas.isTransitioning else {
+                    throw Failure("Open the keyboard target immediately after entering from the toolbar.")
+                }
+            }
         }
         let terminal = document.window.firstResponder as? LocalProcessTerminalView
         let toggle = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .control, timestamp: 0,
@@ -168,12 +213,14 @@ enum PanelSessionCheck {
             }
         }
         frame.focusChooser()
-        guard window.firstResponder === buttons[0],
+        guard window.firstResponder === buttons[0], chooser.focusRingForCheck == nil,
               let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
                                            windowNumber: window.windowNumber, context: nil, characters: "", charactersIgnoringModifiers: "",
                                            isARepeat: false, keyCode: 125) else { throw Failure("Focus the first visible choice.") }
         buttons[0].keyDown(with: event)
-        guard window.firstResponder === buttons[1] else { throw Failure("Move to the next row with the Down arrow.") }
+        guard window.firstResponder === buttons[1], chooser.focusRingForCheck != nil else {
+            throw Failure("Move to the next row with the Down arrow and reveal the chooser's outline.")
+        }
         try activate(buttons[1])
         guard chosen == kinds[1] else { throw Failure("Open the selected frame type.") }
 
@@ -578,10 +625,16 @@ enum PanelSessionCheck {
             try await Task.sleep(for: .milliseconds(32))
         }
         let currentID = current.uuidString
+        window.showPanelControlFocusForCheck = true
         guard let card = find("Edit.Panel.SpaceCard." + currentID, in: shown.view) as? NSButton,
               let close = find("Edit.Panel.DeleteSpace." + currentID, in: shown.view) as? NSButton,
-              window.makeFirstResponder(card), !close.isHidden else {
-            throw Failure("Show the close button over the focused thumbnail.")
+              window.firstResponder === card, !showsOverviewFocus(card), !close.isHidden else {
+            throw Failure("Show the close button and no focus outline after an inward pinch.")
+        }
+        try pressPanelKey(kVK_LeftArrow, in: window)
+        try pressPanelKey(kVK_RightArrow, in: window)
+        guard window.firstResponder === card, showsOverviewFocus(card) else {
+            throw Failure("Reveal the overview outline with the arrows after an inward pinch.")
         }
         func pixel(in view: NSView, at point: NSPoint) throws -> NSColor {
             let rect = shown.view.convert(NSRect(origin: point, size: NSSize(width: 1, height: 1)), from: view)
@@ -769,6 +822,20 @@ enum PanelSessionCheck {
         guard let action = control.action, control.sendAction(action, to: control.target) else {
             throw Failure("Activate \(control.identifier?.rawValue ?? "control").")
         }
+    }
+
+    private static func showsOverviewFocus(_ button: NSButton) -> Bool {
+        button.layer?.sublayers?.contains { $0 is CAShapeLayer && !$0.isHidden } == true
+    }
+
+    private static func pressPanelKey(_ code: Int, in window: NSWindow) throws {
+        let text = code == kVK_Return ? "\r" : code == kVK_Space ? " " : ""
+        guard let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+                                           windowNumber: window.windowNumber, context: nil, characters: text,
+                                           charactersIgnoringModifiers: text, isARepeat: false, keyCode: UInt16(code)) else {
+            throw Failure("Create the panel key event.")
+        }
+        window.firstResponder?.keyDown(with: event)
     }
 
     private static func checkSpaceCloseOrder(in app: Edit) throws {
