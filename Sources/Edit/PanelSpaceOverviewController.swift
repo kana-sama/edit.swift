@@ -134,6 +134,12 @@ final class PanelSpaceOverviewController: NSViewController {
         cards.first { $0.open.space.id == id }?.open.preparedPixels
     }
 
+    func nativeThumbnailLayer(for id: UUID) -> CALayer? {
+        guard let card = cards.first(where: { $0.open.space.id == id })?.open,
+              card.space.snapshot != nil, card.preparedPixels != nil else { return nil }
+        return card.layer
+    }
+
     var newTileLayer: CALayer? { add.layer }
 
     func newTileRect(in host: NSView) -> NSRect? {

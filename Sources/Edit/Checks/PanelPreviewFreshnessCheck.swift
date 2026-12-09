@@ -279,12 +279,39 @@ enum PanelPreviewFreshnessCheck {
             let y = Int((canvas.bounds.maxY - rect.midY) / canvas.bounds.height * CGFloat(bitmap.pixelsHigh))
             return bitmap.colorAt(x: x, y: y)?.alphaComponent ?? 0
         }
-        for open in [{ document.toggleInspectorOverview(nil) }, {
-            canvas.magnify(state: .began, amount: 0, at: center)
-            canvas.magnify(state: .changed, amount: -0.38, at: center)
-            canvas.magnify(state: .ended, amount: -0.38, at: center)
-        }] {
-            open()
+        let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        for pinching in [false, true] {
+            if pinching {
+                canvas.magnify(state: .began, amount: 0, at: center)
+                canvas.magnify(state: .changed, amount: -0.38, at: center)
+                if !reduceMotion {
+                    guard testsHeader.previewFocus == true, !testsHeader.isFocused,
+                          let active = testsHeader.bitmapImageRepForCachingDisplay(in: testsHeader.bounds),
+                          let inactive = shellHeader.bitmapImageRepForCachingDisplay(in: shellHeader.bounds) else {
+                        throw Failure(description: "Keep the Tests header highlighted while the overview takes input during the inward pinch.")
+                    }
+                    testsHeader.cacheDisplay(in: testsHeader.bounds, to: active)
+                    shellHeader.cacheDisplay(in: shellHeader.bounds, to: inactive)
+                    let activeAlpha = active.colorAt(x: active.pixelsWide / 2, y: active.pixelsHigh / 2)?.alphaComponent ?? 0
+                    let inactiveAlpha = inactive.colorAt(x: inactive.pixelsWide / 2, y: inactive.pixelsHigh / 2)?.alphaComponent ?? 0
+                    guard activeAlpha > inactiveAlpha + 0.06 else {
+                        throw Failure(description: "Paint the emphasized Tests header in the live layout during the inward pinch.")
+                    }
+                }
+                canvas.magnify(state: .ended, amount: -0.38, at: center)
+                if !reduceMotion {
+                    try await wait("Blend the held layout into its ready thumbnail.", interval: .milliseconds(4)) {
+                        canvas.thumbnailFadeForCheck != nil
+                    }
+                    guard let fade = canvas.thumbnailFadeForCheck as? CABasicAnimation, fade.keyPath == "opacity",
+                          testsHeader.previewFocus == true, !testsHeader.isHiddenOrHasHiddenAncestor,
+                          canvas.overview?.spaces.first(where: { $0.id == selected })?.snapshotPixels != nil else {
+                        throw Failure(description: "Blend the still-highlighted live layout into a ready native thumbnail.")
+                    }
+                }
+            } else {
+                document.toggleInspectorOverview(nil)
+            }
             try await wait("Finish animating the inspector preview.", interval: .milliseconds(4)) { !canvas.isTransitioning }
             guard let gallery = panel.overviewForCheck,
                   let card = PanelSessionCheck.find("Edit.Panel.SpaceCard.\(selected.uuidString)", in: gallery.view),

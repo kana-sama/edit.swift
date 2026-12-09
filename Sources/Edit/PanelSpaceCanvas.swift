@@ -113,7 +113,9 @@ final class PanelSpaceCanvas: NSView {
     private var pinchAmount: CGFloat = 0
     private var pinchStarted = false
     private var swipe: Slide?
-    var isTransitioning: Bool { motion != nil || pinchOpening != nil || swipe != nil }
+    private static let thumbnailFadeKey = "spaceThumbnailFade"
+    private var thumbnailFade: ThumbnailFade?
+    var isTransitioning: Bool { motion != nil || pinchOpening != nil || swipe != nil || thumbnailFade != nil }
     var stagedSwipeID: UUID? {
         guard let destination = swipe?.destination, destination.layout.superview === swipeHost else { return nil }
         return destination.id
@@ -127,6 +129,11 @@ final class PanelSpaceCanvas: NSView {
         var offset: CGFloat = 0
         var landing: Bool?
         let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+    }
+
+    private struct ThumbnailFade {
+        let zoom: Zoom
+        let card: CALayer
     }
 
     /// The gallery and its high-resolution tile move together. Only their parent's
@@ -276,7 +283,13 @@ final class PanelSpaceCanvas: NSView {
 
     override func setFrameSize(_ newSize: NSSize) {
         let resized = newSize != frame.size
-        if resized { resizedAt = .now; finishSwipe(); finishMotion(); pinchOpening = nil }
+        if resized {
+            resizedAt = .now
+            finishSwipe()
+            finishMotion()
+            finishThumbnailFade()
+            pinchOpening = nil
+        }
         super.setFrameSize(newSize)
         if resized, overview == nil, window?.isVisible == true { prepareOverviewWhenIdle() }
     }
@@ -320,6 +333,7 @@ final class PanelSpaceCanvas: NSView {
     func close(to id: UUID?, from input: PanelSpaceInput = .pointer, select: () -> Void = {},
                focus: @escaping () -> Void = {}, perform: @escaping () -> Void) {
         pinchOpening = nil
+        finishThumbnailFade()
         guard let gallery = overview else { select(); perform(); focus(); return }
         if input == .keyboard {
             PanelLayout.withoutAnimation {
@@ -358,7 +372,6 @@ final class PanelSpaceCanvas: NSView {
             zoom = reused ?? tile.flatMap { prepare(in: gallery, id: id, tile: $0) }
         }
         guard let zoom else { retireGallery(); focus(); return }
-        emphasizeFrame(in: zoom)
         // Route input to the destination once its live layout is mounted.
         pendingReturn = (mountAtRest, focus)
         window?.makeFirstResponder(self)
@@ -390,6 +403,7 @@ final class PanelSpaceCanvas: NSView {
 
     func dismissImmediately() {
         cancelSwipe()
+        finishThumbnailFade()
         warmup?.cancel()
         warmup = nil
         pinchOpening = nil
@@ -414,10 +428,59 @@ final class PanelSpaceCanvas: NSView {
         return gallery
     }
 
-    private func finishOpening(_ gallery: PanelSpaceOverviewController) {
+    @discardableResult
+    private func finishOpening(_ gallery: PanelSpaceOverviewController, fading zoom: Zoom? = nil) -> Bool {
         // Replace the moving layout with a thumbnail of the same visible content.
-        if liveLayout?.isHidden == false { captureLiveThumbnail?(gallery) }
+        if liveLayout?.isHidden == false {
+            captureLiveThumbnail?(gallery)
+            if let zoom, let id = zoom.id, let card = gallery.nativeThumbnailLayer(for: id) {
+                fadeToThumbnail(zoom, card: card)
+                return true
+            }
+        }
         showLiveLayout(false)
+        return false
+    }
+
+    private func fadeToThumbnail(_ zoom: Zoom, card: CALayer) {
+        thumbnailFade = ThumbnailFade(zoom: zoom, card: card)
+        // Keep the last live frame at the card's position until the blend ends.
+        // The two renderers can sample the same text at slightly different weights.
+        positionLiveLayout(at: zoom.tile)
+        let live = zoom.texture
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        CATransaction.setCompletionBlock { [weak self, weak zoom] in
+            Task { @MainActor in
+                guard let self, let zoom, self.thumbnailFade?.zoom === zoom else { return }
+                self.finishThumbnailFade()
+            }
+        }
+        live.opacity = 0
+        for (layer, from) in [(live, Float(1)), (card, Float(0))] {
+            let fade = CABasicAnimation(keyPath: "opacity")
+            fade.fromValue = from
+            fade.toValue = layer.opacity
+            fade.duration = 0.10
+            fade.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            layer.add(fade, forKey: Self.thumbnailFadeKey)
+        }
+        CATransaction.commit()
+    }
+
+    private func finishThumbnailFade() {
+        guard let fade = thumbnailFade else { return }
+        thumbnailFade = nil
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        showLiveLayout(false)
+        fade.zoom.texture.removeAnimation(forKey: Self.thumbnailFadeKey)
+        fade.zoom.texture.opacity = 1
+        fade.zoom.texture.zPosition = 0
+        fade.zoom.texture.setAffineTransform(.identity)
+        fade.card.removeAnimation(forKey: Self.thumbnailFadeKey)
+        fade.zoom.clearFrameEmphasis?()
+        CATransaction.commit()
     }
 
     private func installGallery(_ gallery: PanelSpaceOverviewController) {
@@ -445,9 +508,7 @@ final class PanelSpaceCanvas: NSView {
             CATransaction.begin()
             CATransaction.setDisableActions(true)
             showLiveLayout(true)
-            let anchor = CGPoint(x: layout.bounds.width * liveLayer.anchorPoint.x, y: layout.bounds.height * liveLayer.anchorPoint.y)
-            liveLayer.zPosition = 1
-            liveLayer.setAffineTransform(Zoom.map(bounds, to: tile, anchor: anchor))
+            positionLiveLayout(at: tile)
             CATransaction.commit()
         } else if let id, let preview = gallery.spaces.first(where: { $0.id == id }) {
             let pixels: CGImage?
@@ -485,9 +546,17 @@ final class PanelSpaceCanvas: NSView {
             zoomOutline.borderColor = PanelFrameBorder.restingDividerColor.cgColor
         }
         addSubview(zoomEdgeHost, positioned: .above, relativeTo: plane)
+        emphasizeFrame(in: zoom)
         CATransaction.commit()
         motion = zoom
         return zoom
+    }
+
+    private func positionLiveLayout(at tile: CGRect) {
+        guard let layout = liveLayout, let layer = layout.layer else { return }
+        let anchor = CGPoint(x: layout.bounds.width * layer.anchorPoint.x, y: layout.bounds.height * layer.anchorPoint.y)
+        layer.zPosition = 1
+        layer.setAffineTransform(Zoom.map(bounds, to: tile, anchor: anchor))
     }
 
     private func emphasizeFrame(in zoom: Zoom) {
@@ -508,10 +577,12 @@ final class PanelSpaceCanvas: NSView {
 
     private func settle(_ zoom: Zoom, at progress: CGFloat) {
         guard window?.isVisible == true else { finishMotion(); return }
+        let fadingThumbnail = progress == 1 && zoom.tileImage == nil &&
+            !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         let current = zoom.current
         let target = zoom.transform(at: progress)
         let distance = min(1, abs(current.a - target.a) / max(0.001, zoom.full.width / zoom.tile.width - 1))
-        guard distance > 0.001 else { finishMotion(); return }
+        guard distance > 0.001 else { finishMotion(fadingThumbnail: fadingThumbnail); return }
         set(zoom, transform: target)
         let generation = zoom.generation
         zoom.animationStart = current
@@ -529,7 +600,7 @@ final class PanelSpaceCanvas: NSView {
         CATransaction.setCompletionBlock { [weak self, weak zoom] in
             Task { @MainActor in
                 guard let self, let zoom, self.motion === zoom, zoom.generation == generation else { return }
-                self.finishMotion()
+                self.finishMotion(fadingThumbnail: fadingThumbnail)
             }
         }
         zoom.plane.add(animation, forKey: "spaceZoom")
@@ -564,7 +635,7 @@ final class PanelSpaceCanvas: NSView {
         CATransaction.commit()
     }
 
-    private func finishMotion(capturingThumbnail: Bool = true) {
+    private func finishMotion(capturingThumbnail: Bool = true, fadingThumbnail: Bool = false) {
         guard let zoom = motion else { return }
         motion = nil
         CATransaction.begin()
@@ -585,14 +656,15 @@ final class PanelSpaceCanvas: NSView {
         // space first would redraw both live hierarchies in the handoff frame.
         let focus = mountDestination()
         zoom.gallery.setTransitionSpace(nil)
+        var blending = false
         if overview === zoom.gallery, capturingThumbnail {
-            finishOpening(zoom.gallery)
+            blending = finishOpening(zoom.gallery, fading: fadingThumbnail ? zoom : nil)
         } else {
             showLiveLayout(overview == nil)
         }
         if overview !== zoom.gallery { retireGallery() }
         focus?()
-        zoom.clearFrameEmphasis?()
+        if !blending { zoom.clearFrameEmphasis?() }
         CATransaction.commit()
         if overview == nil, needsPreparation { prepareOverviewWhenIdle() }
     }
@@ -728,6 +800,7 @@ final class PanelSpaceCanvas: NSView {
     func magnify(state: NSGestureRecognizer.State, amount: CGFloat, at point: NSPoint) {
         if state == .began {
             cancelSwipe()
+            finishThumbnailFade()
             pinchOpening = overview == nil
             pinchID = motion?.id ?? overview?.spaceID(at: point, in: self) ?? selectedID?()
             pinchAmount = 0
@@ -758,7 +831,6 @@ final class PanelSpaceCanvas: NSView {
                     if zoom == nil, opening { finishOpening(gallery) }
                     pinchStart = opening ? 0 : 1
                 }
-                if !opening, let motion { emphasizeFrame(in: motion) }
                 pinchStarted = true
             }
             pinchAmount = amount
@@ -780,6 +852,7 @@ final class PanelSpaceCanvas: NSView {
     }
 
 #if EDIT_AGENT_CHECKS
+    var thumbnailFadeForCheck: CAAnimation? { thumbnailFade?.zoom.texture.animation(forKey: Self.thumbnailFadeKey) }
     var preparedOverviewForCheck: PanelSpaceOverviewController? { cachedGallery }
     var zoomBitmapForCheck: CGImage? {
         guard let contents = motion?.tileImage?.contents else { return nil }
