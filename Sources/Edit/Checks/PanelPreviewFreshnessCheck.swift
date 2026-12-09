@@ -9,6 +9,7 @@ enum PanelPreviewFreshnessCheck {
     }
 
     static func run(in app: Edit) async throws {
+        try await checkScrolledTerminals(in: app)
         let document = app.makeDocument()
         let window = document.window
         defer { window.close() }
@@ -107,6 +108,80 @@ enum PanelPreviewFreshnessCheck {
         try await wait("Settle the inward pinch.", interval: .milliseconds(4)) { !canvas.isTransitioning }
         guard showsLatestOutput(in: card) else {
             throw Failure(description: "Keep the latest shell output in the first frame of the settled card.")
+        }
+    }
+
+    private static func checkScrolledTerminals(in app: Edit) async throws {
+        let document = app.makeDocument()
+        let window = document.window
+        defer { window.close() }
+        window.setContentSize(NSSize(width: 930, height: 710))
+        window.appearance = NSAppearance(named: .darkAqua)
+        document.togglePanel(.right)
+        let host = try PanelSessionCheck.panelView(.right, in: window)
+        try PanelSessionCheck.fill(.terminal, in: document)
+        guard let shell = window.firstResponder as? LocalProcessTerminalView,
+              let panel = PanelFrameView.containing(shell)?.panel, let selected = panel.snapshot().selectedSpace,
+              let canvas = PanelSessionCheck.find("Edit.Panel.Canvas", in: host) as? PanelSpaceCanvas else {
+            throw Failure(description: "Create the inspector's terminal.")
+        }
+        try PanelSessionCheck.frameAction("Split Down", in: host)
+        try PanelSessionCheck.fill(.tests, in: document)
+        guard let tests = window.firstResponder as? LocalProcessTerminalView else {
+            throw Failure(description: "Create the Tests terminal below the shell.")
+        }
+        window.setFrameOrigin(NSPoint(x: -10_000, y: -10_000))
+        window.orderBack(nil)
+        guard window.isVisible, window.alphaValue == 0, window.ignoresMouseEvents else {
+            throw Failure(description: "Isolate the ordered inspector fixture.")
+        }
+        window.layoutIfNeeded()
+        for (terminal, rgb) in [(shell, "255;0;220"), (tests, "0;245;40")] {
+            terminal.suspendsRenderingWhenNotVisible = false
+            guard let pane = PanelFrameView.containing(terminal)?.body as? TerminalPane,
+                  let scroll = terminal.enclosingScrollView as? TerminalScrollView else {
+                throw Failure(description: "Find each terminal's horizontal viewport.")
+            }
+            pane.toggleContentWidth(forNewOutput: true)
+            let columnWidth = terminal.getOptimalFrameSize().width / CGFloat(terminal.terminalDimensions.cols)
+            let text = String(repeating: " ", count: 60) + String(repeating: "MMMMM ", count: 12)
+            terminal.feed(text: "\u{1b}[2J\u{1b}[H\u{1b}[38;2;\(rgb)m" + Array(repeating: text, count: 7).joined(separator: "\r\n") + "\u{1b}[0m")
+            scroll.scrollHorizontally(to: 60 * columnWidth)
+        }
+        let magenta: (NSColor) -> Bool = { $0.redComponent > 0.65 && $0.blueComponent > 0.5 && $0.greenComponent < 0.4 }
+        let green: (NSColor) -> Bool = {
+            $0.greenComponent > 0.64 && $0.greenComponent - max($0.redComponent, $0.blueComponent) > 0.25
+        }
+        var sourceSamples: [Int] = []
+        try await wait("Paint both horizontally scrolled terminals before entering the overview (samples \(sourceSamples)).") {
+            window.displayIfNeeded()
+            sourceSamples = [(shell, magenta), (tests, green)].map { terminal, matches in
+                let rect = terminal.visibleRect
+                guard rect.minX > 0, let image = terminal.bitmapImageRepForCachingDisplay(in: rect) else { return 0 }
+                terminal.cacheDisplay(in: rect, to: image)
+                return countSamples(in: image, matching: matches)
+            }
+            return sourceSamples.allSatisfy { $0 > 15 }
+        }
+        let center = NSPoint(x: canvas.bounds.midX, y: canvas.bounds.midY)
+        for open in [{ document.toggleInspectorOverview(nil) }, {
+            canvas.magnify(state: .began, amount: 0, at: center)
+            canvas.magnify(state: .changed, amount: -0.38, at: center)
+            canvas.magnify(state: .ended, amount: -0.38, at: center)
+        }] {
+            open()
+            try await wait("Finish animating the inspector preview.", interval: .milliseconds(4)) { !canvas.isTransitioning }
+            guard let gallery = panel.overviewForCheck,
+                  let card = PanelSessionCheck.find("Edit.Panel.SpaceCard.\(selected.uuidString)", in: gallery.view),
+                  let bitmap = card.bitmapImageRepForCachingDisplay(in: card.bounds) else {
+                throw Failure(description: "Capture the first frame of the inspector's card.")
+            }
+            card.cacheDisplay(in: card.bounds, to: bitmap)
+            let samples = [magenta, green].map { countSamples(in: bitmap, matching: $0) }
+            guard samples.allSatisfy({ $0 > 5 }) else {
+                throw Failure(description: "Keep both horizontally scrolled terminals' glyphs in the first overview frame (samples \(samples)).")
+            }
+            gallery.selectSpace(selected, .keyboard)
         }
     }
 

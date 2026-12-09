@@ -670,8 +670,9 @@ final class TerminalPanel: NSObject {
     }
 
     private func capturePreview(of space: TerminalSpace, revision: SpacePreviewRevision, in gallery: PanelSpaceOverviewController) {
+        let terminals = space.frames.compactMap { $0.terminalPane?.terminal }
         guard let target = gallery.thumbnailRect(for: space.id, in: gallery.view),
-              let image = PanelThumbnail.capture(space.root, maxSize: target.size),
+              let image = PanelThumbnail.capture(space.root, maxSize: target.size, terminalViewports: terminals),
               let preview = preview(of: space, snapshot: image) else { return }
         space.thumbnail = preview
         space.thumbnailRevision = revision
