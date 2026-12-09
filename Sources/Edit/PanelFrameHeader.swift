@@ -30,14 +30,21 @@ enum PanelFrameAction: Int, CaseIterable {
 final class PanelFrameHeader: NSView, PanelFocusRingHost, NSDraggingSource, NSMenuDelegate {
     weak var owner: PanelFrameView?
     var isFocused = false {
-        didSet {
-            guard oldValue != isFocused else { return }
-            let color: NSColor = isFocused ? .labelColor : .secondaryLabelColor
-            icon.contentTintColor = color
-            title.textColor = color
-            needsDisplay = true
-        }
+        didSet { updateFocusAppearance(previous: previewFocus ?? oldValue) }
     }
+    var previewFocus: Bool? {
+        didSet { updateFocusAppearance(previous: oldValue ?? isFocused) }
+    }
+    private var showsFocus: Bool { previewFocus ?? isFocused }
+
+    private func updateFocusAppearance(previous: Bool) {
+        guard previous != showsFocus else { return }
+        let color: NSColor = showsFocus ? .labelColor : .secondaryLabelColor
+        icon.contentTintColor = color
+        title.textColor = color
+        needsDisplay = true
+    }
+
     private let icon = NSImageView()
     private let title = NSTextField(labelWithString: "")
     private let options = NSButton()
@@ -204,7 +211,7 @@ final class PanelFrameHeader: NSView, PanelFocusRingHost, NSDraggingSource, NSMe
     @objc private func rerunLast() { (owner?.body as? TerminalPane)?.rerunLast() }
 
     override func draw(_ dirtyRect: NSRect) {
-        NSColor.labelColor.withAlphaComponent(isFocused ? 0.17 : 0.035).setFill()
+        NSColor.labelColor.withAlphaComponent(showsFocus ? 0.17 : 0.035).setFill()
         bounds.fill()
         NSColor.separatorColor.setFill()
         NSRect(x: 0, y: 0, width: bounds.width, height: 1 / (window?.backingScaleFactor ?? 1)).fill()

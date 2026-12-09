@@ -5,6 +5,8 @@ struct PanelSpacePreview {
     let layout: Layout
     var snapshot: NSImage? = nil
 
+    var snapshotPixels: CGImage? { (snapshot?.representations.first as? NSBitmapImageRep)?.cgImage }
+
     static func recentLines(in text: String) -> [String] {
         let sample = text.suffix(1024)
         return sample.split(whereSeparator: \.isNewline)

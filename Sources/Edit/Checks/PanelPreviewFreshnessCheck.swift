@@ -142,7 +142,10 @@ enum PanelPreviewFreshnessCheck {
         try await wait("Capture the restored spaces while the overview is still closed.") {
             canvas.overview == nil && image(empty) != nil && image(playdate) != nil
         }
-        guard window.firstResponder === focus, let light = image(playdate) else {
+        guard window.firstResponder === focus, let light = image(playdate),
+              let bitmap = light.representations.first as? NSBitmapImageRep,
+              bitmap.pixelsWide >= Int(canvas.bounds.width * window.backingScaleFactor),
+              bitmap.pixelsHigh >= Int(canvas.bounds.height * window.backingScaleFactor) else {
             throw Failure(description: "Prepare background snapshots without changing the live focus.")
         }
 
@@ -155,7 +158,14 @@ enum PanelPreviewFreshnessCheck {
         }
         canvas.open(from: .keyboard)
         guard let gallery = canvas.overview else { throw Failure(description: "Open the warmed overview.") }
-        gallery.selectSpace(playdate, .keyboard)
+        try PanelSessionCheck.press("Edit.Panel.SpaceCard.\(playdate.uuidString)", in: gallery.view)
+        if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            guard let pixels = canvas.zoomBitmapForCheck, pixels.width >= Int(canvas.bounds.width * window.backingScaleFactor),
+                  pixels.height >= Int(canvas.bounds.height * window.backingScaleFactor) else {
+                throw Failure(description: "Expand the cached background space at the final panel's pixel resolution.")
+            }
+        }
+        try await wait("Open the background Playdate space.", interval: .milliseconds(4)) { !canvas.isTransitioning }
         device.onFrame?(Data(repeating: 0, count: 12_000))
         let center = NSPoint(x: canvas.bounds.midX, y: canvas.bounds.midY)
         canvas.magnify(state: .began, amount: 0, at: center)
@@ -179,7 +189,18 @@ enum PanelPreviewFreshnessCheck {
         }
         print(String(format: "Playdate overview handoff capture: %.2f ms.", duration * 1000))
 
-        try PanelSessionCheck.press("Edit.Panel.NewSpace", in: overview.view)
+        window.setContentSize(NSSize(width: window.contentView?.bounds.width ?? 930, height: 660))
+        window.layoutIfNeeded()
+        try PanelSessionCheck.press("Edit.Panel.SpaceCard.\(empty.uuidString)", in: overview.view)
+        if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            guard canvas.isTransitioning, canvas.zoomBitmapForCheck == nil else {
+                throw Failure(description: "Expand the real layout when the cached image has stale dimensions.")
+            }
+        }
+        try await wait("Open the resized space.", interval: .milliseconds(4)) { !canvas.isTransitioning }
+        canvas.open(from: .keyboard)
+        guard let resizedOverview = canvas.overview else { throw Failure(description: "Open the resized overview.") }
+        try PanelSessionCheck.press("Edit.Panel.NewSpace", in: resizedOverview.view)
         try await wait("Create the new empty space.", interval: .milliseconds(4)) { !canvas.isTransitioning }
         guard let newSpace = canvas.selectedID?(), canvas.overview == nil else {
             throw Failure(description: "Open the new chooser before an idle capture.")
@@ -215,6 +236,9 @@ enum PanelPreviewFreshnessCheck {
         guard let tests = window.firstResponder as? LocalProcessTerminalView else {
             throw Failure(description: "Create the Tests terminal below the shell.")
         }
+        guard let shellHeader = PanelFrameView.containing(shell)?.header, let testsHeader = PanelFrameView.containing(tests)?.header else {
+            throw Failure(description: "Find the two terminal frame headers.")
+        }
         window.setFrameOrigin(NSPoint(x: -10_000, y: -10_000))
         window.orderBack(nil)
         guard window.isVisible, window.alphaValue == 0, window.ignoresMouseEvents else {
@@ -249,6 +273,12 @@ enum PanelPreviewFreshnessCheck {
             return sourceSamples.allSatisfy { $0 > 15 }
         }
         let center = NSPoint(x: canvas.bounds.midX, y: canvas.bounds.midY)
+        func headerOpacity(_ header: PanelFrameHeader, in bitmap: NSBitmapImageRep) -> CGFloat {
+            let rect = canvas.convert(header.bounds, from: header)
+            let x = Int(rect.midX / canvas.bounds.width * CGFloat(bitmap.pixelsWide))
+            let y = Int((canvas.bounds.maxY - rect.midY) / canvas.bounds.height * CGFloat(bitmap.pixelsHigh))
+            return bitmap.colorAt(x: x, y: y)?.alphaComponent ?? 0
+        }
         for open in [{ document.toggleInspectorOverview(nil) }, {
             canvas.magnify(state: .began, amount: 0, at: center)
             canvas.magnify(state: .changed, amount: -0.38, at: center)
@@ -266,7 +296,26 @@ enum PanelPreviewFreshnessCheck {
             guard samples.allSatisfy({ $0 > 5 }) else {
                 throw Failure(description: "Keep both horizontally scrolled terminals' glyphs in the first overview frame (samples \(samples)).")
             }
+            guard let snapshot = gallery.spaces.first(where: { $0.id == selected })?.snapshot?.representations.first as? NSBitmapImageRep,
+                  headerOpacity(testsHeader, in: snapshot) > headerOpacity(shellHeader, in: snapshot) + 0.06,
+                  !testsHeader.isFocused else {
+                throw Failure(description: "Paint the last focused frame in the snapshot while the gallery owns keyboard focus.")
+            }
+            if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
+               let tile = gallery.thumbnailRect(for: selected, in: canvas) {
+                let point = NSPoint(x: tile.midX, y: tile.midY)
+                canvas.magnify(state: .began, amount: 0, at: point)
+                canvas.magnify(state: .changed, amount: 0.15, at: point)
+                guard testsHeader.previewFocus == true, !testsHeader.isFocused else {
+                    throw Failure(description: "Emphasize the same frame during the expansion before giving it keyboard focus.")
+                }
+                canvas.magnify(state: .cancelled, amount: 0.15, at: point)
+                try await wait("Return to the thumbnail after cancelling expansion.", interval: .milliseconds(4)) { !canvas.isTransitioning }
+            }
             gallery.selectSpace(selected, .keyboard)
+            guard testsHeader.isFocused, testsHeader.previewFocus == nil else {
+                throw Failure(description: "Preserve the last focused frame when the live space takes keyboard focus.")
+            }
         }
     }
 

@@ -397,6 +397,14 @@ final class TerminalPanel: NSObject {
             prepareDeviceViews(in: space)
             capturePreview(of: space, revision: previewRevision(of: space), in: gallery, displayingImmediately: true)
         }
+        canvas.captureZoomPixels = { [weak self] id, gallery, allowCapture in
+            self?.zoomPixels(for: id, in: gallery, allowCapture: allowCapture)
+        }
+        canvas.emphasizeLiveFrame = { [weak self] in
+            guard let frame = self?.selectedSpace?.last else { return nil }
+            frame.header.previewFocus = true
+            return { [weak frame] in frame?.header.previewFocus = nil }
+        }
         canvas.makeSwipeDestination = { [weak self] direction in self?.swipeDestination(direction) }
         canvas.onSwipePresentationChange = { [weak self] in self?.updatePresentedFrames() }
         NSLayoutConstraint.activate([
@@ -555,7 +563,8 @@ final class TerminalPanel: NSObject {
             default: return .empty(frame.id)
             }
         }
-        return SpacePreviewRevision(size: canvas.bounds.size, appearance: view.effectiveAppearance.name, contents: contents)
+        return SpacePreviewRevision(size: canvas.bounds.size, appearance: view.effectiveAppearance.name,
+                                    focusedFrame: space.last.id, contents: contents)
     }
 
     private func preview(of space: TerminalSpace, snapshot: NSImage? = nil) -> PanelSpacePreview? {
@@ -604,7 +613,10 @@ final class TerminalPanel: NSObject {
 
     private func prepareThumbnails(in gallery: PanelSpaceOverviewController) {
         previewTask?.cancel()
-        let ids = spaces.filter { $0.thumbnail?.snapshot == nil || $0.thumbnailRevision?.size != canvas.bounds.size }.map(\.id)
+        let ids = spaces.filter { space in
+            space.thumbnail?.snapshot == nil || space.thumbnailAtDisplaySize || space.thumbnailRevision?.size != canvas.bounds.size ||
+                space.thumbnailRevision?.focusedFrame != space.last.id
+        }.map(\.id)
         previewTask = Task { @MainActor [weak self, weak gallery] in
             for id in ids {
                 while true {
@@ -656,7 +668,7 @@ final class TerminalPanel: NSObject {
                     let index = (next + distance) % ids.count
                     guard let space = spaces.first(where: { $0.id == ids[index] }) else { continue }
                     let revision = previewRevision(of: space)
-                    guard space.thumbnail?.snapshot == nil || space.thumbnailRevision != revision else { continue }
+                    guard space.thumbnail?.snapshot == nil || space.thumbnailAtDisplaySize || space.thumbnailRevision != revision else { continue }
                     if space.thumbnail != nil, space.thumbnailRevision?.size == revision.size,
                        let last = lastCapture[space.id], ContinuousClock.now - last < .seconds(1) { continue }
                     next = (index + 1) % ids.count
@@ -701,13 +713,56 @@ final class TerminalPanel: NSObject {
 
     private func capturePreview(of space: TerminalSpace, revision: SpacePreviewRevision, in gallery: PanelSpaceOverviewController,
                                 displayingImmediately: Bool = false) {
-        let terminals = space.frames.compactMap { $0.terminalPane?.terminal }
-        guard let target = gallery.thumbnailRect(for: space.id, in: gallery.view),
-              let image = PanelThumbnail.capture(space.root, maxSize: target.size, terminalViewports: terminals),
+        guard let window = view.window else { return }
+        // The handoff needs a ready card at its current size. Prepare larger
+        // images separately so a bitmap for a full panel cannot hold up the zoom.
+        let size = canvas.bounds.size
+        let backing = window.backingScaleFactor
+        let scale = min(1, sqrt(2_000_000 / max(1, size.width * size.height * backing * backing)))
+        let maximum: NSSize
+        if displayingImmediately {
+            guard let target = gallery.thumbnailRect(for: space.id, in: gallery.view) else { return }
+            maximum = target.size
+        } else {
+            maximum = NSSize(width: size.width * scale, height: size.height * scale)
+        }
+        guard let image = captureSpace(space, maxSize: maximum),
               let preview = preview(of: space, snapshot: image) else { return }
         space.thumbnail = preview
         space.thumbnailRevision = revision
+        space.thumbnailAtDisplaySize = displayingImmediately
         gallery.updatePreview(preview, displayingImmediately: displayingImmediately)
+    }
+
+    private func zoomPixels(for id: UUID, in gallery: PanelSpaceOverviewController, allowCapture: Bool) -> CGImage? {
+        guard let space = spaces.first(where: { $0.id == id }), let window = view.window else { return nil }
+        let size = canvas.bounds.size
+        let backing = window.backingScaleFactor
+        if let pixels = space.thumbnail?.snapshotPixels, let revision = space.thumbnailRevision,
+           revision.size == size, revision.focusedFrame == space.last.id, revision.appearance == view.effectiveAppearance.name,
+           pixels.width >= Int(size.width * backing), pixels.height >= Int(size.height * backing) {
+            return pixels
+        }
+        // A click can mount and animate the destination directly. During an
+        // outward pinch the destination must remain detached until selection.
+        guard allowCapture else { return nil }
+        let detached = space.root.superview == nil
+        guard detached || gallery.isStaging(space.root) else { return nil }
+        if detached { gallery.stage(space.root) }
+        defer { if detached { gallery.unstage(space.root) } }
+        prepareDeviceViews(in: space)
+        let image = captureSpace(space, maxSize: size)
+        return (image?.representations.first as? NSBitmapImageRep)?.cgImage
+    }
+
+    private func captureSpace(_ space: TerminalSpace, maxSize: NSSize) -> NSImage? {
+        let frames = space.frames
+        let previousFocus = frames.map { $0.header.previewFocus }
+        for frame in frames { frame.header.previewFocus = frame === space.last }
+        defer {
+            for (frame, previous) in zip(frames, previousFocus) { frame.header.previewFocus = previous }
+        }
+        return PanelThumbnail.capture(space.root, maxSize: maxSize, terminalViewports: frames.compactMap { $0.terminalPane?.terminal })
     }
 
     @objc func showAllSpaces() { canvas.open() }
@@ -1142,6 +1197,7 @@ private struct SpacePreviewRevision: Equatable {
     }
     let size: NSSize
     let appearance: NSAppearance.Name
+    let focusedFrame: UUID
     let contents: [Content]
 }
 
@@ -1149,6 +1205,7 @@ private struct SpacePreviewRevision: Equatable {
 private final class TerminalSpace {
     var thumbnail: PanelSpacePreview?
     var thumbnailRevision: SpacePreviewRevision?
+    var thumbnailAtDisplaySize = false
     let id: UUID
     let root = TerminalSlot()
     var last: PanelFrame

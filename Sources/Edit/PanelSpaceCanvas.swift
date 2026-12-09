@@ -88,6 +88,8 @@ final class PanelSpaceCanvas: NSView {
     var makeOverview: ((_ reusable: PanelSpaceOverviewController?, _ presenting: Bool) -> PanelSpaceOverviewController?)?
     var onOverviewPrepared: ((PanelSpaceOverviewController) -> Void)?
     var captureLiveThumbnail: ((PanelSpaceOverviewController) -> Void)?
+    var captureZoomPixels: ((UUID, PanelSpaceOverviewController, Bool) -> CGImage?)?
+    var emphasizeLiveFrame: (() -> (() -> Void)?)?
     var selectedID: (() -> UUID?)?
     var makeSwipeDestination: ((PanelSpaceDirection) -> SwipeDestination?)?
     var onSwipePresentationChange: (() -> Void)?
@@ -140,6 +142,7 @@ final class PanelSpaceCanvas: NSView {
         let full: NSRect
         var animationStart: CGAffineTransform?
         var generation = 0
+        var clearFrameEmphasis: (() -> Void)?
 
         init(gallery: PanelSpaceOverviewController, plane: CALayer, image: CALayer?, texture: CALayer,
              id: UUID?, tile: NSRect, full: NSRect) {
@@ -355,6 +358,7 @@ final class PanelSpaceCanvas: NSView {
             zoom = reused ?? tile.flatMap { prepare(in: gallery, id: id, tile: $0) }
         }
         guard let zoom else { retireGallery(); focus(); return }
+        emphasizeFrame(in: zoom)
         // Route input to the destination once its live layout is mounted.
         pendingReturn = (mountAtRest, focus)
         window?.makeFirstResponder(self)
@@ -431,7 +435,7 @@ final class PanelSpaceCanvas: NSView {
         cachedGallery?.view.autoresizingMask = []
     }
 
-    private func prepare(in gallery: PanelSpaceOverviewController, id: UUID?, tile: CGRect) -> Zoom? {
+    private func prepare(in gallery: PanelSpaceOverviewController, id: UUID?, tile: CGRect, allowCapture: Bool = false) -> Zoom? {
         guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion, !bounds.isEmpty, !tile.isEmpty,
               let layer = plane.layer, let layout = liveLayout, let liveLayer = layout.layer else { return nil }
         var previewImage: CALayer?
@@ -446,18 +450,18 @@ final class PanelSpaceCanvas: NSView {
             liveLayer.setAffineTransform(Zoom.map(bounds, to: tile, anchor: anchor))
             CATransaction.commit()
         } else if let id, let preview = gallery.spaces.first(where: { $0.id == id }) {
-            let pixels = gallery.thumbnailPixels(for: id) ?? {
-                let snapshot = preview.snapshot ?? NSImage(size: tile.size, flipped: true) { rect in
-                    preview.layout.draw(in: rect)
-                    return true
-                }
-                return snapshot.cgImage(forProposedRect: nil, context: nil, hints: nil)
-            }()
+            let pixels: CGImage?
+            if let captureZoomPixels {
+                pixels = captureZoomPixels(id, gallery, allowCapture)
+            } else {
+                pixels = gallery.thumbnailPixels(for: id) ?? preview.snapshotPixels
+            }
             guard let pixels else { return nil }
             let image = CALayer()
             image.frame = tile
             image.zPosition = 2
             image.contentsGravity = .resizeAspect
+            image.minificationFilter = .trilinear
             image.contents = pixels
             layer.addSublayer(image)
             previewImage = image
@@ -472,7 +476,8 @@ final class PanelSpaceCanvas: NSView {
         CATransaction.setDisableActions(true)
         let mask = CALayer()
         mask.backgroundColor = NSColor.black.cgColor
-        mask.frame = texture.bounds.divided(atDistance: PanelFrameBorder.width, from: .maxYEdge).remainder
+        let topEdge = PanelFrameBorder.width * (previewImage == nil ? 1 : tile.height / bounds.height)
+        mask.frame = texture.bounds.divided(atDistance: topEdge, from: .maxYEdge).remainder
         texture.mask = mask
         zoomEdgeHost.frame = bounds
         zoomOutline.frame = tile
@@ -483,6 +488,10 @@ final class PanelSpaceCanvas: NSView {
         CATransaction.commit()
         motion = zoom
         return zoom
+    }
+
+    private func emphasizeFrame(in zoom: Zoom) {
+        if zoom.tileImage == nil, zoom.clearFrameEmphasis == nil { zoom.clearFrameEmphasis = emphasizeLiveFrame?() }
     }
 
     private func set(_ zoom: Zoom, transform: CGAffineTransform) {
@@ -582,8 +591,9 @@ final class PanelSpaceCanvas: NSView {
             showLiveLayout(overview == nil)
         }
         if overview !== zoom.gallery { retireGallery() }
-        CATransaction.commit()
         focus?()
+        zoom.clearFrameEmphasis?()
+        CATransaction.commit()
         if overview == nil, needsPreparation { prepareOverviewWhenIdle() }
     }
 
@@ -742,10 +752,13 @@ final class PanelSpaceCanvas: NSView {
                     pinchStart = min(1, max(0, (zoom.full.width - zoom.rect(using: zoom.current).width) / (zoom.full.width - zoom.tile.width)))
                 } else {
                     guard let gallery = overview ?? mount() else { return }
-                    let zoom = gallery.thumbnailRect(for: id, in: self).flatMap { prepare(in: gallery, id: id, tile: $0) }
+                    let zoom = gallery.thumbnailRect(for: id, in: self).flatMap {
+                        prepare(in: gallery, id: id, tile: $0, allowCapture: !opening)
+                    }
                     if zoom == nil, opening { finishOpening(gallery) }
                     pinchStart = opening ? 0 : 1
                 }
+                if !opening, let motion { emphasizeFrame(in: motion) }
                 pinchStarted = true
             }
             pinchAmount = amount
@@ -768,6 +781,10 @@ final class PanelSpaceCanvas: NSView {
 
 #if EDIT_AGENT_CHECKS
     var preparedOverviewForCheck: PanelSpaceOverviewController? { cachedGallery }
+    var zoomBitmapForCheck: CGImage? {
+        guard let contents = motion?.tileImage?.contents else { return nil }
+        return (contents as! CGImage)
+    }
     var swipeLayerForCheck: CALayer? { plane.layer }
     var swipeSeparatorForCheck: CALayer? { swipeSeparator.superlayer == nil ? nil : swipeSeparator }
     var swipeIncomingSeparatorForCheck: CALayer? { swipeIncomingSeparator.superlayer == nil ? nil : swipeIncomingSeparator }

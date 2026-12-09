@@ -568,6 +568,7 @@ final class PanelSpaceOverviewController: NSViewController {
             }
             layer.contents = preparedPixels
             layer.contentsGravity = .resizeAspect
+            layer.minificationFilter = .trilinear
             layer.borderWidth = PanelFrameBorder.width
             layer.borderColor = PanelFrameBorder.restingDividerColor.cgColor
         }
