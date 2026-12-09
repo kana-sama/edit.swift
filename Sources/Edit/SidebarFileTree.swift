@@ -1700,11 +1700,18 @@ private final class SidebarFileTreeRow: NSTableRowView {
 }
 
 @MainActor
+private final class SidebarFileTreeLabel: NSTextField {
+    // AppKit restores vibrant compositing after changing the row's selection. Draw on
+    // the sidebar with the window's label colors so a deselected name never dims between those updates.
+    override var allowsVibrancy: Bool { false }
+}
+
+@MainActor
 private final class SidebarFileTreeCell: NSTableCellView {
     static let identifier = NSUserInterfaceItemIdentifier("SidebarFileTreeEntry")
     static let iconSize: CGFloat = 15
     private let icon = NSImageView()
-    private let label = NSTextField(labelWithString: "")
+    private let label = SidebarFileTreeLabel(labelWithString: "")
     private let diagnosticBadge = NSImageView()
     private var muted = false
     private var jjStatus: JJPathStatus?
@@ -1807,6 +1814,7 @@ private final class SidebarFileTreeCell: NSTableCellView {
 
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
+        label.appearance = window?.effectiveAppearance
         updateJJTextColor()
     }
 

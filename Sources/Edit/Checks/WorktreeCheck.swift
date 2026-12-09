@@ -16,7 +16,8 @@ enum WorktreeCheck {
         let ignored = project.appending(path: "Build.log")
         let nested = hidden.appending(path: "Active.swift")
         let external = temporary.appending(path: "External.txt")
-        for file in [readme, ignored, nested, external] { try Data("Sample\n".utf8).write(to: file) }
+        for file in [readme, nested, external] { try Data("Sample\n".utf8).write(to: file) }
+        try Data("Build output\n".utf8).write(to: ignored)
         try Data("*.log\n".utf8).write(to: project.appending(path: ".gitignore"))
         try await checkLinkedDirectory(in: app, under: temporary, capture: captureLink)
         try await checkInitialSelection(in: app, under: temporary)
@@ -132,11 +133,7 @@ enum WorktreeCheck {
         try click(log, in: tree)
         try expect(document.window.firstResponder === tree, "clicking the active file keeps focus on the tree")
 
-        try press("\u{F701}", code: 125, in: tree)
-        try await waitFor("Down opens the next file and preserves tree focus") {
-            document.fileURL?.lastPathComponent == "README.md" &&
-                tree.selectedRow == row(named: "README.md", in: tree) && document.window.firstResponder === tree
-        }
+        try await checkFileSelectionTransition(in: document, tree: tree, log: log)
         try press("\u{F700}", code: 126, in: tree)
         try await waitFor("Up opens the previous file and preserves tree focus") {
             document.fileURL?.lastPathComponent == "Build.log" && tree.selectedRow == log &&
@@ -1117,6 +1114,79 @@ enum WorktreeCheck {
         try check(IndexSet([0, 2]), [(0, false, false), (2, false, false)], name: "disjoint")
         try check(IndexSet(integersIn: 0...2), [(0, false, true), (1, true, true), (2, true, false)], name: "joined")
         try check(IndexSet([0, 2]), [(0, false, false), (2, false, false)], name: "split-again")
+    }
+
+    private static func nameRendering(at row: Int, in tree: NSOutlineView) throws -> (ink: CGFloat, blends: Bool) {
+        tree.window?.layoutIfNeeded()
+        let label = try require(cell(at: row, in: tree)?.textField, "find the file name to render")
+        let blends = label.layer?.compositingFilter != nil
+        let bounds = label.bounds
+        let image = try require(label.bitmapImageRepForCachingDisplay(in: bounds), "file name bitmap")
+        label.cacheDisplay(in: bounds, to: image)
+        var ink: CGFloat = 0
+        for y in 0..<image.pixelsHigh {
+            for x in 0..<image.pixelsWide {
+                if let pixel = image.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) {
+                    ink += pixel.redComponent * pixel.alphaComponent
+                }
+            }
+        }
+        return (ink, blends)
+    }
+
+    private static func checkFileSelectionTransition(in document: DocumentWindow, tree: NSOutlineView, log: Int) async throws {
+        let window = document.window
+        let appearance = window.appearance
+        let originalFrame = window.frame
+        window.appearance = NSAppearance(named: .darkAqua)
+        window.setFrameOrigin(NSPoint(x: -10000, y: -10000))
+        window.orderBack(nil)
+        defer {
+            window.orderOut(nil)
+            window.setFrame(originalFrame, display: false)
+            window.appearance = appearance
+        }
+        let oldRow = try require(tree.rowView(atRow: log, makeIfNecessary: true), "find the selected log row")
+        tree.deselectAll(nil)
+        window.displayIfNeeded()
+        let unselected = try nameRendering(at: log, in: tree)
+        tree.selectRowIndexes(IndexSet(integer: log), byExtendingSelection: false)
+        // Exercise the active selection's drawing without activating the offscreen agent window.
+        oldRow.isEmphasized = true
+        window.displayIfNeeded()
+        let selected = try nameRendering(at: log, in: tree)
+        try expect(unselected.ink > 0 && selected.ink > unselected.ink, "the emphasized name is legible on its selection")
+
+        func checkName(_ frame: String) throws {
+            let rendered = try nameRendering(at: log, in: tree)
+            try expect(rendered.blends == unselected.blends && abs(rendered.ink - unselected.ink) < 0.05 * unselected.ink,
+                       "the deselected name keeps its gray appearance \(frame)")
+        }
+
+        let (gate, release) = AsyncStream<Void>.makeStream()
+        var staged = false
+        document.beforeInstallFileForCheck = { file in
+            guard file.url.lastPathComponent == "README.md" else { return }
+            staged = true
+            for await _ in gate { break }
+        }
+        defer {
+            release.finish()
+            document.beforeInstallFileForCheck = nil
+        }
+        try press("\u{F701}", code: 125, in: tree)
+        try checkName("on the first frame")
+        try await waitFor("hold the incoming file selected with Down") { staged }
+        try expect(window.title.contains("Build.log") && document.editor.string == "Build output\n",
+                   "keep the old text and title together while opening the selected file")
+        try checkName("while the new file is pending")
+        release.finish()
+        try await waitFor("Down presents the next file and its title while preserving tree focus", interval: .milliseconds(1)) {
+            document.fileURL?.lastPathComponent == "README.md" && window.title.contains("README.md") &&
+                document.editor.string == "Sample\n" && tree.selectedRow == row(named: "README.md", in: tree) &&
+                window.firstResponder === tree
+        }
+        try checkName("when the new text and title first appear")
     }
 
     private static func checkDisclosureStyle(_ button: NSButton) throws {

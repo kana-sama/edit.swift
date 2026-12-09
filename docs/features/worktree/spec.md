@@ -20,6 +20,8 @@ Undo and Redo check that the operation still refers to the same file, folder, or
 
 ## Acceptance
 
+Press Down from an open, ignored file and hold the next file before presentation. The deselected name returns to its normal gray on the first frame and keeps that color while the previous document and title remain visible and when the next document and title appear.
+
 Open a project with files and no remembered document, then focus Worktree. Verify that its first visible row is highlighted as the list loads, with **No File Open** still in the editor. Select another row without opening it and refocus Worktree to check that it keeps the selection. Focus Worktree in an empty folder and verify it has focus and an empty selection.
 
 Rename an open file to `q/a.zig`, then to `../a.zig`. Check that the new folder is created, the file is selected at each destination, and the editor keeps its unsaved text. Repeat the upward move across the Worktree boundary. Check Undo and Redo across folders.
