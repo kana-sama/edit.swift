@@ -368,6 +368,7 @@ enum TerminalCheck {
         let folderTarget = root.appending(path: "target.txt")
         let compilerTarget = root.appending(path: "src/main.zig")
         let partialMatchTarget = root.appending(path: "src%/main.zig")
+        let odinTarget = root.appending(path: "src%/main.odin")
         let absoluteTarget = root.appending(path: "aoc/aoc.zig")
         let sibling = nested.appending(path: "target.txt")
         let compilerPrefix = String(repeating: "// line\n", count: 110)
@@ -377,6 +378,9 @@ enum TerminalCheck {
             try FileManager.default.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
             try compilerText.write(to: target, atomically: true, encoding: .utf8)
         }
+        let odinPrefix = "package main\n" + String(repeating: "// line\n", count: 22)
+        let odinText = odinPrefix + "// location\n"
+        try odinText.write(to: odinTarget, atomically: true, encoding: .utf8)
         let absolutePrefix = String(repeating: "// line\n", count: 218)
         let absoluteText = absolutePrefix + "// " + String(repeating: "y", count: 50)
         let absoluteCaret = NSRange(location: absolutePrefix.utf16.count + 41, length: 0)
@@ -442,6 +446,21 @@ enum TerminalCheck {
         }
         try expect(document.editor.selectedRange() == compilerCaret && document.window.attachedSheet == nil,
                    "open the complete path at its caret without a SwiftTerm alert")
+        try click(odinTarget.path + "(24:3) Syntax Error: expected expression", in: terminal)
+        try await waitFor("open the absolute Odin location") {
+            document.fileURL == FileBuffer.canonicalURL(odinTarget) && document.window.title.hasSuffix("main.odin")
+        }
+        try expect(document.editor.string == odinText && document.editor.selectedRange() == NSRange(location: odinPrefix.utf16.count + 2, length: 0)
+                   && document.window.attachedSheet == nil, "show the Odin source at line 24, column 3 on the first frame")
+        let relativeOdinLink = "src%/main.odin(24:4)"
+        try click(relativeOdinLink, in: terminal, column: 9)
+        try await waitFor("keep the full Odin location when SwiftTerm matches only the end of the path") {
+            document.editor.selectedRange() == NSRange(location: odinPrefix.utf16.count + 3, length: 0)
+        }
+        try click(relativeOdinLink.replacingOccurrences(of: "24:4", with: "24:5"), in: terminal, column: relativeOdinLink.utf16.count - 2)
+        try await waitFor("follow a click on the Odin line and column suffix") {
+            document.editor.selectedRange() == NSRange(location: odinPrefix.utf16.count + 4, length: 0)
+        }
         try click("./target.txt:2:3", in: terminal)
         try await waitFor("open the dot-relative path at the compiler location") {
             document.window.title.hasSuffix("target.txt") && document.editor.string == "root\nsecond" &&

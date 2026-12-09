@@ -1618,8 +1618,8 @@ final class TerminalPane: NSView, LocalProcessTerminalViewDelegate {
         }
         guard let request else { return token.flatMap { TerminalFileLink.reference(for: $0) } }
         let path = request.link.trimmingCharacters(in: .whitespaces)
-        if !request.isExplicit, let token, token.hasSuffix(path) || path.hasPrefix(token + ":"),
-           let link = TerminalFileLink.reference(for: token), link.hasPosition {
+        if !request.isExplicit, let token, let link = TerminalFileLink.reference(for: token), link.hasPosition,
+           token.hasSuffix(path) || path.hasPrefix(token + ":") || link.pathWithoutPosition.hasSuffix(path) {
             // SwiftTerm can match only a suffix of the printed path or include diagnostic text after it.
             return link
         }

@@ -7,6 +7,7 @@ struct FileReference {
     private let location: (path: String, position: LSPPosition)?
 
     var hasPosition: Bool { location != nil }
+    var pathWithoutPosition: String { location?.path ?? path }
 
     init?(relativePath path: String) {
         guard !path.hasPrefix("/"), !path.hasPrefix("~") else { return nil }
@@ -16,15 +17,16 @@ struct FileReference {
     init?(_ path: String) {
         guard !path.isEmpty,
               !path.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains) else { return nil }
-        let suffix = path.firstMatch(of: #/:([0-9]+)(?::([0-9]+))?$/#)
+        let suffix = path.firstMatch(of: #/(?::([0-9]+)(?::([0-9]+))?|\(([0-9]+):([0-9]+)\))$/#)
         if let scheme = URLComponents(string: path)?.scheme {
             // Foundation also parses compiler locations such as main.swift:12 as URLs.
             guard !["tel", "sms", "facetime", "facetime-audio", "callto", "fax"].contains(scheme.lowercased()),
                   suffix?.range.lowerBound == path.firstIndex(of: ":") else { return nil }
         }
         self.path = path
-        if let suffix, suffix.range.lowerBound > path.startIndex, let line = Int(suffix.1), line > 0 {
-            let column = suffix.2.flatMap { Int($0) } ?? 1
+        if let suffix, suffix.range.lowerBound > path.startIndex,
+           let line = (suffix.1 ?? suffix.3).flatMap({ Int($0) }), line > 0 {
+            let column = (suffix.2 ?? suffix.4).flatMap { Int($0) } ?? 1
             location = (String(path[..<suffix.range.lowerBound]), LSPPosition(line: line - 1, character: max(1, column) - 1))
         } else {
             location = nil

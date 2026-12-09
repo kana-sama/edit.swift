@@ -42,8 +42,9 @@ enum TerminalFileLink {
         }
         guard let hit else { return nil }
         let point = String.Index(utf16Offset: hit, in: text)
-        let tokens = #/"([^"]+)"|'([^']+)'|([^\s"'()\[\]{},;<>]+)/#
+        let tokens = #/(?:"([^"]+)"|'([^']+)'|([^\s"'()\[\]{},;<>]+))(\([0-9]+:[0-9]+\))?/#
         guard let match = text.matches(of: tokens).first(where: { $0.range.contains(point) }) else { return nil }
+        if let position = match.4, let path = match.1 ?? match.2 ?? match.3 { return String(path) + position }
         if let quoted = match.1 ?? match.2 { return String(quoted) }
         guard let token = match.3 else { return nil }
         return String(token.hasSuffix(":") ? token.dropLast() : token)
