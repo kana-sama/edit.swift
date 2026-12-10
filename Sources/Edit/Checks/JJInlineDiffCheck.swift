@@ -175,10 +175,9 @@ enum JJInlineDiffCheck {
         }
         let hoverPanel = try require(panels(in: scroll).first, "show a panel on mouse hover")
         let next = try button("Edit.Diff.Next", in: hoverPanel)
-        let previous = try button("Edit.Diff.Previous", in: hoverPanel)
         let hoverRestore = try button("Edit.Diff.Restore", in: hoverPanel)
         window.layoutIfNeeded()
-        for control in [hoverRestore, next, previous] {
+        for control in [hoverRestore, next] {
             for x in [control.bounds.minX + 1, control.bounds.midX, control.bounds.maxX - 1] {
                 let location = control.convert(NSPoint(x: x, y: control.bounds.midY), to: nil)
                 guard EditApplication.clickCursor(in: window, at: location) === NSCursor.pointingHand else {
@@ -209,6 +208,19 @@ enum JJInlineDiffCheck {
         guard controller.expandedRegion(for: insertion.mark) != nil else {
             throw Failure("Next can open an addition with no removed rows")
         }
+        func checkBoundary(_ identifier: String, in panel: JJInlineDiffControls) throws {
+            let button = try require(descendant(of: panel) { (button: NSButton) in
+                button.identifier?.rawValue == identifier
+            }, "find the boundary arrow")
+            let caret = editor.selectedRange()
+            let origin = scroll.visibleContentOrigin
+            guard !button.isEnabled, let action = button.action,
+                  NSApp.sendAction(action, to: button.target, from: button),
+                  editor.selectedRange() == caret, scroll.visibleContentOrigin == origin else {
+                throw Failure("keep the caret and viewport at the boundary for " + identifier)
+            }
+        }
+        try checkBoundary("Edit.Diff.Next", in: caretPanel())
         try button("Edit.Diff.Previous", in: caretPanel()).performClick(nil)
         guard editor.selectedRange().location == deletion.currentRange.location else {
             throw Failure("Previous selects the preceding deletion")
@@ -217,14 +229,7 @@ enum JJInlineDiffCheck {
         guard panels(in: scroll).count == 1, panels(in: scroll).first === hoverPanel else {
             throw Failure("show one panel when the mouse and caret share a change")
         }
-        previous.performClick(nil)
-        guard editor.selectedRange().location == insertion.currentRange.location else {
-            throw Failure("Previous wraps to the last change")
-        }
-        try button("Edit.Diff.Next", in: caretPanel()).performClick(nil)
-        guard editor.selectedRange().location == replacement.currentRange.location else {
-            throw Failure("Next wraps to the first change")
-        }
+        try checkBoundary("Edit.Diff.Previous", in: hoverPanel)
         let deleted = try require(controller.expandedRegion(for: deletion.mark), "lay out the expanded deletion")
         let deletionHover = editor.convert(NSPoint(x: deleted.midX, y: deleted.midY), to: nil)
         controller.mouseMoved(with: try mouse(.mouseMoved, at: deletionHover, in: window))

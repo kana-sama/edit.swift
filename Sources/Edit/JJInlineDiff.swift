@@ -220,7 +220,8 @@ final class JJInlineDiff: NSResponder {
             guard !visible.intersection(block).isEmpty else { continue }
             let panel = panel(for: target.baseRange)
             panel.setAvailability(restore: current && canRestore(target, in: editor),
-                                  previous: current && hunks.count > 1, next: current && hunks.count > 1)
+                                  previous: current && target.baseRange != hunks.first?.baseRange,
+                                  next: current && target.baseRange != hunks.last?.baseRange)
             placements.append((target.baseRange, panel, panel.frame(over: block, in: visible, scroll: scroll)))
         }
         removePanels(except: Set(placements.map(\.key)))
@@ -254,9 +255,9 @@ final class JJInlineDiff: NSResponder {
     }
 
     private func navigate(from key: NSRange, by step: Int) {
-        guard current, let editor, hunks.count > 1,
-              let index = hunks.firstIndex(where: { $0.baseRange == key }) else { return }
-        let target = hunks[(index + step + hunks.count) % hunks.count]
+        guard current, let editor, let index = hunks.firstIndex(where: { $0.baseRange == key }),
+              hunks.indices.contains(index + step) else { return }
+        let target = hunks[index + step]
         expanded.insert(target.baseRange)
         applyExpansion()
         display.reveal(target)
