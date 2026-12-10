@@ -144,12 +144,18 @@ enum MultiCaretEditing {
         return edits.sorted { $0.range.location < $1.range.location }
     }
 
-    static func mappedOffset(_ location: Int, after replacements: [Replacement]) -> Int {
+    static func mappedOffset(_ location: Int, after replacements: [Replacement],
+                             beforeInsertedLineBreak: Bool = false) -> Int {
         var delta = 0
         for replacement in replacements {
             if replacement.range.location > location { break }
             if NSMaxRange(replacement.range) >= location {
-                return replacement.result(at: delta).upperBound
+                let result = replacement.result(at: delta)
+                if beforeInsertedLineBreak, replacement.range.length == 0,
+                   replacement.text.contains(where: \.isNewline), replacement.text.allSatisfy(\.isWhitespace) {
+                    return result.lowerBound
+                }
+                return result.upperBound
             }
             delta += replacement.lengthChange
         }

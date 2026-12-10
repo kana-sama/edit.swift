@@ -34,8 +34,11 @@ struct EditorPosition: Codable, Equatable, Sendable {
     var focus: Focus? = nil
     var markdown: MarkdownViewState? = nil
 
-    func mappingOffsets(_ map: (Int) -> Int) -> Self {
+    func mappingOffsets(_ map: (Int) -> Int, caret: ((Int) -> Int)? = nil) -> Self {
         let selections = selections.map { selection in
+            if selection.length == 0, let caret {
+                return NSRange(location: caret(selection.location), length: 0)
+            }
             let start = map(selection.location)
             return NSRange(location: start, length: map(NSMaxRange(selection)) - start)
         }

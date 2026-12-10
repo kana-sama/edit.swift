@@ -56,7 +56,10 @@ enum LanguageServerEditingCheck {
         try fixture.text.write(to: file, atomically: true, encoding: .utf8)
         document.setFolder(root)
         try require(try await app.openFile(file, in: document) === document, "open the \(label) fixture")
-        let session = document.languageFeatures.session
+        let features = document.languageFeatures
+        guard let session = fixture.language == .zig ? features.session(for: .zls) : features.session else {
+            throw Failure(detail: "find the \(label) editing session")
+        }
         try await wait("start \(label) LSP at \(root.path)", session: session) {
             session.state == .ready && session.workspaceRoot.map { FileBuffer.canonicalURL($0).path } == root.path
         }
@@ -127,8 +130,33 @@ enum LanguageServerEditingCheck {
             try await checkSignatureRefresh(in: document, session: session)
             try await checkCompletionScrolling(in: document, session: session)
             try await checkFormatOnSave(in: document, file: file, fixture: fixture)
+        } else if fixture.language == .odin {
+            try await checkOdinCaretOnSave(in: document, file: file, app: app)
         }
         print("LSP editing passed for \(label) with \(session.server.name).")
+    }
+
+    private static func checkOdinCaretOnSave(in document: DocumentWindow, file: URL, app: Edit) async throws {
+        let editor = document.editor
+        document.toggleFormatOnSave()
+        let endOfMember = try range("Swap", in: editor.string).upperBound
+        select(endOfMember, in: editor)
+        try key(43, ",", in: document)
+        let typed = try range("Swap,}", in: editor.string)
+        try require(editor.selectedRange().location == typed.upperBound - 1, "place the caret after the typed comma")
+
+        guard let shortcut = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command, timestamp: 0,
+                                              windowNumber: document.window.windowNumber, context: nil, characters: "s",
+                                              charactersIgnoringModifiers: "s", isARepeat: false, keyCode: 1),
+              let routed = app.routeWindowEvent(shortcut), NSApp.mainMenu?.performKeyEquivalent(with: routed) == true
+        else { throw Failure(detail: "send Command-S through the File menu") }
+
+        try await wait("save the Odin enum with each member on its own line", session: document.languageFeatures.session) {
+            editor.string.contains("Swap,\n") && (try? String(contentsOf: file, encoding: .utf8)) == editor.string
+        }
+        let afterComma = try range("Swap,", in: editor.string).upperBound
+        try require(editor.selectedRange() == NSRange(location: afterComma, length: 0),
+                    "keep the caret after the Odin enum member when saving inserts a line break")
     }
 
     private static func checkFormatOnSavePreferences(in root: URL) throws {
@@ -483,6 +511,10 @@ enum LanguageServerEditingCheck {
             }
             total :: proc() -> int {
                 return add_amounts(1,2) + combined_amount
+            }
+            Action :: struct {
+                kind: enum {Imm, Mul, Div, Bksp, Oct, Swap},
+                payload: [2]u8,
             }
 
             """, completionName: "combined_amount", partialName: "combined_am",

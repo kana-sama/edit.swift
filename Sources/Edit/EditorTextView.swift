@@ -1419,7 +1419,10 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
     func applyLanguageFormatting(_ edits: [EditorTextEdit]) {
         guard let first = edits.first else { return }
         let position = capturePosition()
-        let mapped = position.mappingOffsets { MultiCaretEditing.mappedOffset($0, after: edits) }
+        let mapped = position.mappingOffsets(
+            { MultiCaretEditing.mappedOffset($0, after: edits) },
+            caret: { MultiCaretEditing.mappedOffset($0, after: edits, beforeInsertedLineBreak: true) }
+        )
         func apply() -> Bool {
             guard applyMultiEdits(edits, selections: mapped.selections, revealSelection: false) else { return false }
             undoManager?.setActionName("Format Document")
