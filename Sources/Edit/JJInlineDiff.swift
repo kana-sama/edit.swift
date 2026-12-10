@@ -225,14 +225,15 @@ final class JJInlineDiff: NSResponder {
         let visible = editor.convert(JJEditorActionBar.viewport(in: scroll), from: scroll)
         let targets = Set([selectedHunk(in: editor), hoveredHunk(in: editor, scroll: scroll, visible: visible)]
             .compactMap { $0?.baseRange })
-        var placements: [(key: NSRange, panel: JJInlineDiffControls, frame: NSRect)] = []
+        var placements: [(key: NSRange, panel: JJInlineDiffControls, frame: NSRect, pinned: Bool)] = []
         for target in visibleHunks where targets.contains(target.baseRange) {
             guard let block = display.rect(for: target), !visible.intersection(block).isEmpty else { continue }
             let panel = panel(for: target.baseRange)
             panel.setAvailability(restore: current && canRestore(target, in: editor),
                                   previous: current && target.baseRange != hunks.first?.baseRange,
                                   next: current && target.baseRange != hunks.last?.baseRange)
-            placements.append((target.baseRange, panel, panel.frame(over: block, in: visible, scroll: scroll)))
+            placements.append((target.baseRange, panel, panel.frame(over: block, in: visible, scroll: scroll),
+                               block.minY < visible.minY))
         }
         removePanels(except: Set(placements.map(\.key)))
         placements.sort { $0.frame.minY < $1.frame.minY }
@@ -242,9 +243,12 @@ final class JJInlineDiff: NSResponder {
             placements[0].frame.origin.y = max(visible.minY + 2,
                                               placements[1].frame.minY - placements[0].frame.height - 2)
         }
-        for (_, panel, frame) in placements {
-            if panel.frame != frame { panel.frame = frame }
-            if panel.superview !== editor { editor.addSubview(panel, positioned: .above, relativeTo: nil) }
+        for (_, panel, frame, pinned) in placements {
+            // The document moves on the compositor during a gesture. Its pinned controls belong to the viewport.
+            let host: NSView = pinned ? scroll : editor
+            let inHost = host.convert(frame, from: editor)
+            if panel.superview !== host { host.addSubview(panel, positioned: .above, relativeTo: nil) }
+            if panel.frame != inHost { panel.frame = inHost }
         }
     }
 

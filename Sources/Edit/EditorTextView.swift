@@ -1866,15 +1866,22 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
     override func prepareContent(in rect: NSRect) {
         super.prepareContent(in: rect)
         guard jjInlineDiff?.hasExpandedHunks == true else { return }
-        // NSTextView can prepare only the visible rect. Include the requested overdraw in TextKit's viewport
-        // so the text, margin and diff backgrounds are ready before the clip moves.
-        let requested = rect.intersection(bounds)
-        if requested.intersects(visibleRect), !preparedContentRect.contains(requested), !layingOutViewport,
-           let manager = textLayoutManager, manager.textContentManager?.hasEditingTransaction != true {
-            preparedContentRect = requested.union(visibleRect)
-            manager.textViewportLayoutController.layoutViewport()
+        if extendInlineDiffBacking(for: rect) {
+            textLayoutManager?.textViewportLayoutController.layoutViewport()
         }
         (enclosingScrollView as? EditorScrollView)?.refreshScrollDecorations()
+    }
+
+    private func extendInlineDiffBacking(for requested: NSRect = .null) -> Bool {
+        let visible = visibleRect
+        guard jjInlineDiff?.hasExpandedHunks == true, !layingOutViewport,
+              !visible.isEmpty, textLayoutManager?.textContentManager?.hasEditingTransaction == false else { return false }
+        // AppKit can request just the visible rows, or keep the old backing throughout a gesture.
+        // Refill in both directions while half a screen still covers the compositor's next movement.
+        let margin = visible.insetBy(dx: 0, dy: -visible.height / 2).union(requested).intersection(bounds)
+        guard !preparedContentRect.contains(margin) else { return false }
+        preparedContentRect = visible.insetBy(dx: 0, dy: -visible.height).union(requested).intersection(bounds).union(visible)
+        return true
     }
 
     override func textViewportLayoutControllerWillLayout(_ controller: NSTextViewportLayoutController) {
@@ -1906,12 +1913,14 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
         requestLineRefresh()
     }
 
-    fileprivate func layoutViewportForUpwardScroll() {
+    fileprivate func layoutViewportForScroll(upward: Bool) {
         guard !layingOutViewport, let manager = textLayoutManager else { return }
+        let extended = extendInlineDiffBacking()
+        guard upward || extended else { return }
         let viewport = manager.textViewportLayoutController
         // While the viewports overlap, anchor the next layout to a paragraph whose Y is known.
         // Starting from TextKit's estimate can move the visible text and lay out distant rows.
-        if !wrapsWords, layoutSpacing.reservedBlocks.isEmpty,
+        if upward, !wrapsWords, layoutSpacing.reservedBlocks.isEmpty,
            let range = viewport.viewportRange, !range.isEmpty,
            let fragment = manager.textLayoutFragment(for: range.location), fragment.state == .layoutAvailable,
            abs(fragment.layoutFragmentFrame.minY + textContainerInset.height - visibleRect.minY) < visibleRect.height {
@@ -2475,9 +2484,8 @@ private final class EditorScrollView: NSScrollView {
         let y = clipView.bounds.minY
         let previousY = reflectedClipY
         reflectedClipY = y
-        if let previousY, y < previousY, y >= -contentInsets.top, !preservingViewport {
-            // Lay out the exposed rows before TextKit can draw from stale estimates during upward scrolling.
-            (documentView as? EditorTextView)?.layoutViewportForUpwardScroll()
+        if let previousY, y != previousY, !preservingViewport {
+            (documentView as? EditorTextView)?.layoutViewportForScroll(upward: y < previousY && y >= -contentInsets.top)
         }
         refreshScrollDecorations()
     }

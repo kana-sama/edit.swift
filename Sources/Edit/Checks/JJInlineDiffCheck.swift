@@ -202,7 +202,7 @@ enum JJInlineDiffCheck {
         func caretPanel() throws -> JJInlineDiffControls {
             let visible = panels(in: scroll)
             guard visible.count == 2, let panel = visible.first(where: { $0 !== hoverPanel }),
-                  !panel.frame.intersects(hoverPanel.frame) else {
+                  !panel.convert(panel.bounds, to: editor).intersects(hoverPanel.convert(hoverPanel.bounds, to: editor)) else {
                 throw Failure("keep a separate panel for the mouse and the caret")
             }
             return panel
@@ -742,22 +742,6 @@ enum JJInlineDiffCheck {
                 failures.append("Restore is unreachable inside the tall change")
             }
         }
-        // Prepare rows beyond both edges, as AppKit does before moving the clip during responsive scrolling.
-        clip.scroll(to: NSPoint(x: editor.frame.minX - 30, y: clip.bounds.minY))
-        scroll.reflectScrolledClipView(clip)
-        let exposed = editor.convert(clip.bounds, from: clip)
-        let prepared = exposed.insetBy(dx: 0, dy: -height / 3).intersection(editor.bounds)
-        editor.prepareContent(in: prepared)
-        viewport.layoutViewport()
-        for y in [exposed.minY - height / 5, exposed.maxY + height / 5] {
-            let sample = NSRect(x: exposed.minX + 1, y: y, width: 1, height: 1)
-            guard let backing = editor.subviews.first(where: { $0.frame.contains(sample) }),
-                  try renderedColors(in: backing.convert(sample, from: editor), of: backing)
-                    .contains(where: { $0.greenComponent > $0.redComponent + 0.025 }) else {
-                failures.append("the prepared margin has no green background")
-                continue
-            }
-        }
         guard failures.isEmpty else { throw Failure(Set(failures).sorted().joined(separator: ", ")) }
     }
 
@@ -829,6 +813,8 @@ enum JJInlineDiffCheck {
         try clickMark(first)
         editor.setCaretSelections([NSRange(location: first.currentRange.location, length: 0)], record: false)
         controller.layout()
+        try checkIncomingScrollFrame(in: document, hunk: first)
+        try clickMark(first)
         var previous = 0
         for index in Array(diff.hunks.indices.dropFirst()) + diff.hunks.indices.dropLast().reversed() {
             let id = index > previous ? "Edit.Diff.Next" : "Edit.Diff.Previous"
@@ -844,6 +830,120 @@ enum JJInlineDiffCheck {
             try checkVisible(target)
             previous = index
         }
+    }
+
+    private static func checkIncomingScrollFrame(in document: DocumentWindow, hunk: JJDiffHunk) throws {
+        let window = document.window
+        let editor = document.editor
+        let scroll = document.scrollView
+        let clip = scroll.contentView
+        let frame = window.frame
+        let hadSidebar = document.isSidebarVisible
+        defer {
+            window.orderOut(nil)
+            if !hadSidebar { document.performFind(.toggleSidebar) }
+            window.setFrame(frame, display: false)
+        }
+        if !hadSidebar { document.performFind(.toggleSidebar) }
+        window.makeFirstResponder(editor)
+        window.setContentSize(NSSize(width: 1000, height: 480))
+        let row = try require(editor.laidOutLineBounds(at: hunk.currentRange.location), "locate the insertion")
+        window.setFrameOrigin(NSPoint(x: -12_000, y: -12_000))
+        guard window.alphaValue == 0, window.ignoresMouseEvents, !NSApp.isActive else {
+            throw Failure("isolate live scrolling")
+        }
+        window.orderBack(nil)
+        scroll.scrollToVisibleContentOrigin(NSPoint(x: 0, y: row.minY + 320))
+        window.layoutIfNeeded()
+        window.displayIfNeeded()
+        CATransaction.flush()
+        let clipLayer = try require(clip.layer, "attach the clip backing")
+        let scrollLayer = try require(scroll.layer, "attach the scroll backing")
+        guard let sample = CGContext(data: nil, width: Int(scroll.bounds.width), height: Int(scroll.bounds.height),
+                                     bitsPerComponent: 8, bytesPerRow: 0,
+                                     space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
+              let bytes = sample.data?.assumingMemoryBound(to: UInt8.self) else { throw Failure("sample the submitted frame") }
+        func capture() {
+            sample.clear(scroll.bounds)
+            sample.saveGState()
+            sample.translateBy(x: 0, y: CGFloat(sample.height))
+            sample.scaleBy(x: 1, y: -1)
+            scrollLayer.render(in: sample)
+            sample.restoreGState()
+        }
+        typealias Pixel = (red: UInt8, green: UInt8, blue: UInt8)
+        func pixel(_ x: Int, _ y: Int) -> Pixel {
+            let i = y * sample.bytesPerRow + 4 * x
+            return (bytes[i], bytes[i + 1], bytes[i + 2])
+        }
+        func green(_ pixel: Pixel) -> Bool { Int(pixel.green) > Int(pixel.red) + 5 }
+        capture()
+        let visible = JJEditorActionBar.viewport(in: scroll)
+        let panel = try require(panels(in: scroll).first { $0.hunkKey == hunk.baseRange }, "pin Restore on the tall change")
+        let button = panel.convert(panel.bounds, to: scroll)
+        let capX = Int(button.minX + 10), capY = Int(button.minY + 5)
+        let buttonColor = pixel(capX, capY)
+        let edgeX = Int(visible.minX - 22)
+        guard edgeX >= 0, green(pixel(edgeX, Int(visible.midY))), !green(buttonColor) else { throw Failure("identify the submitted diff and control pixels") }
+
+        var failures: [String] = []
+        // Advance only the submitted clip layer, as the compositor can do before AppKit receives the event.
+        // Sample the entering rows and pinned control before allowing the text view to draw again.
+        for delta: CGFloat in [180, 190, 160, -240, -210, -185, 105] {
+            let saved = clipLayer.bounds
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            clipLayer.bounds = saved.offsetBy(dx: 0, dy: delta)
+            capture()
+            let top = Int(delta > 0 ? visible.maxY - 90 : visible.minY + 32)
+            var greenMargin = 0, greenEditor = 0, glyphs = 0, stripe = 0
+            for y in top..<top + 54 {
+                if green(pixel(edgeX, y)) { greenMargin += 1 }
+                for x in Int(visible.minX + 16)..<Int(visible.maxX - 30) {
+                    let p = pixel(x, y)
+                    if green(p) { greenEditor += 1 }
+                    if p.red > 180 && p.green > 180 { glyphs += 1 }
+                }
+                if pixel(Int(visible.minX + 3), y).green > 100 { stripe += 1 }
+            }
+            if greenMargin != 54 || greenEditor < Int(visible.width - 46) * 54 * 3 / 4 || glyphs < 10 || stripe < 50 {
+                failures.append("incoming diff at \(delta) pt (margin \(greenMargin)/54, background \(greenEditor), glyphs \(glyphs), stripe \(stripe)/54)")
+            }
+            if pixel(capX, capY) != buttonColor { failures.append("Restore left the header at \(delta) pt") }
+            clipLayer.bounds = saved
+            CATransaction.commit()
+            guard let wheel = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1,
+                                      wheel1: -Int32(delta), wheel2: 0, wheel3: 0),
+                  let event = NSEvent(cgEvent: wheel) else { throw Failure("send a pixel wheel step") }
+            scroll.scrollWheel(with: event)
+            window.displayIfNeeded()
+            CATransaction.flush()
+            guard abs(clip.bounds.minY - saved.minY - delta) < 1 else {
+                throw Failure("advance the clip by the sampled distance (\(saved.minY), \(clip.bounds.minY), \(delta))")
+            }
+        }
+        scroll.scrollToVisibleContentOrigin(NSPoint(x: 0, y: row.minY - visible.height / 2))
+        window.displayIfNeeded()
+        CATransaction.flush()
+        let attached = try require(panels(in: scroll).first { $0.hunkKey == hunk.baseRange }, "return to the first added row")
+        let anchor = attached.convert(attached.bounds, to: scroll)
+        capture()
+        let x = Int(anchor.minX + 10), y = Int(anchor.minY + 5)
+        let anchorColor = pixel(x, y)
+        let origin = clipLayer.bounds
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        for delta in [54, -54] {
+            clipLayer.bounds = origin.offsetBy(dx: 0, dy: CGFloat(delta))
+            capture()
+            if anchorColor != buttonColor || pixel(x, y - delta) != anchorColor ||
+                !green(pixel(edgeX, y - delta)) || green(pixel(edgeX, y - delta - 14)) {
+                failures.append("Restore moved away from the first green row at \(delta) pt")
+            }
+        }
+        clipLayer.bounds = origin
+        CATransaction.commit()
+        guard failures.isEmpty else { throw Failure(failures.joined(separator: ", ")) }
     }
 
     private static func checkMouseNavigation(in document: DocumentWindow, controller: JJInlineDiff) throws {
@@ -917,7 +1017,8 @@ enum JJInlineDiffCheck {
     }
 
     private static func panels(in scroll: NSScrollView) -> [JJInlineDiffControls] {
-        (scroll.documentView?.subviews ?? []).compactMap { $0 as? JJInlineDiffControls }.filter { !$0.isHiddenOrHasHiddenAncestor }
+        ((scroll.documentView?.subviews ?? []) + scroll.subviews)
+            .compactMap { $0 as? JJInlineDiffControls }.filter { !$0.isHiddenOrHasHiddenAncestor }
     }
 
     private static func renderedColors(in rect: NSRect, of view: NSView) throws -> [NSColor] {
