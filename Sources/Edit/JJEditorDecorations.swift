@@ -47,6 +47,7 @@ final class JJEditorDecorations {
     private var lastMarkLines: [Int] = []
     private var trackSize = NSSize.zero
     private var trackOverviewRevision: UInt = 0
+    private var trackGeometry: EditorOverviewGeometry?
     private var trackStyle: EditorProjectedTextLayout.Style?
     private var wrapLayout: (style: EditorProjectedTextLayout.Style, offsets: [CGFloat])?
     private var pendingWrap: (style: EditorProjectedTextLayout.Style, task: Task<Void, Never>)?
@@ -119,6 +120,7 @@ final class JJEditorDecorations {
         if marks.isEmpty {
             track.removeFromSuperview()
             trackMarks.removeAll()
+            trackGeometry = nil
             cancelTrackExpiry()
         }
         trackNeedsUpdate = true
@@ -248,12 +250,15 @@ final class JJEditorDecorations {
             offsets = nil
         }
         cancelTrackExpiry()
-        guard trackNeedsUpdate || trackStyle != style || trackOverviewRevision != editor.layoutSpacing.overviewRevision else { return }
+        let origin = editor.layoutSpacing.unspacedOriginY ?? editor.textContainerOrigin.y
+        guard trackNeedsUpdate || trackStyle != style || trackOverviewRevision != editor.layoutSpacing.overviewRevision ||
+              trackGeometry?.origin != origin else { return }
         trackNeedsUpdate = false
         trackSize = track.bounds.size
         trackOverviewRevision = editor.layoutSpacing.overviewRevision
         trackStyle = style
         let geometry = EditorOverviewGeometry(editor: editor, lineStarts: lineStarts, wrappedOffsets: offsets)
+        trackGeometry = geometry
         let height = trackSize.height
         let sideClearance: CGFloat = scrollerStyle == .overlay ? 2 : 0
         let width = min(4, max(0, trackSize.width - sideClearance)) * (2.0 / 3.0)
@@ -332,6 +337,13 @@ final class JJEditorDecorations {
         editor.jjInlineDiff?.layout()
     }
 
+    func diffScrollAnchor(in editor: EditorTextView) -> (offset: Int, top: CGFloat)? {
+        guard marksMatchBuffer, !editor.wrapsWords, editor.renameRange == nil,
+              editor.jjInlineDiff?.hasExpandedHunks == true else { return nil }
+        updateTrackMarks(for: editor)
+        return trackGeometry?.paragraph(atY: editor.visibleRect.minY, lineStarts: lineStarts)
+    }
+
     /// Scroll with the same line geometry that positions the mark, even if TextKit is estimating the destination.
     @discardableResult
     func scrollToChange(_ mark: JJLineMark) -> Bool {
@@ -369,7 +381,7 @@ final class JJEditorDecorations {
         scroll.scrollToVisibleContentOrigin(NSPoint(x: horizontal, y: destination - height / 2))
         if let geometry, !lineStarts.isEmpty {
             let suggested = viewport.relocateViewport(to: location)
-            let anchor = geometry.position(at: paragraph) - editor.textContainerOrigin.y
+            let anchor = geometry.position(at: paragraph, boundary: .paragraph) - editor.textContainerOrigin.y
             viewport.adjustViewport(byVerticalOffset: anchor - suggested)
         }
         viewport.layoutViewport()

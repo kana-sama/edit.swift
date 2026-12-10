@@ -778,7 +778,9 @@ enum JJInlineDiffCheck {
         let scroll = document.scrollView
         let window = document.window
         let wide = String(repeating: "argument, ", count: 9)
-        let lines = (0..<15_600).map { $0 % 11 < 4 ? "call(\(wide)\($0))\n" : "} // \($0)\n" }
+        let lines = (0..<15_600).map { line in
+            line / 70 % 3 == 1 || line % 11 < 4 ? "call(\(wide)\(line))\n" : "} // \(line)\n"
+        }
         var changed = lines
         changed[3_400] += String(repeating: "    inserted();\n", count: 90)
         changed[3_610] += String(repeating: "    more();\n", count: 6)
@@ -837,12 +839,13 @@ enum JJInlineDiffCheck {
         }
 
         let first = diff.hunks[0]
+        controller.revealHunk(at: 1)
+        controller.revealHunk(at: 0)
+        try await checkIncomingScrollFrame(in: document, diff: diff)
         try clickMark(diff.hunks[5])
         try clickMark(first)
         editor.setCaretSelections([NSRange(location: first.currentRange.location, length: 0)], record: false)
         controller.layout()
-        try await checkIncomingScrollFrame(in: document, hunk: first)
-        try clickMark(first)
         var previous = 0
         for index in Array(diff.hunks.indices.dropFirst()) + diff.hunks.indices.dropLast().reversed() {
             let id = index > previous ? "Edit.Diff.Next" : "Edit.Diff.Previous"
@@ -860,7 +863,8 @@ enum JJInlineDiffCheck {
         }
     }
 
-    private static func checkIncomingScrollFrame(in document: DocumentWindow, hunk: JJDiffHunk) async throws {
+    private static func checkIncomingScrollFrame(in document: DocumentWindow, diff: JJTextAnalysis) async throws {
+        let hunk = diff.hunks[0]
         let window = document.window
         let editor = document.editor
         let scroll = document.scrollView
@@ -940,11 +944,14 @@ enum JJInlineDiffCheck {
         }
         let canScrollAhead = [scroll, clip, editor].allSatisfy { type(of: $0).isCompatibleWithResponsiveScrolling }
         var presentedY: CGFloat?
+        var checkPresented: (CGFloat, CALayer) -> Void = { y, layer in
+            checkFrame("displayed at \(y)", layer: layer)
+        }
         let sampler = ScrollFrames {
             guard let y = clipLayer.presentation()?.bounds.minY, y != presentedY,
                   let frame = scrollLayer.presentation() else { return }
             presentedY = y
-            checkFrame("displayed at \(y)", layer: frame)
+            checkPresented(y, frame)
         }
         let screen = try require(NSScreen.main, "sample presented scroll frames")
         let link = screen.displayLink(target: sampler, selector: #selector(ScrollFrames.tick(_:)))
@@ -990,6 +997,53 @@ enum JJInlineDiffCheck {
         clipLayer.bounds = origin
         CATransaction.commit()
         guard failures.isEmpty else { throw Failure(failures.joined(separator: ", ")) }
+
+        // There are no removed rows before the first two insertions in this fixture.
+        // Derive their positions independently from the native height of the first source row.
+        let second = diff.hunks[1]
+        func top(of line: Int) -> CGFloat {
+            row.minY + CGFloat(line - hunk.mark.lines.lowerBound) * row.height
+        }
+        let added = [hunk, second].map { top(of: $0.mark.lines.lowerBound)..<top(of: $0.mark.lines.upperBound) }
+        let manager = try require(editor.textLayoutManager, "invalidate the partially laid-out revision")
+        let viewport = manager.textViewportLayoutController
+        let columns = [0.25, 0.4, 0.55, 0.7, 0.85].map { Int(visible.minX + visible.width * $0) }
+        checkPresented = { y, layer in
+            guard failures.isEmpty else { return }
+            capture(layer)
+            for screenY in stride(from: Int(visible.minY) + 28, to: Int(visible.maxY) - 2, by: 5) {
+                let documentY = y + CGFloat(screenY) - clip.frame.minY
+                let expected = added.contains { $0.contains(documentY) }
+                let painted = columns.filter { green(pixel($0, screenY)) }.count > columns.count / 2
+                if expected != painted {
+                    failures.append("incorrect green background at document y=\(documentY), viewport y=\(y)")
+                    return
+                }
+            }
+        }
+        try await waitForScroll(to: origin.minY) { presentedY }
+        try sendScroll(0, to: scroll, phase: .began)
+        let lower = Int(top(of: second.mark.lines.lowerBound) - clip.bounds.height / 2)
+        let upper = Int(row.minY + 320)
+        for target in [lower, upper, lower] {
+            while abs(CGFloat(target) - clip.bounds.minY) >= 1 {
+                let delta = max(-261, min(247, Int((CGFloat(target) - clip.bounds.minY).rounded())))
+                let expected = clip.bounds.minY + CGFloat(delta)
+                let range = try require(viewport.viewportRange, "partially lay out the previous scroll position")
+                manager.invalidateLayout(for: manager.documentRange)
+                manager.ensureLayout(for: range)
+                try sendScroll(delta, to: scroll)
+                try await waitForScroll(to: expected) { presentedY }
+                if let failure = failures.first { throw Failure(failure) }
+                let center = expected + clip.bounds.height / 2
+                let line = hunk.mark.lines.lowerBound + Int(floor((center - row.minY) / row.height))
+                let actual = try require(editor.laidOutLineBounds(at: diff.lineStarts[line]), "keep the centered source row")
+                guard abs(actual.minY - top(of: line)) < 1 else {
+                    throw Failure("source line \(line + 1) shifted by \(actual.minY - top(of: line)) pt during reversal")
+                }
+            }
+        }
+        try sendScroll(0, to: scroll, phase: .ended)
     }
 
     private static func checkMouseNavigation(in document: DocumentWindow, controller: JJInlineDiff) throws {

@@ -38,6 +38,9 @@ final class JJInlineDiffLayout {
     func display(_ hunks: [JJDiffHunk]) {
         guard hunks != entries.map(\.hunk), let editor else { return }
         sourceTextChanged()
+        for entry in entries {
+            if let band = entry.band { editor.setNeedsDisplay(fullWidth(of: band, in: editor)) }
+        }
         entries = hunks.map { Entry(hunk: $0) }
         layout()
         editor.setNeedsDisplay(editor.visibleRect)
@@ -71,7 +74,13 @@ final class JJInlineDiffLayout {
         }
         let viewport = editor.inlineDiffBackingRect(for: scroll.documentVisibleRect)
         let visible = manager.textViewportLayoutController.viewportRange.map { editor.charRange($0, in: manager) }
-        var invalidated = NSRect.null
+        var bandsChanged = false
+        func invalidate(_ band: NSRect?) {
+            guard let band else { return }
+            // AppKit can reuse backing tiles after they have scrolled outside the viewport.
+            editor.setNeedsDisplay(fullWidth(of: band, in: editor))
+            bandsChanged = true
+        }
         for index in entries.indices {
             let hunk = entries[index].hunk
             let oldBand = entries[index].insertedRect
@@ -81,26 +90,22 @@ final class JJInlineDiffLayout {
             entries[index].insertedRect = inserted.band
             entries[index].insertedHighlightRects = inserted.highlights
             if oldBand != inserted.band || oldHighlights != inserted.highlights {
-                if let oldBand { invalidated = invalidated.union(oldBand) }
-                if let band = inserted.band { invalidated = invalidated.union(band) }
+                if oldBand != inserted.band { invalidate(oldBand) }
+                invalidate(inserted.band)
             }
 
             let oldRemoved = entries[index].removedRect
             let removed = editor.layoutSpacing.rect(for: .removed(hunk.baseRange))
             entries[index].removedRect = removed
-            if let removed, removed.intersects(viewport),
-               textLayout(for: style) !== previousLayout {
-                invalidated = invalidated.union(removed)
-            }
             if oldRemoved != removed {
-                if let oldRemoved { invalidated = invalidated.union(oldRemoved) }
-                if let removed { invalidated = invalidated.union(removed) }
+                invalidate(oldRemoved)
+                invalidate(removed)
+            }
+            if let removed, removed.intersects(viewport), textLayout(for: style) !== previousLayout {
+                invalidate(removed)
             }
         }
-        if !invalidated.isNull {
-            editor.setNeedsDisplay(fullWidth(of: invalidated, in: editor).intersection(viewport))
-            editor.invalidateOverscrollBackground()
-        }
+        if bandsChanged { editor.invalidateOverscrollBackground() }
     }
 
     func drawBackground(in dirtyRect: NSRect, includesText: Bool) {

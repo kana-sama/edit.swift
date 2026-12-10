@@ -3,15 +3,18 @@ import AppKit
 /// Projects source line boundaries onto the same vertical axis for overview paint and navigation.
 @MainActor
 struct EditorOverviewGeometry {
+    enum Boundary { case beforeSpacing, paragraph, text }
+
     private struct Reservation {
         let line: Int
         let totalBefore: CGFloat
+        let afterPreviousParagraph: CGFloat
         let height: CGFloat
     }
 
     private let reservations: [Reservation]
     private let reservedRanges: [EditorLayoutSpacing.ID: Range<CGFloat>]
-    private let origin: CGFloat
+    let origin: CGFloat
     private let lineHeight: CGFloat
     private let wrappedOffsets: [CGFloat]?
     let height: CGFloat
@@ -35,30 +38,44 @@ struct EditorOverviewGeometry {
             let before = total
             let base = origin + (wrappedOffsets?[line] ?? CGFloat(line) * lineHeight)
             let blocks = gaps[line, default: []]
+            var afterPrevious: CGFloat = 0
             // Space after the previous paragraph precedes space before the next paragraph.
             for block in blocks.sorted(by: { $0.edge == .after && $1.edge == .before }) {
                 let top = base + total
                 total += block.height
+                if block.edge == .after { afterPrevious += block.height }
                 ranges[block.id] = top..<(base + total)
             }
-            return Reservation(line: line, totalBefore: before, height: total - before)
+            return Reservation(line: line, totalBefore: before, afterPreviousParagraph: afterPrevious, height: total - before)
         }
         reservedRanges = ranges
         let textHeight = wrappedOffsets?.last ?? CGFloat(lineStarts.count) * lineHeight
         height = max(lineHeight, textHeight) + total
     }
 
-    func position(at line: Int, afterReservation: Bool = false) -> CGFloat {
+    func position(at line: Int, boundary: Boundary = .beforeSpacing) -> CGFloat {
         let reservationIndex = lowerBound(reservations.count) { reservations[$0].line >= line }
         let current = reservationIndex < reservations.count ? reservations[reservationIndex] : nil
-        let ownHeight = current?.line == line ? current?.height ?? 0 : 0
         let totalBefore = current?.totalBefore ?? reservations.last.map { $0.totalBefore + $0.height } ?? 0
         let offset = wrappedOffsets?[line] ?? CGFloat(line) * lineHeight
-        return origin + offset + totalBefore + (afterReservation ? ownHeight : 0)
+        let top = origin + offset + totalBefore
+        guard let current, current.line == line else { return top }
+        switch boundary {
+        case .beforeSpacing: return top
+        case .paragraph: return top + current.afterPreviousParagraph
+        case .text: return top + current.height
+        }
+    }
+
+    func paragraph(atY y: CGFloat, lineStarts: [Int]) -> (offset: Int, top: CGFloat)? {
+        guard !lineStarts.isEmpty else { return nil }
+        let next = lowerBound(lineStarts.count) { position(at: $0, boundary: .paragraph) > y }
+        let line = max(0, next - 1)
+        return (lineStarts[line], position(at: line, boundary: .paragraph))
     }
 
     func start(of mark: JJLineMark, reservation: EditorLayoutSpacing.ID?) -> CGFloat {
-        reservation.flatMap { reservedRanges[$0]?.lowerBound } ?? position(at: mark.lines.lowerBound, afterReservation: true)
+        reservation.flatMap { reservedRanges[$0]?.lowerBound } ?? position(at: mark.lines.lowerBound, boundary: .text)
     }
 
     func fraction(at position: CGFloat) -> CGFloat { min(1, max(0, (position - origin) / height)) }

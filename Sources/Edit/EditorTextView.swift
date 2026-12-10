@@ -1903,15 +1903,23 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
         guard upward || jjInlineDiff?.hasExpandedHunks == true,
               manager.textContentManager?.hasEditingTransaction == false else { return }
         let viewport = manager.textViewportLayoutController
-        // While the viewports overlap, anchor the next layout to a paragraph whose Y is known.
-        // Starting from TextKit's estimate can move the visible text and lay out distant rows.
-        if upward, !wrapsWords, layoutSpacing.reservedBlocks.isEmpty,
-           let range = viewport.viewportRange, !range.isEmpty,
-           let fragment = manager.textLayoutFragment(for: range.location), fragment.state == .layoutAvailable,
-           abs(fragment.layoutFragmentFrame.minY + textContainerInset.height - visibleRect.minY) < visibleRect.height {
-            let paragraphY = fragment.layoutFragmentFrame.minY
-            let suggestedY = viewport.relocateViewport(to: range.location)
-            viewport.adjustViewport(byVerticalOffset: paragraphY - suggestedY)
+        // Use the exact paragraph under the new viewport, including space for removed rows.
+        // A partially laid-out diff can have provisional positions even for earlier fragments.
+        let anchor: (location: any NSTextLocation, top: CGFloat)?
+        if let row = jjDecorations?.diffScrollAnchor(in: self),
+           let location = manager.location(manager.documentRange.location, offsetBy: row.offset) {
+            anchor = (location, row.top - textContainerOrigin.y)
+        } else if upward, !wrapsWords, layoutSpacing.reservedBlocks.isEmpty,
+                  let range = viewport.viewportRange, !range.isEmpty,
+                  let fragment = manager.textLayoutFragment(for: range.location), fragment.state == .layoutAvailable,
+                  abs(fragment.layoutFragmentFrame.minY + textContainerInset.height - visibleRect.minY) < visibleRect.height {
+            anchor = (range.location, fragment.layoutFragmentFrame.minY)
+        } else {
+            anchor = nil
+        }
+        if let anchor {
+            let suggestedY = viewport.relocateViewport(to: anchor.location)
+            viewport.adjustViewport(byVerticalOffset: anchor.top - suggestedY)
         }
         viewport.layoutViewport()
     }
