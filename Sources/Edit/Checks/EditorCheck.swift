@@ -659,11 +659,14 @@ enum EditorCheck {
             throw Failure("fixed line height for unwrapped scrolling")
         }
         let initialHeight = editor.frame.height
-        let up: [Int32] = [-24, -49, -65, -76]
+        let up: [Int32] = [-24, -49, -65, -76, -38, -21, -13, -6, -3]
+        var upwardStepTimes: [Duration] = []
         for delta in up {
             let previousRow = try firstViewportRow()
             let previousOrigin = scroll.contentView.bounds.minY
+            let start = ContinuousClock.now
             try scrollBy(delta)
+            upwardStepTimes.append(start.duration(to: .now))
             let nextRow = try firstViewportRow()
             let movement = scroll.contentView.bounds.minY - previousOrigin
             try expect(abs(movement - CGFloat(delta)) < 1
@@ -673,6 +676,9 @@ enum EditorCheck {
                        "scrollbar extent stays stable during upward scrolling")
             await Task.yield()
         }
+        let median = upwardStepTimes.sorted()[upwardStepTimes.count / 2]
+        // A full layout took over 150 ms per step on this fixture. Allow headroom for a busy host.
+        try expect(median < .milliseconds(75), "upward wheel steps stay responsive (median \(median))")
         try expect(editor.selectedRange() == destination && editor.string == source, "scrolling preserves selection and text")
 
         guard let content = manager.textContentManager else { throw Failure("find the native editing transaction") }
@@ -718,7 +724,7 @@ enum EditorCheck {
         scroll.scrollToVisibleContentOrigin(NSPoint(x: 0, y: 450))
         window.displayIfNeeded()
         guard let row = editor.laidOutLineBounds(at: starts[50]) else { throw Failure("visible reference row") }
-        for delta: Int32 in [70, 41, 29, 27, 20, 11, 6, 3, 1] {
+        for delta: Int32 in [70, 41, 29, 27, 20, 11, 6, 3, 1, -44, -28, -11, -5, -1] {
             guard let previous = viewport.viewportRange else { throw Failure("previous scroll viewport") }
             let origin = scroll.contentView.bounds.minY
             manager.invalidateLayout(for: manager.documentRange)
@@ -726,7 +732,7 @@ enum EditorCheck {
             try scrollBy(delta)
             let movement = scroll.contentView.bounds.minY - origin
             try expect(abs(movement - CGFloat(delta)) < 1,
-                       "downward scroll after partial layout (requested \(delta), moved \(movement) pt)")
+                       "scroll after partial layout (requested \(delta), moved \(movement) pt)")
             try expect(editor.laidOutLineBounds(at: starts[50])?.minY == row.minY,
                        "the same row follows the scroll on the first displayed frame")
         }

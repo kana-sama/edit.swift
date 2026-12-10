@@ -1883,8 +1883,19 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
     }
 
     fileprivate func layoutViewportForUpwardScroll() {
-        guard !layingOutViewport else { return }
-        textLayoutManager?.textViewportLayoutController.layoutViewport()
+        guard !layingOutViewport, let manager = textLayoutManager else { return }
+        let viewport = manager.textViewportLayoutController
+        // While the viewports overlap, anchor the next layout to a paragraph whose Y is known.
+        // Starting from TextKit's estimate can move the visible text and lay out distant rows.
+        if !wrapsWords, layoutSpacing.reservedBlocks.isEmpty,
+           let range = viewport.viewportRange, !range.isEmpty,
+           let fragment = manager.textLayoutFragment(for: range.location), fragment.state == .layoutAvailable,
+           abs(fragment.layoutFragmentFrame.minY + textContainerInset.height - visibleRect.minY) < visibleRect.height {
+            let paragraphY = fragment.layoutFragmentFrame.minY
+            let suggestedY = viewport.relocateViewport(to: range.location)
+            viewport.adjustViewport(byVerticalOffset: paragraphY - suggestedY)
+        }
+        viewport.layoutViewport()
     }
 
     func setJJLineMarks(_ marks: [JJLineMark], lineStarts: [Int] = [], hunks: [JJDiffHunk] = [], normalizeCRLF: Bool = false) {
