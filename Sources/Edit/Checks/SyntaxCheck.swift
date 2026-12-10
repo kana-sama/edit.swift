@@ -16,6 +16,7 @@ enum SyntaxCheck {
         try await checkTyping(in: app, expiresForegroundParse: false, capture: capture)
         try await checkTyping(in: app, expiresForegroundParse: true)
         try await checkUnclosedRubyString(in: app)
+        try await checkParagraphRelayoutAfterNavigation(in: app)
         try await checkFirstDraw(in: app, appearance: .aqua)
         try await checkFirstDraw(in: app, appearance: .darkAqua)
         try await checkSwiftDrawing(in: app, requiresFirstFrame: true)
@@ -643,6 +644,115 @@ enum SyntaxCheck {
         guard editor.string == "⟨⟩", editor.selectedRange().location == 1 else {
             throw Failure("Reuse an existing Lean closer.")
         }
+    }
+
+    private static func checkParagraphRelayoutAfterNavigation(in app: Edit) async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: "Syntax navigation \(UUID())")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        let document = app.makeDocument()
+        let window = document.window
+        defer {
+            window.close()
+            try? FileManager.default.removeItem(at: root)
+        }
+        window.appearance = NSAppearance(named: .darkAqua)
+        window.setFrame(NSRect(x: -12_000, y: -12_000, width: 1470, height: 923), display: false)
+        guard window.alphaValue == 0, window.ignoresMouseEvents, !NSApp.isActive else { throw Failure("isolate the navigation frame check") }
+        window.orderBack(nil)
+        document.performFind(.toggleSidebar)
+
+        let caller = root.appending(path: "Caller.odin")
+        let destination = root.appending(path: "Destination.odin")
+        let oldText = "package caller\n" + (1...290).map { "source_\($0) :: proc() { return }\n" }.joined()
+        try oldText.write(to: caller, atomically: true, encoding: .utf8)
+        let middle = 536
+        let rows = (1...1050).map { line in
+            if line == middle { return "Context :: struct { field: int }" }
+            if abs(line - middle) < 35 { return "value_\(line) :: struct { field: int }" }
+            if line / 30 % 3 == 1 { return "// " + String(repeating: "comment ", count: 6 + line % 3) }
+            return line % 5 == 0 ? "type_\(line) :: enum { Value }" : ""
+        }
+        let newText = (["package destination"] + rows).joined(separator: "\n") + "\n"
+        try newText.write(to: destination, atomically: true, encoding: .utf8)
+        _ = try await app.openFile(caller, in: document)
+        let editor = document.editor
+        document.navigate(to: NSRange(location: (oldText as NSString).range(of: "source_270").location, length: 0), from: nil)
+        let title = window.title
+        let (pending, release) = AsyncStream<Void>.makeStream()
+        let (tokensPending, releaseTokens) = AsyncStream<Void>.makeStream()
+        defer {
+            release.finish()
+            releaseTokens.finish()
+        }
+        editor.syntaxHighlighting?.beforeInstallTreeTokensForCheck = {
+            for await _ in tokensPending { break }
+        }
+        var staged = false
+        document.beforeInstallFileForCheck = { _ in
+            staged = true
+            for await _ in pending { break }
+        }
+        let location = LSPPosition(line: middle, character: 0)
+        let opening = Task {
+            try await app.openFile(destination, in: document, focusEditor: false,
+                                   filePosition: .symbol(LSPRange(start: location, end: location), from: nil))
+        }
+        defer { opening.cancel() }
+        let clip = document.scrollView.contentView
+        try await waitForFrame("prepare the destination while the caller is visible") { staged }
+        guard window.title == title, editor.string == oldText else { throw Failure("keep the caller and title together while pending") }
+        release.finish()
+        _ = try await opening.value
+        guard window.title == destination.lastPathComponent, editor.string == newText else {
+            throw Failure("present the destination and its title together")
+        }
+
+        let expected = (newText as NSString).range(of: "Context :: struct")
+        let above = (newText as NSString).range(of: "value_\(middle - 15)")
+        let below = (newText as NSString).range(of: "value_\(middle + 15)")
+        let tokens = [above, expected, below]
+        guard let manager = editor.textLayoutManager else { throw Failure("lay out the destination with TextKit") }
+        let origin = clip.bounds.origin
+        let layout = tokens.compactMap { editor.laidOutLineBounds(at: $0.location)?.minY }
+        func checkFrame(_ phase: String) throws {
+            guard layout.count == tokens.count, clip.bounds.origin == origin,
+                  let visible = manager.textViewportLayoutController.viewportRange,
+                  tokens.allSatisfy({ editor.charRange(visible, in: manager).contains($0.location) }) else {
+                throw Failure("keep the rows above and below the destination laid out during paragraph invalidation (\(phase))")
+            }
+            let frame = try EditorCheck.liveViewportBitmap(in: clip)
+            for (token, top) in zip(tokens, layout) {
+                guard let row = editor.laidOutLineBounds(at: token.location), abs(row.minY - top) < 1 else {
+                    throw Failure("keep the painted row in place (\(phase), offset \(token.location))")
+                }
+                let rect = clip.convert(row, from: editor).offsetBy(dx: -clip.bounds.minX, dy: -clip.bounds.minY)
+                let painted = (Int(rect.minY)..<Int(rect.maxY)).contains { y in
+                    guard y >= 0, y < frame.pixelsHigh else { return false }
+                    return (max(0, Int(rect.minX))..<min(frame.pixelsWide, Int(rect.minX) + 120)).contains { x in
+                        guard let pixel = frame.colorAt(x: x, y: y) else { return false }
+                        return pixel.greenComponent > pixel.redComponent + 0.14 && pixel.greenComponent > 0.35
+                    }
+                }
+                guard painted else { throw Failure("keep the colored source rows drawn around the destination (\(phase), offset \(token.location))") }
+            }
+        }
+        try await Task.sleep(for: .milliseconds(24))
+        try checkFrame("first destination frame")
+        // Replace the opening snapshot with colors for the current viewport. This
+        // retires keyword styles above the viewport and regenerates those paragraphs.
+        guard let highlighting = editor.syntaxHighlighting else { throw Failure("open the destination with syntax") }
+        let viewportStart = above.location - 900
+        let viewportEnd = below.upperBound + 900
+        let colors = highlighting.treeSpansForCheck.filter { $0.start >= viewportStart && $0.end <= viewportEnd }
+        highlighting.install(.init(language: .odin, analysis: .init(spans: colors, brackets: .empty), coversDocument: false))
+        try await Task.sleep(for: .milliseconds(24))
+        try checkFrame("after paragraph invalidation")
+        releaseTokens.finish()
+        try await waitForFrame("finish the destination's viewport syntax") {
+            editor.syntaxHighlighting?.syntaxCoveredRangeForCheck.map { NSLocationInRange(expected.location, $0) } == true
+        }
+        try await Task.sleep(for: .milliseconds(24))
+        try checkFrame("after installing syntax")
     }
 
     private static func checkFirstDraw(in app: Edit, appearance: NSAppearance.Name) async throws {

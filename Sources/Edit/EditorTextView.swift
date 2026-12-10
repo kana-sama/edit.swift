@@ -1129,29 +1129,44 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
         }
     }
 
-    func layoutStyledParagraphs() {
+    private func layoutStyledParagraphs(anchoredAt anchor: (location: any NSTextLocation, top: CGFloat)?) {
         // Invalidated fragments have estimated positions until AppKit installs their
         // replacement surfaces. Finish that pass before decorations read geometry.
         needsLayout = true
         guard !layingOutViewport else { return }
         if let scroll = enclosingScrollView as? EditorScrollView {
-            scroll.preserveViewport { layoutSubtreeIfNeeded() }
+            scroll.preserveViewport {
+                if let anchor, let viewport = textLayoutManager?.textViewportLayoutController {
+                    let estimatedY = viewport.relocateViewport(to: anchor.location)
+                    viewport.adjustViewport(byVerticalOffset: anchor.top - estimatedY)
+                    viewport.layoutViewport()
+                }
+                layoutSubtreeIfNeeded()
+            }
         } else {
             layoutSubtreeIfNeeded()
         }
     }
 
     func invalidateDisplayParagraphs(in range: NSRange) {
-        guard let content = textLayoutManager?.textContentManager as? NSTextContentStorage,
+        guard let manager = textLayoutManager,
+              let content = manager.textContentManager as? NSTextContentStorage,
               let backing = content.textStorage else { return }
         let changed = NSIntersectionRange(range, NSRange(location: 0, length: backing.length))
         guard changed.length > 0 else { return }
+        // Capture a visible paragraph before TextKit discards its document coordinates.
+        let viewport = manager.textViewportLayoutController
+        let anchor = viewport.viewportRange.flatMap { range -> (any NSTextLocation, CGFloat)? in
+            guard !range.isEmpty, let fragment = manager.textLayoutFragment(for: range.location),
+                  fragment.state == .layoutAvailable else { return nil }
+            return (range.location, fragment.layoutFragmentFrame.minY)
+        }
         // Finish the attributes-only update before TextKit can coalesce it with a character edit.
         content.processEditing(for: backing, edited: .editedAttributes, range: changed,
                                changeInLength: 0, invalidatedRange: changed)
         guard !content.hasEditingTransaction else { return }
         content.synchronizeTextLayoutManagers(nil)
-        layoutStyledParagraphs()
+        layoutStyledParagraphs(anchoredAt: anchor)
     }
 
     func revealRangeWithLayout(_ range: NSRange) {
