@@ -139,7 +139,7 @@ final class JJEditorDecorations {
         if gutter.superview !== editor {
             editor.addSubview(gutter, positioned: .above, relativeTo: nil)
         }
-        let gutterInEditor = editor.convert(gutterFrame, from: scroll)
+        let gutterInEditor = editor.inlineDiffBackingRect(for: editor.convert(gutterFrame, from: scroll))
         if gutter.frame != gutterInEditor { gutter.frame = gutterInEditor }
         gutter.needsDisplay = true
 

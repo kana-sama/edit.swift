@@ -15,11 +15,16 @@ final class JJInlineDiffLayout {
         var removedRect: NSRect?
         var insertedRect: NSRect?
         var insertedHighlightRects: [NSRect] = []
+
+        var band: NSRect? {
+            if let removedRect, let insertedRect { return removedRect.union(insertedRect) }
+            return removedRect ?? insertedRect
+        }
     }
 
     private weak var editor: EditorTextView?
     private var entries: [Entry] = []
-    private var layingOut = false
+    private(set) var layingOut = false
     private var removedSelections: [NSRange: NSRange] = [:]
     private var selectionIsActive = false
     private var projection: JJInlineDiffSelection?
@@ -36,32 +41,35 @@ final class JJInlineDiffLayout {
         entries = hunks.map { Entry(hunk: $0) }
         layout()
         editor.setNeedsDisplay(editor.visibleRect)
+        editor.setNeedsDisplay(editor.preparedContentRect)
         editor.invalidateOverscrollBackground()
     }
 
-    func layout() {
+    func layout(updateSpacing: Bool = true) {
         guard !layingOut, let editor, let scroll = editor.enclosingScrollView, let manager = editor.textLayoutManager,
               let source = editor.textStorage?.mutableString else { return }
         layingOut = true
         defer { layingOut = false }
 
         let previousLayout = projectedLayout
-        let projection = currentProjection()
         let style = EditorProjectedTextLayout.Style(editor: editor, wrapsToEditor: true)
-        let wrappedLayout = style.wrapWidth == nil ? nil : textLayout(for: style)
-        let blocks: [EditorLayoutSpacing.Block] = entries.compactMap { entry in
-            let key = entry.hunk.baseRange
-            guard let rows = projection?.removedRows(for: key) else { return nil }
-            let boundary = min(entry.hunk.currentRange.location, source.length)
-            let endsDocument = boundary == source.length
-            let offset = max(0, endsDocument ? boundary - 1 : boundary)
-            let paragraph = source.lineRange(for: NSRange(location: offset, length: 0)).location
-            return EditorLayoutSpacing.Block(id: .removed(key), paragraph: paragraph,
-                                             edge: endsDocument && source.length > 0 ? .after : .before,
-                                             height: CGFloat(wrappedLayout?.displayRows(for: rows).count ?? rows.count) * style.lineHeight)
+        if updateSpacing {
+            let projection = currentProjection()
+            let wrappedLayout = style.wrapWidth == nil ? nil : textLayout(for: style)
+            let blocks: [EditorLayoutSpacing.Block] = entries.compactMap { entry in
+                let key = entry.hunk.baseRange
+                guard let rows = projection?.removedRows(for: key) else { return nil }
+                let boundary = min(entry.hunk.currentRange.location, source.length)
+                let endsDocument = boundary == source.length
+                let offset = max(0, endsDocument ? boundary - 1 : boundary)
+                let paragraph = source.lineRange(for: NSRange(location: offset, length: 0)).location
+                return EditorLayoutSpacing.Block(id: .removed(key), paragraph: paragraph,
+                                                 edge: endsDocument && source.length > 0 ? .after : .before,
+                                                 height: CGFloat(wrappedLayout?.displayRows(for: rows).count ?? rows.count) * style.lineHeight)
+            }
+            editor.layoutSpacing.set(blocks, for: .diff)
         }
-        editor.layoutSpacing.set(blocks, for: .diff)
-        let viewport = scroll.documentVisibleRect
+        let viewport = editor.inlineDiffBackingRect(for: scroll.documentVisibleRect)
         let visible = manager.textViewportLayoutController.viewportRange.map { editor.charRange($0, in: manager) }
         var invalidated = NSRect.null
         for index in entries.indices {
@@ -140,15 +148,20 @@ final class JJInlineDiffLayout {
     }
 
     func rect(for hunk: JJDiffHunk) -> NSRect? {
-        guard let entry = entries.first(where: { $0.hunk == hunk }) else { return nil }
-        guard var region = entry.removedRect ?? entry.insertedRect else { return nil }
-        if let inserted = entry.insertedRect { region = region.union(inserted) }
+        guard var region = entries.first(where: { $0.hunk.baseRange == hunk.baseRange })?.band else { return nil }
         // The gutter and hovering controls use the visible span, even when a painted row is wider.
         if let viewport = editor?.enclosingScrollView?.documentVisibleRect {
             region.origin.x = viewport.minX
             region.size.width = viewport.width
         }
         return region
+    }
+
+    func hunk(atY y: CGFloat) -> JJDiffHunk? {
+        entries.first { entry in
+            guard let band = entry.band else { return false }
+            return y >= band.minY && y < band.maxY
+        }?.hunk
     }
 
     func removedPosition(at point: NSPoint) -> JJInlineDiffSelection.Position? {

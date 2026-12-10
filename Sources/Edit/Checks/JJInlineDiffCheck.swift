@@ -15,6 +15,7 @@ enum JJInlineDiffCheck {
         defer { window.close() }
 
         try checkDistantChanges(in: document)
+        try checkScrollingChange(in: document)
 
         let base = """
             header
@@ -682,6 +683,84 @@ enum JJInlineDiffCheck {
         }
     }
 
+    private static func checkScrollingChange(in document: DocumentWindow) throws {
+        let editor = document.editor
+        let scroll = document.scrollView
+        let prefix = String(repeating: "context above\n", count: 75)
+        let suffix = String(repeating: "context below\n", count: 75)
+        let inserted = String(repeating: "added line\n", count: 360)
+        let current = prefix + inserted + suffix
+        let diff = JJLineDiff.analyze(base: prefix + suffix, current: current, isConflicted: false, recordedConflict: nil)
+        let hunk = try require(diff.hunks.first, "make a tall insertion for scrolling")
+        editor.string = current
+        editor.setJJLineMarks(diff.marks, lineStarts: diff.lineStarts, hunks: diff.hunks)
+        defer { editor.setJJLineMarks([]) }
+        editor.setCaretSelections([NSRange(location: hunk.currentRange.location, length: 0)], record: false)
+        document.window.makeFirstResponder(editor)
+        let controller = try require(editor.jjInlineDiff, "open the scrolling insertion")
+        controller.toggle(hunk.mark)
+        let viewport = try require(editor.textLayoutManager?.textViewportLayoutController, "lay out the scrolling insertion")
+        let firstRow = try require(editor.laidOutLineBounds(at: hunk.currentRange.location), "locate the first added row")
+        let clip = scroll.contentView
+        let height = clip.bounds.height
+        func move(top: CGFloat) {
+            scroll.scrollToVisibleContentOrigin(NSPoint(x: 0, y: top))
+            viewport.layoutViewport()
+        }
+        move(top: firstRow.minY - height / 2)
+        controller.layout()
+        let panel = try require(panels(in: scroll).first, "show Restore on the first added row")
+        let inset = editor.convert(panel.bounds, from: panel).minY - firstRow.minY
+        var failures: [String] = []
+        // Stay in the same event. A queued line refresh would mask both intermediate states.
+        for delta in [height / 8, -height / 8] {
+            let start = scroll.visibleContentOrigin.y
+            guard let input = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1,
+                                      wheel1: -Int32(delta), wheel2: 0, wheel3: 0),
+                  let event = NSEvent(cgEvent: input) else { throw Failure("create a scroll wheel event") }
+            scroll.scrollWheel(with: event)
+            document.window.displayIfNeeded()
+            guard abs(scroll.visibleContentOrigin.y - start) > 1 else { throw Failure("scroll the anchor row") }
+            let row = try require(editor.laidOutLineBounds(at: hunk.currentRange.location), "keep the anchor row in view")
+            if panel.superview == nil || abs(editor.convert(panel.bounds, from: panel).minY - row.minY - inset) > 1 {
+                failures.append("Restore moved relative to its row")
+            }
+        }
+        for distance in [4, 2] {
+            move(top: firstRow.minY + CGFloat(distance) * height)
+            let visible = editor.convert(JJEditorActionBar.viewport(in: scroll), from: scroll)
+            for y in [visible.minY + 3, visible.maxY - 4] {
+                let sample = NSRect(x: visible.midX, y: y, width: 1, height: 1)
+                let colors = try renderedColors(in: sample, of: editor)
+                if !colors.contains(where: { $0.greenComponent > $0.redComponent + 0.025 }) {
+                    failures.append("newly exposed added text has no green background")
+                }
+            }
+            if !panels(in: scroll).contains(where: {
+                $0.hunkKey == hunk.baseRange && abs(editor.convert($0.bounds, from: $0).minY - visible.minY - 2) <= 1
+            }) {
+                failures.append("Restore is unreachable inside the tall change")
+            }
+        }
+        // Prepare rows beyond both edges, as AppKit does before moving the clip during responsive scrolling.
+        clip.scroll(to: NSPoint(x: editor.frame.minX - 30, y: clip.bounds.minY))
+        scroll.reflectScrolledClipView(clip)
+        let exposed = editor.convert(clip.bounds, from: clip)
+        let prepared = exposed.insetBy(dx: 0, dy: -height / 3).intersection(editor.bounds)
+        editor.prepareContent(in: prepared)
+        viewport.layoutViewport()
+        for y in [exposed.minY - height / 5, exposed.maxY + height / 5] {
+            let sample = NSRect(x: exposed.minX + 1, y: y, width: 1, height: 1)
+            guard let backing = editor.subviews.first(where: { $0.frame.contains(sample) }),
+                  try renderedColors(in: backing.convert(sample, from: editor), of: backing)
+                    .contains(where: { $0.greenComponent > $0.redComponent + 0.025 }) else {
+                failures.append("the prepared margin has no green background")
+                continue
+            }
+        }
+        guard failures.isEmpty else { throw Failure(Set(failures).sorted().joined(separator: ", ")) }
+    }
+
     private static func checkDistantChanges(in document: DocumentWindow) throws {
         let editor = document.editor
         let scroll = document.scrollView
@@ -799,7 +878,7 @@ enum JJInlineDiffCheck {
             let controls = panels(in: scroll)
             guard controls.count == 2, let panel = controls.first(where: { $0.hunkKey == fourth.baseRange }),
                   controls.contains(where: { $0.hunkKey == second.baseRange }),
-                  panel.frame.intersects(scroll.convert(fourthRegion, from: editor)),
+                  editor.convert(panel.bounds, from: panel).intersects(fourthRegion),
                   editor.lineBounds(at: fourth.currentRange.location) == line else {
                 throw Failure("overlay the fourth change without shifting its text or the caret's panel")
             }
@@ -838,7 +917,7 @@ enum JJInlineDiffCheck {
     }
 
     private static func panels(in scroll: NSScrollView) -> [JJInlineDiffControls] {
-        scroll.subviews.compactMap { $0 as? JJInlineDiffControls }.filter { !$0.isHiddenOrHasHiddenAncestor }
+        (scroll.documentView?.subviews ?? []).compactMap { $0 as? JJInlineDiffControls }.filter { !$0.isHiddenOrHasHiddenAncestor }
     }
 
     private static func renderedColors(in rect: NSRect, of view: NSView) throws -> [NSColor] {

@@ -16,6 +16,7 @@ final class JJInlineDiff: NSResponder {
     private var pointer: NSPoint?
     private var tracking: NSTrackingArea?
     private weak var trackedScroll: NSScrollView?
+    private var positioningControls = false
 
     init(editor: EditorTextView) {
         self.editor = editor
@@ -118,6 +119,13 @@ final class JJInlineDiff: NSResponder {
         refreshControls()
     }
 
+    func viewportDidLayout() {
+        guard hasExpandedHunks else { return }
+        // TextKit has placed the new rows. Paint them in this display pass without changing its layout.
+        display.layout(updateSpacing: false)
+        refreshControls()
+    }
+
     func drawBackground(in rect: NSRect, includesText: Bool = true) {
         if hasExpandedHunks { display.drawBackground(in: rect, includesText: includesText) }
     }
@@ -196,7 +204,9 @@ final class JJInlineDiff: NSResponder {
     }
 
     private func hoveredHunk(in editor: EditorTextView, scroll: NSScrollView, visible: NSRect) -> JJDiffHunk? {
-        guard let pointer, visible.contains(scroll.convert(pointer, from: nil)) else { return nil }
+        guard let pointer else { return nil }
+        let inEditor = editor.convert(pointer, from: nil)
+        guard visible.contains(inEditor) else { return nil }
         var hit = scroll.hitTest(scroll.superview?.convert(pointer, from: nil) ?? pointer)
         while let view = hit, view !== scroll {
             if let panel = view as? JJInlineDiffControls {
@@ -204,20 +214,20 @@ final class JJInlineDiff: NSResponder {
             }
             hit = view.superview
         }
-        let inEditor = editor.convert(pointer, from: nil)
-        return visibleHunks.first { display.rect(for: $0)?.contains(inEditor) == true }
+        return display.hunk(atY: inEditor.y)
     }
 
-    private func refreshControls() {
-        guard hasExpandedHunks, let editor, let scroll = editor.enclosingScrollView else { return }
-        let visible = JJEditorActionBar.viewport(in: scroll)
+    func refreshControls() {
+        guard hasExpandedHunks, !display.layingOut, !positioningControls,
+              let editor, let scroll = editor.enclosingScrollView else { return }
+        positioningControls = true
+        defer { positioningControls = false }
+        let visible = editor.convert(JJEditorActionBar.viewport(in: scroll), from: scroll)
         let targets = Set([selectedHunk(in: editor), hoveredHunk(in: editor, scroll: scroll, visible: visible)]
             .compactMap { $0?.baseRange })
         var placements: [(key: NSRange, panel: JJInlineDiffControls, frame: NSRect)] = []
         for target in visibleHunks where targets.contains(target.baseRange) {
-            guard let region = display.rect(for: target) else { continue }
-            let block = scroll.convert(region, from: editor)
-            guard !visible.intersection(block).isEmpty else { continue }
+            guard let block = display.rect(for: target), !visible.intersection(block).isEmpty else { continue }
             let panel = panel(for: target.baseRange)
             panel.setAvailability(restore: current && canRestore(target, in: editor),
                                   previous: current && target.baseRange != hunks.first?.baseRange,
@@ -233,8 +243,8 @@ final class JJInlineDiff: NSResponder {
                                               placements[1].frame.minY - placements[0].frame.height - 2)
         }
         for (_, panel, frame) in placements {
-            panel.frame = frame
-            if panel.superview !== scroll { scroll.addSubview(panel, positioned: .above, relativeTo: nil) }
+            if panel.frame != frame { panel.frame = frame }
+            if panel.superview !== editor { editor.addSubview(panel, positioned: .above, relativeTo: nil) }
         }
     }
 

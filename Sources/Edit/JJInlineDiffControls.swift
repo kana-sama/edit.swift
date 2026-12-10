@@ -68,8 +68,7 @@ class JJEditorActionBar: NSView {
     func frame(over block: NSRect, in visible: NSRect, scroll: NSScrollView) -> NSRect {
         let size = fittingSize
         let x = Self.trailingOrigin(width: size.width, in: visible, scroll: scroll)
-        let preferredY = scroll.isFlipped ? block.minY + 2 : block.maxY - size.height - 2
-        let y = max(visible.minY + 2, min(preferredY, visible.maxY - size.height - 2))
+        let y = max(visible.minY, block.minY) + 2
         return NSRect(origin: NSPoint(x: x, y: y), size: size)
     }
 }

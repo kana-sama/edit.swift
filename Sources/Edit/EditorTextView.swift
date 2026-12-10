@@ -1854,6 +1854,29 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
         super.textViewportLayoutController(controller, configureRenderingSurfaceFor: fragment)
     }
 
+    // AppKit can expose prepared rows before the next main-thread scroll notification.
+    func inlineDiffBackingRect(for viewport: NSRect) -> NSRect {
+        guard jjInlineDiff?.hasExpandedHunks == true else { return viewport }
+        let prepared = preparedContentRect
+        guard !prepared.isEmpty, prepared.minY <= viewport.maxY, prepared.maxY >= viewport.minY else { return viewport }
+        let top = min(prepared.minY, viewport.minY)
+        return NSRect(x: viewport.minX, y: top, width: viewport.width, height: max(prepared.maxY, viewport.maxY) - top)
+    }
+
+    override func prepareContent(in rect: NSRect) {
+        super.prepareContent(in: rect)
+        guard jjInlineDiff?.hasExpandedHunks == true else { return }
+        // NSTextView can prepare only the visible rect. Include the requested overdraw in TextKit's viewport
+        // so the text, margin and diff backgrounds are ready before the clip moves.
+        let requested = rect.intersection(bounds)
+        if requested.intersects(visibleRect), !preparedContentRect.contains(requested), !layingOutViewport,
+           let manager = textLayoutManager, manager.textContentManager?.hasEditingTransaction != true {
+            preparedContentRect = requested.union(visibleRect)
+            manager.textViewportLayoutController.layoutViewport()
+        }
+        (enclosingScrollView as? EditorScrollView)?.refreshScrollDecorations()
+    }
+
     override func textViewportLayoutControllerWillLayout(_ controller: NSTextViewportLayoutController) {
         layingOutViewport = true
         super.textViewportLayoutControllerWillLayout(controller)
@@ -1876,6 +1899,7 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
             }
         }
         if hasTextForeground { refreshTextForeground(redraw: true) }
+        jjInlineDiff?.viewportDidLayout()
         if hasDiagnosticDecorations { invalidateOverscrollBackground() }
         bracketNavigation.layoutHighlights()
         if let range = renameRange, range.length > 0 { renameShade?.update() }
@@ -2464,11 +2488,12 @@ private final class EditorScrollView: NSScrollView {
         return markers?.hitTest(in: self, at: convert(point, from: superview), nativeHit: nativeHit) ?? nativeHit
     }
 
-    private func refreshScrollDecorations() {
+    fileprivate func refreshScrollDecorations() {
         guard let editor = documentView as? EditorTextView else { return }
         if editor.hasTextForeground { editor.refreshTextForeground() }
         if editor.renameRange != nil { editor.requestLineRefresh() }
         editor.jjDecorations?.layout(in: self)
+        editor.jjInlineDiff?.refreshControls()
         editor.jjConflictDecorations?.alignActionsHorizontally(in: self)
         let clip = contentView
         let viewport = clip.bounds
@@ -2484,7 +2509,7 @@ private final class EditorScrollView: NSScrollView {
                 editor.addSubview(background, positioned: .below, relativeTo: nil)
             }
             let strip = NSRect(x: start, y: viewport.minY, width: end - start, height: viewport.height)
-            let frame = editor.convert(strip, from: clip)
+            let frame = editor.inlineDiffBackingRect(for: editor.convert(strip, from: clip))
             if background.frame != frame {
                 background.frame = frame
                 background.needsDisplay = true
