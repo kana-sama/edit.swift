@@ -35,7 +35,7 @@ struct JJNavigationPosition: Equatable {
 }
 
 @MainActor
-final class JJChangeNavigation: NSGlassEffectView {
+final class JJChangeNavigation: NSBox {
     var onNavigate: ((Int) -> Void)?
     var onSelectMode: ((JJNavigationMode) -> Void)?
     private struct State: Equatable {
@@ -59,7 +59,11 @@ final class JJChangeNavigation: NSGlassEffectView {
     init() {
         super.init(frame: .zero)
         identifier = .init("JujutsuConflictNavigation")
-        style = .regular
+        boxType = .custom
+        titlePosition = .noTitle
+        borderWidth = 0
+        contentViewMargins = .zero
+        wantsLayer = true
         cornerRadius = ModeSelector.cornerRadius
         contentView = contents
         label.font = .systemFont(ofSize: 11, weight: .medium)
@@ -113,7 +117,12 @@ final class JJChangeNavigation: NSGlassEffectView {
             self.mode = mode
             let conflict = mode == .conflicts
             appearance = conflict ? NSAppearance(named: .darkAqua) : nil
-            tintColor = conflict ? NSColor.systemPurple.blended(withFraction: 0.52, of: .black)?.withAlphaComponent(0.46) : nil
+            if conflict {
+                let purple = NSColor.systemPurple.blended(withFraction: 0.52, of: .black) ?? .systemPurple
+                fillColor = purple.blended(withFraction: 0.54, of: NSColor(white: 0.14, alpha: 1)) ?? purple
+            } else {
+                fillColor = .labelColor.withAlphaComponent(0.10)
+            }
             label.stringValue = mode.rawValue
             picker.selectItem(withTitle: mode.rawValue)
             setAccessibilityLabel("Navigate " + mode.rawValue.lowercased())

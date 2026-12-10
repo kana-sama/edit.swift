@@ -133,8 +133,9 @@ enum JJIndicatorCheck {
             !picker.isHidden && editor.jjInlineDiff?.hunks.count == 1
         }
         document.window.layoutIfNeeded()
-        try expect(panel.navigation.tintColor != nil && counter.frame.maxX <= previous.frame.minX &&
-                   previous.frame.maxX <= next.frame.minX, "tint the conflict group and put both arrows after the count")
+        let conflictFill = panel.navigation.fillColor
+        try expect(panel.navigation.borderWidth == 0 && counter.frame.maxX <= previous.frame.minX &&
+                   previous.frame.maxX <= next.frame.minX, "show a flat conflict group with both arrows after the count")
         try expect(!previous.isEnabled && next.isEnabled && counter.stringValue == "2", "start before the first conflict")
         next.performClick(nil)
         try expect(editor.selectedRange().location == first.range.location && counter.stringValue == "1/2",
@@ -146,7 +147,7 @@ enum JJIndicatorCheck {
         let origin = document.scrollView.visibleContentOrigin
         picker.selectItem(withTitle: "Changes")
         picker.sendAction(picker.action, to: picker.target)
-        try expect(panel.navigation.mode == .changes && panel.navigation.tintColor == nil &&
+        try expect(panel.navigation.mode == .changes && panel.navigation.fillColor != conflictFill &&
                    editor.selectedRange() == before && document.scrollView.visibleContentOrigin == origin,
                    "switch scope without moving the caret or viewport")
         previous.performClick(nil)
