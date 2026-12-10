@@ -3492,7 +3492,7 @@ extension DocumentWindow {
             if markdownState.reading == nil {
                 markdownState.reading = .init(sourceOffset: captureFileEditorPosition().topLine?.textOffset ?? 0)
             }
-            let view = MarkdownPreviewView()
+            let view = MarkdownPreviewView(zoom: app.markdownPreviewZoom)
             markdownPreview = view
             connectMarkdownPreview(view)
             pinToEditorContent(view)
@@ -3557,7 +3557,7 @@ extension DocumentWindow {
             var state = position?.markdown ?? MarkdownViewState()
             state.showsPreview = true
             let reading = state.reading ?? .init(sourceOffset: position?.topLine?.textOffset ?? 0)
-            let view = MarkdownPreviewView()
+            let view = MarkdownPreviewView(zoom: app.markdownPreviewZoom)
             var keepView = false
             defer { if !keepView { view.removeFromSuperview() } }
             let visible = (markdownPreview as NSView?) ?? (filePreviewView as NSView?) ?? (emptyFolderView as NSView?) ?? scrollView

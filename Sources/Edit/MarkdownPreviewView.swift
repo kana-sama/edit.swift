@@ -2,7 +2,35 @@ import AppKit
 import WebKit
 
 @MainActor
-final class MarkdownPreviewView: NSView, WKNavigationDelegate, NSSearchFieldDelegate {
+final class MarkdownPreviewZoom {
+    private static let key = "MarkdownPreviewZoomPercent"
+    private let defaults: UserDefaults?
+    private let pages = NSHashTable<WKWebView>.weakObjects()
+    let range = 50...300
+    private(set) var percent: Int
+
+    init(defaults: UserDefaults?) {
+        self.defaults = defaults
+        let saved = defaults?.integer(forKey: Self.key) ?? 0
+        percent = range.contains(saved) ? saved : 100
+    }
+
+    func apply(to page: WKWebView) {
+        pages.add(page)
+        page.pageZoom = CGFloat(percent) / 100
+    }
+
+    func setPercent(_ value: Int) {
+        let next = min(range.upperBound, max(range.lowerBound, value))
+        guard next != percent else { return }
+        percent = next
+        defaults?.set(next, forKey: Self.key)
+        for page in pages.allObjects { page.pageZoom = CGFloat(next) / 100 }
+    }
+}
+
+@MainActor
+final class MarkdownPreviewView: NSView, WKNavigationDelegate, NSSearchFieldDelegate, NSMenuItemValidation {
     private static let codeFontsCSS = [
         (MonospaceFont.regular, 400, "normal"),
         (.bold, 700, "normal"),
@@ -24,6 +52,7 @@ final class MarkdownPreviewView: NSView, WKNavigationDelegate, NSSearchFieldDele
     }
 
     private let webView: WKWebView
+    private let zoom: MarkdownPreviewZoom
     private let searchField = NSSearchField()
     private let searchEditor = InputFieldEditor.make()
     private var searchOpening = 0
@@ -46,7 +75,8 @@ final class MarkdownPreviewView: NSView, WKNavigationDelegate, NSSearchFieldDele
 
     var responder: NSView { webView }
 
-    init() {
+    init(zoom: MarkdownPreviewZoom) {
+        self.zoom = zoom
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .nonPersistent()
         configuration.userContentController.add(bridge, name: "markdown")
@@ -54,6 +84,7 @@ final class MarkdownPreviewView: NSView, WKNavigationDelegate, NSSearchFieldDele
         super.init(frame: .zero)
         bridge.view = self
         webView.navigationDelegate = self
+        zoom.apply(to: webView)
         webView.setAccessibilityLabel("Markdown preview")
         webView.translatesAutoresizingMaskIntoConstraints = false
         addSubview(webView)
@@ -88,6 +119,28 @@ final class MarkdownPreviewView: NSView, WKNavigationDelegate, NSSearchFieldDele
     }
 
     required init?(coder: NSCoder) { nil }
+
+    @objc func increaseTextSize(_ sender: Any?) { zoom.setPercent(zoom.percent + 10) }
+    @objc func decreaseTextSize(_ sender: Any?) { zoom.setPercent(zoom.percent - 10) }
+    @objc func resetTextSize(_ sender: Any?) { zoom.setPercent(100) }
+
+    func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        switch item.action {
+        case #selector(increaseTextSize(_:)): zoom.percent < zoom.range.upperBound
+        case #selector(decreaseTextSize(_:)): zoom.percent > zoom.range.lowerBound
+        case #selector(resetTextSize(_:)): zoom.percent != 100
+        default: true
+        }
+    }
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if containsResponder(window?.firstResponder), event.charactersIgnoringModifiers == "+",
+           TerminalShortcuts.zoom(event) == .increase {
+            increaseTextSize(nil)
+            return true
+        }
+        return super.performKeyEquivalent(with: event)
+    }
 
     func containsResponder(_ responder: NSResponder?) -> Bool {
         if responder === searchField.currentEditor() && responder != nil { return true }

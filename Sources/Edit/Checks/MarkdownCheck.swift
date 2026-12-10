@@ -96,6 +96,7 @@ enum MarkdownCheck {
             try await preview.evaluateForCheck("!!document.querySelector('.alert.warning') && !!document.querySelector('.diagram svg') && !!document.querySelector('.katex')") as? Bool == true
         }
         try await checkTableWidths(preview, in: document.window)
+        try await checkSharedZoom(in: app, document: document, preview: preview)
         try checkGlassEdge(preview, in: document.window)
         guard try await preview.evaluateForCheck("scrollY === 0 && document.querySelector('h1').getBoundingClientRect().top > 0") as? Bool == true else {
             throw Failure("The first Markdown heading starts under the scroll edge.")
@@ -229,6 +230,56 @@ enum MarkdownCheck {
             throw Failure("The untitled Markdown buffer did not save its preview mode in session state.")
         }
         try await checkHistory(in: app, project: folder.appending(path: "Project"))
+    }
+
+    private static func checkSharedZoom(in app: Edit, document: DocumentWindow, preview: MarkdownPreviewView) async throws {
+        guard let menu = NSApp.mainMenu?.item(withTitle: "View")?.submenu else { throw Failure("Missing View menu.") }
+        func perform(_ title: String, in window: NSWindow) throws {
+            guard let item = menu.item(withTitle: title), let action = item.action,
+                  window.firstResponder?.tryToPerform(action, with: item) == true else {
+                throw Failure("The focused Markdown preview did not handle \(title).")
+            }
+        }
+        func isScaled(_ view: MarkdownPreviewView, by factor: CGFloat) async throws -> Bool {
+            guard let width = try await view.evaluateForCheck("document.documentElement.clientWidth") as? CGFloat else { return false }
+            return abs(width * factor - view.responder.bounds.width) < 2
+        }
+
+        let sourceFont = document.editor.font
+        try perform("Increase Text Size", in: document.window)
+        let second = app.makeDocument()
+        defer { second.window.close() }
+        second.window.setContentSize(NSSize(width: 580, height: 680))
+        let paragraph = String(repeating: "Wrapping text in the second preview. ", count: 8)
+        let paragraphs = String(repeating: paragraph + "\n\n", count: 40)
+        second.editor.string = paragraphs + "## Reading\n\n" + paragraphs
+        second.setSyntaxLanguage(.markdown)
+        second.toggleMarkdownPreview()
+        guard let other = second.markdownPreviewForCheck else { throw Failure("Missing second Markdown preview.") }
+        try await wait("the same increased scale in the existing and new previews") {
+            guard other.hasCurrentDocument, try await isScaled(preview, by: 1.1) else { return false }
+            return try await isScaled(other, by: 1.1)
+        }
+        _ = try await other.evaluateForCheck("document.querySelector('#reading').scrollIntoView(); getSelection().selectAllChildren(document.querySelector('#reading'))")
+        guard let plus = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [.command, .shift], timestamp: 0,
+                                          windowNumber: document.window.windowNumber, context: nil, characters: "+",
+                                          charactersIgnoringModifiers: "+", isARepeat: false, keyCode: 24),
+              document.window.performKeyEquivalent(with: plus) else { throw Failure("Command-+ did not zoom the preview.") }
+        try await wait("both open previews zoom in together") {
+            guard try await isScaled(preview, by: 1.2) else { return false }
+            return try await isScaled(other, by: 1.2)
+        }
+        guard try await other.evaluateForCheck("Math.abs(document.querySelector('#reading').getBoundingClientRect().top) < 2 && getSelection().toString() === 'Reading'") as? Bool == true else {
+            throw Failure("Zoom moved the reading position or selection in the second Markdown preview.")
+        }
+        try perform("Decrease Text Size", in: second.window)
+        try await wait("zoom out from the second preview") { try await isScaled(preview, by: 1.1) }
+        try perform("Reset Text Size", in: second.window)
+        try await wait("both previews return to actual size") {
+            guard try await isScaled(preview, by: 1) else { return false }
+            return try await isScaled(other, by: 1)
+        }
+        guard document.editor.font == sourceFont else { throw Failure("Preview zoom changed the source editor font.") }
     }
 
     private static func checkHistory(in app: Edit, project: URL) async throws {

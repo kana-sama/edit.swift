@@ -106,6 +106,7 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
     lazy var syntaxOverrides = SyntaxLanguageOverrides(defaults: isAgentCheck ? nil : .standard)
     lazy var leanGoalPreferences = LeanGoalPreferences(defaults: isAgentCheck ? nil : .standard)
     lazy var fileWordWrap = FileWordWrap(defaults: isAgentCheck ? nil : .standard)
+    lazy var markdownPreviewZoom = MarkdownPreviewZoom(defaults: isAgentCheck ? nil : .standard)
     lazy var fileSaveCleanup = FileSaveCleanup(defaults: isAgentCheck ? nil : .standard)
     lazy var fileIndentation = FileIndentationOverrides(defaults: isAgentCheck ? nil : .standard)
     lazy var workspaceLanguageServers = WorkspaceLanguageServers(defaults: isAgentCheck ? nil : .standard)
