@@ -1854,7 +1854,7 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
         super.textViewportLayoutController(controller, configureRenderingSurfaceFor: fragment)
     }
 
-    // AppKit can expose prepared rows before the next main-thread scroll notification.
+    // Keep decorations aligned with all the rows AppKit has requested for drawing.
     func inlineDiffBackingRect(for viewport: NSRect) -> NSRect {
         guard jjInlineDiff?.hasExpandedHunks == true else { return viewport }
         let prepared = preparedContentRect
@@ -1866,22 +1866,7 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
     override func prepareContent(in rect: NSRect) {
         super.prepareContent(in: rect)
         guard jjInlineDiff?.hasExpandedHunks == true else { return }
-        if extendInlineDiffBacking(for: rect) {
-            textLayoutManager?.textViewportLayoutController.layoutViewport()
-        }
         (enclosingScrollView as? EditorScrollView)?.refreshScrollDecorations()
-    }
-
-    private func extendInlineDiffBacking(for requested: NSRect = .null) -> Bool {
-        let visible = visibleRect
-        guard jjInlineDiff?.hasExpandedHunks == true, !layingOutViewport,
-              !visible.isEmpty, textLayoutManager?.textContentManager?.hasEditingTransaction == false else { return false }
-        // AppKit can request just the visible rows, or keep the old backing throughout a gesture.
-        // Refill in both directions while half a screen still covers the compositor's next movement.
-        let margin = visible.insetBy(dx: 0, dy: -visible.height / 2).union(requested).intersection(bounds)
-        guard !preparedContentRect.contains(margin) else { return false }
-        preparedContentRect = visible.insetBy(dx: 0, dy: -visible.height).union(requested).intersection(bounds).union(visible)
-        return true
     }
 
     override func textViewportLayoutControllerWillLayout(_ controller: NSTextViewportLayoutController) {
@@ -1915,8 +1900,8 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
 
     fileprivate func layoutViewportForScroll(upward: Bool) {
         guard !layingOutViewport, let manager = textLayoutManager else { return }
-        let extended = extendInlineDiffBacking()
-        guard upward || extended else { return }
+        guard upward || jjInlineDiff?.hasExpandedHunks == true,
+              manager.textContentManager?.hasEditingTransaction == false else { return }
         let viewport = manager.textViewportLayoutController
         // While the viewports overlap, anchor the next layout to a paragraph whose Y is known.
         // Starting from TextKit's estimate can move the visible text and lay out distant rows.
@@ -1929,6 +1914,22 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
             viewport.adjustViewport(byVerticalOffset: paragraphY - suggestedY)
         }
         viewport.layoutViewport()
+    }
+
+    func setInlineDiffScrolling(_ expanded: Bool) {
+        guard let scroll = enclosingScrollView as? EditorScrollView,
+              (scroll.contentView is InlineDiffClipView) != expanded else { return }
+        let previous = scroll.contentView
+        let origin = scroll.visibleContentOrigin
+        let clip = expanded ? InlineDiffClipView(frame: previous.frame) : EditorClipView(frame: previous.frame)
+        clip.backgroundColor = previous.backgroundColor
+        clip.drawsBackground = previous.drawsBackground
+        clip.observeScrolling(in: scroll)
+        // Move the text view within its window so editing, focus and marked text survive.
+        scroll.addSubview(clip, positioned: .below, relativeTo: previous)
+        clip.documentView = self
+        scroll.contentView = clip
+        scroll.scrollToVisibleContentOrigin(origin)
     }
 
     func setJJLineMarks(_ marks: [JJLineMark], lineStarts: [Int] = [], hunks: [JJDiffHunk] = [], normalizeCRLF: Bool = false) {
@@ -2366,7 +2367,7 @@ private final class EditorOverscrollBackground: NSView {
 }
 
 @MainActor
-private final class EditorClipView: NSClipView {
+private class EditorClipView: NSClipView {
     private var trackingScroll = false
     private var pendingScrollY: CGFloat?
     private var finishingScrollLayout = false
@@ -2412,6 +2413,13 @@ private final class EditorClipView: NSClipView {
             super.contentInsets = insets
         }
     }
+}
+
+@MainActor
+private final class InlineDiffClipView: EditorClipView {
+    // TextKit places glyphs and the diff bands on the main thread. A fast gesture can
+    // carry a WindowServer-driven clip past both, even with extra prepared rows.
+    override class var isCompatibleWithResponsiveScrolling: Bool { false }
 }
 
 @MainActor

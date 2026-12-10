@@ -2089,11 +2089,11 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
             }
         case "inline-diff":
             if let screenshot {
-                try JJInlineDiffCheck.run(in: document) { view in
+                try await JJInlineDiffCheck.run(in: document) { view in
                     try self.captureCheckView(view, screenshot: screenshot)
                 }
             } else {
-                try JJInlineDiffCheck.run(in: document)
+                try await JJInlineDiffCheck.run(in: document)
             }
             try await JJEditorCheck.run(in: makeDocument()) { window in
                 let target = screenshot.map { URL(fileURLWithPath: $0).deletingPathExtension().path + "-wrapped-track.png" }
@@ -2290,7 +2290,7 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
 
     private func checkJJ(screenshot: String? = nil) async throws {
         try await JJEditorCheck.run(in: makeDocument())
-        try JJInlineDiffCheck.run(in: makeDocument())
+        try await JJInlineDiffCheck.run(in: makeDocument())
         try await JJIndicatorCheck.run(in: self) { window in
             for name: NSAppearance.Name in [.aqua, .darkAqua] {
                 window.appearance = NSAppearance(named: name)

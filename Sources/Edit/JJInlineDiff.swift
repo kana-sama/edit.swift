@@ -155,6 +155,7 @@ final class JJInlineDiff: NSResponder {
         let next = hunks.filter { expanded.contains($0.baseRange) }
         if next != visibleHunks {
             visibleHunks = next
+            editor?.setInlineDiffScrolling(!next.isEmpty)
             interaction.clear()
             display.display(next)
         }
@@ -244,7 +245,7 @@ final class JJInlineDiff: NSResponder {
                                               placements[1].frame.minY - placements[0].frame.height - 2)
         }
         for (_, panel, frame, pinned) in placements {
-            // The document moves on the compositor during a gesture. Its pinned controls belong to the viewport.
+            // Follow the first row until it passes the header, then pin the control to the viewport.
             let host: NSView = pinned ? scroll : editor
             let inHost = host.convert(frame, from: editor)
             if panel.superview !== host { host.addSubview(panel, positioned: .above, relativeTo: nil) }

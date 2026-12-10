@@ -7,15 +7,15 @@ enum JJInlineDiffCheck {
         init(_ message: String) { errorDescription = "JJ inline diff: " + message }
     }
 
-    static func run(in document: DocumentWindow, captureViewport: ((NSView) throws -> Void)? = nil) throws {
+    static func run(in document: DocumentWindow, captureViewport: ((NSView) throws -> Void)? = nil) async throws {
         guard NSApp is EditApplication else { throw Failure("launch with the shared click cursor handler") }
         let window = document.window
         let editor = document.editor
         let scroll = document.scrollView
         defer { window.close() }
 
-        try checkDistantChanges(in: document)
-        try checkScrollingChange(in: document)
+        try await checkDistantChanges(in: document)
+        try await checkScrollingChange(in: document)
 
         let base = """
             header
@@ -683,7 +683,30 @@ enum JJInlineDiffCheck {
         }
     }
 
-    private static func checkScrollingChange(in document: DocumentWindow) throws {
+    private final class ScrollFrames: NSObject {
+        let sample: () -> Void
+        init(sample: @escaping () -> Void) { self.sample = sample }
+        @objc func tick(_ link: CADisplayLink) { sample() }
+    }
+
+    private static func sendScroll(_ delta: Int, to scroll: NSScrollView, phase: CGScrollPhase = .changed) throws {
+        guard let wheel = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1,
+                                  wheel1: -Int32(delta), wheel2: 0, wheel3: 0) else { throw Failure("create a pixel wheel event") }
+        wheel.setIntegerValueField(.scrollWheelEventScrollPhase, value: Int64(phase.rawValue))
+        guard let event = NSEvent(cgEvent: wheel) else { throw Failure("create a trackpad event") }
+        scroll.scrollWheel(with: event)
+    }
+
+    private static func waitForScroll(to expected: CGFloat, position: () -> CGFloat?) async throws {
+        let deadline = ContinuousClock.now + .seconds(2)
+        while true {
+            if let y = position(), abs(y - expected) < 1 { return }
+            guard ContinuousClock.now < deadline else { throw Failure("scroll to \(expected) (last \(String(describing: position())))") }
+            try await Task.sleep(for: .milliseconds(1))
+        }
+    }
+
+    private static func checkScrollingChange(in document: DocumentWindow) async throws {
         let editor = document.editor
         let scroll = document.scrollView
         let prefix = String(repeating: "context above\n", count: 75)
@@ -712,20 +735,19 @@ enum JJInlineDiffCheck {
         let panel = try require(panels(in: scroll).first, "show Restore on the first added row")
         let inset = editor.convert(panel.bounds, from: panel).minY - firstRow.minY
         var failures: [String] = []
-        // Stay in the same event. A queued line refresh would mask both intermediate states.
-        for delta in [height / 8, -height / 8] {
-            let start = scroll.visibleContentOrigin.y
-            guard let input = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1,
-                                      wheel1: -Int32(delta), wheel2: 0, wheel3: 0),
-                  let event = NSEvent(cgEvent: input) else { throw Failure("create a scroll wheel event") }
-            scroll.scrollWheel(with: event)
-            document.window.displayIfNeeded()
-            guard abs(scroll.visibleContentOrigin.y - start) > 1 else { throw Failure("scroll the anchor row") }
+        // Check the control as soon as the native clip moves.
+        try sendScroll(0, to: scroll, phase: .began)
+        let step = Int(height / 8)
+        for delta in [step, -step] {
+            let start = clip.bounds.minY
+            try sendScroll(delta, to: scroll)
+            try await waitForScroll(to: start + CGFloat(delta)) { clip.bounds.minY }
             let row = try require(editor.laidOutLineBounds(at: hunk.currentRange.location), "keep the anchor row in view")
             if panel.superview == nil || abs(editor.convert(panel.bounds, from: panel).minY - row.minY - inset) > 1 {
                 failures.append("Restore moved relative to its row")
             }
         }
+        try sendScroll(0, to: scroll, phase: .ended)
         for distance in [4, 2] {
             move(top: firstRow.minY + CGFloat(distance) * height)
             let visible = editor.convert(JJEditorActionBar.viewport(in: scroll), from: scroll)
@@ -742,10 +764,16 @@ enum JJInlineDiffCheck {
                 failures.append("Restore is unreachable inside the tall change")
             }
         }
+        let origin = scroll.visibleContentOrigin
+        let selections = editor.caretSelections
+        guard controller.collapseAll(), scroll.visibleContentOrigin == origin,
+              editor.caretSelections == selections, document.window.firstResponder === editor else {
+            throw Failure("keep the scrolled buffer and its selection focused when closing the last change")
+        }
         guard failures.isEmpty else { throw Failure(Set(failures).sorted().joined(separator: ", ")) }
     }
 
-    private static func checkDistantChanges(in document: DocumentWindow) throws {
+    private static func checkDistantChanges(in document: DocumentWindow) async throws {
         let editor = document.editor
         let scroll = document.scrollView
         let window = document.window
@@ -813,7 +841,7 @@ enum JJInlineDiffCheck {
         try clickMark(first)
         editor.setCaretSelections([NSRange(location: first.currentRange.location, length: 0)], record: false)
         controller.layout()
-        try checkIncomingScrollFrame(in: document, hunk: first)
+        try await checkIncomingScrollFrame(in: document, hunk: first)
         try clickMark(first)
         var previous = 0
         for index in Array(diff.hunks.indices.dropFirst()) + diff.hunks.indices.dropLast().reversed() {
@@ -832,7 +860,7 @@ enum JJInlineDiffCheck {
         }
     }
 
-    private static func checkIncomingScrollFrame(in document: DocumentWindow, hunk: JJDiffHunk) throws {
+    private static func checkIncomingScrollFrame(in document: DocumentWindow, hunk: JJDiffHunk) async throws {
         let window = document.window
         let editor = document.editor
         let scroll = document.scrollView
@@ -863,12 +891,12 @@ enum JJInlineDiffCheck {
                                      bitsPerComponent: 8, bytesPerRow: 0,
                                      space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
               let bytes = sample.data?.assumingMemoryBound(to: UInt8.self) else { throw Failure("sample the submitted frame") }
-        func capture() {
+        func capture(_ layer: CALayer? = nil) {
             sample.clear(scroll.bounds)
             sample.saveGState()
             sample.translateBy(x: 0, y: CGFloat(sample.height))
             sample.scaleBy(x: 1, y: -1)
-            scrollLayer.render(in: sample)
+            (layer ?? scrollLayer).render(in: sample)
             sample.restoreGState()
         }
         typealias Pixel = (red: UInt8, green: UInt8, blue: UInt8)
@@ -887,41 +915,59 @@ enum JJInlineDiffCheck {
         guard edgeX >= 0, green(pixel(edgeX, Int(visible.midY))), !green(buttonColor) else { throw Failure("identify the submitted diff and control pixels") }
 
         var failures: [String] = []
-        // Advance only the submitted clip layer, as the compositor can do before AppKit receives the event.
-        // Sample the entering rows and pinned control before allowing the text view to draw again.
-        for delta: CGFloat in [180, 190, 160, -240, -210, -185, 105] {
-            let saved = clipLayer.bounds
-            CATransaction.begin()
-            CATransaction.setDisableActions(true)
-            clipLayer.bounds = saved.offsetBy(dx: 0, dy: delta)
-            capture()
-            let top = Int(delta > 0 ? visible.maxY - 90 : visible.minY + 32)
-            var greenMargin = 0, greenEditor = 0, glyphs = 0, stripe = 0
-            for y in top..<top + 54 {
-                if green(pixel(edgeX, y)) { greenMargin += 1 }
-                for x in Int(visible.minX + 16)..<Int(visible.maxX - 30) {
-                    let p = pixel(x, y)
-                    if green(p) { greenEditor += 1 }
-                    if p.red > 180 && p.green > 180 { glyphs += 1 }
+        func checkFrame(_ label: String, layer: CALayer? = nil) {
+            capture(layer)
+            let columns = Int(visible.minX + 16)..<Int(visible.maxX - 180)
+            let top = Int(visible.minY.rounded(.up))
+            let bottom = Int(visible.maxY.rounded(.down)) - 1
+            for first in [top, bottom - 95] {
+                var blankRows = 0, stripe = 0, glyphs = 0
+                for y in first..<first + 96 {
+                    var background = 0
+                    for x in columns {
+                        let p = pixel(x, y)
+                        if green(p) { background += 1 }
+                        if p.red > 180 && p.green > 180 { glyphs += 1 }
+                    }
+                    if !green(pixel(edgeX, y)) || background < columns.count / 2 { blankRows += 1 }
+                    if pixel(Int(visible.minX + 3), y).green > 100 { stripe += 1 }
                 }
-                if pixel(Int(visible.minX + 3), y).green > 100 { stripe += 1 }
+                if blankRows > 0 || stripe < 92 || glyphs < 10 {
+                    failures.append("\(label), y=\(first): \(blankRows)/96 unpainted rows, \(stripe)/96 gutter, \(glyphs) glyph pixels")
+                }
             }
-            if greenMargin != 54 || greenEditor < Int(visible.width - 46) * 54 * 3 / 4 || glyphs < 10 || stripe < 50 {
-                failures.append("incoming diff at \(delta) pt (margin \(greenMargin)/54, background \(greenEditor), glyphs \(glyphs), stripe \(stripe)/54)")
-            }
-            if pixel(capX, capY) != buttonColor { failures.append("Restore left the header at \(delta) pt") }
-            clipLayer.bounds = saved
-            CATransaction.commit()
-            guard let wheel = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1,
-                                      wheel1: -Int32(delta), wheel2: 0, wheel3: 0),
-                  let event = NSEvent(cgEvent: wheel) else { throw Failure("send a pixel wheel step") }
-            scroll.scrollWheel(with: event)
-            window.displayIfNeeded()
-            CATransaction.flush()
-            guard abs(clip.bounds.minY - saved.minY - delta) < 1 else {
-                throw Failure("advance the clip by the sampled distance (\(saved.minY), \(clip.bounds.minY), \(delta))")
-            }
+            if pixel(capX, capY) != buttonColor { failures.append("Restore left the header: \(label)") }
         }
+        let canScrollAhead = [scroll, clip, editor].allSatisfy { type(of: $0).isCompatibleWithResponsiveScrolling }
+        var presentedY: CGFloat?
+        let sampler = ScrollFrames {
+            guard let y = clipLayer.presentation()?.bounds.minY, y != presentedY,
+                  let frame = scrollLayer.presentation() else { return }
+            presentedY = y
+            checkFrame("displayed at \(y)", layer: frame)
+        }
+        let screen = try require(NSScreen.main, "sample presented scroll frames")
+        let link = screen.displayLink(target: sampler, selector: #selector(ScrollFrames.tick(_:)))
+        link.add(to: .main, forMode: .common)
+        defer { link.invalidate() }
+        try sendScroll(0, to: scroll, phase: .began)
+        for burst in [[180], [190], [160], [-240], [-210], [-185], [105],
+                      [240, 220, 250], [-210, -280, -175], [185, 230, 205], [-255, -200, -175]] {
+            let saved = clipLayer.bounds
+            let distance = CGFloat(burst.reduce(0, +))
+            if canScrollAhead {
+                // WindowServer can move a responsive clip by the accumulated input before delivery.
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
+                clipLayer.bounds = saved.offsetBy(dx: 0, dy: distance)
+                checkFrame("before delivery of \(distance) pt")
+                clipLayer.bounds = saved
+                CATransaction.commit()
+            }
+            for delta in burst { try sendScroll(delta, to: scroll) }
+            try await waitForScroll(to: saved.minY + distance) { presentedY }
+        }
+        try sendScroll(0, to: scroll, phase: .ended)
         scroll.scrollToVisibleContentOrigin(NSPoint(x: 0, y: row.minY - visible.height / 2))
         window.displayIfNeeded()
         CATransaction.flush()
