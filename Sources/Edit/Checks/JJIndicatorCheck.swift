@@ -11,6 +11,7 @@ enum JJIndicatorCheck {
         let folder = fixture.appending(path: "Project")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: fixture) }
+        try await checkHeaderNavigation(in: app, executable: executable, folder: fixture.appending(path: "Navigation"))
         try await JJCommandCheck.run(in: fixture)
         try await command(executable, in: folder, ["git", "init", "--colocate"])
 
@@ -84,6 +85,99 @@ enum JJIndicatorCheck {
         try await checkSnapshotCadence(executable, in: folder, tracked: tracked)
         try await checkRefreshDuringSnapshot(executable, in: folder)
         try await checkOperationWatch(executable, in: folder)
+    }
+
+    private static func checkHeaderNavigation(in app: Edit, executable: URL, folder: URL) async throws {
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try await command(executable, in: folder, ["git", "init", "--colocate"])
+        let mixed = folder.appending(path: "Mixed.txt")
+        let ordinary = folder.appending(path: "Ordinary.txt")
+        let base = (0..<130).map { "Row \($0)\n" }.joined()
+        try base.write(to: mixed, atomically: true, encoding: .utf8)
+        try base.write(to: ordinary, atomically: true, encoding: .utf8)
+        try await command(executable, in: folder, ["bookmark", "create", "base"])
+        for side in ["left", "right"] {
+            try await command(executable, in: folder, ["new", "base"])
+            let text = base.replacingOccurrences(of: "Row 10\n", with: "\(side) 10\n")
+                .replacingOccurrences(of: "Row 112\n", with: "\(side) 112\n")
+            try text.write(to: mixed, atomically: true, encoding: .utf8)
+            try await command(executable, in: folder, ["bookmark", "create", side])
+        }
+        try await command(executable, in: folder, ["new", "left", "right"])
+        let materialized = try String(contentsOf: mixed, encoding: .utf8)
+        try materialized.replacingOccurrences(of: "Row 63\n", with: "Middle edit\n")
+            .write(to: mixed, atomically: true, encoding: .utf8)
+        try base.replacingOccurrences(of: "Row 120\n", with: "")
+            .write(to: ordinary, atomically: true, encoding: .utf8)
+        try await command(executable, in: folder, ["util", "snapshot"])
+
+        let document = app.makeDocument()
+        defer { document.window.close() }
+        let editor = document.editor
+        _ = try await app.openFile(folder, in: document)
+        _ = try await app.openFile(mixed, in: document)
+        guard let panel = document.conflictPanel, panel.navigation.mode == .conflicts,
+              let first = document.displayedConflicts.first, let last = document.displayedConflicts.last,
+              document.displayedConflicts.count == 2 else { throw Failure("open directly in Conflicts") }
+        func control<T: NSControl>(_ id: String, in view: NSView) -> T? {
+            if let match = view as? T, match.identifier?.rawValue == id { return match }
+            return view.subviews.lazy.compactMap { control(id, in: $0) as T? }.first
+        }
+        guard let picker: NSPopUpButton = control("JujutsuNavigationMode", in: panel),
+              let next: NSButton = control("JujutsuNextConflict", in: panel),
+              let previous: NSButton = control("JujutsuPreviousConflict", in: panel),
+              let counter: NSTextField = control("JujutsuConflictCount", in: panel) else {
+            throw Failure("find the header controls")
+        }
+        try await waitFor("offer one ordinary hunk alongside two inherited conflicts") {
+            !picker.isHidden && editor.jjInlineDiff?.hunks.count == 1
+        }
+        document.window.layoutIfNeeded()
+        try expect(panel.navigation.tintColor != nil && counter.frame.maxX <= previous.frame.minX &&
+                   previous.frame.maxX <= next.frame.minX, "tint the conflict group and put both arrows after the count")
+        try expect(!previous.isEnabled && next.isEnabled && counter.stringValue == "2", "start before the first conflict")
+        next.performClick(nil)
+        try expect(editor.selectedRange().location == first.range.location && counter.stringValue == "1/2",
+                   "jump to the first conflict from above it")
+        next.performClick(nil)
+        try expect(editor.selectedRange().location == last.range.location && !next.isEnabled && previous.isEnabled,
+                   "stop at the last conflict")
+        let before = editor.selectedRange()
+        let origin = document.scrollView.visibleContentOrigin
+        picker.selectItem(withTitle: "Changes")
+        picker.sendAction(picker.action, to: picker.target)
+        try expect(panel.navigation.mode == .changes && panel.navigation.tintColor == nil &&
+                   editor.selectedRange() == before && document.scrollView.visibleContentOrigin == origin,
+                   "switch scope without moving the caret or viewport")
+        previous.performClick(nil)
+        let change = (editor.string as NSString).range(of: "Middle edit")
+        try expect(editor.selectedRange().location == change.location && counter.stringValue == "1/1" &&
+                   !next.isEnabled && !previous.isEnabled && editor.jjInlineDiff?.hasExpandedHunks == true,
+                   "expand the nearest ordinary hunk in projected source coordinates")
+        _ = try await app.openFile(ordinary, in: document)
+        try await waitFor("show Changes alone after switching files") {
+            document.conflictPanel?.navigation.mode == .changes && editor.jjInlineDiff?.hunks.count == 1
+        }
+        guard let ordinaryPanel = document.conflictPanel,
+              let down: NSButton = control("JujutsuNextChange", in: ordinaryPanel),
+              let single: NSPopUpButton = control("JujutsuNavigationMode", in: ordinaryPanel) else {
+            throw Failure("find deletion navigation")
+        }
+        down.performClick(nil)
+        let deletion = (editor.string as NSString).range(of: "Row 121\n")
+        try expect(editor.selectedRange().location == deletion.location && !down.isEnabled && single.isHidden,
+                   "reach an isolated zero-length deletion and stop")
+        _ = try await app.openFile(mixed, in: document)
+        try expect(document.conflictPanel?.navigation.mode == .conflicts, "reset the default on reopening a mixed file")
+        try await waitFor("restore the mixed comparison") { editor.jjInlineDiff?.hunks.count == 1 }
+        for _ in 0..<2 {
+            guard let conflict = document.displayedConflicts.first else { throw Failure("find the next block to resolve") }
+            editor.jjConflictDecorations?.onAction?(conflict, .markResolved)
+        }
+        try await waitFor("use Changes after resolving the last conflict") {
+            document.displayedConflicts.isEmpty && document.conflictPanel?.navigation.mode == .changes &&
+                editor.jjInlineDiff?.current == true
+        }
     }
 
     private static func checkOperationWatch(_ executable: URL, in folder: URL) async throws {

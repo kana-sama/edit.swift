@@ -5,12 +5,12 @@ final class JJInlineDiff: NSResponder {
     private weak var editor: EditorTextView?
     private let display: JJInlineDiffLayout
     private let interaction: JJInlineDiffInteraction
-    private var hunks: [JJDiffHunk] = []
+    private(set) var hunks: [JJDiffHunk] = []
     private var expandableMarks: Set<JJLineMark> = []
     private var expanded: Set<NSRange> = []
     private var visibleHunks: [JJDiffHunk] = []
     private var normalizeCRLF = false
-    private var current = true
+    private(set) var current = true
     private var panels: [NSRange: JJInlineDiffControls] = [:]
     private weak var lastTextResponder: NSResponder?
     private var pointer: NSPoint?
@@ -255,9 +255,13 @@ final class JJInlineDiff: NSResponder {
     }
 
     private func navigate(from key: NSRange, by step: Int) {
-        guard current, let editor, let index = hunks.firstIndex(where: { $0.baseRange == key }),
-              hunks.indices.contains(index + step) else { return }
-        let target = hunks[index + step]
+        guard let index = hunks.firstIndex(where: { $0.baseRange == key }) else { return }
+        revealHunk(at: index + step)
+    }
+
+    func revealHunk(at index: Int) {
+        guard current, let editor, hunks.indices.contains(index) else { return }
+        let target = hunks[index]
         expanded.insert(target.baseRange)
         applyExpansion()
         let caret = NSRange(location: target.currentRange.location, length: 0)

@@ -152,7 +152,7 @@ final class DocumentTitleBar: NSObject, NSToolbarDelegate {
         }
         if identifier == Self.conflictsItemIdentifier {
             let item = NSToolbarItem(itemIdentifier: identifier)
-            item.label = "Conflicts"
+            item.label = "Change Navigation"
             item.isBordered = false
             item.autovalidates = false
             item.visibilityPriority = .high

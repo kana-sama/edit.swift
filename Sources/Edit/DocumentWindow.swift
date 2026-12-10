@@ -188,6 +188,7 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
     private var sourceControlFileTransition: Task<Void, Never>?
     private(set) var sourceControlRevisionBanner: SourceControlRevisionBanner?
     private(set) var conflictPanel: JJConflictPanel?
+    private var preferredNavigationMode: JJNavigationMode?
     private var conflictBlocks: [JJConflict] = []
     var displayedConflicts: [JJConflict] { conflictBlocks }
     private var conflictPresentationCurrent = false
@@ -2340,7 +2341,7 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
 
     private func textDidChange() {
         titleBar.updateCaretPosition()
-        if conflictPanel != nil || !editor.conflictEdits.isEmpty {
+        if !conflictBlocks.isEmpty || !editor.conflictEdits.isEmpty {
             conflictStyleTask?.cancel()
             conflictApplyTask?.cancel()
             conflictApplyTask = nil
@@ -2908,7 +2909,11 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
         conflictStyleTask?.cancel()
         editor.conflictEdits.removeAll()
         failedConflictDiffs.removeAll()
-        if !preservingConflictPresentation { showEditorConflicts([]) }
+        if !preservingConflictPresentation {
+            preferredNavigationMode = nil
+            editor.setJJLineMarks([])
+            showEditorConflicts([])
+        }
         pendingSourceControlDiffFile = nil
         discardDraftCheckpoint()
         editor.exitFocus(notify: false)
@@ -2987,6 +2992,7 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
                 // The conflict block's tracked ranges are updated by the editor before the
                 // repository's diff refresh. Its inline actions still have current text.
                 if editor.conflictEdits.isEmpty { suspendConflictControls(keepingPresentation: true) }
+                else { updateConflictControls() }
             }, showWorktree: { [weak self] decorations in
                 self?.worktreeSidebar?.setJJDecorations(decorations)
             }, workingCopyStatusChanged: { [weak self] in
@@ -3005,21 +3011,32 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
         conflictPresentationCurrent = !conflicts.isEmpty
         if !conflicts.isEmpty && syntaxHighlighting == nil { syntaxHighlighting = SyntaxHighlighting(editor: editor) }
         updateConflictHighlights()
-        guard !conflicts.isEmpty else {
+        if conflicts.isEmpty {
             suspendConflictControls()
+        } else {
+            editor.jjConflictDecorations?.onAction = { [weak self] block, action in
+                self?.performConflictAction(action, in: block)
+            }
+            updateConflictActions()
+        }
+        syncNavigationPanel()
+    }
+
+    private func syncNavigationPanel() {
+        guard !conflictBlocks.isEmpty || editor.jjInlineDiff?.hunks.isEmpty == false else {
             if conflictPanel != nil {
                 conflictPanel = nil
                 updateDocumentHeader()
             }
             return
         }
-
         if conflictPanel == nil {
             let panel = JJConflictPanel()
             conflictPanel = panel
-            panel.onNavigate = { [weak self] offset in self?.revealConflict(offsetBy: offset) }
-            editor.jjConflictDecorations?.onAction = { [weak self] block, action in
-                self?.performConflictAction(action, in: block)
+            panel.navigation.onNavigate = { [weak self] step in self?.navigateReview(by: step) }
+            panel.navigation.onSelectMode = { [weak self] mode in
+                self?.preferredNavigationMode = mode
+                self?.updateConflictControls()
             }
             panel.onChangeStyle = { [weak self] style in self?.changeConflictStyle(to: style) }
             panel.onShowPendingChanges = { [weak self] enabled in
@@ -3027,10 +3044,11 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
                 showsPendingConflictChanges = enabled
                 updateConflictHighlights()
             }
+            updateConflictControls()
+            updateDocumentHeader()
+        } else {
+            updateConflictControls()
         }
-        updateConflictControls()
-        updateDocumentHeader()
-        updateConflictActions()
     }
 
     private func installNewConflictProjections(_ confirmed: [JJConflict]) {
@@ -3061,6 +3079,7 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
     }
 
     private func setConflictAnalysisMarks(_ analysis: JJTextAnalysis?, normalizeCRLF: Bool = false) {
+        defer { syncNavigationPanel() }
         guard let analysis else {
             editor.setJJLineMarks([])
             return
@@ -3086,10 +3105,18 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
                               hunks: hunks, normalizeCRLF: normalizeCRLF)
     }
 
-    private var selectedConflictIndex: Int? {
-        guard !conflictBlocks.isEmpty else { return nil }
+    private var navigationMode: JJNavigationMode {
+        if conflictBlocks.isEmpty { return .changes }
+        if preferredNavigationMode == .changes, editor.jjInlineDiff?.hunks.isEmpty == false { return .changes }
+        return .conflicts
+    }
+
+    private func navigationPosition(in mode: JJNavigationMode) -> JJNavigationPosition {
         let caret = editor.selectedRange().location
-        return conflictBlocks.firstIndex { NSMaxRange($0.range) > caret } ?? conflictBlocks.count - 1
+        switch mode {
+        case .conflicts: return JJNavigationPosition(conflictBlocks, range: \.range, caret: caret)
+        case .changes: return JJNavigationPosition(editor.jjInlineDiff?.hunks ?? [], range: \.currentRange, caret: caret)
+        }
     }
 
     private var hasAppliedConflictDiff: Bool { editor.conflictEdits.contains { !$0.appliedSides.isEmpty } }
@@ -3099,10 +3126,16 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
     }
 
     private func updateConflictControls() {
-        guard conflictPresentationCurrent, let index = selectedConflictIndex else { return }
-        conflictPanel?.update(conflictBlocks, selected: index, hasDraft: hasInlineConflictResult,
-                              pendingChanges: showsPendingConflictChanges && canShowPendingConflictChanges,
-                              canShowPending: canShowPendingConflictChanges)
+        guard let panel = conflictPanel else { return }
+        let mode = navigationMode
+        let position = navigationPosition(in: mode)
+        let conflicts = mode == .conflicts ? position : navigationPosition(in: .conflicts)
+        panel.update(conflictBlocks, selected: conflicts.current ?? conflicts.next ?? conflicts.previous,
+                     mode: mode, canSwitch: !conflictBlocks.isEmpty && editor.jjInlineDiff?.hunks.isEmpty == false,
+                     position: position, available: mode == .conflicts ? conflictPresentationCurrent : editor.jjInlineDiff?.current == true,
+                     conflictCurrent: conflictPresentationCurrent, hasDraft: hasInlineConflictResult,
+                     pendingChanges: showsPendingConflictChanges && canShowPendingConflictChanges,
+                     canShowPending: canShowPendingConflictChanges)
     }
 
     private var canShowPendingConflictChanges: Bool {
@@ -3158,10 +3191,21 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
         else { editor.jjConflictDecorations?.setActionBlocks([]) }
     }
 
-    private func revealConflict(offsetBy offset: Int) {
-        guard conflictPresentationCurrent, let index = selectedConflictIndex else { return }
-        let count = conflictBlocks.count
-        let block = conflictBlocks[(index + offset + count) % count]
+    private func navigateReview(by step: Int) {
+        let mode = navigationMode
+        let position = navigationPosition(in: mode)
+        guard let index = step < 0 ? position.previous : position.next else { return }
+        if mode == .changes {
+            guard let diff = editor.jjInlineDiff, diff.current else { return }
+            diff.revealHunk(at: index)
+            if let markdownPreview {
+                focusContent()
+                markdownPreview.restore(.init(sourceOffset: diff.hunks[index].currentRange.location))
+            }
+            return
+        }
+        guard conflictPresentationCurrent else { return }
+        let block = conflictBlocks[index]
         let target = NSRange(location: block.range.location, length: 0)
         editor.setCaretSelections([target])
         focusContent()

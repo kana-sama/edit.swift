@@ -205,8 +205,8 @@ enum JJRepository {
         ) : nil
         let base: Data?
         if changed == nil {
-            base = source == .file ? try await recorded : nil
-        } else if source == .file {
+            base = source == .file || source == .conflict ? try await recorded : nil
+        } else if source == .file || source == .conflict {
             // A one-file native diff materializes the merged parent on the left.
             // Passing a fixed program and arguments avoids user diff tools and shell interpolation.
             base = try await readMergedParent(fileset, revision: "@", in: workspace, at: pin)

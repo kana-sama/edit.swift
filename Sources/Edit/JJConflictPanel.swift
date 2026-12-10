@@ -20,7 +20,7 @@ final class JJConflictPanel: NSView {
     private static let dimSlideDuration: TimeInterval = 0.160
     private static let dimSlideKey = "dimSlide"
 
-    var onNavigate: ((Int) -> Void)?
+    let navigation = JJChangeNavigation()
     var onChangeStyle: ((JJConflict.Style) -> Void)?
     var onShowPendingChanges: ((Bool) -> Void)?
     var onPreferredSizeChange: (() -> Void)?
@@ -28,10 +28,6 @@ final class JJConflictPanel: NSView {
         didSet { if presentation != oldValue { updatePresentation() } }
     }
 
-    private let navigation = NSBox()
-    private let previous = NSButton()
-    private let next = NSButton()
-    private let status = NSTextField(labelWithString: "")
     private let format = ModeSelector(["Diff", "Snapshot"])
     private let formatMenu = NSPopUpButton(frame: .zero, pullsDown: false)
     private let formatDisplay = NSMenuItem(title: "Format", action: nil, keyEquivalent: "")
@@ -39,6 +35,7 @@ final class JJConflictPanel: NSView {
     private let pending = NSButton()
     private let pendingCell = ConflictDimmingCell()
     private var selectedFormat: JJConflict.Style?
+    private var hasConflicts = false
     private var showsDim = false
     private var closingDim = false
     private var dimTransition: Task<Void, Never>?
@@ -48,23 +45,6 @@ final class JJConflictPanel: NSView {
         super.init(frame: .zero)
         identifier = .init("JujutsuConflictPanel")
         translatesAutoresizingMaskIntoConstraints = false
-        navigation.identifier = .init("JujutsuConflictNavigation")
-        navigation.boxType = .custom
-        navigation.titlePosition = .noTitle
-        navigation.borderWidth = 0
-        navigation.cornerRadius = ModeSelector.cornerRadius
-        navigation.fillColor = .labelColor.withAlphaComponent(0.10)
-        navigation.contentViewMargins = .zero
-        navigation.wantsLayer = true
-        navigation.setAccessibilityLabel("Navigate conflicts")
-        configureNavigation(previous, symbol: "chevron.up", name: "Previous Conflict", identifier: "JujutsuPreviousConflict", offset: -1)
-        configureNavigation(next, symbol: "chevron.down", name: "Next Conflict", identifier: "JujutsuNextConflict", offset: 1)
-        status.identifier = .init("JujutsuConflictCount")
-        status.font = MonospaceFont.semibold.at(11)
-        status.textColor = .secondaryLabelColor
-        status.alignment = .center
-        navigation.addSubview(status)
-
         format.identifier = .init("JujutsuConflictFormat")
         format.setAccessibilityLabel("Conflict format")
         format.onSelect = { [weak self] in self?.changeStyle(at: $0) }
@@ -110,7 +90,7 @@ final class JJConflictPanel: NSView {
     }
 
     func width(for presentation: Presentation) -> CGFloat {
-        navigationWidth(for: presentation) + Self.spacing + formatWidth(for: presentation)
+        navigationWidth(for: presentation) + (hasConflicts ? Self.spacing + formatWidth(for: presentation) : 0)
             + (showsDim || closingDim ? dimTravel(for: presentation) : 0)
     }
 
@@ -118,14 +98,9 @@ final class JJConflictPanel: NSView {
         super.layout()
         let y = (bounds.height - Self.height) / 2
         let navWidth = navigationWidth(for: presentation)
-        let arrow = arrowWidth(for: presentation)
+        navigation.arrowWidth = arrowWidth(for: presentation)
         let dimSpace = showsDim || closingDim ? dimTravel(for: presentation) : 0
         navigation.frame = NSRect(x: closingDim ? dimSpace : 0, y: y, width: navWidth, height: Self.height)
-        previous.frame = NSRect(x: 0, y: 0, width: arrow, height: Self.height)
-        status.frame = NSRect(x: arrow, y: (Self.height - status.intrinsicContentSize.height) / 2,
-                              width: navWidth - arrow * 2, height: status.intrinsicContentSize.height)
-        next.frame = NSRect(x: navWidth - arrow, y: 0, width: arrow, height: Self.height)
-
         let x = navWidth + Self.spacing
         dimClip.frame = NSRect(x: x, y: y, width: dimSpace, height: Self.height)
         pending.frame = NSRect(x: showsDim ? 0 : dimSpace, y: 0, width: dimWidth(for: presentation), height: Self.height)
@@ -138,7 +113,7 @@ final class JJConflictPanel: NSView {
     }
 
     private func navigationWidth(for presentation: Presentation) -> CGFloat {
-        2 * arrowWidth(for: presentation) + ceil(status.intrinsicContentSize.width) + 2
+        navigation.width(arrow: arrowWidth(for: presentation))
     }
 
     private func dimWidth(for presentation: Presentation) -> CGFloat {
@@ -162,25 +137,12 @@ final class JJConflictPanel: NSView {
             .withSymbolConfiguration(.init(pointSize: size, weight: .semibold))
     }
 
-    private func configureNavigation(_ button: NSButton, symbol: String, name: String, identifier: String, offset: Int) {
-        button.identifier = .init(identifier)
-        button.isBordered = false
-        button.image = Self.symbol(symbol, size: 9)
-        button.imagePosition = .imageOnly
-        button.toolTip = name
-        button.setAccessibilityLabel(name)
-        button.tag = offset
-        button.target = self
-        button.action = #selector(navigate(_:))
-        navigation.addSubview(button)
-    }
-
     private func updatePresentation() {
         // The compact control can have a different travel distance during live resizing.
         navigation.layer?.removeAnimation(forKey: Self.dimSlideKey)
         pending.layer?.removeAnimation(forKey: Self.dimSlideKey)
-        format.isHidden = presentation != .segments
-        formatMenu.isHidden = presentation == .segments
+        format.isHidden = !hasConflicts || presentation != .segments
+        formatMenu.isHidden = !hasConflicts || presentation == .segments
         formatMenu.imagePosition = presentation == .compactMenu ? .imageOnly : .noImage
         pending.isHidden = !showsDim && !closingDim
         pending.title = presentation.dimTitle
@@ -205,13 +167,19 @@ final class JJConflictPanel: NSView {
         formatMenu.needsDisplay = true
     }
 
-    func update(_ conflicts: [JJConflict], selected index: Int, hasDraft: Bool, pendingChanges: Bool, canShowPending: Bool) {
-        guard conflicts.indices.contains(index) else { return }
+    func update(_ conflicts: [JJConflict], selected index: Int?, mode: JJNavigationMode, canSwitch: Bool,
+                position: JJNavigationPosition, available: Bool, conflictCurrent: Bool,
+                hasDraft: Bool, pendingChanges: Bool, canShowPending: Bool) {
         let oldWidth = width(for: presentation)
-        let style = conflicts[index].style
+        navigation.update(mode: mode, canSwitch: canSwitch, position: position, available: available)
+        if hasConflicts != !conflicts.isEmpty {
+            hasConflicts = !conflicts.isEmpty
+            updatePresentation()
+        }
+        let style = index.map { conflicts[$0].style }
         let showDim = style == .diff
         let visibilityChanged = showsDim != showDim
-        let animateDim = visibilityChanged && window != nil && !isHiddenOrHasHiddenAncestor &&
+        let animateDim = hasConflicts && visibilityChanged && window != nil && !isHiddenOrHasHiddenAncestor &&
             !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         let start = animateDim ? dimSlideStart() : nil
         if visibilityChanged {
@@ -225,27 +193,20 @@ final class JJConflictPanel: NSView {
             pending.setAccessibilityElement(showsDim)
             needsLayout = true
         }
-        let count = "\(index + 1)/\(conflicts.count)"
-        if status.stringValue != count {
-            status.stringValue = count
-            status.setAccessibilityLabel("Conflict \(index + 1) of \(conflicts.count)")
-        }
         let newFormat = style != .git && conflicts.allSatisfy { $0.style == style } ? style : nil
         if selectedFormat != newFormat {
             selectedFormat = newFormat
             updateFormatSelection()
         }
-        let canChangeFormat = !hasDraft && conflicts.allSatisfy(\.canChangeStyle)
+        let canChangeFormat = conflictCurrent && !hasDraft && conflicts.allSatisfy(\.canChangeStyle)
         let formatHelp = hasDraft ? "Resolve or undo the snapshot edits to switch conflict format." : nil
         for control in [format as NSControl, formatMenu] {
             control.isEnabled = canChangeFormat
             control.toolTip = formatHelp
             control.setAccessibilityHelp(formatHelp)
         }
-        previous.isEnabled = conflicts.count > 1
-        next.isEnabled = conflicts.count > 1
         pending.state = pendingChanges ? .on : .off
-        pending.isEnabled = showsDim && canShowPending
+        pending.isEnabled = conflictCurrent && showsDim && canShowPending
         updatePendingHelp()
         current = true
         preferredSizeChanged(from: oldWidth)
@@ -312,14 +273,8 @@ final class JJConflictPanel: NSView {
         current = false
         format.isEnabled = false
         formatMenu.isEnabled = false
-        previous.isEnabled = false
-        next.isEnabled = false
+        navigation.suspend()
         pending.isEnabled = false
-    }
-
-    @objc private func navigate(_ sender: NSButton) {
-        guard current else { return }
-        onNavigate?(sender.tag)
     }
 
     @objc private func changeStyleFromMenu() {

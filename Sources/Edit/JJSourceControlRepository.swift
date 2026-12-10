@@ -217,7 +217,7 @@ enum JJSourceControlRepository {
         }
         let path = JJRepository.literalFileset(file.path)
         let canReadRecorded = file.target == .file || file.target == .conflict
-        let canReadBase = file.source == .file || file.source == .conflict && file.target != .conflict
+        let canReadBase = file.source == .file || file.source == .conflict
         // The diff tool receives the merged parent and uses the source path for a rename or copy.
         async let base: Data? = canReadBase
             ? JJRepository.readMergedParent(path, revision: revision.id, in: workspace, at: operationID, limit: previewLimit)
