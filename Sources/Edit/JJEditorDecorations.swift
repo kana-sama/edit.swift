@@ -25,8 +25,6 @@ final class JJEditorDecorations {
     private struct PositionedMark {
         let mark: JJLineMark
         let rect: NSRect
-        let documentY: CGFloat
-        let reservation: EditorLayoutSpacing.ID?
     }
 
     private struct GutterMark {
@@ -263,7 +261,7 @@ final class JJEditorDecorations {
         trackMarks = marks.map { mark in
             let reservation = removedBlocks[mark]
             let removed = reservation.flatMap { geometry.range(for: $0) }
-            let position = removed?.lowerBound ?? geometry.position(at: mark.lines.lowerBound, afterReservation: true)
+            let position = geometry.start(of: mark, reservation: reservation)
             let end = mark.lines.isEmpty ? removed?.upperBound ?? position : geometry.position(at: mark.lines.upperBound)
             let top = height * geometry.fraction(at: position)
             let bottom = height * geometry.fraction(at: max(end, position))
@@ -271,7 +269,7 @@ final class JJEditorDecorations {
             let centered = (top + bottom - markHeight) / 2
             let rect = NSRect(x: (trackSize.width - width) / 2, y: max(0, min(height - markHeight, centered)),
                               width: width, height: markHeight)
-            return PositionedMark(mark: mark, rect: rect, documentY: position, reservation: removed == nil ? nil : reservation)
+            return PositionedMark(mark: mark, rect: rect)
         }.sorted { $0.mark.kind.drawingPriority < $1.mark.kind.drawingPriority }
         track.needsDisplay = true
     }
@@ -328,40 +326,73 @@ final class JJEditorDecorations {
             nativeScroller?.mouseDown(with: event)
             return
         }
-        guard let editor, trackIsCurrent(for: editor), let scroll = editor.enclosingScrollView,
+        guard let editor, trackIsCurrent(for: editor),
               let positioned = trackMark(at: track.convert(event.locationInWindow, from: nil)) else { return }
-        let line = positioned.mark.lines.lowerBound
-        let length = editor.textStorage?.length ?? 0
-        let atEnd = !lineStarts.indices.contains(line)
-        let offset = atEnd ? max(0, length - 1) : lineStarts[line]
-        let visibleHeight = max(0, scroll.documentVisibleRect.height - scroll.contentInsets.top - scroll.contentInsets.bottom)
+        scrollToChange(positioned.mark)
+        editor.jjInlineDiff?.layout()
+    }
+
+    /// Scroll with the same line geometry that positions the mark, even if TextKit is estimating the destination.
+    @discardableResult
+    func scrollToChange(_ mark: JJLineMark) -> Bool {
+        guard let editor, let scroll = editor.enclosingScrollView, let manager = editor.textLayoutManager,
+              marksMatchBuffer, mark.lines.lowerBound <= lineStarts.count else { return false }
+        let line = mark.lines.lowerBound
+        let paragraph = min(line, max(0, lineStarts.count - 1))
+        let paragraphStart = lineStarts.isEmpty ? 0 : lineStarts[paragraph]
+        let atEnd = line == lineStarts.count
+        let offset = atEnd ? max(0, (editor.textStorage?.length ?? 0) - 1) : paragraphStart
+        guard let location = manager.location(manager.documentRange.location, offsetBy: paragraphStart) else { return false }
+        let viewport = manager.textViewportLayoutController
         let horizontal = scroll.visibleContentOrigin.x
-        func center(_ y: CGFloat) {
-            let currentTop = scroll.documentVisibleRect.minY + scroll.contentInsets.top
-            let next = NSPoint(x: horizontal, y: scroll.visibleContentOrigin.y + y - visibleHeight / 2 - currentTop)
-            if scroll.scrollToVisibleContentOrigin(next) {
-                editor.textLayoutManager?.textViewportLayoutController.layoutViewport()
-            }
+        let height = max(1, scroll.contentView.bounds.height - scroll.contentInsets.top - scroll.contentInsets.bottom)
+        let style = EditorProjectedTextLayout.Style(editor: editor, wrapsToEditor: true)
+        let offsets = wrapLayout?.style == style ? wrapLayout?.offsets : nil
+        let geometry = style.wrapWidth == nil || offsets != nil
+            ? EditorOverviewGeometry(editor: editor, lineStarts: lineStarts, wrappedOffsets: offsets) : nil
+        let reservation = removedBlocks[mark].flatMap { id in
+            editor.layoutSpacing.reservedBlocks.contains { $0.id == id } ? id : nil
         }
-        func nativeTarget() -> CGFloat? {
-            if let reservation = positioned.reservation { return editor.layoutSpacing.rect(for: reservation)?.minY }
-            if length == 0 { return editor.textContainerOrigin.y }
+        let projectedY = geometry.map { $0.start(of: mark, reservation: reservation) }
+
+        func center(_ y: CGFloat) {
+            scroll.scrollToVisibleContentOrigin(NSPoint(x: horizontal, y: y - height / 2))
+            viewport.layoutViewport()
+        }
+        func nativeY() -> CGFloat? {
+            if let reservation { return editor.layoutSpacing.rect(for: reservation)?.minY }
             guard let row = editor.laidOutLineBounds(at: offset) else { return nil }
             return atEnd ? row.maxY : row.minY
         }
-        center(positioned.documentY)
-        if let target = nativeTarget() { center(target) }
-        let visible = scroll.documentVisibleRect
-        let exposedTop = visible.minY + scroll.contentInsets.top
-        let exposedBottom = visible.maxY - scroll.contentInsets.bottom
-        // A large jump can expose live coordinates that TextKit was still estimating.
-        if nativeTarget().map({ $0 < exposedTop - 1 || $0 > exposedBottom + 1 }) ?? true {
-            editor.scrollRangeToVisible(NSRange(location: offset, length: 0))
-            editor.textLayoutManager?.textViewportLayoutController.layoutViewport()
-            if let target = nativeTarget() { center(target) }
-            else { scroll.scrollToVisibleContentOrigin(NSPoint(x: horizontal, y: scroll.visibleContentOrigin.y)) }
+
+        let destination = projectedY ?? (viewport.relocateViewport(to: location) + editor.textContainerOrigin.y)
+        scroll.scrollToVisibleContentOrigin(NSPoint(x: horizontal, y: destination - height / 2))
+        if let geometry, !lineStarts.isEmpty {
+            let suggested = viewport.relocateViewport(to: location)
+            let anchor = geometry.position(at: paragraph) - editor.textContainerOrigin.y
+            viewport.adjustViewport(byVerticalOffset: anchor - suggested)
         }
-        editor.jjInlineDiff?.layout()
+        viewport.layoutViewport()
+        if let y = nativeY() { center(y) }
+
+        // A distant or recently rewrapped paragraph can still have estimated coordinates.
+        // Resolve the live document only if the row or the native thumb missed the change.
+        let visible = scroll.visibleContentOrigin.y...(scroll.visibleContentOrigin.y + height)
+        let containsParagraph = viewport.viewportRange.map { editor.charRange($0, in: manager).contains(offset) } == true
+        let showsTarget = (containsParagraph || lineStarts.isEmpty) && nativeY().map(visible.contains) == true
+        var thumbMatches = true
+        if let geometry, let projectedY, let scroller = scroll.verticalScroller, hasVerticalScrollRange(in: scroll) {
+            let slot = scroller.rect(for: .knobSlot)
+            let fraction = geometry.fraction(at: projectedY)
+            let y = scroller.isFlipped ? slot.minY + fraction * slot.height : slot.maxY - fraction * slot.height
+            let knob = scroller.rect(for: .knob)
+            thumbMatches = knob.isEmpty || (knob.minY - 1...knob.maxY + 1).contains(y)
+        }
+        if !showsTarget || !thumbMatches {
+            manager.ensureLayout(for: manager.documentRange)
+            if let y = nativeY() { center(y) }
+        }
+        return true
     }
 
     private func drawTrack(in dirtyRect: NSRect) {

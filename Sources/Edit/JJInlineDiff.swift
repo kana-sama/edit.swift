@@ -260,11 +260,11 @@ final class JJInlineDiff: NSResponder {
         let target = hunks[index + step]
         expanded.insert(target.baseRange)
         applyExpansion()
-        display.reveal(target)
         let caret = NSRange(location: target.currentRange.location, length: 0)
         if editor.focusAllowsEdits([caret]), editor.window?.makeFirstResponder(editor) == true {
             editor.setCaretSelections([caret], record: false)
         }
+        display.reveal(target)
         layout()
     }
 

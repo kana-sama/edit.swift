@@ -189,6 +189,10 @@ enum JJEditorCheck {
                   editor.selectedRange() == selection, window.firstResponder === editor else {
                 throw Failure("center the start of the clicked change without disturbing selection or focus")
             }
+            let thumb = scroller.rect(for: .knob)
+            guard (thumb.minY - 1...thumb.maxY + 1).contains(y) else {
+                throw Failure("place the native thumb over the clicked change after reflow")
+            }
             window.layoutIfNeeded()
             guard try capture(marker, in: strip).tiffRepresentation == beforeClick else {
                 throw Failure("preserve the painted mark when its source line enters the viewport")

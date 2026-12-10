@@ -57,6 +57,10 @@ struct EditorOverviewGeometry {
         return origin + offset + totalBefore + (afterReservation ? ownHeight : 0)
     }
 
+    func start(of mark: JJLineMark, reservation: EditorLayoutSpacing.ID?) -> CGFloat {
+        reservation.flatMap { reservedRanges[$0]?.lowerBound } ?? position(at: mark.lines.lowerBound, afterReservation: true)
+    }
+
     func fraction(at position: CGFloat) -> CGFloat { min(1, max(0, (position - origin) / height)) }
 
     func range(for reservation: EditorLayoutSpacing.ID) -> Range<CGFloat>? { reservedRanges[reservation] }

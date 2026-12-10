@@ -226,16 +226,22 @@ final class JJInlineDiffLayout {
     func reveal(_ hunk: JJDiffHunk) {
         guard let editor, let scroll = editor.enclosingScrollView else { return }
         let horizontal = scroll.visibleContentOrigin.x
-        let anchor = NSRange(location: hunk.currentRange.location, length: 0)
-        if rect(for: hunk) == nil {
-            editor.scrollRangeToVisible(anchor)
-            editor.textLayoutManager?.textViewportLayoutController.layoutViewport()
+        let height = max(1, scroll.contentView.bounds.height - scroll.contentInsets.top - scroll.contentInsets.bottom)
+        let top = scroll.visibleContentOrigin.y
+        // The painted insertion band can start partway through a tall hunk at the viewport edge.
+        let start = editor.layoutSpacing.rect(for: .removed(hunk.baseRange))?.minY
+            ?? editor.laidOutLineBounds(at: hunk.currentRange.location)?.minY
+        let startIsVisible = start.map((top..<(top + height)).contains) == true
+        if !startIsVisible || rect(for: hunk) == nil {
+            if editor.jjDecorations?.scrollToChange(hunk.mark) != true {
+                editor.scrollRangeToVisible(NSRange(location: hunk.currentRange.location, length: 0))
+                editor.textLayoutManager?.textViewportLayoutController.layoutViewport()
+            }
             layout()
         }
         var origin = scroll.visibleContentOrigin
         origin.x = horizontal
         if let region = rect(for: hunk) {
-            let height = max(1, scroll.documentVisibleRect.height - scroll.contentInsets.top - scroll.contentInsets.bottom)
             let padding = min(12, max(0, (height - region.height) / 2))
             if region.minY < origin.y || region.maxY > origin.y + height {
                 origin.y = region.minY - padding

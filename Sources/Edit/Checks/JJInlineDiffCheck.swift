@@ -14,6 +14,8 @@ enum JJInlineDiffCheck {
         let scroll = document.scrollView
         defer { window.close() }
 
+        try checkDistantChanges(in: document)
+
         let base = """
             header
             let path = "platform/windows"
@@ -677,6 +679,91 @@ enum JJInlineDiffCheck {
         guard projection.string == "old\nnew", projection.liveRange(for: NSRange(location: 2, length: 4)) ==
                 NSRange(location: 0, length: 2) else {
             throw Failure("keep an unterminated removed line visually separate from its live replacement")
+        }
+    }
+
+    private static func checkDistantChanges(in document: DocumentWindow) throws {
+        let editor = document.editor
+        let scroll = document.scrollView
+        let window = document.window
+        let wide = String(repeating: "argument, ", count: 9)
+        let lines = (0..<15_600).map { $0 % 11 < 4 ? "call(\(wide)\($0))\n" : "} // \($0)\n" }
+        var changed = lines
+        changed[3_400] += String(repeating: "    inserted();\n", count: 90)
+        changed[3_610] += String(repeating: "    more();\n", count: 6)
+        changed[3_615] = ""
+        changed[3_820] += String(repeating: "    call();\n", count: 27)
+        changed[4_000] = "    replacement();\n"
+        changed[14_600] += "    finalInsertion();\n"
+        let current = changed.joined()
+        let diff = JJLineDiff.analyze(base: lines.joined(), current: current, isConflicted: false, recordedConflict: nil)
+        editor.string = current
+        editor.isEditable = false
+        defer {
+            editor.setJJLineMarks([])
+            editor.isEditable = true
+        }
+        window.makeFirstResponder(editor)
+        scroll.scrollerStyle = .overlay
+        editor.setJJLineMarks(diff.marks, lineStarts: diff.lineStarts, hunks: diff.hunks)
+        guard let controller = editor.jjInlineDiff, controller.expandAll(), diff.hunks.count == 6,
+              let manager = editor.textLayoutManager, let scroller = scroll.verticalScroller,
+              let parent = scroll.superview else { throw Failure("prepare a large read-only revision") }
+        window.layoutIfNeeded()
+        let viewport = manager.textViewportLayoutController
+        viewport.layoutViewport()
+        scroll.reflectScrolledClipView(scroll.contentView)
+        func checkVisible(_ hunk: JJDiffHunk) throws {
+            guard let range = viewport.viewportRange, editor.charRange(range, in: manager).contains(hunk.currentRange.location),
+                  let band = controller.expandedRegion(for: hunk.mark),
+                  let start = editor.layoutSpacing.rect(for: .removed(hunk.baseRange))?.minY
+                      ?? editor.laidOutLineBounds(at: hunk.currentRange.location)?.minY,
+                  abs(start - band.minY) <= 1,
+                  start >= scroll.visibleContentOrigin.y - 1,
+                  start < scroll.documentVisibleRect.maxY - scroll.contentInsets.bottom else {
+                throw Failure("show the start of the change on line \(hunk.mark.lines.lowerBound + 1)")
+            }
+        }
+
+        func clickMark(_ hunk: JJDiffHunk) throws {
+            let slot = scroller.rect(for: .knobSlot)
+            let fraction = CGFloat(hunk.mark.lines.lowerBound + hunk.mark.lines.count / 2) / CGFloat(diff.lineStarts.count)
+            let y = scroller.isFlipped ? slot.minY + slot.height * fraction : slot.maxY - slot.height * fraction
+            let point = scroller.convert(NSPoint(x: slot.midX, y: y), to: nil)
+            guard let hit = scroll.hitTest(parent.convert(point, from: nil)), hit is any ClickTarget else {
+                throw Failure("hit the green change mark in the native scrollbar")
+            }
+            let selection = editor.selectedRange()
+            hit.mouseDown(with: try mouse(.leftMouseDown, at: point, in: window))
+            try checkVisible(hunk)
+            window.displayIfNeeded()
+            viewport.layoutViewport()
+            try checkVisible(hunk)
+            let knob = scroller.rect(for: .knob)
+            guard (knob.minY...knob.maxY).contains(y), editor.selectedRange() == selection else {
+                throw Failure("keep the native thumb over the clicked mark and preserve the selection")
+            }
+        }
+
+        let first = diff.hunks[0]
+        try clickMark(diff.hunks[5])
+        try clickMark(first)
+        editor.setCaretSelections([NSRange(location: first.currentRange.location, length: 0)], record: false)
+        controller.layout()
+        var previous = 0
+        for index in Array(diff.hunks.indices.dropFirst()) + diff.hunks.indices.dropLast().reversed() {
+            let id = index > previous ? "Edit.Diff.Next" : "Edit.Diff.Previous"
+            let panel = try require(panels(in: scroll).first { $0.hunkKey == diff.hunks[previous].baseRange },
+                                    "find the panel at the starting change")
+            try button(id, in: panel).performClick(nil)
+            let target = diff.hunks[index]
+            guard editor.selectedRange().location == target.currentRange.location else {
+                throw Failure("select the adjacent change")
+            }
+            try checkVisible(target)
+            viewport.layoutViewport()
+            try checkVisible(target)
+            previous = index
         }
     }
 

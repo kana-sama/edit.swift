@@ -88,7 +88,7 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
     lazy var inlayHints = EditorInlayHints(editor: self)
     private var applyingTextEdits: [EditorTextEdit]?
     lazy var layoutSpacing = EditorLayoutSpacing(editor: self)
-    fileprivate var jjDecorations: JJEditorDecorations?
+    private(set) var jjDecorations: JJEditorDecorations?
     private(set) var jjConflictDecorations: JJConflictDecorations?
     private(set) var jjInlineDiff: JJInlineDiff?
     weak var syntaxHighlighting: SyntaxHighlighting?
