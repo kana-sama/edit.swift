@@ -9,6 +9,32 @@ enum MonospaceFont: String, CaseIterable {
     case italic = "Italic"
     case boldItalic = "BoldItalic"
 
+    @MainActor
+    struct EditorFaces {
+        let regular: NSFont
+        let bold: NSFont
+        let columnWidth: CGFloat
+        let fallbackCharacters: CharacterSet
+
+        init(size: CGFloat) {
+            let normal = MonospaceFont.regular.at(size)
+            let heavy = MonospaceFont.bold.at(size)
+            let normalWidth = normal.advancement(forGlyph: normal.glyph(withName: "space")).width
+            let heavyWidth = heavy.advancement(forGlyph: heavy.glyph(withName: "space")).width
+            let width = max(normalWidth, heavyWidth)
+            func matchingColumn(_ font: NSFont, advance: CGFloat) -> NSFont {
+                guard advance > 0, advance < width else { return font }
+                // Scale the font's metrics without forcing ligatures or marks into one cell.
+                let matrix = AffineTransform(scaleByX: width / advance, byY: 1)
+                return NSFont(descriptor: font.fontDescriptor.withMatrix(matrix), size: size) ?? font
+            }
+            regular = matchingColumn(normal, advance: normalWidth)
+            bold = matchingColumn(heavy, advance: heavyWidth)
+            columnWidth = width
+            fallbackCharacters = regular.coveredCharacterSet.intersection(bold.coveredCharacterSet).inverted
+        }
+    }
+
     private var postScriptName: String { "MonaspaceNeon-\(rawValue)" }
 
     var fileURL: URL? {

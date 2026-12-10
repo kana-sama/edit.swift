@@ -24,6 +24,8 @@ final class SyntaxHighlighting: NSObject, @MainActor NSTextContentStorageDelegat
     private weak var editor: EditorTextView?
     private var treeSpans: [SyntaxSpan] = []
     private var semanticSpans: [SyntaxSpan] = []
+    // Ranged paint queries replace the color cache, but retain known layout styles.
+    private var treeKeywords = IndexSet()
     // Font weight belongs to the laid-out paragraphs. A viewport token cache miss
     // does not change the weight of text outside that query.
     private var paragraphKeywords = IndexSet()
@@ -33,7 +35,7 @@ final class SyntaxHighlighting: NSObject, @MainActor NSTextContentStorageDelegat
     private var treeLanguage: SyntaxLanguage?
     private var hasRenderingColors = false
     private var editedRenderingColorRange: NSRange?
-    private var editedKeywordLayoutRange: NSRange?
+    private var editedKeywordLayout = IndexSet()
     private var wordDeletions: Set<NSRange> = []
     private var task: Task<Void, Never>?
     private var progressTask: Task<Void, Never>?
@@ -57,6 +59,8 @@ final class SyntaxHighlighting: NSObject, @MainActor NSTextContentStorageDelegat
     var beforeInstallTreeTokensForCheck: (() async -> Void)?
     var beforeInstallSemanticTokensForCheck: (() async -> Void)?
     var expireForegroundParseForCheck = false
+
+    func displaySemanticForCheck(_ spans: [SyntaxSpan]) { displaySemantic(spans) }
 #endif
 
     init(editor: EditorTextView) {
@@ -282,7 +286,8 @@ final class SyntaxHighlighting: NSObject, @MainActor NSTextContentStorageDelegat
         editor?.syntaxAnalysis.cancel()
         treeLanguage = nil
         syntaxCoveredRange = nil
-        editedKeywordLayoutRange = nil
+        editedKeywordLayout = []
+        treeKeywords = []
         paragraphKeywords = []
         treeSpans = []
         semanticSpans = []
@@ -297,7 +302,7 @@ final class SyntaxHighlighting: NSObject, @MainActor NSTextContentStorageDelegat
         treeLanguage = snapshot.language
         syntaxCoveredRange = snapshot.tree.map { NSRange(location: 0, length: $0.length) }
         semanticSpans = []
-        displayTree(snapshot.analysis.spans)
+        displayTree(snapshot.analysis.spans, in: snapshot.coveredRange)
         if snapshot.coversDocument, let editor {
             editor.syntaxAnalysis.install(snapshot.analysis, in: editor.string, language: snapshot.language, tree: snapshot.tree)
             if SyntaxEngine.supportsIncremental(snapshot.language) { refreshSyntaxViewport() }
@@ -316,6 +321,7 @@ final class SyntaxHighlighting: NSObject, @MainActor NSTextContentStorageDelegat
             updateLayers {
                 treeSpans = []
                 semanticSpans = []
+                treeKeywords = []
             }
         }
     }
@@ -333,21 +339,28 @@ final class SyntaxHighlighting: NSObject, @MainActor NSTextContentStorageDelegat
             treeSpansAreStale = false
             if semanticSpansAreStale { discardOverriddenColors(in: &semanticSpans, replacing: treeSpans, with: spans) }
             treeSpans = spans
+            updateTreeKeywordWeights(in: range)
         }
     }
 
     private func displaySemantic(_ spans: [SyntaxSpan], in range: NSRange? = nil) {
         updateLayers(in: range) {
             semanticSpansAreStale = false
-            if treeSpansAreStale { discardOverriddenColors(in: &treeSpans, replacing: semanticSpans, with: spans) }
+            if treeSpansAreStale {
+                let removed = discardOverriddenColors(in: &treeSpans, replacing: semanticSpans, with: spans)
+                treeKeywords.subtract(removed)
+            }
             semanticSpans = spans
         }
     }
 
-    private func discardOverriddenColors(in cached: inout [SyntaxSpan], replacing previous: [SyntaxSpan], with fresh: [SyntaxSpan]) {
+    @discardableResult
+    private func discardOverriddenColors(in cached: inout [SyntaxSpan], replacing previous: [SyntaxSpan],
+                                         with fresh: [SyntaxSpan]) -> IndexSet {
+        var removedKeywords = IndexSet()
         cached.removeAll { token in
             guard !token.isOdinImportPath else { return false }
-            return spans(overlapping: token.range, from: fresh).contains { current in
+            let discarded = spans(overlapping: token.range, from: fresh).contains { current in
                 if token.provisional { return true }
                 guard token.color != current.color, token.range != current.range else { return false }
                 // A semantic name can sit inside a string, e.g. fmt in "core:fmt".
@@ -358,15 +371,15 @@ final class SyntaxHighlighting: NSObject, @MainActor NSTextContentStorageDelegat
                     !$0.provisional && $0.range == current.range && $0.color == current.color
                 }
             }
+            if discarded && token.isKeyword { removedKeywords.insert(integersIn: token.start..<token.end) }
+            return discarded
         }
+        return removedKeywords
     }
 
     private func updateLayers(in range: NSRange? = nil, _ update: () -> Void) {
         update()
-        let changed = updateKeywordWeights(in: range)
-        if let first = changed.first, let last = changed.last {
-            invalidateKeywordLayout(in: NSRange(location: first, length: last - first + 1))
-        }
+        editor?.invalidateDisplayParagraphs(containing: updateKeywordWeights(in: range))
         if hasRenderingColors || !treeSpans.isEmpty || !semanticSpans.isEmpty {
             refreshColors()
         }
@@ -390,10 +403,19 @@ final class SyntaxHighlighting: NSObject, @MainActor NSTextContentStorageDelegat
         return changed
     }
 
+    private func updateTreeKeywordWeights(in range: NSRange?) {
+        let covered = range ?? NSRange(location: 0, length: editor?.textStorage?.length ?? 0)
+        if range == nil { treeKeywords = [] }
+        else { treeKeywords.remove(integersIn: covered.location..<covered.upperBound) }
+        for span in spans(overlapping: covered, from: treeSpans) where span.isKeyword {
+            treeKeywords.insert(integersIn: max(covered.location, span.start)..<min(covered.upperBound, span.end))
+        }
+    }
+
     private func keywords(in range: NSRange) -> IndexSet {
         var keywords = IndexSet()
-        for span in spans(overlapping: range, from: treeSpans) where span.isKeyword {
-            keywords.insert(integersIn: max(range.location, span.start)..<min(range.upperBound, span.end))
+        for run in treeKeywords.rangeView(of: range.location..<range.upperBound) {
+            keywords.insert(integersIn: run)
         }
         for span in spans(overlapping: range, from: semanticSpans) {
             let overlap = max(range.location, span.start)..<min(range.upperBound, span.end)
@@ -412,22 +434,33 @@ final class SyntaxHighlighting: NSObject, @MainActor NSTextContentStorageDelegat
         guard !keywordRanges.isEmpty else { return nil }
         // TextKit uses font attributes during layout. Style the displayed paragraph without editing the buffer.
         let paragraph = NSMutableAttributedString(attributedString: backing.attributedSubstring(from: range))
-        let bold = MonospaceFont.bold.at(editor.font?.pointSize ?? EditorTextView.defaultFont.pointSize)
+        let faces = editor.sourceFaces
+        let source = paragraph.mutableString
+        let fallback = faces.fallbackCharacters
         for run in keywordRanges {
-            paragraph.addAttribute(.font, value: bold,
-                                   range: NSRange(location: run.lowerBound - range.location, length: run.count))
+            let target = NSRange(location: run.lowerBound - range.location, length: run.count)
+            let clusters = source.rangeOfComposedCharacterSequences(for: target)
+            if clusters == target, source.rangeOfCharacter(from: fallback, range: target).location == NSNotFound {
+                paragraph.addAttribute(.font, value: faces.bold, range: target)
+                continue
+            }
+            // Keep a composed character on the original font when it needs fallback
+            // or the syntax range covers only part of it.
+            source.enumerateSubstrings(in: clusters, options: [.byComposedCharacterSequences, .substringNotRequired]) {
+                _, cluster, _, _ in
+                if NSIntersectionRange(cluster, target) == cluster,
+                   source.rangeOfCharacter(from: fallback, range: cluster).location == NSNotFound {
+                    paragraph.addAttribute(.font, value: faces.bold, range: cluster)
+                }
+            }
         }
         return NSTextParagraph(attributedString: paragraph)
     }
 
-    private func invalidateKeywordLayout(in range: NSRange) {
-        editor?.invalidateDisplayParagraphs(in: range)
-    }
-
     func refreshEditedKeywordLayout() {
-        guard let range = editedKeywordLayoutRange else { return }
-        editedKeywordLayoutRange = nil
-        invalidateKeywordLayout(in: range)
+        let changed = editedKeywordLayout
+        editedKeywordLayout = []
+        editor?.invalidateDisplayParagraphs(containing: changed)
     }
 
     func refreshColors() {
@@ -479,6 +512,7 @@ final class SyntaxHighlighting: NSObject, @MainActor NSTextContentStorageDelegat
               edit.length <= storage.length - edit.location, replacedLength >= 0 else {
             treeSpans = []
             semanticSpans = []
+            treeKeywords = []
             paragraphKeywords = []
             return NSRange(location: 0, length: storage.length)
         }
@@ -488,6 +522,10 @@ final class SyntaxHighlighting: NSObject, @MainActor NSTextContentStorageDelegat
         // All replacement offsets refer to the old text. Move surviving styles once
         // per replacement, starting at the end so earlier offsets remain valid.
         for edit in edits.reversed() {
+            editedKeywordLayout.remove(integersIn: edit.range.location..<edit.range.upperBound)
+            editedKeywordLayout.shift(startingAt: edit.range.upperBound, by: edit.delta)
+            treeKeywords.remove(integersIn: edit.range.location..<edit.range.upperBound)
+            treeKeywords.shift(startingAt: edit.range.upperBound, by: edit.delta)
             paragraphKeywords.remove(integersIn: edit.range.location..<edit.range.upperBound)
             paragraphKeywords.shift(startingAt: edit.range.upperBound, by: edit.delta)
         }
@@ -524,11 +562,10 @@ final class SyntaxHighlighting: NSObject, @MainActor NSTextContentStorageDelegat
                         ?? (edits.count == 1 ? refreshOdinQuote(edit, in: text) : nil)
                 }
             }
-            let changed = updateKeywordWeights(in: updated.map { NSUnionRange(coverage, $0) } ?? coverage)
-            if !treeSpansAreStale, let first = changed.first, let last = changed.last {
-                let changedRange = NSRange(location: first, length: last - first + 1)
-                editedKeywordLayoutRange = editedKeywordLayoutRange.map { NSUnionRange($0, changedRange) } ?? changedRange
-            }
+            let changedCoverage = updated.map { NSUnionRange(coverage, $0) } ?? coverage
+            updateTreeKeywordWeights(in: changedCoverage)
+            let changed = updateKeywordWeights(in: changedCoverage)
+            if !treeSpansAreStale { editedKeywordLayout.formUnion(changed) }
             if let updated {
                 invalidated = invalidated.map { NSUnionRange($0, updated) } ?? updated
             }

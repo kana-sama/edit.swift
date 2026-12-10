@@ -53,7 +53,9 @@ private struct NativeKeyInput {
 final class EditorTextView: NSTextView, NSTextViewDelegate {
     static let linePasteType = NSPasteboard.PasteboardType("dev.edit-swift.whole-line")
     private static let defaultFontSize: CGFloat = 12
-    static let defaultFont = MonospaceFont.regular.at(defaultFontSize)
+    private static let defaultFaces = MonospaceFont.EditorFaces(size: defaultFontSize)
+    static let defaultFont = defaultFaces.regular
+    private(set) var sourceFaces = defaultFaces
     private var fontSize = EditorTextView.defaultFontSize
     private(set) var textBaselineOffset: CGFloat = 0
     private(set) var wrapsWords = false
@@ -1148,12 +1150,29 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
         }
     }
 
-    func invalidateDisplayParagraphs(in range: NSRange) {
-        guard let manager = textLayoutManager,
+    func invalidateDisplayParagraphs(containing offsets: IndexSet) {
+        guard !offsets.isEmpty, let manager = textLayoutManager,
               let content = manager.textContentManager as? NSTextContentStorage,
               let backing = content.textStorage else { return }
-        let changed = NSIntersectionRange(range, NSRange(location: 0, length: backing.length))
-        guard changed.length > 0 else { return }
+        let source = backing.mutableString
+        let document = 0..<backing.length
+        var paragraphs: [NSRange] = []
+        var previousParagraphEnd = 0
+        for run in offsets.rangeView(of: document) {
+            var paragraphStart = 0, paragraphEnd = 0, contentsEnd = 0
+            source.getLineStart(&paragraphStart, end: &paragraphEnd, contentsEnd: &contentsEnd,
+                                for: NSRange(location: run.lowerBound, length: run.count))
+            // Reporting the final newline as changed makes TextKit rebuild the following paragraph.
+            let range = NSRange(location: run.lowerBound, length: min(run.upperBound, contentsEnd) - run.lowerBound)
+            guard range.length > 0 else { continue }
+            if let last = paragraphs.last, paragraphStart <= previousParagraphEnd {
+                paragraphs[paragraphs.count - 1] = NSUnionRange(last, range)
+            } else {
+                paragraphs.append(range)
+            }
+            previousParagraphEnd = paragraphEnd
+        }
+        guard !paragraphs.isEmpty else { return }
         // Capture a visible paragraph before TextKit discards its document coordinates.
         let viewport = manager.textViewportLayoutController
         let anchor = viewport.viewportRange.flatMap { range -> (any NSTextLocation, CGFloat)? in
@@ -1161,9 +1180,13 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
                   fragment.state == .layoutAvailable else { return nil }
             return (range.location, fragment.layoutFragmentFrame.minY)
         }
-        // Finish the attributes-only update before TextKit can coalesce it with a character edit.
-        content.processEditing(for: backing, edited: .editedAttributes, range: changed,
-                               changeInLength: 0, invalidatedRange: changed)
+        // Rebuild the styled elements. Invalidating the layout alone reuses the old paragraphs.
+        content.performEditingTransaction {
+            for range in paragraphs {
+                content.processEditing(for: backing, edited: .editedAttributes, range: range,
+                                       changeInLength: 0, invalidatedRange: range)
+            }
+        }
         guard !content.hasEditingTransaction else { return }
         content.synchronizeTextLayoutManagers(nil)
         layoutStyledParagraphs(anchoredAt: anchor)
@@ -1501,20 +1524,24 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
         let newSize = min(max(size, 6), 72)
         let anchor = preservingViewport && (newSize != fontSize || tabWidthChanged) ? zoomAnchor() : nil
         fontSize = newSize
-        let font = fontSize == Self.defaultFontSize ? Self.defaultFont : MonospaceFont.regular.at(fontSize)
+        if sourceFaces.regular.pointSize != fontSize {
+            sourceFaces = fontSize == Self.defaultFontSize ? Self.defaultFaces : .init(size: fontSize)
+        }
+        let font = sourceFaces.regular
         self.font = font
 
         let paragraph = NSMutableParagraphStyle()
-        let lineHeight = (fontSize * 1.5).rounded()
+        let ascender = max(font.ascender, sourceFaces.bold.ascender)
+        let descender = min(font.descender, sourceFaces.bold.descender)
+        let naturalHeight = ascender.rounded() - descender.rounded()
+        let lineHeight = max((fontSize * 1.5).rounded(), naturalHeight)
         // TextKit puts the extra height from minimumLineHeight above the glyphs.
         // Move half of it below the glyphs while keeping the native row geometry.
-        let naturalHeight = font.ascender.rounded() - font.descender.rounded()
         textBaselineOffset = max(0, lineHeight - naturalHeight) / 2
         paragraph.minimumLineHeight = lineHeight
         paragraph.maximumLineHeight = lineHeight
         paragraph.tabStops = []
-        paragraph.defaultTabInterval = (String(repeating: " ", count: indentationSettings.width) as NSString)
-            .size(withAttributes: [.font: font]).width
+        paragraph.defaultTabInterval = sourceFaces.columnWidth * CGFloat(indentationSettings.width)
         defaultParagraphStyle = paragraph
         rebuildDiagnosticMessages()
         let range = NSRange(location: 0, length: textStorage?.length ?? 0)

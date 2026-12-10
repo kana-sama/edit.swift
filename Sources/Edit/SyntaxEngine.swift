@@ -70,6 +70,7 @@ struct SyntaxSnapshot: Sendable {
     let analysis: SyntaxAnalysis
     let coversDocument: Bool
     var tree: SyntaxEngine.Tree? = nil
+    var coveredRange: NSRange? = nil
 }
 
 struct SyntaxAnalysis: Sendable {
@@ -454,7 +455,8 @@ enum SyntaxEngine {
 
         guard let prefixTree = Tree(source: lines.substring(to: end), language: language, previous: nil),
               let spans = prefixTree.highlights(in: NSRange(location: 0, length: prefixTree.length)) else { return nil }
-        return SyntaxSnapshot(language: language, analysis: SyntaxAnalysis(spans: spans, brackets: .empty), coversDocument: false)
+        return SyntaxSnapshot(language: language, analysis: SyntaxAnalysis(spans: spans, brackets: .empty),
+                              coversDocument: false, coveredRange: NSRange(location: 0, length: end))
     }
 
     #if EDIT_AGENT_CHECKS

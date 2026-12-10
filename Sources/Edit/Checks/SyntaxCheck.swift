@@ -13,6 +13,8 @@ enum SyntaxCheck {
         app.workspaceHighlighting.setEnabled(false, for: .lsp, in: nil)
         defer { app.workspaceHighlighting.setEnabled(wasEnabled, for: .lsp, in: nil) }
 
+        try checkKeywordGeometry(in: app)
+        try checkKeywordUpdates(in: app)
         try await checkTyping(in: app, expiresForegroundParse: false, capture: capture)
         try await checkTyping(in: app, expiresForegroundParse: true)
         try await checkUnclosedRubyString(in: app)
@@ -78,6 +80,112 @@ enum SyntaxCheck {
                   "MonaspaceNeon-Regular" else {
             throw Failure("Expected the keyword weight to change in the layout while the identifier and backing text stay regular.")
         }
+    }
+
+    private static func checkKeywordGeometry(in app: Edit) throws {
+        let document = app.makeDocument()
+        defer { document.window.close() }
+        let editor = document.editor
+        document.window.setContentSize(NSSize(width: 320, height: 300))
+        document.window.layoutIfNeeded()
+        let source = "\tstruct данные := cafe\u{301} a\u{20e3} 漢字 🙂 -> return\n"
+        editor.string = source
+        document.setSyntaxLanguage(.odin)
+        guard let highlighting = editor.syntaxHighlighting, let manager = editor.textLayoutManager else {
+            throw Failure("Set up the native keyword geometry fixture.")
+        }
+        let length = source.utf16.count
+        let allBold = SyntaxSpan(start: 0, end: length, color: .keyword, isKeyword: true)
+        let firstKeyword = (source as NSString).range(of: "struct")
+        let secondKeyword = (source as NSString).range(of: "return")
+        let mixed = [firstKeyword, secondKeyword].map {
+            SyntaxSpan(start: $0.location, end: $0.upperBound, color: .keyword, isKeyword: true)
+        }
+        let fallback = (source as NSString).range(of: "a\u{20e3}")
+        for wraps in [false, true] {
+            editor.setWordWrap(wraps)
+            func apply(_ spans: [SyntaxSpan]) throws -> [NSTextLineFragment] {
+                highlighting.install(.init(language: .odin, analysis: .init(spans: spans, brackets: .empty),
+                                           coversDocument: true))
+                manager.ensureLayout(for: manager.documentRange)
+                guard let lines = manager.textLayoutFragment(for: manager.documentRange.location)?.textLineFragments,
+                      !lines.isEmpty else { throw Failure("Lay out the keyword geometry fixture.") }
+                return lines
+            }
+            let regular = try apply([])
+            if wraps && regular.filter({ $0.characterRange.length > 0 }).count < 2 {
+                throw Failure("Exercise an actual wrap boundary in the keyword geometry fixture.")
+            }
+            let regularRightEdge = manager.usageBoundsForTextContainer.maxX
+            for spans in [mixed, [allBold]] {
+                let styled = try apply(spans)
+                guard styled.count == regular.count,
+                      abs(manager.usageBoundsForTextContainer.maxX - regularRightEdge) < 0.01,
+                      let first = styled.first,
+                      (first.attributedString.attribute(.font, at: firstKeyword.location, effectiveRange: nil) as? NSFont)?.fontName
+                          == editor.sourceFaces.bold.fontName else {
+                    throw Failure("Keep the document width and the wrapped rows while applying the bold face.")
+                }
+                for (before, after) in zip(regular, styled) {
+                    let a = before.typographicBounds, b = after.typographicBounds
+                    guard before.characterRange == after.characterRange,
+                          abs(a.minX - b.minX) < 0.01, abs(a.width - b.width) < 0.01,
+                          abs(a.minY - b.minY) < 0.01, abs(a.height - b.height) < 0.01 else {
+                        throw Failure("Keep each native line in the same column and row when its weight changes.")
+                    }
+                    for offset in before.characterRange.location..<before.characterRange.upperBound {
+                        let a = before.locationForCharacter(at: offset)
+                        let b = after.locationForCharacter(at: offset)
+                        guard abs(a.x - b.x) < 0.01, abs(a.y - b.y) < 0.01 else {
+                            throw Failure("Keep the native caret geometry at source offset \(offset) when its weight changes.")
+                        }
+                    }
+                }
+                let fallbackFont = styled.first { NSLocationInRange(fallback.location, $0.characterRange) }?
+                    .attributedString.attribute(.font, at: fallback.location, effectiveRange: nil) as? NSFont
+                guard fallbackFont?.fontName == editor.sourceFaces.regular.fontName else {
+                    throw Failure("Keep the original font for a composed character that needs fallback.")
+                }
+            }
+        }
+    }
+
+    private static func checkKeywordUpdates(in app: Edit) throws {
+        let document = app.makeDocument()
+        defer { document.window.close() }
+        let editor = document.editor
+        let source = "struct Before {}\nordinary context\nstruct After {}\n"
+        editor.string = source
+        document.setSyntaxLanguage(.odin)
+        guard let highlighting = editor.syntaxHighlighting, let manager = editor.textLayoutManager else {
+            throw Failure("Set up native layout for keyword updates.")
+        }
+        let text = source as NSString
+        let keywords = [text.range(of: "struct"), text.range(of: "struct", options: .backwards)].map {
+            SyntaxSpan(start: $0.location, end: $0.upperBound, color: .keyword, isKeyword: true)
+        }
+        func fragment(at offset: Int) throws -> NSTextLayoutFragment {
+            guard let location = manager.location(manager.documentRange.location, offsetBy: offset),
+                  let fragment = manager.textLayoutFragment(for: location) else {
+                throw Failure("Find the native paragraph at offset \(offset).")
+            }
+            return fragment
+        }
+        highlighting.install(.init(language: .odin, analysis: .empty, coversDocument: true))
+        manager.ensureLayout(for: manager.documentRange)
+        let context = try fragment(at: text.range(of: "ordinary").location)
+        highlighting.install(.init(language: .odin, analysis: .init(spans: keywords, brackets: .empty), coversDocument: true))
+        manager.ensureLayout(for: manager.documentRange)
+        guard try fragment(at: text.range(of: "ordinary").location) === context else {
+            throw Failure("Reuse the unchanged paragraph between distant keyword weight changes.")
+        }
+
+        let later = text.lineRange(for: keywords[1].range)
+        highlighting.install(.init(language: .odin, analysis: .init(spans: [keywords[1]], brackets: .empty),
+                                   coversDocument: false, coveredRange: later))
+        highlighting.displaySemanticForCheck([])
+        manager.ensureLayout(for: manager.documentRange)
+        try checkKeywordWeight(in: editor, manager: manager, keyword: "struct", identifier: "Before", bold: true)
     }
 
     private static func checkTyping(in app: Edit, expiresForegroundParse: Bool,
