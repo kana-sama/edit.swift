@@ -5,10 +5,12 @@ Read this before building or launching for agent checks or changing the build an
 ## Commands
 
 - `./script/build` builds the development app incrementally. Use `./script/build release` for an optimized build.
+- `./script/build release --background` prepares the default installable release in the background. Its log is `.local/release-jobs/background.log`. Review and agent output overrides are cleared for this build.
 - `./script/run` launches the interactive app for owner use and review.
 - `./script/check [screenshot-path]` runs the general native suite without activating the app. Pass a path to capture the window. Live language-server scenarios have separate `--only` commands below.
 - `./script/install [directory]` installs the release app bundle and leaves bundles with unrelated identifiers untouched.
 - `./script/check-install-cache` installs to a temporary directory from a terminal, then a pipe, then a terminal again, with an optimized agent build after the first install. Each install uses a fresh bundle directory so the check exercises SwiftPM's compiler cache.
+- `./script/check-release-jobs` checks supersession, installation priority and reuse with disposable build processes.
 
 SwiftPM builds and links the Edit executable and the pinned SwiftTerm dependency. The build script packages the resulting product and resources in the signed application bundle. The pinned Tree-sitter runtime and grammars build into a native library cached per SDK, compiler and target. The same C header defines the entry point used by the library and the editor. The build reuses SwiftPM checkouts and products and the syntax library in `.local/swift-sdk`, and reuses the signed bundle when its inputs match. Use the default debug build during development and an optimized build when measuring runtime or launch performance.
 
@@ -27,7 +29,7 @@ Use separate fresh directories via `EDIT_BUILD_DIR` and `EDIT_SDK_CACHE_DIR` to 
 ## Focused checks
 
 - `./script/check --only restart` publishes a second editor module at the disposable agent bundle's launch path and runs Hot Swap Edit from Command Mode. It checks the same windows and shell in the replacement editor, including input and output after the update.
-- `./script/check --only full-restart` chooses Restart Edit in the menu and verifies that a new process restores the session. It checks session-save and launch failures in the original process.
+- `./script/check --only full-restart` exercises Restart Edit from the menu and the incompatible hot swap alert. It checks cancellation, session-save and launch failures, and restoration in a new process.
 - `./script/check --only process-metrics [screenshot-path]` checks the editor process tree, per-server attribution, background history on first presentation, and the Terminals card's Stop action. The optional PNG captures the cards with live measurements.
 - `./script/check --only editor [screenshot-path]` checks editing, multiple carets, viewport resizing, zoom, word wrap, and active-line painting. The optional PNG captures the initial editor fixture. The `-word-wrap.png` and `-word-wrap-sidebar.png` captures show the wrapped buffer at two widths.
 - `./script/check --only syntax [screenshot-path]` checks bundled grammars, first-frame drawing, and Tree-sitter-only editing in every syntax mode while a background result is held. With a screenshot path it captures the first edited JSON frame, plus `-starting.png` before typing and `-settled.png` after the background result arrives.

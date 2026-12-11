@@ -4,10 +4,14 @@ cd "$(dirname "$0")/.."
 source script/app-bundle.sh
 
 configuration="${1:-debug}"
+if [[ "$configuration" == release && "${2:-}" == --background && $# == 2 ]]; then
+    exec ./script/release-job background
+fi
 case "$configuration" in
     debug|release) ;;
-    *) printf 'Usage: %s [debug|release]\n' "$0" >&2; exit 2 ;;
+    *) printf 'Usage: %s [debug|release [--background]]\n' "$0" >&2; exit 2 ;;
 esac
+if (( $# > 1 )); then printf 'Unexpected build argument: %s\n' "$2" >&2; exit 2; fi
 
 build_dir="${EDIT_BUILD_DIR:-$PWD/.build}"
 sdk_cache="${EDIT_SDK_CACHE_DIR:-$PWD/.local/swift-sdk}"
@@ -74,6 +78,9 @@ build_fingerprint() (
 )
 
 fingerprint="$(build_fingerprint)"
+if [[ "$configuration" == release && "${EDIT_RELEASE_MANAGED:-}" != 1 ]]; then
+    exec ./script/release-job build "$commit_id" "$fingerprint" "$build_dir/app/release/$bundle_name.app"
+fi
 product="EditCore${fingerprint%% *}"
 product="${product:0:24}"
 host_version="$(

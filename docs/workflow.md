@@ -64,6 +64,8 @@ Check the final history and current working state after any amend or squash. Ver
 
 ## Launch command
 
+Once a feature is verified and committed, run `./script/build release --background`. This prepares the regular release bundle for the owner's next `./script/install`. The command returns after scheduling, so the review handoff can proceed while the release compiles. A newer revision supersedes older release jobs, and installation takes precedence over background work. See the [release build workflow](features/release-prebuild/spec.md).
+
 For runnable changes, retain a normal `Edit.app` built from the intended sources. To build directly into the handoff location, set `EDIT_BUILD_DIR` to a review-specific directory and reuse the SDK cache. An existing signed review bundle can serve again when its build inputs match. Keep it available after subsequent builds.
 
 Give a copy-paste `open` command that launches the retained bundle directly. Use a `bash` code block with an absolute, quoted `.app` path and no prompt or placeholders. Give a separate command for each review target. When asking the owner to test, state what to check.

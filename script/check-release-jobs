@@ -1,0 +1,214 @@
+#!/usr/bin/env python3
+"""Check release scheduling with disposable builders and a separate compiler process group."""
+
+import fcntl
+import os
+from pathlib import Path
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+
+
+def wait_for(description, predicate, timeout=10):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if predicate():
+            return
+        time.sleep(0.025)
+    raise AssertionError(description)
+
+
+def let_finish(job):
+    Path(f"run/{job}.finish").touch()
+
+
+def finish_requested(job):
+    return Path(f"run/{job}.finish").exists() or Path("run/stop").exists()
+
+
+def unlocked(path):
+    with path.open("r") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return True
+        except BlockingIOError:
+            return False
+
+
+def fixture_command():
+    job = os.environ["TEST_JOB"]
+    revision = os.environ["TEST_REVISION"]
+    build_dir = Path(os.environ.get("EDIT_BUILD_DIR", ".build")).resolve()
+    app = "Edit Agent.app" if os.environ.get("EDIT_AGENT_BUILD") == "1" else "Edit.app"
+    destination = build_dir / "app/release" / app
+    stamp = destination / "fixture-revision"
+    manager = "script/release-job"
+    if sys.argv[1:] == ["compiler"]:
+        # Compiler subprocesses can create a process group distinct from their driver.
+        os.setpgid(0, 0)
+        with Path(f"run/{job}.compiler").open("w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            Path(f"run/{job}.pid").write_text(str(os.getpid()))
+            Path(f"run/{job}.ready").touch()
+            wait_for("fixture compiler timed out", lambda: finish_requested(job), timeout=60)
+        return
+    if Path(sys.argv[0]).name == "install":
+        if os.environ.get("EDIT_RELEASE_MANAGED") != "1":
+            os.execv(manager, [manager, "install", *sys.argv[1:]])
+        Path(f"run/{job}.installing").touch()
+        subprocess.run(["script/build", "release"], check=True)
+        wait_for("fixture install timed out", lambda: finish_requested(job), timeout=60)
+        location = Path(sys.argv[1])
+        location.mkdir(exist_ok=True)
+        (location / "installed").write_text(stamp.read_text())
+        return
+    assert sys.argv[1:] == ["release"], sys.argv
+    if os.environ.get("EDIT_RELEASE_MANAGED") != "1":
+        Path(f"run/{job}.requested").touch()
+        command = [manager, "build", revision, revision, str(destination)]
+        if os.environ.get("TEST_BACKGROUND"):
+            if os.environ.get("TEST_DELAY_FINGERPRINT"):
+                wait_for("release the simulated fingerprint", lambda: finish_requested(job))
+            result = subprocess.run(command)
+            Path(f"run/{job}.finished").touch()
+            sys.exit(result.returncode)
+        os.execv(manager, command)
+    if stamp.exists() and stamp.read_text() == revision:
+        return
+    compiler = subprocess.Popen([sys.executable, sys.argv[0], "compiler"])
+    if compiler.wait() != 0 or Path("run/stop").exists():
+        sys.exit(1)
+    destination.mkdir(parents=True, exist_ok=True)
+    stamp.write_text(revision)
+    Path(f"run/{job}.published").touch()
+
+
+def check_jobs(source):
+    Path("run").mkdir()
+    scripts = Path("script")
+    scripts.mkdir()
+    shutil.copy2(source / "release-job", scripts)
+    for name in ("build", "install"):
+        shutil.copy2(source / "check-release-jobs", scripts / name)
+    processes = []
+
+    def launch(job, revision, command, stdout=None, **settings):
+        env = {key: value for key, value in os.environ.items() if not key.startswith("EDIT_")}
+        env.update(TEST_JOB=job, TEST_REVISION=revision, **settings)
+        process = subprocess.Popen(command, env=env, stdout=stdout)
+        processes.append(process)
+        return process
+
+    def background(job, revision, **settings):
+        process = launch(job, revision, ["script/release-job", "background"], stdout=subprocess.DEVNULL,
+                         TEST_BACKGROUND="1", **settings)
+        assert process.wait(timeout=5) == 0, f"background request failed: {job}"
+
+    def ready(job):
+        wait_for(f"{job} did not start compiling", Path(f"run/{job}.ready").exists)
+
+    def stopped(job):
+        wait_for(f"{job} left a compiler running in a separate process group",
+                 lambda: unlocked(Path(f"run/{job}.compiler")))
+
+    try:
+        # A background request must also normalize the settings of a retained review build.
+        background("old", "revision-a", EDIT_BUILD_DIR=str(Path("review").resolve()), EDIT_AGENT_BUILD="1")
+        ready("old")
+        background("current", "revision-b", EDIT_BUILD_DIR=str(Path("review").resolve()), EDIT_AGENT_BUILD="1")
+        ready("current")
+        stopped("old")
+        let_finish("current")
+        wait_for("new release was not published", Path("run/current.published").exists)
+        default_stamp = Path(".build/app/release/Edit.app/fixture-revision")
+        assert default_stamp.read_text() == "revision-b", "background release missed the install cache"
+        assert not Path("review/app/release/Edit.app").exists(), "background release overwrote the review app"
+        assert not Path("run/old.published").exists(), "superseded release was published"
+        background("stale-request", "revision-a", TEST_DELAY_FINGERPRINT="1")
+        wait_for("hold an older request before admission", Path("run/stale-request.requested").exists)
+        let_finish("cached")
+        cached = launch("cached", "revision-b", ["script/install", "Applications"])
+        assert cached.wait(timeout=10) == 0
+        assert Path("Applications/installed").read_text() == "revision-b"
+        assert not Path("run/cached.ready").exists(), "install recompiled the completed release"
+        let_finish("stale-request")
+        wait_for("retire the delayed request", Path("run/stale-request.finished").exists)
+        assert not Path("run/stale-request.ready").exists(), "a pre-install request compiled after installation"
+
+        background("outdated", "revision-c")
+        ready("outdated")
+        # Keep the install open after its cache hit, through the simulated copy.
+        install = launch("priority", "revision-b", ["script/install", "Applications"])
+        wait_for("install did not take priority", Path("run/priority.installing").exists)
+        stopped("outdated")
+        background("during-install", "revision-d")
+        wait_for("background did not reach admission", Path("run/during-install.requested").exists)
+        assert not unlocked(Path(".local/release-jobs/admission.lock")), "install released admission before publication"
+        assert not Path("run/during-install.ready").exists(), "background compilation preempted install"
+        let_finish("during-install")
+        let_finish("priority")
+        assert install.wait(timeout=10) == 0
+        wait_for("finish the request made during installation", Path("run/during-install.finished").exists)
+        assert Path("Applications/installed").read_text() == "revision-b"
+        assert not Path("run/outdated.published").exists()
+
+        direct = launch("direct", "revision-e", ["script/build", "release"],
+                        EDIT_BUILD_DIR=str(Path("manual").resolve()))
+        ready("direct")
+        queued = launch("queued", "revision-e", ["script/build", "release"],
+                        EDIT_BUILD_DIR=str(Path("another-release").resolve()))
+        tickets = Path(".local/release-jobs")
+        wait_for("register the release waiting to compile", lambda: len(list(tickets.glob("job-*"))) == 2)
+        let_finish("manual-install")
+        install = launch("manual-install", "revision-f", ["script/install", "Applications"])
+        assert install.wait(timeout=10) == 0, "install did not finish after cancelling a manual release"
+        stopped("direct")
+        assert direct.wait(timeout=10) != 0, "cancelled manual release reported success"
+        assert queued.wait(timeout=10) != 0 and not Path("run/queued.ready").exists(), "queued release ran after install"
+        assert Path("Applications/installed").read_text() == "revision-f"
+
+        # An interrupted compiler must release the coordinator for the next request.
+        broken = launch("broken", "revision-g", ["script/build", "release"])
+        ready("broken")
+        os.kill(int(Path("run/broken.pid").read_text()), signal.SIGKILL)
+        assert broken.wait(timeout=10) != 0
+        let_finish("recovered")
+        recovered = launch("recovered", "revision-h", ["script/build", "release"])
+        assert recovered.wait(timeout=10) == 0
+        assert default_stamp.read_text() == "revision-h"
+
+        orphan = launch("orphan", "revision-i", ["script/build", "release"])
+        ready("orphan")
+        orphan.kill()
+        orphan.wait(timeout=5)
+        let_finish("after-crash")
+        install = launch("after-crash", "revision-j", ["script/install", "Applications"])
+        assert install.wait(timeout=10) == 0, "install stalled after its predecessor lost the supervisor"
+        stopped("orphan")
+        assert Path("Applications/installed").read_text() == "revision-j"
+    finally:
+        Path("run/stop").touch()
+        for lock in Path("run").glob("*.compiler"):
+            stopped(lock.stem)
+        for process in processes:
+            if process.poll() is None:
+                process.terminate()
+            process.wait(timeout=5)
+
+
+if __name__ == "__main__":
+    if Path(sys.argv[0]).name in ("build", "install"):
+        fixture_command()
+    else:
+        origin = Path.cwd()
+        source = Path(__file__).resolve().parent
+        with tempfile.TemporaryDirectory(prefix="edit-release-jobs-") as fixture:
+            try:
+                os.chdir(fixture)
+                check_jobs(source)
+            finally:
+                os.chdir(origin)
+        print("Release scheduling, install priority and cache reuse passed.")

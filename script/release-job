@@ -1,0 +1,178 @@
+#!/usr/bin/python3
+"""Coordinate this checkout's release builds and give installation precedence."""
+
+import fcntl
+import json
+import os
+from pathlib import Path
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+
+
+state = Path(".local/release-jobs")
+latest = state / "latest-request"
+
+
+def enqueue_background():
+    env = os.environ.copy()
+    for key in ("EDIT_AGENT_BUILD", "EDIT_AGENT_CORE_GENERATION", "EDIT_BUILD_DIR",
+                "EDIT_SDK_CACHE_DIR", "EDIT_RELEASE_MANAGED"):
+        env.pop(key, None)
+    with tempfile.NamedTemporaryFile(dir=state, delete=False) as request:
+        token = Path(request.name).name
+        request.write(token.encode())
+    os.replace(request.name, latest)
+    env["EDIT_RELEASE_REQUEST"] = token
+    log = state / "background.log"
+    with log.open("ab") as output:
+        subprocess.Popen(["./script/build", "release"], env=env, start_new_session=True,
+                         stdin=subprocess.DEVNULL, stdout=output, stderr=output)
+    print(f"Release build queued. Log: {log}")
+
+
+def lock_now(file):
+    try:
+        fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return False
+    return True
+
+
+def send(pid, sig):
+    try:
+        os.kill(pid, sig)
+    except ProcessLookupError:
+        pass
+
+
+def stop_build(leader, ticket):
+    # SwiftPM also creates separate process groups. Stop each parent before
+    # enumerating its children so another compiler cannot escape teardown.
+    try:
+        if os.getsid(leader) != leader:
+            raise RuntimeError("Release worker lost its session identity")
+    except ProcessLookupError:
+        return
+    parents = {leader}
+    stopped = set()
+    try:
+        while parents:
+            for pid in parents:
+                send(pid, signal.SIGSTOP)
+                stopped.add(pid)
+            rows = subprocess.check_output(["/bin/ps", "-axo", "pid=,ppid="], text=True)
+            parents = {int(pid) for pid, parent in (row.split() for row in rows.splitlines())
+                       if int(parent) in stopped and int(pid) not in stopped}
+    finally:
+        for pid in stopped - {leader}:
+            send(pid, signal.SIGKILL)
+        # Let the shell run its EXIT trap to remove the unpublished bundle.
+        send(leader, signal.SIGTERM)
+        send(leader, signal.SIGCONT)
+    deadline = time.monotonic() + 2
+    while not lock_now(ticket):
+        if time.monotonic() >= deadline:
+            send(leader, signal.SIGKILL)
+            fcntl.flock(ticket, fcntl.LOCK_EX)
+            break
+        time.sleep(0.02)
+
+
+def retire_jobs(revision=None, key=None, paths=None):
+    duplicate = False
+    if paths is None:
+        paths = state.glob("job-*")
+    for path in paths:
+        try:
+            ticket = path.open()
+        except FileNotFoundError:
+            continue
+        with ticket:
+            if not lock_now(ticket):
+                previous = json.load(ticket)
+                if revision == previous["revision"]:
+                    if key == previous["key"]:
+                        duplicate = True
+                        continue
+                    if key[1] != previous["key"][1]:
+                        continue
+                stop_build(previous["pid"], ticket)
+            path.unlink(missing_ok=True)
+    return duplicate
+
+
+def worker(ticket_fd, admission_fd, revision, fingerprint, destination):
+    # Publish the actual session leader under the inherited admission lock. The
+    # build itself owns the ticket, even if its invoking terminal disappears.
+    with os.fdopen(int(admission_fd), "a"), os.fdopen(int(ticket_fd), "w", closefd=False) as ticket:
+        json.dump({"pid": os.getpid(), "revision": revision, "key": [fingerprint, destination]}, ticket)
+    os.set_inheritable(int(ticket_fd), True)
+    with (state / "compiler.lock").open("a") as compiler:
+        fcntl.flock(compiler, fcntl.LOCK_EX)
+        os.set_inheritable(compiler.fileno(), True)
+        os.execv("./script/build", ["./script/build", "release"])
+
+
+def coordinate(mode, args):
+    env = dict(os.environ, EDIT_RELEASE_MANAGED="1")
+    gate = state / "admission.lock"
+    with gate.open("a") as admission:
+        fcntl.flock(admission, fcntl.LOCK_EX)
+        if mode == "install":
+            latest.unlink(missing_ok=True)
+            retire_jobs()
+            env.pop("EDIT_AGENT_BUILD", None)
+            # Retain priority through publication of both the app and its launcher.
+            os.set_inheritable(admission.fileno(), True)
+            os.execve("./script/install", ["./script/install", *args], env)
+
+        revision, fingerprint, destination = args
+        request = env.get("EDIT_RELEASE_REQUEST")
+        if request:
+            try:
+                if latest.read_text() != request:
+                    return 0
+            except FileNotFoundError:
+                return 0
+        key = [fingerprint, str(Path(destination).resolve())]
+        if retire_jobs(revision, key) and request:
+            return 0
+        with tempfile.NamedTemporaryFile(prefix="job-", dir=state, delete=False) as ticket:
+            fcntl.flock(ticket, fcntl.LOCK_EX)
+            fds = (ticket.fileno(), admission.fileno())
+            process = subprocess.Popen([__file__, "worker", *map(str, fds), revision, *key],
+                                       pass_fds=fds, start_new_session=True, env=env)
+    path = Path(ticket.name)
+    try:
+        result = process.wait()
+        return result if result >= 0 else 128 - result
+    finally:
+        if process.poll() is None:
+            with gate.open("a") as admission:
+                fcntl.flock(admission, fcntl.LOCK_EX)
+                retire_jobs(paths=[path])
+            process.wait()
+        path.unlink(missing_ok=True)
+
+
+if __name__ == "__main__":
+    mode, *args = sys.argv[1:]
+    if mode == "install" and args:
+        args[0] = os.path.abspath(args[0])
+    os.chdir(Path(__file__).resolve().parent.parent)
+    state.mkdir(parents=True, exist_ok=True)
+    if mode == "worker":
+        worker(*args)
+    elif mode == "background":
+        enqueue_background()
+    elif mode in ("build", "install"):
+        signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
+        try:
+            sys.exit(coordinate(mode, args))
+        except KeyboardInterrupt:
+            sys.exit(130)
+    else:
+        sys.exit("Expected background, build or install.")

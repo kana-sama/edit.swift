@@ -1,5 +1,8 @@
 #!/bin/bash
 set -euo pipefail
+if [[ "${EDIT_RELEASE_MANAGED:-}" != 1 ]]; then
+    exec "$(dirname "$0")/release-job" install "$@"
+fi
 application_directory="${1:-$HOME/Applications}"
 mkdir -p "$application_directory"
 application_directory="$(cd "$application_directory" && pwd -P)"
