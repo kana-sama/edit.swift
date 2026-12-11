@@ -1752,13 +1752,16 @@ private final class SidebarFileTreeRow: NSTableRowView {
     }
 
     private static func chevrons(color: NSColor) -> (collapsed: NSImage?, expanded: NSImage?) {
-        let configuration = NSImage.SymbolConfiguration(pointSize: 10, weight: .semibold)
+        let configuration = NSImage.SymbolConfiguration(pointSize: NSFont.systemFontSize, weight: .semibold)
         func image(_ symbol: String) -> NSImage? {
             guard let glyph = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
                 .withSymbolConfiguration(configuration) else { return nil }
-            // Draw the semantic color into the symbol's mask to avoid AppKit applying a second tint.
-            return NSImage(size: glyph.size, flipped: false) { rect in
-                glyph.draw(in: rect)
+            // Align the visible arrow toward the name inside the same slot used for file icons.
+            let size = NSSize(width: SidebarFileTreeCell.iconSize, height: glyph.size.height)
+            return NSImage(size: size, flipped: false) { rect in
+                glyph.draw(in: NSRect(x: rect.maxX - glyph.size.width, y: rect.minY,
+                                      width: glyph.size.width, height: rect.height))
+                // Bake the semantic color into the mask so AppKit does not tint it a second time.
                 color.setFill()
                 rect.fill(using: .sourceIn)
                 return true

@@ -95,6 +95,30 @@ enum WorktreeCheck {
         try expect(abs(folderGlyphFrame.minX - fileGlyphFrame.minX) < 0.5 &&
                    abs(folderGlyphFrame.width - fileGlyphFrame.width) < 0.5,
                    "sibling folders and files use the same icon gutter (\(folderGlyphFrame) and \(fileGlyphFrame))")
+        // Measure the painted symbols. Equal button and image-view frames used to hide a much larger folder gap.
+        func gap(from view: NSView, to label: NSTextField) throws -> CGFloat {
+            let rect = tree.convert(view.bounds, from: view)
+            let bitmap = try require(tree.bitmapImageRepForCachingDisplay(in: rect), "render the outline icon")
+            tree.cacheDisplay(in: rect, to: bitmap)
+            func color(_ x: Int, _ y: Int) -> NSColor {
+                bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) ?? .clear
+            }
+            for x in (0..<bitmap.pixelsWide).reversed() {
+                for y in 1..<(bitmap.pixelsHigh - 1) {
+                    let ink = color(x, y), background = color(0, y)
+                    if abs(ink.redComponent - background.redComponent) > 0.12 {
+                        let right = rect.minX + CGFloat(x + 1) * rect.width / CGFloat(bitmap.pixelsWide)
+                        return tree.convert(label.bounds, from: label).minX - right
+                    }
+                }
+            }
+            throw Failure("the outline icon has visible ink")
+        }
+        let folderLabel = try require(cell(at: sources, in: tree)?.textField, "folder name")
+        let fileLabel = try require(fileCell.textField, "file name")
+        let folderGap = try gap(from: disclose, to: folderLabel)
+        let fileGap = try gap(from: fileIcon, to: fileLabel)
+        try expect(folderGap <= fileGap + 2, "folder and file symbols sit equally close to their names (\(folderGap), \(fileGap))")
         let folder = try require(tree.item(atRow: sources), "Sources folder item")
         tree.collapseItem(folder)
         tree.selectRowIndexes(IndexSet(integer: sources), byExtendingSelection: false)
