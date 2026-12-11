@@ -20,6 +20,34 @@ enum MultiCaretCheck {
             undo.endUndoGrouping()
         }
 
+        set("abc def", [range(1)])
+        window.layoutIfNeeded()
+        editor.revealNavigationSelection(range(1))
+        editor.textLayoutManager?.textViewportLayoutController.layoutViewport()
+        func optionClick(_ offset: Int) throws {
+            let rect = window.convertFromScreen(editor.firstRect(forCharacterRange: range(offset, 1), actualRange: nil))
+            let point = NSPoint(x: rect.minX + 0.1, y: rect.midY)
+            try expect(EditApplication.clickCursor(in: window, at: point, modifiers: .option) === NSCursor.iBeam,
+                       "Option uses the insertion cursor over selectable text")
+            guard let event = NSEvent.mouseEvent(with: .leftMouseDown, location: point, modifierFlags: .option,
+                                                 timestamp: 0, windowNumber: window.windowNumber, context: nil,
+                                                 eventNumber: 0, clickCount: 1, pressure: 1) else { throw Failure("make an Option-click") }
+            editor.mouseDown(with: event)
+        }
+        try optionClick(3)
+        try optionClick(5)
+        try expect(editor.caretSelections == [range(1), range(3), range(5)], "Option-click adds carets in click order")
+        try optionClick(3)
+        try expect(editor.caretSelections == [range(1), range(5)], "Option-click removes an existing secondary caret")
+        editor.undoSelection(nil)
+        try expect(editor.caretSelections == [range(1), range(3), range(5)], "selection Undo restores the removed caret")
+        try optionClick(5)
+        try optionClick(1)
+        try optionClick(3)
+        try expect(editor.caretSelections == [range(3)], "removing the primary keeps a surviving caret and preserves the last one")
+        edit { editor.insertText("!", replacementRange: range(NSNotFound)) }
+        try expect(editor.string == "abc! def", "typing affects only the surviving caret")
+
         set("apple pear", [range(2)])
         editor.selectNextOccurrence(nil)
         try expect(editor.caretSelections == [range(0, 5)], "Command-D first selects the current word")

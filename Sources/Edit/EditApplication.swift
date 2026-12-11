@@ -10,6 +10,10 @@ typealias EditApplication = EditHost.EditApplication
 @MainActor
 extension EditApplication {
     static func clickCursor(in window: NSWindow, at location: NSPoint) -> NSCursor? {
+        clickCursor(in: window, at: location, modifiers: NSApp.currentEvent?.modifierFlags ?? NSEvent.modifierFlags)
+    }
+
+    static func clickCursor(in window: NSWindow, at location: NSPoint, modifiers: NSEvent.ModifierFlags) -> NSCursor? {
         guard let content = window.contentView, let root = content.superview,
               root.bounds.contains(root.convert(location, from: nil)) else { return nil }
         // Full-size content can draw behind the titlebar. That text does not own its cursor.
@@ -47,6 +51,7 @@ extension EditApplication {
                 return text.pointerCursor(atWindowPoint: location)
             case let editor as EditorTextView:
                 if titlebar { return .arrow }
+                if editor.isSelectable, modifiers.intersection([.command, .option, .shift, .control]) == .option { return .iBeam }
                 return editor.hasLanguageDefinitionLink(at: editor.convert(location, from: nil)) ? .pointingHand : nil
             case is NSTextView:
                 return background

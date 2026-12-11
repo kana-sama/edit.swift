@@ -4,7 +4,7 @@ Use multiple carets or selections to edit a document in one operation. TextKit s
 
 ## Commands
 
-- Option-Command-Up and Option-Command-Down add a caret at the corresponding column on the previous or next line. Option-click adds one at the pointer.
+- Option-Command-Up and Option-Command-Down add a caret at the corresponding column on the previous or next line. Over source text, holding Option keeps the text pointer. Option-click adds a caret or removes the one at that position when another caret remains. Removing the primary caret makes the last remaining selection primary. Selection Undo restores the removed caret.
 - Option-Shift-I places carets at the ends of selected lines and at the selection endpoint. A selection ending at the start of the next line excludes that line.
 - Command-D selects the current word or adds the next literal, case-sensitive occurrence. Command-K then Command-D replaces the newest selection with the next unselected occurrence. Shift-Command-L selects every nonoverlapping exact occurrence of the primary selection. Adjacent matches stay individually editable, including in Focus. Each replacement leaves a caret at its end. [VS Code selection merging](https://github.com/microsoft/vscode/blob/661626d0e72f97806550790a98fb87116c9db825/src/vs/editor/common/cursor/cursorCollection.ts#L174-L184)
 - Command-U and Shift-Command-U undo and redo selection changes for the current text. Escape keeps the primary selection when there are multiple carets and no expanded inline changes. The next Escape collapses that selection to its active end. An ordinary click resumes the native single selection.

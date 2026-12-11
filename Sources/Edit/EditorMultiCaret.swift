@@ -285,7 +285,15 @@ extension EditorTextView {
         let location = characterIndexForInsertion(at: convert(event.locationInWindow, from: nil))
         guard location != NSNotFound, location <= (textStorage?.length ?? 0),
               focusRanges?.contains(where: { $0.location <= location && location <= $0.upperBound }) ?? true else { return true }
-        setCaretSelections(caretSelections + [NSRange(location: location, length: 0)])
+        let caret = NSRange(location: location, length: 0)
+        var selections = caretSelections
+        if let index = selections.firstIndex(of: caret) {
+            guard selections.count > 1 else { return true }
+            selections.remove(at: index)
+        } else {
+            selections.append(caret)
+        }
+        setCaretSelections(selections)
         return true
     }
 

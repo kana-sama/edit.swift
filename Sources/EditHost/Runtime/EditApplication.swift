@@ -33,7 +33,7 @@ public final class EditApplication: NSApplication {
 
     public override func sendEvent(_ event: NSEvent) {
         switch event.type {
-        case .mouseMoved, .cursorUpdate, .mouseEntered, .mouseExited,
+        case .mouseMoved, .cursorUpdate, .mouseEntered, .mouseExited, .flagsChanged,
              .leftMouseDown, .leftMouseUp, .rightMouseUp, .otherMouseUp, .scrollWheel:
             break
         case .leftMouseDragged, .rightMouseDragged, .otherMouseDragged, .rightMouseDown:
