@@ -962,6 +962,11 @@ enum WorktreeCheck {
         try await waitForRows(["Delta.txt"], movement: "first Space expansion shows children")
     }
 
+    private final class DisclosureFrames: NSObject {
+        var onFrame: (() -> Void)?
+        @objc func tick(_ link: CADisplayLink) { onFrame?() }
+    }
+
     private static func checkFolderAnimation(in app: Edit, under directory: URL) async throws {
         guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
         let root = directory.appending(path: "Animation", directoryHint: .isDirectory)
@@ -1015,25 +1020,53 @@ enum WorktreeCheck {
         func siblingRow() -> NSTableRowView? {
             tree.rowView(atRow: tree.numberOfRows - 1, makeIfNecessary: false)
         }
-        func displayedY() -> CGFloat? {
-            guard let sibling = siblingRow() else { return nil }
-            return sibling.layer?.presentation()?.frame.minY ?? sibling.frame.minY
+        let screen = try require(window.screen ?? NSScreen.main, "display for the offscreen outline")
+        let frames = DisclosureFrames()
+        let link = screen.displayLink(target: frames, selector: #selector(DisclosureFrames.tick(_:)))
+        link.add(to: .main, forMode: .common)
+        defer { link.invalidate() }
+        func presentedFrame(of row: NSTableRowView?, in outline: CALayer) -> NSRect? {
+            guard let rowLayer = row?.layer?.presentation() else { return nil }
+            return outline.convert(rowLayer.bounds, from: rowLayer)
         }
-        func childrenMoveWithSibling(_ lastChild: NSTableRowView?) -> Bool {
-            guard let y = displayedY(), y > collapsedY + rowHeight && y < expandedY - rowHeight,
-                  let outlineLayer = tree.layer?.presentation(),
-                  let childLayer = lastChild?.layer?.presentation() else { return false }
-            let childBounds = outlineLayer.convert(childLayer.bounds, from: childLayer)
-            return abs(childBounds.maxY - y) < 0.5
+        func waitForFrame(_ detail: String, clicking: Bool = false, matching matches: @escaping (CALayer) -> Bool) async throws {
+            var observed = false
+            frames.onFrame = {
+                if !observed, let outline = tree.layer?.presentation() { observed = matches(outline) }
+            }
+            defer { frames.onFrame = nil }
+            if clicking { try clickChevron() }
+            try await waitFor(detail) { observed }
+        }
+        func checkMovement(expanding: Bool, lastChild: @escaping () -> NSTableRowView?) async throws {
+            let detail = expanding ? "the first native disclosure loads and slides the children and sibling together"
+                                   : "mouse collapse slides the children and sibling together"
+            var siblingFrames = 0, intermediateFrames = 0, pairedFrames = 0
+            var closestGap: CGFloat?
+            do {
+                try await waitForFrame(detail, clicking: true) { outline in
+                    sampleDisclosureCursor()
+                    guard tree.isItemExpanded(item) == expanding, let sibling = presentedFrame(of: siblingRow(), in: outline)
+                    else { return false }
+                    siblingFrames += 1
+                    guard sibling.minY > collapsedY + rowHeight, sibling.minY < expandedY - rowHeight else { return false }
+                    intermediateFrames += 1
+                    guard let child = presentedFrame(of: lastChild(), in: outline) else { return false }
+                    pairedFrames += 1
+                    let gap = abs(sibling.minY - child.maxY)
+                    closestGap = min(closestGap ?? gap, gap)
+                    return gap < 0.5
+                }
+            } catch {
+                throw Failure("\(detail) (expanded \(tree.isItemExpanded(item)), sibling frames \(siblingFrames), intermediate \(intermediateFrames), paired \(pairedFrames), closest gap \(closestGap.map { String(describing: $0) } ?? "unobserved"))")
+            }
         }
         func waitForExpandedViewport(width: CGFloat) async throws {
-            try await waitFor("present the expanded rows at the resized sidebar width") {
-                guard abs(clip.bounds.width - width) < 0.5, let outline = tree.layer?.presentation(),
-                      abs(outline.bounds.width - tree.bounds.width) < 0.5,
+            try await waitForFrame("present the expanded rows at the resized sidebar width") { outline in
+                guard abs(clip.bounds.width - width) < 0.5, abs(outline.bounds.width - tree.bounds.width) < 0.5,
                       let sibling = siblingRow(), let child = tree.rowView(atRow: childCount, makeIfNecessary: false),
-                      let siblingLayer = sibling.layer?.presentation(), let childLayer = child.layer?.presentation() else { return false }
-                let siblingFrame = outline.convert(siblingLayer.bounds, from: siblingLayer)
-                let childFrame = outline.convert(childLayer.bounds, from: childLayer)
+                      let siblingFrame = presentedFrame(of: sibling, in: outline),
+                      let childFrame = presentedFrame(of: child, in: outline) else { return false }
                 return abs(siblingFrame.width - sibling.frame.width) < 0.5 &&
                     abs(childFrame.width - child.frame.width) < 0.5 &&
                     abs(siblingFrame.minY - expandedY) < 0.5 && abs(childFrame.maxY - expandedY) < 0.5
@@ -1053,17 +1086,17 @@ enum WorktreeCheck {
                        "keyboard expansion or collapse updates row geometry immediately")
         }
 
-        try await waitFor("render the collapsed rows") { abs((displayedY() ?? -1) - collapsedY) < 0.5 }
-        sampleDisclosureCursor()
-        try clickChevron()
-        try await waitFor("the first native disclosure loads and slides the children and sibling together", interval: .milliseconds(5)) {
-            sampleDisclosureCursor()
-            return tree.isItemExpanded(item) && childrenMoveWithSibling(tree.rowView(atRow: childCount, makeIfNecessary: false))
+        try await waitForFrame("render both collapsed rows before the first disclosure") { outline in
+            guard let folder = presentedFrame(of: tree.rowView(atRow: 0, makeIfNecessary: false), in: outline),
+                  let sibling = presentedFrame(of: siblingRow(), in: outline) else { return false }
+            return abs(folder.maxY - collapsedY) < 0.5 && abs(sibling.minY - collapsedY) < 0.5
         }
+        sampleDisclosureCursor()
+        try await checkMovement(expanding: true) { tree.rowView(atRow: childCount, makeIfNecessary: false) }
         try checkViewportWidth()
-        try await waitFor("the expanded rows settle") {
+        try await waitForFrame("the expanded rows settle") { outline in
             sampleDisclosureCursor()
-            return abs((displayedY() ?? -1) - expandedY) < 0.5 && siblingRow()?.layer?.animationKeys()?.isEmpty != false
+            return abs((presentedFrame(of: siblingRow(), in: outline)?.minY ?? -1) - expandedY) < 0.5 && siblingRow()?.layer?.animationKeys()?.isEmpty != false
         }
 
         try checkViewportWidth()
@@ -1082,14 +1115,11 @@ enum WorktreeCheck {
         try await waitForExpandedViewport(width: clip.bounds.width)
 
         let lastChild = try require(tree.rowView(atRow: childCount, makeIfNecessary: false), "last expanded child")
-        try clickChevron()
-        try await waitFor("mouse collapse slides the children and sibling together", interval: .milliseconds(5)) {
+        try await checkMovement(expanding: false) { lastChild }
+        try await waitForFrame("the collapsed rows settle") { outline in
             sampleDisclosureCursor()
-            return !tree.isItemExpanded(item) && childrenMoveWithSibling(lastChild)
-        }
-        try await waitFor("the collapsed rows settle") {
-            sampleDisclosureCursor()
-            return abs((displayedY() ?? -1) - collapsedY) < 0.5 && siblingRow()?.layer?.animationKeys()?.isEmpty != false
+            return abs((presentedFrame(of: siblingRow(), in: outline)?.minY ?? -1) - collapsedY) < 0.5 &&
+                siblingRow()?.layer?.animationKeys()?.isEmpty != false
         }
         try expect(cursorImages == [.pointingHand] && !cursorUsesNativeFallback,
                    "stationary disclosure hover keeps one cursor through two native click animations")

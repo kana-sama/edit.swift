@@ -12,6 +12,7 @@ enum ScratchTreeCheck {
         }
         defer { try? FileManager.default.removeItem(at: root) }
 
+        try await checkDelayedScratchRows(in: app, folder: root.appending(path: "Delayed"))
         let store = app.scratchStore
         let members = try await [
             store.create(name: "Alpha.txt", text: "Alpha", format: FileFormat(), in: source).0,
@@ -212,6 +213,47 @@ enum ScratchTreeCheck {
         try expect(row(named: members[1].name, in: destTree) == nil, "remove the previous project's scratch rows on switching")
         let legacy = try JSONDecoder().decode(SidebarMode.self, from: Data(#""scratches""#.utf8))
         try expect(legacy == .worktree, "legacy scratch sidebars restore into Worktree")
+    }
+
+    private static func checkDelayedScratchRows(in app: Edit, folder: URL) async throws {
+        let branch = folder.appending(path: "Branch", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: branch, withIntermediateDirectories: true)
+        try Data().write(to: branch.appending(path: "Child.txt"))
+        let document = app.makeDocument()
+        defer { document.window.close() }
+        document.setFolder(folder)
+        let browser = SidebarFileTree(document: document, app: app, mode: .worktree)
+        let host = try require(document.window.contentView, "host a native Worktree")
+        browser.view.frame = host.bounds
+        host.addSubview(browser.view)
+        document.window.setFrameOrigin(NSPoint(x: -10_000, y: -10_000))
+        document.window.orderBack(nil)
+        document.window.layoutIfNeeded()
+        browser.update(folder: folder, currentFile: nil)
+        browser.setActive(true)
+        let tree = browser.outline
+        try await waitFor("show the project before its first scratch result") { row(named: "Branch", in: tree) != nil }
+        let branchRow = try require(row(named: "Branch", in: tree), "the first folder can expand")
+        browser.toggleFolder(at: branchRow, animated: true)
+        try await waitFor("begin the first disclosure with the scratch result still pending") { row(named: "Child.txt", in: tree) != nil }
+        let reloads = browser.fullReloadCountForCheck
+        browser.updateScratches([], current: nil)
+        try expect(browser.fullReloadCountForCheck == reloads && row(named: "Child.txt", in: tree) != nil &&
+                   row(named: "Scratches", in: tree) == nil, "a delayed empty group preserves the native outline during disclosure")
+
+        let path = ScratchStore.folderPath(for: folder)
+        let first = ScratchFile(name: "First.txt", folderPath: path)
+        browser.updateScratches([first], current: nil)
+        let groupRow = try require(row(named: "Scratches", in: tree), "the first project scratch inserts the group")
+        tree.expandItem(tree.item(atRow: groupRow))
+        let expandedReloads = browser.fullReloadCountForCheck
+        let second = ScratchFile(name: "Second.txt", folderPath: path)
+        browser.updateScratches([first, second], current: nil)
+        try expect(browser.fullReloadCountForCheck == expandedReloads && row(named: second.name, in: tree) != nil &&
+                   row(named: "Child.txt", in: tree) != nil, "an expanded scratch group updates only its children")
+        browser.updateScratches([], current: nil)
+        try expect(row(named: "Scratches", in: tree) == nil && row(named: "Child.txt", in: tree) != nil,
+                   "removing the final scratch removes the group and keeps the open branch")
     }
 
     private static func click(_ row: Int, in tree: NSOutlineView, modifiers: NSEvent.ModifierFlags = []) throws {

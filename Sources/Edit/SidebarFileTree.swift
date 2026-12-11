@@ -148,6 +148,9 @@ final class SidebarFileTree: NSObject, NSOutlineViewDataSource, NSOutlineViewDel
 
     var view: NSView { container }
     var outline: NSOutlineView { tree }
+#if EDIT_AGENT_CHECKS
+    fileprivate(set) var fullReloadCountForCheck = 0
+#endif
     var isObservingWorktree: Bool { mode == .worktree && isActive }
     var showsHidden: Bool { worktreeSource?.showsHidden == true }
     var onDiscardSourceControlFile: ((SourceControlFileRestore) -> Void)?
@@ -357,7 +360,7 @@ final class SidebarFileTree: NSObject, NSOutlineViewDataSource, NSOutlineViewDel
     }
 
     private func installScratchFiles(_ files: [ScratchFile], current: UUID?, preserving selection: [RowID], forceReload: Bool = false) {
-        guard let scratchSource, root != nil else { return }
+        guard let scratchSource, let root else { return }
         let project = ScratchStore.folderPath(for: document.folderURL)
         let changed = scratchSource.replaceContents(files, project: project)
         guard changed || scratchGroup == nil || forceReload else {
@@ -378,7 +381,13 @@ final class SidebarFileTree: NSObject, NSOutlineViewDataSource, NSOutlineViewDel
         group.visibleChildren = group.children
         scratchGroup = group
         if current != nil || currentScratchID != nil { setScratchCurrent(current, reveal: true) }
-        reloadTree(keeping: selection)
+        // The virtual group is always the last project child when present.
+        let visible = visibleScratchGroup != nil
+        if forceReload || (root.visibleChildren.last === group) != visible {
+            reloadTree(keeping: selection)
+        } else if visible && (tree.isItemExpanded(group) || expanded.contains(id)) {
+            reloadChildren(of: group, keeping: selection)
+        }
     }
 
     func updateScratchCurrent(_ id: UUID?, reveal: Bool) {
@@ -524,7 +533,10 @@ final class SidebarFileTree: NSObject, NSOutlineViewDataSource, NSOutlineViewDel
             if tree.isItemExpanded(item) { expanded.insert(item.id) }
             return
         }
-        let selection = selectedItems.map(\.id)
+        reloadChildren(of: item, keeping: selectedItems.map(\.id), firstLoad: firstLoad)
+    }
+
+    private func reloadChildren(of item: Item, keeping selection: [RowID], firstLoad: Bool = false) {
         reloading = true
         NSAnimationContext.runAnimationGroup { context in
             context.duration = 0
@@ -1500,6 +1512,13 @@ private final class SidebarFileTreeScrollView: NSScrollView {
 @MainActor
 private final class SidebarFileTreeOutline: NSOutlineView, NSMenuItemValidation {
     private static let leadingInset: CGFloat = 10
+
+#if EDIT_AGENT_CHECKS
+    override func reloadData() {
+        owner?.fullReloadCountForCheck += 1
+        super.reloadData()
+    }
+#endif
 
     private(set) var expandsWithoutAnimation = false
     private var pointerTrackingArea: NSTrackingArea?
