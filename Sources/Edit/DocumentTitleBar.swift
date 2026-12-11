@@ -13,6 +13,8 @@ final class DocumentTitleBar: NSObject, NSToolbarDelegate {
     private static let sidebarItemIdentifiers: [NSToolbarItem.Identifier] = [sidebarItemIdentifier, .sidebarTrackingSeparator]
     private static let inspectorItemIdentifiers: [NSToolbarItem.Identifier] = [.inspectorTrackingSeparator, inspectorSpacesItemIdentifier, .flexibleSpace]
     private static let panelButtonWidth: CGFloat = 26
+    private static let toolbarItemSpacing: CGFloat = 8
+    static let panelButtonSlotWidth = panelButtonWidth + toolbarItemSpacing
     private static let leadingInset: CGFloat = 8
     private static let itemSpacing: CGFloat = 7
     private static let iconWidth: CGFloat = 17
@@ -387,9 +389,9 @@ final class DocumentTitleBar: NSObject, NSToolbarDelegate {
         let controls = zoom.map { $0.convert($0.bounds, to: nil).maxX + 8 } ?? 84
         let button = document.languageFeatures.statusButton
         // Each accessory button reserves one native toolbar item gap.
-        let buttonSpacing: CGFloat = 8
+        let buttonSpacing = Self.toolbarItemSpacing
         let serverWidth = ceil(button.intrinsicContentSize.width) + buttonSpacing
-        let buttonSlot = Self.panelButtonWidth + buttonSpacing
+        let buttonSlot = Self.panelButtonSlotWidth
         let buttonsWidth = (sidebarHeaderVisible ? 0 : buttonSlot) + (terminalDocked ? 0 : buttonSlot)
         let iconSpacing = document.showsEmptyFolder ? 0 : Self.iconSpacing
         let width = max(0, floor(exposed.maxX - max(exposed.minX, controls) - 40 - iconSpacing - serverWidth - buttonsWidth))

@@ -167,8 +167,8 @@ final class SidebarMenuItem: NSToolbarItem {
 @MainActor
 final class DocumentSidebar: NSObject, NSMenuDelegate {
     private static let sidebarMenuItem = NSToolbarItem.Identifier("Edit.SidebarMenu")
-    // Leave room for the window controls, Worktree title and options button.
-    private static let minimumWidth: CGFloat = 208 + SidebarMenuItem.titleLeadingPadding
+    // Keep the pinned toggle, Worktree title and options visible beside the window controls.
+    private static let minimumWidth: CGFloat = 208 + SidebarMenuItem.titleLeadingPadding + DocumentTitleBar.panelButtonSlotWidth
     private static let maximumWidth: CGFloat = 650
     private static let headerInset: CGFloat = 10
 

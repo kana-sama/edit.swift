@@ -1223,9 +1223,16 @@ enum FindCheck {
         await Task.yield()
         try expect(abs(scroll.visibleContentOrigin.x - scrolled.x) < 1,
                    "reopening the sidebar preserves a nonzero horizontal scroll offset")
-        let reopenedPicker = try sidebarMenu(in: window, showsTitle: true)
-        try expect(reopenedPicker !== picker && !reopenedPicker.isHidden && reopenedPicker.view?.window === window,
-                   "reopening the sidebar installs a visible menu")
+        let reopened = try sidebarMenu(in: window, showsTitle: true)
+        let button = try require(reopened.modePicker, "the reopened sidebar has a native mode picker")
+        try expect(window.toolbar?.visibleItems?.contains(reopened) == true && button.window === window &&
+                   button.isEnabled && !button.isHiddenOrHasHiddenAncestor && !button.bounds.isEmpty &&
+                   button.visibleRect.contains(button.bounds) && button.menu === reopened.menu,
+                   "reopening the narrow sidebar keeps the mode picker visible and usable (width \(sidebar.frame.width))")
+        let worktree = try require(reopened.menu.item(withTitle: "Worktree"), "the reopened picker offers Worktree")
+        try expect(worktree.isEnabled, "Worktree is available in the reopened picker")
+        reopened.menu.performActionForItem(at: reopened.menu.index(of: worktree))
+        try expect(document.sidebarMode == .worktree, "switching modes works after reopening the narrow sidebar")
     }
 
     private static func resultAction(in cell: SidebarActionResultCell, named name: String) throws -> NSButton {
@@ -1557,18 +1564,31 @@ enum FindCheck {
         try expect(descendant(of: restoredSidebar, type: SidebarActionResultTable.self) == nil,
                    "restoring Worktree does not construct the Search panel")
         let restoredOutline = try require(restored.worktreeSidebar?.outline, "find the restored Worktree outline")
+        let (global, _) = try await app.scratchStore.create(name: "Folderless Sidebar.txt", text: "Global scratch",
+                                                           format: FileFormat(), in: nil)
         restored.window.makeFirstResponder(restoredOutline)
         restored.setFolder(nil)
-        try expect(restored.isSidebarVisible && restored.sidebarMode == .search &&
-                   restored.window.firstResponder is FindFieldTextView &&
+        try expect(restored.isSidebarVisible && restored.sidebarMode == .worktree &&
+                   restored.window.firstResponder === restoredOutline &&
                    restoredSplit.splitViewItems[0].viewController.view === restoredSidebar,
-                   "losing the folder switches to Search in the existing sidebar and moves focus to Find")
+                   "closing the folder keeps the existing Worktree and its keyboard focus")
+        try await waitUntil("the folderless Worktree offers its global scratches") {
+            ScratchTreeCheck.row(named: "Scratches", in: restoredOutline) != nil
+        }
+        let group = try require(ScratchTreeCheck.row(named: "Scratches", in: restoredOutline), "global scratch group")
+        restoredOutline.expandItem(restoredOutline.item(atRow: group))
+        let scratchRow = try require(ScratchTreeCheck.row(named: global.name, in: restoredOutline), "global scratch row")
+        restoredOutline.selectRowIndexes(IndexSet(integer: scratchRow), byExtendingSelection: false)
+        restored.worktreeSidebar?.activateSelection()
+        try await waitUntil("opening the global scratch from Worktree focuses its buffer") {
+            restored.scratchFile?.id == global.id && restored.window.firstResponder === restored.editor
+        }
 
         document.setFolder(nil)
         let currentMenu = try sidebarMenu(in: window, showsTitle: true).menu
-        try expect(currentMenu.item(withTitle: "Worktree")?.isEnabled == false &&
+        try expect(currentMenu.item(withTitle: "Worktree")?.isEnabled == true &&
                    currentMenu.item(withTitle: "Worktree")?.isHidden == false,
-                   "losing the open folder leaves a disabled Worktree option")
+                   "the folderless sidebar keeps Worktree available for global scratches")
         document.windowDidExitFullScreen(Notification(name: NSWindow.didExitFullScreenNotification, object: window))
         try checkHeader()
     }

@@ -242,7 +242,7 @@ enum ScratchTreeCheck {
                                               clickCount: 1, pressure: 1), "the outline mouse event is available")
     }
 
-    private static func row(named name: String, in tree: NSOutlineView) -> Int? {
+    static func row(named name: String, in tree: NSOutlineView) -> Int? {
         (0..<tree.numberOfRows).first { title(at: $0, in: tree) == name }
     }
 
