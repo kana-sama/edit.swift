@@ -2,6 +2,12 @@ import AppKit
 
 @MainActor
 final class FindDecorations {
+    private static let activeOutline = NSColor(name: nil) { appearance in
+        appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+            ? NSColor(srgbRed: 1, green: 0.82, blue: 0.36, alpha: 1)
+            : NSColor(srgbRed: 0.58, green: 0.23, blue: 0.02, alpha: 1)
+    }
+
     private struct OverlayMatches {
         var snapshot: String
         var ranges: [NSRange]
@@ -150,8 +156,8 @@ final class FindDecorations {
         let next = (matches + active).reduce(NSRect.null) { $0.union($1) }
         matchRects = matches
         activeRects = active
-        if !previous.isNull { editor.setNeedsDisplay(previous) }
-        if !next.isNull && previous != next { editor.setNeedsDisplay(next) }
+        if !previous.isNull { editor.setNeedsDisplay(previous.insetBy(dx: -2, dy: -2)) }
+        if !next.isNull && previous != next { editor.setNeedsDisplay(next.insetBy(dx: -2, dy: -2)) }
     }
 
     func drawHighlights(in dirtyRect: NSRect) {
@@ -161,8 +167,20 @@ final class FindDecorations {
             for rect in matchRects where rect.intersects(dirtyRect) { rect.intersection(dirtyRect).fill() }
         }
         if !activeRects.isEmpty {
-            NSColor.systemOrange.withAlphaComponent(0.55).setFill()
-            for rect in activeRects where rect.intersects(dirtyRect) { rect.intersection(dirtyRect).fill() }
+            NSGraphicsContext.saveGraphicsState()
+            NSBezierPath(rect: dirtyRect).addClip()
+            NSColor.systemOrange.withAlphaComponent(0.65).setFill()
+            Self.activeOutline.setStroke()
+            let damage = dirtyRect.insetBy(dx: -2, dy: -2)
+            for rect in activeRects where rect.intersects(damage) {
+                // AppKit paints its selection over the fill while the Find field has focus.
+                // Keep the full stroke outside that selection.
+                let outline = NSBezierPath(roundedRect: rect.insetBy(dx: -1, dy: -1), xRadius: 3, yRadius: 3)
+                outline.lineWidth = 2
+                outline.fill()
+                outline.stroke()
+            }
+            NSGraphicsContext.restoreGraphicsState()
         }
     }
 

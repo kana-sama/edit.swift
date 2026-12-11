@@ -761,7 +761,7 @@ enum FindCheck {
         }
 
         let words = ["use first", "use second", "use third", "use fourth"]
-        func hasPaint(active: Int, other: Int) -> Bool {
+        func hasPaint(active: Int, other: Int, checkingOutline: Bool = false) -> Bool {
             let bounds = clip.bounds
             guard let layer = clip.layer,
                   let bitmap = clip.bitmapImageRepForCachingDisplay(in: bounds),
@@ -773,22 +773,29 @@ enum FindCheck {
             context.translateBy(x: -rendered.bounds.minX, y: -rendered.bounds.minY)
             rendered.render(in: context)
 
-            func sample(_ index: Int) -> NSColor? {
+            func sample(_ index: Int, belowTop: CGFloat) -> NSColor? {
                 let offset = (editor.string as NSString).range(of: words[index]).location
                 guard offset != NSNotFound else { return nil }
                 let range = NSRange(location: offset, length: 2)
                 let screenRect = editor.firstRect(forCharacterRange: range, actualRange: nil)
                 let rect = clip.convert(window.convertFromScreen(screenRect), from: nil)
-                let point = NSPoint(x: rect.minX + 1, y: rect.minY + 1)
+                // The middle falls between the two monospaced glyphs, clear of the rounded corners.
+                let point = NSPoint(x: rect.midX, y: rect.minY + belowTop)
                 guard bounds.contains(point) else { return nil }
                 let x = Int((point.x - bounds.minX) * CGFloat(bitmap.pixelsWide) / bounds.width)
                 let y = Int((point.y - bounds.minY) * CGFloat(bitmap.pixelsHigh) / bounds.height)
                 return bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB)
             }
-            guard let current = sample(active), let passive = sample(other) else { return false }
-            return current.redComponent - current.greenComponent > 0.12 &&
-                passive.redComponent - passive.greenComponent < 0.12 &&
-                passive.redComponent - passive.blueComponent > 0.12
+            guard let current = sample(active, belowTop: 3), let passive = sample(other, belowTop: 3),
+                  passive.redComponent - passive.greenComponent < 0.12,
+                  passive.redComponent - passive.blueComponent > 0.12 else { return false }
+            if checkingOutline {
+                guard let edge = sample(active, belowTop: -1.5), let formerEdge = sample(other, belowTop: -1.5) else { return false }
+                return edge.redComponent - edge.blueComponent > 0.30 &&
+                    abs(edge.greenComponent - current.greenComponent) > 0.18 &&
+                    abs(formerEdge.redComponent - formerEdge.blueComponent) < 0.12
+            }
+            return current.redComponent - current.greenComponent > 0.12
         }
 
         document.performFind(.next)
@@ -796,6 +803,24 @@ enum FindCheck {
         table.selectRowIndexes(IndexSet(integer: 1), byExtendingSelection: false)
         try await waitUntil("the painted highlight moves to the selected row") { hasPaint(active: 1, other: 0) }
 
+        let first = NSRange(location: 0, length: 2)
+        let second = NSRange(location: (text as NSString).range(of: words[1]).location, length: 2)
+        window.makeFirstResponder(editor)
+        editor.setCaretSelections([first])
+        document.performFind(.find)
+        for appearance in [NSAppearance.Name.aqua, .darkAqua] {
+            window.appearance = NSAppearance(named: appearance)
+            try await waitUntil("outline the native in-buffer selection in \(appearance.rawValue)") {
+                editor.selectedRange() == first && hasPaint(active: 0, other: 1, checkingOutline: true)
+            }
+            document.performFind(.next)
+            try await waitUntil("move the outline and clear its old edge in \(appearance.rawValue)") {
+                editor.selectedRange() == second && hasPaint(active: 1, other: 0, checkingOutline: true)
+            }
+            document.performFind(.previous)
+        }
+        document.endBufferFind()
+        editor.setSelectedRange(NSRange(location: 0, length: 0))
         document.performFind(.previous)
         let viewport = try require(manager.textViewportLayoutController.viewportRange, "visible Rust text")
         manager.invalidateRenderingAttributes(for: viewport)
@@ -818,7 +843,7 @@ enum FindCheck {
             editor.scrollRangeToVisible(match)
             manager.textViewportLayoutController.layoutViewport()
             let rect = try require(editor.highlightRects(for: [match]).first, "lay out the scrolled match")
-            let sample = NSRect(x: rect.minX, y: rect.minY, width: 1, height: 1)
+            let sample = NSRect(x: rect.midX, y: rect.minY + 3, width: 1, height: 1)
             let bitmap = try require(editor.bitmapImageRepForCachingDisplay(in: sample), "capture the scrolled match")
             editor.cacheDisplay(in: sample, to: bitmap)
             let color = try require(bitmap.colorAt(x: 0, y: 0)?.usingColorSpace(.sRGB), "read the match background")
