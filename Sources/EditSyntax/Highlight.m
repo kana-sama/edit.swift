@@ -91,6 +91,17 @@ static const TSLanguage *languageForName(const char *name) {
     return NULL;
 }
 
+static const void *retainInjection(CFAllocatorRef allocator, const void *tree) { return ts_tree_copy(tree); }
+
+static void deleteInjection(void *tree) { ts_tree_delete(tree); }
+
+static void releaseInjection(CFAllocatorRef allocator, const void *tree) {
+    dispatch_async_f(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), (void *)tree, deleteInjection);
+}
+
+static const CFArrayCallBacks injectionOwnership = {0, retainInjection, releaseInjection, NULL, NULL};
+static const uint32_t injectionCacheBytes = 4 * 1024 * 1024;
+
 typedef struct {
     const uint16_t *units;
     uint32_t bytes;
@@ -101,6 +112,7 @@ typedef struct {
     void *context;
     // A viewport query can visit an injection before the complete query visits it.
     __unsafe_unretained NSMutableDictionary<NSString *, NSValue *> *trees;
+    __unsafe_unretained NSCache<NSString *, NSArray *> *injections;
     __unsafe_unretained NSIndexSet *makeExpansions;
     __unsafe_unretained NSData *includedRanges;
     bool previewPass;
@@ -723,8 +735,14 @@ static bool runGrammar(Input input, const char *name, NSString *directory, uint3
     const TSLanguage *language = languageForName(name);
     if (!language || cancelled(&input)) return false;
     // Only preview and full highlighting can revisit the same injection within an analysis.
-    NSString *key = depth > 0 && input.trees ? [NSString stringWithFormat:@"%u:%u:%s", offset, input.bytes, name] : nil;
+    // Only direct raw slices of the immutable Markdown or HTML revision share this cache.
+    // Inline Markdown is cheap and numerous. Its trees would evict nearby code blocks.
+    bool cacheable = input.injections && depth == 1 && input.bytes <= injectionCacheBytes &&
+                     strcmp(name, "markdown-inline") != 0;
+    NSString *key = depth > 0 && (input.trees || cacheable) ? [NSString stringWithFormat:@"%u:%u:%s", offset, input.bytes, name] : nil;
     TSTree *tree = key ? [input.trees[key] pointerValue] : NULL;
+    __attribute__((objc_precise_lifetime)) NSArray *cached = cacheable ? [input.injections objectForKey:key] : nil;
+    if (cached) tree = ts_tree_copy(CFArrayGetValueAtIndex((__bridge CFArrayRef)cached, 0));
     if (tree) {
         if (!input.previewPass) [input.trees removeObjectForKey:key];
     } else {
@@ -739,6 +757,11 @@ static bool runGrammar(Input input, const char *name, NSString *directory, uint3
         TSParseOptions options = {.payload = &input, .progress_callback = parseProgress};
         tree = ready ? ts_parser_parse_with_options(parser, NULL, text, options) : NULL;
         ts_parser_delete(parser);
+        if (tree && cacheable && !cancelled(&input)) {
+            const void *value = tree;
+            NSArray *entry = CFBridgingRelease(CFArrayCreate(NULL, &value, 1, &injectionOwnership));
+            if (entry) [input.injections setObject:entry forKey:key cost:input.bytes];
+        }
         if (tree && key && input.previewPass) input.trees[key] = [NSValue valueWithPointer:tree];
     }
     if (!tree) return false;
@@ -813,13 +836,22 @@ static TSPoint pointAtOffset(TSNode root, const uint16_t *units, uint32_t offset
 typedef struct {
     TSTree *tree;
     uint32_t markdownComment;
+    CFTypeRef injections;
 } SyntaxTree;
 
 static SyntaxTree *ownTree(TSTree *tree, uint32_t markdownComment) {
     if (!tree) return NULL;
     SyntaxTree *handle = malloc(sizeof(*handle));
-    if (handle) *handle = (SyntaxTree){tree, markdownComment};
-    else ts_tree_delete(tree);
+    if (handle) {
+        NSCache *injections = nil;
+        const TSLanguage *language = ts_tree_language(tree);
+        if (language == tree_sitter_markdown() || language == tree_sitter_html()) {
+            injections = [NSCache new];
+            injections.countLimit = 16;
+            injections.totalCostLimit = injectionCacheBytes;
+        }
+        *handle = (SyntaxTree){tree, markdownComment, CFBridgingRetain(injections)};
+    } else ts_tree_delete(tree);
     return handle;
 }
 
@@ -890,7 +922,8 @@ bool edit_syntax_tree_query_v2(const void *tree, const char *name, const char *q
         bool deferred = false;
         Input input = {.units = units, .bytes = count * 2u, .highlight = highlight, .bracket = bracket,
                        .cancelled = check, .context = context, .deferredQuery = cachedQueriesOnly ? &deferred : NULL,
-                       .languageScope = languageScope, .highlightLimit = count};
+                       .languageScope = languageScope, .highlightLimit = count,
+                       .injections = (__bridge NSCache *)handle->injections};
         TSTree *snapshot = ts_tree_copy(handle->tree);
         if (!snapshot) return false;
         Preview range = {start * 2u, end * 2u, NULL};
@@ -904,6 +937,7 @@ bool edit_syntax_tree_query_v2(const void *tree, const char *name, const char *q
 static void releaseSyntaxTree(void *context) {
     SyntaxTree *handle = context;
     ts_tree_delete(handle->tree);
+    if (handle->injections) CFRelease(handle->injections);
     free(handle);
 }
 

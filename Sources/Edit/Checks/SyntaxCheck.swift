@@ -46,6 +46,7 @@ enum SyntaxCheck {
         try checkKeywordWeight(in: editor, manager: manager, keyword: "fn", identifier: "main", bold: true)
         try await checkScrolling(document: document, manager: manager, language: .rust)
         try await checkScrolling(document: document, manager: manager, language: .zig)
+        try await checkScrolling(document: document, manager: manager, language: .markdown)
         editor.string = input
         document.setSyntaxLanguage(.plainText)
         try checkKeywordWeight(in: editor, manager: manager, keyword: "fn", identifier: "main", bold: false)
@@ -1172,11 +1173,13 @@ enum SyntaxCheck {
         let editor = document.editor
         document.window.appearance = NSAppearance(named: .darkAqua)
         guard let highlighting = editor.syntaxHighlighting else { throw Failure("Missing scroll syntax highlighting.") }
-        let count = language == .zig ? 8_000 : 2_400
-        let declaration = language == .zig ? "test \"scroll\" {\n" : "fn main() {\n"
-        let binding = language == .zig ? "const" : "let"
+        let usesZig = language == .zig || language == .markdown
+        let count = usesZig ? 8_000 : 2_400
+        let declaration = usesZig ? "test \"scroll\" {\n" : "fn main() {\n"
+        let binding = usesZig ? "const" : "let"
         let lines = (0..<count).map { "    \(binding) token_\($0) = \"sample\"; // comment \($0)\n" }
-        let input = declaration + lines.joined() + "}\n"
+        let block = declaration + lines.joined() + "}\n"
+        let input = language == .markdown ? "```zig\n" + block + "```\n" : block
         let text = input as NSString
         // Use a different mode first so the full-buffer installation requests an immediate result.
         document.setSyntaxLanguage(.plainText)

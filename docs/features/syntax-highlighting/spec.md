@@ -15,6 +15,8 @@ Keep unchanged tokens across the viewport and its query margin while editing. Pr
 
 When scrolling beyond the painted range, query the current tree within a short time budget and paint the new viewport before its first frame. Language assistance uses these same captures to recognize visible strings and comments immediately. Reuse that result in the deferred viewport update. If the current tree or its queries are unavailable within the budget, finish in the background. The foreground paint leaves paragraph layout and scroll position intact. Reuse valid foreground colors when TextKit displays a fragment again. Restore missing runs and apply updated token colors on the first frame.
 
+Markdown and HTML can reuse a directly embedded code block's parsed tree within the same revision. The cache accepts blocks up to 4 MiB of UTF-16 source. On a cold visit, after eviction, or for a block above that limit, finish a query that exhausts the foreground budget in the background.
+
 ## Tokenization during editing
 
 Tree-sitter highlighting must keep typing responsive and avoid visible flicker in every bundled language, including when LSP is disabled or unavailable. Use the active language's lexical and syntactic rules to determine token boundaries and roles, with enough context for incomplete input, multiline constructs, and injected languages. A shared implementation can use the appropriate grammar for each mode.
