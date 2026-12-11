@@ -25,7 +25,9 @@ enum FocusCheck {
         let commands = ControlCommand.fromMenu(menu)
         let enter = try require(commands.first { $0.item.action == #selector(Edit.focusSelection(_:)) })
         let leave = try require(commands.first { $0.item.action == #selector(Edit.exitFocus(_:)) })
-        try expect(enter.isAvailable(in: document, focus: nil), "Control offers Focus Selection")
+        let available = commands.filter { $0.isAvailable(in: document, focus: editor) }.map(\.result)
+        try expect(ControlMatching.rank(available, query: "focus", preferShorterTitles: true).first?.entry.id == enter.id,
+                   "typing focus in Command Mode selects Focus Selection")
         let activeColumns = editor.caretSelections.map { NSRange(location: editor.activeEnd(of: $0), length: 0) }
         enter.run(in: document)
         try expect(editor.focusRanges == [first, last] && editor.caretSelections == activeColumns,
