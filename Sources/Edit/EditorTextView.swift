@@ -76,7 +76,7 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
     var onFocusScopeChange: (() -> Void)?
     var onTextChange: (() -> Void)?
     var onNavigationSelectionChange: (() -> Void)?
-    var onNavigationTextEdit: ((NSRange) -> Void)?
+    let lineIndex = LineEditing.LineIndex()
     var onJJCompositionChange: (() -> Void)?
     var onConflictSelectionChange: (() -> Void)?
     var conflictEdits: [JJConflictEdit] = []
@@ -1803,6 +1803,7 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
 
     @objc private func storageDidEdit(_ notification: Notification) {
         guard let storage = notification.object as? NSTextStorage, storage.editedMask.contains(.editedCharacters) else { return }
+        lineIndex.invalidate(from: storage.editedRange.location)
         leanUnicodeInput = nil
         (enclosingScrollView as? EditorScrollView)?.liveResizeRow = nil
         let delta = storage.changeInLength
@@ -1852,7 +1853,6 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
             }
             editedDiagnostics = (errors, outputs, firstEdit)
         }
-        onNavigationTextEdit?(storage.editedRange)
         if !replacingConflictStructure, !conflictEdits.isEmpty {
             let range = storage.editedRange
             let previousLength = range.length - storage.changeInLength

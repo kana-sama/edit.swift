@@ -45,6 +45,31 @@ enum NavigationHistoryCheck {
 
         try await checkWindowIsolation(in: app, other: document, first: first,
                                        second: root.appending(path: "Other.txt"), text: text)
+        try checkEditedLinePositions(in: document)
+    }
+
+    private static func checkEditedLinePositions(in document: DocumentWindow) throws {
+        let editor = document.editor
+        let prefix = String(repeating: "source row\n", count: 10_000)
+        editor.string = prefix + "first\rsecond\u{2028}🧩last\n"
+        let boundary = prefix.utf16.count + "first\r".utf16.count
+        let target = NSRange(location: boundary + "second\u{2028}🧩".utf16.count, length: 4)
+        guard let selection = document.navigationLocation(at: target)?.selection,
+              let storage = editor.textStorage else { throw Failure("record a selection near the end of the large buffer") }
+        // Join the existing CR into a CRLF at the cached start of the next line.
+        storage.replaceCharacters(in: NSRange(location: boundary, length: 0), with: "\n")
+        document.restoreNavigationSelection(selection)
+        try expect(editor.selectedRange() == NSRange(location: target.location + 1, length: target.length),
+                   "replay the same logical line after joining a CRLF above the selection")
+        storage.deleteCharacters(in: NSRange(location: 0, length: prefix.utf16.count))
+        document.restoreNavigationSelection(selection)
+        try expect(editor.selectedRange() == NSRange(location: storage.length, length: 0),
+                   "clamp a removed line to the new end of the buffer")
+        let end = NSRange(location: storage.length, length: 0)
+        guard let last = document.navigationLocation(at: end)?.selection else { throw Failure("record a trailing empty line") }
+        storage.replaceCharacters(in: end, with: "new last line")
+        document.restoreNavigationSelection(last)
+        try expect(editor.selectedRange() == end, "restore the start of the former empty line")
     }
 
     private static func checkWindowIsolation(in app: Edit, other: DocumentWindow, first: URL, second: URL,

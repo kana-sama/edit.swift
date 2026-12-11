@@ -28,45 +28,31 @@ final class NavigationHistory {
         private let start: Position
         private let end: Position
         let isBackward: Bool
-        let anchor: LineEditing.LineAnchor
 
         fileprivate var line: Int { start.line }
 
-        init?(range: NSRange, in content: String, activeEnd: Int? = nil, previousAnchor: LineEditing.LineAnchor? = nil) {
-            self.init(range: range, in: content as NSString, activeEnd: activeEnd, previousAnchor: previousAnchor)
-        }
-
-        init?(range: NSRange, in text: NSString, activeEnd: Int? = nil, previousAnchor: LineEditing.LineAnchor? = nil) {
+        init?(range: NSRange, in text: NSString, activeEnd: Int?, lines: LineEditing.LineIndex) {
             guard range.location >= 0, range.location <= text.length,
                   range.length >= 0, range.length <= text.length - range.location else { return nil }
 
             let firstLine = LineEditing.line(at: range.location, in: text)
-            let firstLineNumber = LineEditing.lineNumber(at: firstLine.start, from: previousAnchor, in: text)
+            let firstLineNumber = lines.number(at: firstLine.start, in: text)
             let lastLine = LineEditing.line(at: range.upperBound, in: text)
-            anchor = .init(offset: firstLine.start, number: firstLineNumber)
             start = Position(line: firstLineNumber, column: range.location - firstLine.start)
-            end = Position(line: LineEditing.lineNumber(at: lastLine.start, from: anchor, in: text),
+            end = Position(line: lines.number(at: lastLine.start, in: text),
                            column: range.upperBound - lastLine.start)
             isBackward = range.length > 0 && activeEnd == range.location
         }
 
-        static func == (lhs: Selection, rhs: Selection) -> Bool {
-            lhs.start == rhs.start && lhs.end == rhs.end && lhs.isBackward == rhs.isBackward
-        }
-
-        func range(in content: String) -> NSRange {
-            let text = content as NSString
-            let startOffset = Self.offset(of: start, in: text)
-            let endOffset = Self.offset(of: end, in: text)
+        func range(in text: NSString, lines: LineEditing.LineIndex) -> NSRange {
+            let startOffset = offset(of: start, in: text, lines: lines)
+            let endOffset = end == start ? startOffset : offset(of: end, in: text, lines: lines)
             return NSRange(location: startOffset, length: max(0, endOffset - startOffset))
         }
 
-        private static func offset(of position: Position, in text: NSString) -> Int {
-            var line = LineEditing.line(at: 0, in: text)
-            for _ in 0..<position.line {
-                guard line.end > line.start, line.end > line.contentEnd else { return text.length }
-                line = LineEditing.line(at: line.end, in: text)
-            }
+        private func offset(of position: Position, in text: NSString, lines: LineEditing.LineIndex) -> Int {
+            guard let start = lines.start(of: position.line, in: text) else { return text.length }
+            let line = LineEditing.line(at: start, in: text)
             let offset = min(line.contentEnd, line.start + position.column)
             return offset > line.start && offset < text.length && (0xDC00...0xDFFF).contains(text.character(at: offset))
                 ? offset - 1 : offset

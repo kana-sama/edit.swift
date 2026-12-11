@@ -31,9 +31,49 @@ enum LineEditing {
         }
     }
 
-    struct LineAnchor {
-        let offset: Int
-        let number: Int
+    /// Logical line starts visited in this buffer, in native UTF-16 coordinates.
+    final class LineIndex {
+        private var starts = [0]
+
+        func invalidate(from offset: Int) {
+            // An edit at a line start can join its preceding CR to an inserted LF.
+            guard starts.count > 1, starts.last! >= offset else { return }
+            let keep = cachedLine(containing: max(0, offset - 1)) + 1
+            starts.removeSubrange(keep...)
+        }
+
+        func number(at lineStart: Int, in text: NSString) -> Int {
+            if lineStart < starts.last! { return cachedLine(containing: lineStart) }
+            while starts.last! < lineStart {
+                guard appendNextLine(in: text) else { break }
+            }
+            return starts.count - 1
+        }
+
+        private func cachedLine(containing offset: Int) -> Int {
+            var lower = 0
+            var upper = starts.count
+            while lower + 1 < upper {
+                let middle = lower + (upper - lower) / 2
+                if starts[middle] <= offset { lower = middle }
+                else { upper = middle }
+            }
+            return lower
+        }
+
+        func start(of number: Int, in text: NSString) -> Int? {
+            while starts.count <= number {
+                guard appendNextLine(in: text) else { return nil }
+            }
+            return starts[number]
+        }
+
+        private func appendNextLine(in text: NSString) -> Bool {
+            let line = LineEditing.line(at: starts.last!, in: text)
+            guard line.end > line.contentEnd else { return false }
+            starts.append(line.end)
+            return true
+        }
     }
 
     static func insertLine(_ text: NSString, selection: NSRange, above: Bool) -> Edit? {
@@ -128,27 +168,6 @@ enum LineEditing {
         var contentEnd = 0
         text.getLineStart(&start, end: &end, contentsEnd: &contentEnd, for: NSRange(location: index, length: 0))
         return Line(start: start, contentEnd: contentEnd, end: end)
-    }
-
-    static func lineNumber(at lineStart: Int, from anchor: LineAnchor?, in text: NSString) -> Int {
-        let reference = anchor.flatMap {
-            $0.offset <= text.length && abs($0.offset - lineStart) <= lineStart ? $0 : nil
-        }
-        var cursor = reference?.offset ?? 0
-        var number = reference?.number ?? 0
-        while cursor < lineStart {
-            let next = line(at: cursor, in: text).end
-            guard next > cursor else { break }
-            cursor = next
-            number += 1
-        }
-        while cursor > lineStart {
-            let previous = line(at: cursor - 1, in: text).start
-            guard previous < cursor else { break }
-            cursor = previous
-            number -= 1
-        }
-        return number
     }
 
     static func indentationEnd(in line: Line, text: NSString) -> Int {

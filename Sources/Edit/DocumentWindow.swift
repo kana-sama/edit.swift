@@ -121,7 +121,6 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
     let navigationHistory = NavigationHistory()
     var isReplayingNavigation = false
     private var navigationBufferID = UUID()
-    private var navigationSelectionAnchor: LineEditing.LineAnchor?
     private var restoringNavigationSelection = false
     private(set) var detectedIndentation = Indentation.standard
     private var untitledIndentation = IndentationOverride()
@@ -243,8 +242,7 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
             let caret = range ?? (markdownState.showsPreview ? markdownState.reading.map {
                 NSRange(location: min($0.sourceOffset, text.length), length: 0)
             } : nil) ?? editor.selectedRange()
-            selection = .init(range: caret, in: text, activeEnd: editor.activeEnd(of: caret), previousAnchor: navigationSelectionAnchor)
-            navigationSelectionAnchor = selection?.anchor
+            selection = .init(range: caret, in: text, activeEnd: editor.activeEnd(of: caret), lines: editor.lineIndex)
         } else {
             selection = nil
         }
@@ -253,8 +251,15 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
     }
 
     func restoreNavigationSelection(_ selection: NavigationHistory.Selection) {
-        guard hasTextDocument else { return }
-        applyNavigationSelection(selection.range(in: editor.sourceString), backward: selection.isBackward)
+        guard hasTextDocument, let text = editor.textStorage?.mutableString else { return }
+        let range: NSRange
+        if editor.renameRange == nil {
+            range = selection.range(in: text, lines: editor.lineIndex)
+        } else {
+            // History refers to the underlying source while TextKit displays the rename draft.
+            range = selection.range(in: editor.sourceString as NSString, lines: LineEditing.LineIndex())
+        }
+        applyNavigationSelection(range, backward: selection.isBackward)
     }
 
     func navigate(to caret: NSRange, from origin: NavigationHistory.Location?) {
@@ -553,13 +558,6 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
             titleBar.updateCaretPosition()
             if resolvedSyntaxLanguage == .lean { leanInfoview.refresh() }
             recordEditorSelection()
-        }
-        editor.onNavigationTextEdit = { [weak self] range in
-            guard let self else { return }
-            titleBar.invalidateCaretLine(from: range.location)
-            if let anchor = navigationSelectionAnchor, range.location <= anchor.offset {
-                navigationSelectionAnchor = nil
-            }
         }
         editor.onConflictSelectionChange = { [weak self] in self?.updateConflictControls() }
         editor.onFocusScopeChange = { [weak self] in
@@ -2901,8 +2899,6 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
         untitledIndentation = .init()
         untitledSaveCleanupEnabled = true
         if editor.renameRange != nil { _ = editor.onCancelSymbolRename?() }
-        navigationSelectionAnchor = nil
-        titleBar.invalidateCaretLine(from: 0)
         let projection = restoredConflicts.isEmpty
             ? JJConflictEdit.project(openingConflicts?.blocks ?? confirmedConflicts, in: text)
             : (text: text, edits: restoredConflicts)

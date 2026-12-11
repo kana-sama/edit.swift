@@ -5,6 +5,7 @@ Use **Go Back** with Control-Minus and **Go Forward** with Control-Shift-Minus. 
 ## Recording locations
 
 - Each window keeps its own history of up to 50 locations. Record explicit file opens, editor changes, primary selection changes and edits, and explicit navigation jumps within that window. Switching focus between windows leaves their histories independent. Discard a window's history when it closes.
+- Reuse logical line positions for the header and navigation history when moving between distant points in a large buffer. An edit preserves indexed lines before its first affected line boundary, including when the edit joins a CR and LF.
 - Compare selections by their first line. An update on the same line replaces the current location. An ordinary move or edit less than ten lines away also replaces it. A move of ten or more lines adds a stop. An explicit jump to a different line adds a stop even when the destination is nearby. Switching to another editor or file adds a stop. [VS Code selection comparison](https://github.com/microsoft/vscode/blob/main/src/vs/workbench/browser/parts/editor/textEditor.ts#L321-L352)
 - A definition jump records the clicked position and the destination. Selecting a row in a results sidebar only previews it. Activating a reference commits the navigation from the source symbol to the selected result. [Definition link](../lsp/spec.md#cmd-hover-and-cmd-click) · [References](../lsp/spec.md#references-in-the-sidebar)
 

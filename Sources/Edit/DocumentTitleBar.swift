@@ -30,7 +30,6 @@ final class DocumentTitleBar: NSObject, NSToolbarDelegate {
     private weak var folderWidth: NSLayoutConstraint?
     private weak var fileWidth: NSLayoutConstraint?
     private weak var pathWidth: NSLayoutConstraint?
-    private var caretLineAnchor: LineEditing.LineAnchor?
     private weak var revisionStatus: SourceControlRevisionBanner?
     private weak var conflictControls: JJConflictPanel?
     private weak var sidebar: DocumentSidebar?
@@ -508,10 +507,6 @@ final class DocumentTitleBar: NSObject, NSToolbarDelegate {
         return directory.hasSuffix("/") ? directory : directory + "/"
     }
 
-    func invalidateCaretLine(from offset: Int) {
-        if let anchor = caretLineAnchor, offset <= anchor.offset { caretLineAnchor = nil }
-    }
-
     func updateCaretPosition() {
         let width = caretLabel?.intrinsicContentSize.width
         updateCaretLabel()
@@ -531,8 +526,7 @@ final class DocumentTitleBar: NSObject, NSToolbarDelegate {
         let offset = editor.activeEnd(of: editor.selectedRange())
         guard (0...text.length).contains(offset) else { return }
         let line = LineEditing.line(at: offset, in: text)
-        let number = LineEditing.lineNumber(at: line.start, from: caretLineAnchor, in: text)
-        caretLineAnchor = .init(offset: line.start, number: number)
+        let number = editor.lineIndex.number(at: line.start, in: text)
         let prefix = NSRange(location: line.start, length: min(offset, line.contentEnd) - line.start)
         let column = text.substring(with: prefix).count + 1
         let value = ":\(number + 1):\(column)"
