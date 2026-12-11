@@ -1,5 +1,6 @@
 import AppKit
 import Darwin
+import EditHost
 
 @MainActor
 enum FullRestartCheck {
@@ -72,8 +73,26 @@ enum FullRestartCheck {
               try store.read()?.documents.last?.draft == "Untitled draft", !NSApp.isActive else {
             throw Failure("Keep the windows, editable buffers and draft when launching fails")
         }
-        try await runRestart()
-        throw Failure("The original process did not terminate after a full restart")
+        // Simulate a running host older than the signed bundle at the launch path.
+        let loader = EditorRuntimeLoader.shared
+        var originalHost = loader.buildInfo
+        originalHost["EditHostVersion"] = "older-host"
+        loader.install(app, buildInfo: originalHost)
+        var choices: [String] = []
+        app.confirmRestartForCheck = { alert in
+            choices = alert.buttons.map(\.title)
+            return .alertSecondButtonReturn
+        }
+        await app.replaceEditorRuntime()
+        guard choices == ["Restart Edit", "Cancel"], app.canRunEditorActions,
+              initial.editor.isEditable, draft.editor.isEditable, !initial.window.isVisible, !draft.window.isVisible else {
+            throw Failure("Offer Restart Edit and keep both editors usable after Cancel")
+        }
+
+        app.confirmRestartForCheck = { _ in .alertFirstButtonReturn }
+        await app.replaceEditorRuntime()
+        try await Task.sleep(for: .seconds(8))
+        throw Failure("Restart Edit in the hot swap alert did not launch the replacement")
     }
 
     private static func swap(_ first: URL, with second: URL) throws {

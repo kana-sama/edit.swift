@@ -94,6 +94,7 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
     var observeStartupPresentationForCheck: ((DocumentWindow) -> Void)?
     var observeOpenPresentationForCheck: ((DocumentWindow, Bool) -> Void)?
     var beforeCommitRuntimeForCheck: (() async -> Void)?
+    var confirmRestartForCheck: ((NSAlert) -> NSApplication.ModalResponse)?
     var receivedExternalOpenForCheck = 0
     var externalOpenIdleForCheck: Bool { externalRequests.isEmpty && !processingExternalRequests }
 #else
@@ -1161,18 +1162,19 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
 
     func replaceEditorRuntime() async {
         guard canRunEditorActions else { return }
-        isQuitting = true
         openFilePanel?.cancel()
         controlPanel?.dismiss(restoreFocus: true)
-        for document in documents {
-            if document.editor.hasMarkedText() { document.editor.unmarkText() }
-            document.editor.isEditable = false
-        }
         do {
             let info = try runtimeLoader.readBuildInfo()
             guard let hostVersion = info["EditHostVersion"] as? String,
                   hostVersion == runtimeLoader.buildInfo["EditHostVersion"] as? String else {
-                throw RestartFailure("This update changes the window and terminal host. Use Restart Edit to apply it.")
+                if let document = activeDocument { offerRestartAfterHotSwap(in: document) }
+                return
+            }
+            isQuitting = true
+            for document in documents {
+                if document.editor.hasMarkedText() { document.editor.unmarkText() }
+                document.editor.isEditable = false
             }
             let next = try runtimeLoader.makeRuntime(from: info)
             for document in documents { await document.flushAutosave() }
@@ -1213,6 +1215,27 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
             await activeDocument?.showError("Could Not Hot Swap Edit", detail: error.localizedDescription)
             processExternalRequests()
         }
+    }
+
+    private func offerRestartAfterHotSwap(in document: DocumentWindow) {
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "Hot Swap Requires a Restart"
+        alert.informativeText = "This update changes the window and terminal host. Restart Edit to apply it."
+        alert.addButton(withTitle: "Restart Edit")
+        alert.addButton(withTitle: "Cancel").keyEquivalent = "\u{1b}"
+        let respond: (NSApplication.ModalResponse) -> Void = { [self] response in
+            guard response == .alertFirstButtonReturn else { return }
+            // End the sheet before the restart action enters AppKit's termination run loop.
+            RunLoop.main.perform { MainActor.assumeIsolated { self.restartEdit(nil) } }
+        }
+#if EDIT_AGENT_CHECKS
+        if isAgentCheck {
+            respond(confirmRestartForCheck?(alert) ?? .alertSecondButtonReturn)
+            return
+        }
+#endif
+        alert.beginSheetModal(for: document.window, completionHandler: respond)
     }
 
     private struct RestartFailure: LocalizedError {
