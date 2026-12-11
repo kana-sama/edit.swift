@@ -317,6 +317,20 @@ enum JJEditorCheck {
         guard hatchCoverage.contains(true), hatchCoverage.contains(false) else {
             throw Failure("show text in the gaps between purple conflict strokes")
         }
+
+        window.appearance = NSAppearance(named: .darkAqua)
+        let markers = [3, 65].map { NSRange(location: starts[$0], length: row.utf16.count) }
+        editor.setJJConflictHighlights(markers.map { .init(range: $0, role: .marker) })
+        for marker in markers.reversed() {
+            editor.scrollRangeToVisible(NSRange(location: marker.location, length: 1))
+            editor.textLayoutManager?.textViewportLayoutController.layoutViewport()
+            guard let line = editor.laidOutLineBounds(at: marker.location) else { throw Failure("lay out the scrolled marker") }
+            let sample = NSRect(x: editor.textContainerOrigin.x + 2, y: ceil(line.minY) + 1, width: 1, height: 1)
+            guard let pixel = try capture(editor, in: sample).colorAt(x: 0, y: 0)?.usingColorSpace(.sRGB),
+                  pixel.blueComponent > pixel.greenComponent + 0.07 else {
+                throw Failure("paint the violet marker band in the first scroll frame at \(marker.location)")
+            }
+        }
     }
 
     private static func checkGutterUnderTitlebar(in document: DocumentWindow) throws {

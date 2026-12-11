@@ -204,16 +204,18 @@ final class OccurrenceHighlighting {
         guard let editor, !layingOut else { return }
         layingOut = true
         defer { layingOut = false }
-        setRects(words: editor.highlightRects(for: wordRanges),
-                 selections: editor.highlightRects(for: selectionRanges), in: editor)
+        setRects(words: editor.matchHighlightRects(for: wordRanges),
+                 selections: editor.matchHighlightRects(for: selectionRanges), in: editor)
     }
 
     private func setRects(words: [NSRect], selections: [NSRect], in editor: EditorTextView) {
         guard wordRects != words || selectionRects != selections else { return }
-        let changed = (wordRects + selectionRects + words + selections).reduce(NSRect.null) { $0.union($1) }
+        let previous = (wordRects + selectionRects).reduce(NSRect.null) { $0.union($1) }
+        let next = (words + selections).reduce(NSRect.null) { $0.union($1) }
         wordRects = words
         selectionRects = selections
-        if !changed.isNull { editor.setNeedsDisplay(changed) }
+        if !previous.isNull { editor.setNeedsDisplay(previous) }
+        if !next.isNull && next != previous { editor.setNeedsDisplay(next) }
     }
 
     func draw(in dirtyRect: NSRect) {

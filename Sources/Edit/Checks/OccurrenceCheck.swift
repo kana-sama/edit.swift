@@ -96,6 +96,27 @@ enum OccurrenceCheck {
               !NSApplication.shared.isActive else {
             throw Failure("Typing left stale matches or activated the verification window.")
         }
+
+        let row = "foo ...\n"
+        editor.string = String(repeating: row, count: 240)
+        editor.didChangeText()
+        editor.setCaretSelections([NSRange(location: 1, length: 0)])
+        try await waitFor("whole-word matches throughout the scrolling fixture") { state.wordRanges.count == 240 }
+        for index in [200, 4] {
+            let match = NSRange(location: index * row.utf16.count, length: 3)
+            editor.scrollRangeToVisible(match)
+            editor.textLayoutManager?.textViewportLayoutController.layoutViewport()
+            guard let rect = editor.highlightRects(for: [match]).first else { throw Failure("Lay out the scrolled word.") }
+            func pixel(at x: CGFloat) -> NSColor? {
+                let sample = NSRect(x: x, y: ceil(rect.minY) + 1, width: 1, height: 1)
+                guard let bitmap = editor.bitmapImageRepForCachingDisplay(in: sample) else { return nil }
+                editor.cacheDisplay(in: sample, to: bitmap)
+                return bitmap.colorAt(x: 0, y: 0)
+            }
+            guard let marked = pixel(at: rect.minX + 1), let plain = pixel(at: rect.maxX + 1), marked != plain else {
+                throw Failure("Missing word background in the first scroll frame on line \(index).")
+            }
+        }
     }
 
     private static func checkNativeDrawing(in window: NSWindow, editor: EditorTextView, clip: NSClipView) throws {

@@ -332,6 +332,35 @@ extension EditorTextView {
         textSegmentRects(for: ranges, type: .standard)
     }
 
+    // A TextKit viewport contains complete paragraphs, even when most of a long line is offscreen.
+    // A group's native segments enclose its matches, including disjoint runs in bidirectional text.
+    func matchHighlightRects(for ranges: [NSRange]) -> [NSRect] {
+        guard ranges.count > 1 else { return highlightRects(for: ranges) }
+        let visible = visibleRect
+        let prepared = preparedContentRect
+        let paint = prepared.intersects(visible) ? prepared.union(visible) : visible
+        guard !paint.isEmpty, bounds.width > paint.width else { return highlightRects(for: ranges) }
+        var result: [NSRect] = []
+        func collect(_ matches: ArraySlice<NSRange>) {
+            guard let first = matches.first else { return }
+            let end = matches.reduce(first.upperBound) { max($0, $1.upperBound) }
+            let span = NSRange(location: first.location, length: end - first.location)
+            let segments = highlightRects(for: [span])
+            guard segments.contains(where: { $0.maxX > paint.minX && $0.minX < paint.maxX }) else { return }
+            if matches.count == 1 {
+                result.append(contentsOf: segments)
+            } else if segments.allSatisfy({ $0.minX >= paint.minX && $0.maxX <= paint.maxX }) {
+                result.append(contentsOf: highlightRects(for: Array(matches)))
+            } else {
+                let middle = matches.startIndex + matches.count / 2
+                collect(matches[..<middle])
+                collect(matches[middle...])
+            }
+        }
+        collect(ranges[...])
+        return result
+    }
+
     func textSegmentRects(for ranges: [NSRange], type: NSTextLayoutManager.SegmentType) -> [NSRect] {
         guard !ranges.isEmpty, let manager = textLayoutManager,
               let viewport = manager.textViewportLayoutController.viewportRange else { return [] }

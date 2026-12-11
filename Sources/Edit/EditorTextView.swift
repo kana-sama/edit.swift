@@ -83,8 +83,7 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
     var replacingConflictStructure = false
     var onBlur: (() -> Void)?
     var onFindEditorInteraction: (() -> Void)?
-    var onFindViewportChange: (() -> Void)?
-    var onDrawFindHighlights: ((NSRect) -> Void)?
+    weak var findDecorations: FindDecorations?
     var onBufferEdit: ((NSTextStorage, [EditorTextEdit]?) -> Void)?
     var testCodeLens: EditorTestCodeLens?
     lazy var inlayHints = EditorInlayHints(editor: self)
@@ -1803,6 +1802,7 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
 
     @objc private func storageDidEdit(_ notification: Notification) {
         guard let storage = notification.object as? NSTextStorage, storage.editedMask.contains(.editedCharacters) else { return }
+        findDecorations?.bufferDidChange()
         lineIndex.invalidate(from: storage.editedRange.location)
         leanUnicodeInput = nil
         (enclosingScrollView as? EditorScrollView)?.liveResizeRow = nil
@@ -1944,6 +1944,9 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
         }
         if hasTextForeground { refreshTextForeground(redraw: true) }
         jjInlineDiff?.viewportDidLayout()
+        jjConflictDecorations?.layoutHighlights()
+        occurrenceHighlighting.layout()
+        findDecorations?.layout(updatingPreview: false)
         if hasDiagnosticDecorations { invalidateOverscrollBackground() }
         bracketNavigation.layoutHighlights()
         if let range = renameRange, range.length > 0 { renameShade?.update() }
@@ -2038,9 +2041,8 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
             self.refreshCurrentLine()
             self.bracketNavigation.refresh()
             self.syntaxHighlighting?.refreshSyntaxViewport()
-            self.occurrenceHighlighting.layout()
             self.jjInlineDiff?.layout()
-            self.jjConflictDecorations?.layout()
+            self.jjConflictDecorations?.layoutActions()
             self.testCodeLens?.layout()
 #if EDIT_AGENT_CHECKS
             self.didRefreshLinesForCheck?(self.currentLineHighlight.frame)
@@ -2051,7 +2053,7 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
             self.updateMarkdownToolTips()
             self.lineRefreshPending = false
             self.languageAssistance?.viewportChanged()
-            self.onFindViewportChange?()
+            self.findDecorations?.refreshPreviewLayout()
         }
     }
 
@@ -2265,7 +2267,7 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
         drawDiagnosticBackground(in: dirtyRect.intersection(bounds))
         occurrenceHighlighting.draw(in: dirtyRect)
         bracketNavigation.draw(in: dirtyRect)
-        onDrawFindHighlights?(dirtyRect)
+        findDecorations?.drawHighlights(in: dirtyRect)
         if renameDraft == nil { drawSecondarySelections(in: dirtyRect) }
         drawSelectionContinuation(in: dirtyRect.intersection(bounds))
     }

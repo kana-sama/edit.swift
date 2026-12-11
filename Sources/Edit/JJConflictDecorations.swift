@@ -43,13 +43,13 @@ final class JJConflictDecorations {
         }
         self.highlights = highlights
         if foregroundChanged { editor?.syntaxHighlighting?.refreshColors() }
-        layout(positionsActions: false)
+        layoutHighlights()
     }
 
     func setActionBlocks(_ blocks: [ActionBlock]) {
         self.blocks = blocks
         if blocks.isEmpty { removeActionRows() }
-        else { layout() }
+        else { layoutActions() }
         editor?.requestLineRefresh()
     }
 
@@ -101,17 +101,12 @@ final class JJConflictDecorations {
         return NSColor(srgbRed: 0.68, green: 0.15, blue: 0.20, alpha: 1)
     }
 
-    func layout(positionsActions: Bool = true) {
-        guard let editor, let scroll = editor.enclosingScrollView,
-              let manager = editor.textLayoutManager else {
+    func layoutHighlights() {
+        guard let editor, let manager = editor.textLayoutManager else {
             display([])
-            removeActionRows()
             return
         }
-        guard let viewport = manager.textViewportLayoutController.viewportRange else {
-            for row in actionRows.values { row.setAnchorAvailable(false) }
-            return
-        }
+        guard let viewport = manager.textViewportLayoutController.viewportRange else { return }
         let visible = editor.charRange(viewport, in: manager)
         let visibleRows = highlightsInViewport(visible).compactMap { highlight -> Row? in
             guard highlight.role == .marker || !highlight.changes.isEmpty else { return nil }
@@ -121,11 +116,19 @@ final class JJConflictDecorations {
             return Row(role: highlight.role, band: band, details: details)
         }
         display(visibleRows)
-
-        if positionsActions { layoutActions(in: visible, editor: editor, scroll: scroll) }
     }
 
-    private func layoutActions(in visible: NSRange, editor: EditorTextView, scroll: NSScrollView) {
+    func layoutActions() {
+        guard !blocks.isEmpty, let editor, let scroll = editor.enclosingScrollView,
+              let manager = editor.textLayoutManager else {
+            removeActionRows()
+            return
+        }
+        guard let range = manager.textViewportLayoutController.viewportRange else {
+            for row in actionRows.values { row.setAnchorAvailable(false) }
+            return
+        }
+        let visible = editor.charRange(range, in: manager)
         let viewport = editor.convert(JJEditorActionBar.viewport(in: scroll), from: scroll)
         var visibleActions: [ActionKey: JJConflictActions] = [:]
         func place(_ action: JJConflictActions.Action, on header: NSRange, in block: ActionBlock,
@@ -191,9 +194,12 @@ final class JJConflictDecorations {
 
     private func display(_ visibleRows: [Row]) {
         guard rows != visibleRows else { return }
+        let previous = rows.reduce(NSRect.null) { $0.union($1.band) }
+        let next = visibleRows.reduce(NSRect.null) { $0.union($1.band) }
         rows = visibleRows
         if let editor {
-            editor.setNeedsDisplay(editor.visibleRect)
+            if !previous.isNull { editor.setNeedsDisplay(previous) }
+            if !next.isNull && next != previous { editor.setNeedsDisplay(next) }
             editor.invalidateOverscrollBackground()
         }
     }

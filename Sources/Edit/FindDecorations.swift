@@ -18,8 +18,9 @@ final class FindDecorations {
     private var ranges: [NSRange] = []
     private var selected: NSRange?
     private var preview: (NSRange, String)?
-    private var snapshot = ""
-    private var overlayMatches: OverlayMatches?
+    private var snapshot = "" { didSet { bufferDidChange() } }
+    private var overlayMatches: OverlayMatches? { didSet { bufferDidChange() } }
+    private var snapshotMatchesBuffer: Bool?
     private var matchRects: [NSRect] = []
     private var activeRects: [NSRect] = []
     private var previewAccessibility: NSView?
@@ -37,11 +38,20 @@ final class FindDecorations {
 
     init(editor: EditorTextView) {
         self.editor = editor
-        editor.onDrawFindHighlights = { [weak self] dirtyRect in self?.drawHighlights(in: dirtyRect) }
+        editor.findDecorations = self
+    }
+
+    func bufferDidChange() { snapshotMatchesBuffer = nil }
+
+    private func matchesBuffer(in editor: EditorTextView) -> Bool {
+        if let snapshotMatchesBuffer { return snapshotMatchesBuffer }
+        let matches = editor.textStorage?.mutableString.isEqual(to: overlayMatches?.snapshot ?? snapshot) == true
+        snapshotMatchesBuffer = matches
+        return matches
     }
 
     func update(snapshot: String, ranges: [NSRange], selected: NSRange?, preview: (NSRange, String)?) {
-        guard self.snapshot != snapshot || self.ranges != ranges || self.selected != selected ||
+        guard !(self.snapshot as NSString).isEqual(to: snapshot) || self.ranges != ranges || self.selected != selected ||
                 self.preview?.0 != preview?.0 || self.preview?.1 != preview?.1 else { return }
         self.snapshot = snapshot
         self.ranges = ranges
@@ -51,7 +61,7 @@ final class FindDecorations {
     }
 
     func sourceDidEdit(from previous: String, to text: String, edits: [EditorTextEdit], checkingBoundaries: Bool) -> Bool {
-        guard snapshot == previous, !ranges.isEmpty else { return false }
+        guard !ranges.isEmpty, (snapshot as NSString).isEqual(to: previous) else { return false }
         // The storage notification updates the offsets. The viewport callback lays them out afterward.
         snapshot = text
         ranges = EditorTextEdit.moving(ranges, through: edits, checkingBoundaries: checkingBoundaries)
@@ -87,7 +97,11 @@ final class FindDecorations {
         layout()
     }
 
-    func layout() {
+    func refreshPreviewLayout() {
+        if preview != nil || proposedRows != nil { layout() }
+    }
+
+    func layout(updatingPreview: Bool = true) {
         guard let editor, let manager = editor.textLayoutManager, !layingOut else { return }
         layingOut = true
         defer { layingOut = false }
@@ -95,14 +109,17 @@ final class FindDecorations {
         let ranges = overlayMatches?.ranges ?? self.ranges
         let selected = overlayMatches == nil ? self.selected : overlayMatches?.selected
         let showsPreview = overlayMatches == nil && preview != nil
-        if (ranges.isEmpty && selected == nil && !showsPreview) || editor.string != (overlayMatches?.snapshot ?? snapshot) {
+        if (ranges.isEmpty && selected == nil && !showsPreview) || !matchesBuffer(in: editor) {
             setHighlightRects(matches: [], active: [], in: editor)
-            clearRenderedPreview()
+            if updatingPreview { clearRenderedPreview() }
             return
         }
 
-        if showsPreview { updatePreview(in: editor) }
-        else { clearRenderedPreview() }
+        // A replacement preview can change paragraph spacing. Reserve it outside TextKit's layout callback.
+        if updatingPreview {
+            if showsPreview { updatePreview(in: editor) }
+            else { clearRenderedPreview() }
+        }
         guard let viewport = manager.textViewportLayoutController.viewportRange else {
             setHighlightRects(matches: [], active: [], in: editor)
             return
@@ -122,7 +139,7 @@ final class FindDecorations {
             }
             index += 1
         }
-        let matchRects = editor.highlightRects(for: visibleMatches)
+        let matchRects = editor.matchHighlightRects(for: visibleMatches)
         let activeRects = previewSourceRange == nil ? selected.map { editor.highlightRects(for: [$0]) } ?? [] : []
         setHighlightRects(matches: matchRects, active: activeRects, in: editor)
     }
@@ -137,7 +154,7 @@ final class FindDecorations {
         if !next.isNull && previous != next { editor.setNeedsDisplay(next) }
     }
 
-    private func drawHighlights(in dirtyRect: NSRect) {
+    func drawHighlights(in dirtyRect: NSRect) {
         drawPreview(in: dirtyRect)
         if !matchRects.isEmpty {
             NSColor.systemYellow.withAlphaComponent(0.30).setFill()

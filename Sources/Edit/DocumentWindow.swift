@@ -113,11 +113,7 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
     private var runStart: Task<Void, Never>?
     private(set) lazy var titleBar = DocumentTitleBar(document: self, app: app)
     private(set) lazy var languageFeatures = DocumentLanguageFeatures(document: self, app: app)
-    private(set) lazy var resultDecorations: FindDecorations = {
-        let decorations = FindDecorations(editor: editor)
-        editor.onFindViewportChange = { [weak decorations] in decorations?.layout() }
-        return decorations
-    }()
+    private(set) lazy var resultDecorations = FindDecorations(editor: editor)
     let navigationHistory = NavigationHistory()
     var isReplayingNavigation = false
     private var navigationBufferID = UUID()

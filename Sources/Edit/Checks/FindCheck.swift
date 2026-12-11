@@ -4,6 +4,7 @@ import AppKit
 enum FindCheck {
     static func run(in app: Edit, capture: (NSWindow) throws -> Void = { _ in }) async throws {
         try checkMatcher()
+        try await checkWideMatchLayout(in: app.makeDocument())
         try await checkBufferFind(in: app, capture: capture)
 
         let document = app.makeDocument()
@@ -663,6 +664,72 @@ enum FindCheck {
         }
     }
 
+    private static func checkWideMatchLayout(in document: DocumentWindow) async throws {
+        defer { document.window.close() }
+        let editor = document.editor
+        let manager = try require(editor.textLayoutManager, "lay out the wide search fixture")
+        let unit = "foo\tאבג🧭 xyz "
+        let text = String(repeating: unit, count: 512) + "\n" + String(repeating: unit, count: 512)
+        let size = unit.utf16.count
+        let ranges = (0..<1024).map { NSRange(location: $0 * size + ($0 < 512 ? 0 : 1), length: size - 1) }
+        editor.string = text
+        document.window.layoutIfNeeded()
+        let decorations = document.resultDecorations
+        decorations.update(snapshot: text, ranges: ranges, selected: nil, preview: nil)
+        for wraps in [false, true] {
+            editor.setWordWrap(wraps)
+            for index in [15, 760, 2] {
+                editor.scrollRangeToVisible(ranges[index])
+                manager.textViewportLayoutController.layoutViewport()
+                let visible = editor.visibleRect
+                let matches = decorations.visibleHighlightsForCheck
+                let reference = editor.highlightRects(for: ranges).filter { $0.intersects(visible) }
+                try expect(!reference.isEmpty && matches.filter { $0.intersects(visible) } == reference,
+                           "keep native search geometry through tabs, bidirectional text and viewport edges")
+                if !wraps {
+                    try expect(matches.count < ranges.count / 2,
+                               "limit wide-line match geometry to the current and prepared drawing area")
+                }
+            }
+            if !wraps {
+                let window = document.window
+                let scroll = document.scrollView
+                let clip = scroll.contentView
+                window.setFrameOrigin(NSPoint(x: -12_000, y: -12_000))
+                try expect(window.alphaValue == 0 && window.ignoresMouseEvents && !NSApp.isActive, "isolate the live Find scroll")
+                window.orderBack(nil)
+                window.displayIfNeeded()
+                CATransaction.flush()
+                let layer = try require(clip.layer, "attach the search viewport backing")
+                let row = try require(editor.laidOutLineBounds(at: 0), "locate the search highlight row")
+                let y = clip.convert(row, from: editor).minY + 1
+                let x = clip.bounds.minX
+                let distance = Int32(ceil(max(clip.bounds.width, editor.preparedContentRect.maxX - x) + clip.bounds.width))
+                let input = try require(CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2,
+                                                wheel1: 0, wheel2: -distance, wheel3: 0), "make a horizontal wheel event")
+                scroll.scrollWheel(with: try require(NSEvent(cgEvent: input), "deliver the horizontal wheel"))
+                try await waitUntil("present the horizontal scroll beyond the prepared tiles") {
+                    (layer.presentation() ?? layer).bounds.minX >= x + CGFloat(distance) - 1
+                }
+                // Sample the submitted layer at the new position without asking AppKit for another layout or display.
+                let rendered = layer.presentation() ?? layer
+                let sample = NSRect(x: rendered.bounds.midX, y: y, width: 120, height: 1)
+                let bitmap = try require(clip.bitmapImageRepForCachingDisplay(in: sample), "sample horizontally exposed matches")
+                let graphics = try require(NSGraphicsContext(bitmapImageRep: bitmap), "read the first scrolled stripe")
+                let context = graphics.cgContext
+                context.translateBy(x: -sample.minX, y: sample.maxY)
+                context.scaleBy(x: 1, y: -1)
+                rendered.render(in: context)
+                let hasYellow = (0..<bitmap.pixelsWide).contains { column in
+                    guard let color = bitmap.colorAt(x: column, y: 0)?.usingColorSpace(.sRGB) else { return false }
+                    return min(color.redComponent, color.greenComponent) > color.blueComponent + 0.12
+                }
+                window.orderOut(nil)
+                try expect(hasYellow, "paint search backgrounds in the first horizontally scrolled frame")
+            }
+        }
+    }
+
     private static func checkRenderedHighlights(in document: DocumentWindow) async throws {
         let window = document.window
         let editor = document.editor
@@ -743,6 +810,21 @@ enum FindCheck {
         try await waitUntil("the painted highlight follows forward navigation") { hasPaint(active: 3, other: 2) }
         document.performFind(.next)
         try await waitUntil("navigation wraps and paints the first result again") { hasPaint(active: 0, other: 1) }
+
+        // Scroll without changing the active match or yielding for another search or layout task.
+        for index in [3, 0] {
+            let offset = (text as NSString).range(of: words[index]).location
+            let match = NSRange(location: offset, length: 2)
+            editor.scrollRangeToVisible(match)
+            manager.textViewportLayoutController.layoutViewport()
+            let rect = try require(editor.highlightRects(for: [match]).first, "lay out the scrolled match")
+            let sample = NSRect(x: rect.minX, y: rect.minY, width: 1, height: 1)
+            let bitmap = try require(editor.bitmapImageRepForCachingDisplay(in: sample), "capture the scrolled match")
+            editor.cacheDisplay(in: sample, to: bitmap)
+            let color = try require(bitmap.colorAt(x: 0, y: 0)?.usingColorSpace(.sRGB), "read the match background")
+            try expect(color.redComponent - color.blueComponent > 0.12,
+                       "paint the match background on the first scroll frame at offset \(offset)")
+        }
 
         var update = AsyncStream<Void>.makeStream()
         var held = 0
