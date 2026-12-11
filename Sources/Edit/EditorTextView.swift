@@ -62,7 +62,7 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
     private let currentLineHighlight = CurrentLineHighlight()
     private var lineRefreshPending = false
     private var layingOutViewport = false
-    private var pendingTextReveal: NSRange?
+    fileprivate var pendingTextReveal: NSRange?
     let multiCaret = MultiCaretState()
     private weak var observedWindow: NSWindow?
     private var multiCaretComposition: MultiCaretComposition?
@@ -2444,7 +2444,9 @@ private class EditorClipView: NSClipView {
         switch notification.name {
         case NSScrollView.willStartLiveScrollNotification: trackingScroll = true
         case NSScrollView.didEndLiveScrollNotification: trackingScroll = false
-        default: pendingScrollY = bounds.minY // Wheel events can arrive without a tracking session.
+        default:
+            pendingScrollY = bounds.minY // Wheel events can arrive without a tracking session.
+            (documentView as? EditorTextView)?.pendingTextReveal = nil
         }
     }
 

@@ -703,6 +703,15 @@ enum EditorCheck {
                    editor.laidOutLineBounds(at: nextLine.location)?.intersects(scroll.documentVisibleRect) == true,
                    "reveal the offscreen row after the native transaction ends")
 
+        content.performEditingTransaction {
+            editor.scrollRangeToVisible(destination)
+        }
+        try scrollBy(64)
+        let userOrigin = scroll.contentView.bounds.origin
+        try await Task.sleep(for: .milliseconds(20))
+        try expect(scroll.contentView.bounds.origin == userOrigin,
+                   "a later wheel step supersedes the pending caret reveal (\(userOrigin) → \(scroll.contentView.bounds.origin))")
+
         let sourceText = source as NSString
         guard let undo = editor.undoManager else { throw Failure("window undo manager") }
         // Shrink the document past the old viewport, including the empty-buffer case.
