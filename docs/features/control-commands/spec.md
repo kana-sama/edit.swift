@@ -6,6 +6,8 @@ An empty query shows [pinned commands](../control-pins/spec.md), then previously
 
 Commands with an on/off state show a native switch at the trailing edge of the row, after any shortcut. Read the state from the originating window, workspace, or editor selection. Clicking the switch runs the same command as Return in its row. Search options show their current values when their commands are available. Text transformations such as Toggle Line Comments have no switch.
 
+The sidebar commands are named Open Worktree and Open Jujutsu. Searching for `focus` with text selected finds Focus Selection.
+
 ## Acceptance
 
 Open Control from an editing surface. Search for `save` and `sva`, navigate and run a command. Verify that editor actions keep the document’s selection and that cancelled and unavailable actions follow their usual rules. With a query entered, switch modes in both directions by shortcut using ABC and Russian. Check that the query and field focus stay in the palette. Also switch from files to commands by typing `>`.

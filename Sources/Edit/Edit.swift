@@ -2005,9 +2005,9 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
         let view = addMenu("View")
         view.addCommand("Markdown: preview", #selector(toggleMarkdownPreview(_:))).target = self
         view.addCommand("Toggle Sidebar", #selector(toggleSidebar(_:)), "b").target = self
-        view.addCommand("Focus Worktree", #selector(toggleWorktreeSidebar(_:)), "e", [.command, .shift]).target = self
+        view.addCommand("Open Worktree", #selector(toggleWorktreeSidebar(_:)), "e", [.command, .shift]).target = self
         view.addCommand("Focus Scratches", #selector(focusScratches(_:)), "w", [.command, .shift]).target = self
-        let jujutsuItem = view.addCommand("Focus Jujutsu", #selector(focusJujutsu(_:)), "", [.command, .shift])
+        let jujutsuItem = view.addCommand("Open Jujutsu", #selector(focusJujutsu(_:)), "", [.command, .shift])
         jujutsuItem.target = self
         focusJujutsuItem = jujutsuItem
         view.addCommand("Toggle Bottom Panel", #selector(toggleBottomPanel(_:))).target = self

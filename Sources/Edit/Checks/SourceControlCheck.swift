@@ -59,7 +59,7 @@ enum SourceControlCheck {
         defer { document.window.close() }
         guard let menu = NSApplication.shared.mainMenu,
               let viewMenu = menu.item(withTitle: "View")?.submenu,
-              let focus = viewMenu.item(withTitle: "Focus Jujutsu"),
+              let focus = viewMenu.item(withTitle: "Open Jujutsu"),
               let previous = menu.items.compactMap(\.submenu).lazy.compactMap({ $0.item(withTitle: "Find Previous") }).first,
               let shortcut = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [.command, .shift], timestamp: 0,
                                              windowNumber: document.window.windowNumber, context: nil, characters: "G",
