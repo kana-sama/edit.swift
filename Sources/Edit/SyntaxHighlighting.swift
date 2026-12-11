@@ -253,6 +253,10 @@ final class SyntaxHighlighting: NSObject, @MainActor NSTextContentStorageDelegat
         let spans = tree.highlights(in: range, deadline: .now + .milliseconds(4))
         scrollQuery = (range, spans)
         guard spans != nil else { return }
+        // Prepared rows outside the viewport may still carry their previous foreground.
+        if let target = editor.textRange(range, in: manager) {
+            manager.removeRenderingAttribute(.foregroundColor, for: target)
+        }
         paint(viewport, using: manager)
         invalidateVisibleViews(editor)
     }
@@ -1237,7 +1241,20 @@ final class SyntaxHighlighting: NSObject, @MainActor NSTextContentStorageDelegat
 
     func prepareForDrawing(_ fragment: NSTextLayoutFragment, using manager: NSTextLayoutManager) {
         refreshEditedRenderingColors()
-        paint(fragment.rangeInElement, using: manager)
+        let range = fragment.rangeInElement
+        if hasRenderingColors, editor?.syntaxLanguage != .plainText {
+            // TextKit keeps the colors of fragments that survive a scroll and skips
+            // invalidated runs during enumeration. Only repaint incomplete fragments.
+            var covered = range.location
+            manager.enumerateRenderingAttributes(from: covered, reverse: false) { _, attributes, run in
+                guard run.location.compare(covered) != .orderedDescending,
+                      attributes[.foregroundColor] is NSColor else { return false }
+                covered = run.endLocation
+                return covered.compare(range.endLocation) == .orderedAscending
+            }
+            if covered.compare(range.endLocation) != .orderedAscending { return }
+        }
+        paint(range, using: manager)
     }
 
     private func clearColors() {
@@ -1270,9 +1287,7 @@ final class SyntaxHighlighting: NSObject, @MainActor NSTextContentStorageDelegat
             manager.addRenderingAttribute(.foregroundColor, value: color, for: target)
             hasRenderingColors = true
         }
-        let colors = if let scrollQuery, let spans = scrollQuery.spans,
-                        NSIntersectionRange(scrollQuery.range, visible) == visible { spans } else { treeSpans }
-        let local = spans(overlapping: visible, from: colors)
+        let local = treeSpans(in: visible)
         let semantic = spans(overlapping: visible, from: semanticSpans)
         for span in Array(local) + semantic where !span.isOdinImportPath {
             paintColor(span.color.nativeColor, in: NSIntersectionRange(visible, span.range))
@@ -1323,8 +1338,15 @@ final class SyntaxHighlighting: NSObject, @MainActor NSTextContentStorageDelegat
     func isInCommentOrString(at offset: Int) -> Bool {
         guard offset >= 0 else { return false }
         let range = NSRange(location: offset, length: 1)
-        return spans(overlapping: range, from: treeSpans).contains { $0.color == .comment || $0.color == .string }
+        return treeSpans(in: range).contains { $0.color == .comment || $0.color == .string }
             || spans(overlapping: range, from: semanticSpans).contains { $0.color == .comment || $0.color == .string }
+    }
+
+    private func treeSpans(in range: NSRange) -> ArraySlice<SyntaxSpan> {
+        if let scrollQuery, let prepared = scrollQuery.spans, NSIntersectionRange(scrollQuery.range, range) == range {
+            return spans(overlapping: range, from: prepared)
+        }
+        return spans(overlapping: range, from: treeSpans)
     }
 
     private func spans(overlapping range: NSRange, from spans: [SyntaxSpan]) -> ArraySlice<SyntaxSpan> {

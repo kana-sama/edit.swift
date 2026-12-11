@@ -676,7 +676,7 @@ static const TSQuery *injectionQuery(const char *name, const TSLanguage *languag
 }
 
 static bool queryTree(Input input, const char *name, NSString *directory, uint32_t offset, int depth,
-                      TSNode root, const Preview *range) {
+                      TSNode root, const Preview *range, uint32_t markdownComment) {
     const TSLanguage *language = ts_node_language(root);
     const TSQuery *query = NULL;
     if (input.highlight) {
@@ -693,7 +693,7 @@ static bool queryTree(Input input, const char *name, NSString *directory, uint32
     }
     const uint32_t commentEnd = MIN(input.highlightLimit, offset + input.bytes / 2u);
     if (strcmp(name, "markdown") == 0 && !cancelled(&input)) {
-        uint32_t markdownComment = unclosedMarkdownComment(&input, root);
+        if (markdownComment == UINT32_MAX) markdownComment = unclosedMarkdownComment(&input, root);
         if (markdownComment < input.bytes / 2u) {
             input.highlightLimit = MIN(input.highlightLimit, offset + markdownComment);
             if (input.bracket) input.bracket(input.context, offset + markdownComment, offset + input.bytes / 2u, NULL);
@@ -742,7 +742,7 @@ static bool runGrammar(Input input, const char *name, NSString *directory, uint3
         if (tree && key && input.previewPass) input.trees[key] = [NSValue valueWithPointer:tree];
     }
     if (!tree) return false;
-    const bool result = queryTree(input, name, directory, offset, depth, ts_tree_root_node(tree), range);
+    const bool result = queryTree(input, name, directory, offset, depth, ts_tree_root_node(tree), range, UINT32_MAX);
     if (!key || !input.previewPass) ts_tree_delete(tree);
     return result;
 }
@@ -780,6 +780,49 @@ static TSPoint advancePoint(TSPoint point, const uint16_t *units, uint32_t start
     return point;
 }
 
+static TSPoint pointAtOffset(TSNode root, const uint16_t *units, uint32_t offset, Input *input) {
+    if (!offset) return (TSPoint){0, 0};
+    uint32_t byte = offset * 2u;
+    TSNode node = ts_node_descendant_for_byte_range(root, byte - 2u, byte);
+    // In whitespace the containing node may be the whole file. Start at the
+    // preceding child, whose end already has an exact row and byte column.
+    TSNode child = ts_node_first_child_for_byte(node, byte - 2u);
+    if (!ts_node_is_null(child)) {
+        TSNode previous = ts_node_prev_sibling(child);
+        if (!ts_node_is_null(previous)) node = previous;
+    } else {
+        uint32_t count = ts_node_child_count(node);
+        if (count) node = ts_node_child(node, count - 1);
+    }
+    if (ts_node_end_byte(node) <= byte) {
+        return advancePoint(ts_node_end_point(node), units, ts_node_end_byte(node) / 2u, offset, input);
+    }
+    if (ts_node_start_byte(node) <= byte) {
+        TSPoint start = ts_node_start_point(node);
+        uint32_t startByte = ts_node_start_byte(node);
+        if (start.row == ts_node_end_point(node).row) {
+            return (TSPoint){start.row, start.column + byte - startByte};
+        }
+        return advancePoint(start, units, startByte / 2u, offset, input);
+    }
+    return advancePoint((TSPoint){0, 0}, units, 0, offset, input);
+}
+
+// The opaque handle describes one source revision. An edited projection has
+// no grammar-derived Markdown boundary until the parser accepts that text.
+typedef struct {
+    TSTree *tree;
+    uint32_t markdownComment;
+} SyntaxTree;
+
+static SyntaxTree *ownTree(TSTree *tree, uint32_t markdownComment) {
+    if (!tree) return NULL;
+    SyntaxTree *handle = malloc(sizeof(*handle));
+    if (handle) *handle = (SyntaxTree){tree, markdownComment};
+    else ts_tree_delete(tree);
+    return handle;
+}
+
 EDIT_VISIBLE EditSyntaxTreeProjectFunction edit_syntax_tree_project_v1;
 void *edit_syntax_tree_project_v1(const void *previous, const uint16_t *previousUnits, uint32_t previousCount,
                                   const uint16_t *units, uint32_t count, uint32_t prefix, uint32_t suffix,
@@ -789,24 +832,29 @@ void *edit_syntax_tree_project_v1(const void *previous, const uint16_t *previous
     Input input = {.units = units, .bytes = count * 2u, .cancelled = check, .context = context};
     uint32_t oldEnd = previousCount - suffix;
     uint32_t newEnd = count - suffix;
-    TSPoint start = advancePoint((TSPoint){0, 0}, previousUnits, 0, prefix, &input);
+    const SyntaxTree *prior = previous;
+    TSTree *tree = ts_tree_copy(prior->tree);
+    if (!tree) return NULL;
+    TSPoint start = pointAtOffset(ts_tree_root_node(tree), previousUnits, prefix, &input);
     TSPoint oldPoint = advancePoint(start, previousUnits, prefix, oldEnd, &input);
     TSPoint newPoint = advancePoint(start, units, prefix, newEnd, &input);
-    if (cancelled(&input)) return NULL;
-    TSTree *tree = ts_tree_copy(previous);
-    if (!tree) return NULL;
+    if (cancelled(&input)) {
+        ts_tree_delete(tree);
+        return NULL;
+    }
     TSInputEdit edit = {prefix * 2u, oldEnd * 2u, newEnd * 2u, start, oldPoint, newPoint};
     ts_tree_edit(tree, &edit);
-    return tree;
+    return ownTree(tree, UINT32_MAX);
 }
 
 EDIT_VISIBLE EditSyntaxTreeParseFunction edit_syntax_tree_parse_v2;
 void *edit_syntax_tree_parse_v2(const char *name, const uint16_t *units, uint32_t count, const void *previous,
                                EditSyntaxCancelled check, void *context) {
     const TSLanguage *language = languageForName(name);
-    if (!language || count > UINT32_MAX / 2u || (previous && ts_tree_language(previous) != language)) return NULL;
+    const SyntaxTree *prior = previous;
+    if (!language || count > UINT32_MAX / 2u || (prior && ts_tree_language(prior->tree) != language)) return NULL;
     Input input = {.units = units, .bytes = count * 2u, .cancelled = check, .context = context};
-    TSTree *old = previous ? ts_tree_copy(previous) : NULL;
+    TSTree *old = prior ? ts_tree_copy(prior->tree) : NULL;
     if (previous && !old) return NULL;
 
     TSParser *parser = ts_parser_new();
@@ -818,11 +866,15 @@ void *edit_syntax_tree_parse_v2(const char *name, const uint16_t *units, uint32_
     }
     if (parser) ts_parser_delete(parser);
     if (old) ts_tree_delete(old);
+    uint32_t markdownComment = UINT32_MAX;
+    if (tree && language == tree_sitter_markdown() && !cancelled(&input)) {
+        markdownComment = unclosedMarkdownComment(&input, ts_tree_root_node(tree));
+    }
     if (tree && cancelled(&input)) {
         ts_tree_delete(tree);
         return NULL;
     }
-    return tree;
+    return ownTree(tree, markdownComment);
 }
 
 EDIT_VISIBLE EditSyntaxTreeQueryFunction edit_syntax_tree_query_v2;
@@ -832,22 +884,28 @@ bool edit_syntax_tree_query_v2(const void *tree, const char *name, const char *q
     if (start > end || end > count || count > UINT32_MAX / 2u) return false;
     @autoreleasepool {
         NSString *directory = [NSString stringWithUTF8String:queryDirectory];
-        const TSLanguage *language = ts_tree_language(tree);
+        const SyntaxTree *handle = tree;
+        const TSLanguage *language = ts_tree_language(handle->tree);
         if (!directory || languageForName(name) != language) return false;
         bool deferred = false;
         Input input = {.units = units, .bytes = count * 2u, .highlight = highlight, .bracket = bracket,
                        .cancelled = check, .context = context, .deferredQuery = cachedQueriesOnly ? &deferred : NULL,
                        .languageScope = languageScope, .highlightLimit = count};
-        TSTree *snapshot = ts_tree_copy(tree);
+        TSTree *snapshot = ts_tree_copy(handle->tree);
         if (!snapshot) return false;
         Preview range = {start * 2u, end * 2u, NULL};
-        const bool result = queryTree(input, name, directory, 0, 0, ts_tree_root_node(snapshot), bracket ? NULL : &range);
+        const bool result = queryTree(input, name, directory, 0, 0, ts_tree_root_node(snapshot),
+                                      bracket ? NULL : &range, handle->markdownComment);
         ts_tree_delete(snapshot);
         return result && !deferred;
     }
 }
 
-static void releaseSyntaxTree(void *tree) { ts_tree_delete(tree); }
+static void releaseSyntaxTree(void *context) {
+    SyntaxTree *handle = context;
+    ts_tree_delete(handle->tree);
+    free(handle);
+}
 
 EDIT_VISIBLE EditSyntaxTreeReleaseFunction edit_syntax_tree_release_v1;
 void edit_syntax_tree_release_v1(void *tree) {
@@ -979,8 +1037,9 @@ static void zigCaptureScope(ZigTestQuery query, TSNode body, uint32_t scope) {
 EDIT_VISIBLE EditZigTestsFunction edit_zig_tests_v3;
 bool edit_zig_tests_v3(const void *tree, EditZigTestCapture test, EditZigDefinitionCapture definition,
                        EditZigScopeCapture scope, EditSyntaxCancelled check, void *context) {
-    if (ts_tree_language(tree) != languageForName("zig")) return false;
-    TSTree *snapshot = ts_tree_copy(tree);
+    const SyntaxTree *handle = tree;
+    if (ts_tree_language(handle->tree) != languageForName("zig")) return false;
+    TSTree *snapshot = ts_tree_copy(handle->tree);
     if (!snapshot) return false;
     ZigTestQuery query = {test, definition, scope, check, context};
     zigCaptureScope(query, ts_tree_root_node(snapshot), 0);
@@ -1044,8 +1103,9 @@ static void odinRuns(Input *input, TSNode scope, EditOdinRunCapture capture) {
 EDIT_VISIBLE EditOdinRunsFunction edit_odin_runs_v2;
 bool edit_odin_runs_v2(const void *tree, const uint16_t *units, uint32_t count, EditOdinRunCapture capture,
                        EditSyntaxCancelled check, void *context) {
-    if (ts_tree_language(tree) != tree_sitter_odin()) return false;
-    TSTree *snapshot = ts_tree_copy(tree);
+    const SyntaxTree *handle = tree;
+    if (ts_tree_language(handle->tree) != tree_sitter_odin()) return false;
+    TSTree *snapshot = ts_tree_copy(handle->tree);
     if (!snapshot) return false;
     @autoreleasepool {
         Input input = {.units = units, .bytes = count * 2, .cancelled = check, .context = context};
@@ -1112,12 +1172,12 @@ EDIT_VISIBLE EditSolidityEnumMembersFunction edit_solidity_enum_members_v1;
 bool edit_solidity_enum_members_v1(const uint16_t *units, uint32_t count, uint32_t receiverStart, uint32_t receiverEnd,
                                   EditSyntaxCapture member, EditSyntaxCancelled check, void *context) {
     if (receiverStart >= receiverEnd || receiverEnd > count || count > UINT32_MAX / 2u) return false;
-    TSTree *tree = edit_syntax_tree_parse_v2("solidity", units, count, NULL, check, context);
+    SyntaxTree *tree = edit_syntax_tree_parse_v2("solidity", units, count, NULL, check, context);
     if (!tree) return false;
     Input input = {.units = units, .bytes = count * 2u, .cancelled = check, .context = context};
     const uint32_t start = receiverStart * 2u;
     const uint32_t end = receiverEnd * 2u;
-    TSNode root = ts_tree_root_node(tree);
+    TSNode root = ts_tree_root_node(tree->tree);
     TSNode receiver = ts_node_named_descendant_for_byte_range(root, start, end);
     TSNode scope = receiver;
     while (!ts_node_is_null(scope) && strcmp(ts_node_type(scope), "contract_body") != 0) {
@@ -1141,7 +1201,7 @@ bool edit_solidity_enum_members_v1(const uint16_t *units, uint32_t count, uint32
             }
         }
     }
-    ts_tree_delete(tree);
+    releaseSyntaxTree(tree);
     return found && !cancelled(&input);
 }
 

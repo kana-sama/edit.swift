@@ -731,6 +731,25 @@ enum SyntaxCheck {
               nextColors.contains(where: { $0.color == .function && $0.start == function.location && $0.end == inserted.upperBound }) else {
             throw Failure("Editing fenced Rust did not reuse the Markdown tree and recolor the whole name.")
         }
+        // Recover an unfinished comment, then close it in a new revision of the same tree.
+        let markdown = "# Overview\n\n`<!--`\n\n# Tail\n"
+        let tail = (markdown as NSString).range(of: "# Tail")
+        let opener = "<!--\n"
+        let open = (markdown as NSString).replacingCharacters(in: NSRange(location: tail.location, length: 0), with: opener)
+        let openTail = NSRange(location: tail.location + opener.utf16.count, length: tail.length)
+        let closed = (open as NSString).replacingCharacters(in: NSRange(location: openTail.location, length: 0), with: "-->\n")
+        let closedTail = NSRange(location: openTail.location + 4, length: tail.length)
+        guard let original = SyntaxEngine.Tree(source: markdown, language: .markdown, previous: nil),
+              let opening = original.projected(on: open, prefix: tail.location, suffix: markdown.utf16.count - tail.location,
+                                               deadline: .now + .seconds(1)),
+              opening.highlights(in: openTail)?.contains(where: { $0.color == .comment && $0.range.upperBound == open.utf16.count }) == true,
+              let parsed = opening.reparsed(deadline: nil),
+              parsed.highlights(in: openTail)?.contains(where: { $0.color == .comment }) == true,
+              let closing = SyntaxEngine.Tree(source: closed, language: .markdown, previous: parsed, prefix: openTail.location,
+                                              suffix: open.utf16.count - openTail.location),
+              closing.highlights(in: closedTail)?.contains(where: { $0.color == .markup }) == true else {
+            throw Failure("Markdown did not update its comment boundary after opening and closing a comment above a heading.")
+        }
         let odin = "f :: proc \"(\n"
         let quote = (odin as NSString).range(of: "\"(")
         guard let analysis = SyntaxEngine.analysis(in: odin, language: .odin),
@@ -1191,7 +1210,24 @@ enum SyntaxCheck {
             } catch {
                 throw Failure("First \(language.displayName) scroll frame at line \(line): \(error.localizedDescription)")
             }
+            guard highlighting.isInCommentOrString(at: range.location) else {
+                throw Failure("Language assistance could not recognize the string painted on line \(line).")
+            }
         }
+
+        let scrolled = token(on: destination)
+        guard let middle = editor.textRange(NSRange(location: scrolled.location + 2, length: 2), in: manager) else {
+            throw Failure("Missing the middle of the scrolled string.")
+        }
+        manager.removeRenderingAttribute(.foregroundColor, for: middle)
+        manager.textViewportLayoutController.layoutViewport()
+        try requireGlyphColors(in: scrolled, document: document, expected: .string)
+        highlighting.displaySemanticForCheck([SyntaxSpan(start: scrolled.location, end: scrolled.upperBound, color: .number)])
+        manager.textViewportLayoutController.layoutViewport()
+        try requireGlyphColors(in: scrolled, document: document, expected: .number)
+        highlighting.displaySemanticForCheck([])
+        manager.textViewportLayoutController.layoutViewport()
+        try requireGlyphColors(in: scrolled, document: document, expected: .string)
 
         // Edit the newly exposed viewport before the deferred update can publish its colors.
         highlighting.expireForegroundParseForCheck = true
@@ -1254,6 +1290,17 @@ enum SyntaxCheck {
     }
 
     private nonisolated static func checkGrammars() throws {
+        // A distant heading still fits the foreground query budget once the Markdown tree is ready.
+        let line = String(repeating: "source text ", count: 144) + "\n"
+        let large = "# Initial\n\n```\n" + String(repeating: line, count: 4_500) + "```\n\n# Tail\n"
+        let tail = (large as NSString).range(of: "# Tail", options: .backwards)
+        guard let tree = SyntaxEngine.Tree(source: large, language: .markdown, previous: nil),
+              tree.highlights(in: NSRange(location: 0, length: 9)) != nil,
+              (0..<3).contains(where: { _ in
+                  tree.highlights(in: tail, deadline: .now + .milliseconds(4))?.contains(where: { $0.color == .markup }) == true
+              }) else {
+            throw Failure("The ready Markdown tree could not paint a distant heading within the scroll query budget.")
+        }
         let fixtures: [(SyntaxLanguage, String, String, SyntaxColor)] = [
             (.c, "int main(void) { return 0; }", "return", .keyword),
             (.cpp, "namespace shapes { class Circle {}; }", "Circle", .type),

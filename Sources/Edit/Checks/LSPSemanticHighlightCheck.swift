@@ -517,9 +517,10 @@ enum LSPSemanticHighlightCheck {
 
     private static func checkIncrementalZigTree() async throws {
         let analysis = EditorSyntaxAnalysis()
-        let source = NSMutableString(string: "const label = \"🧩\";\r\ntest \"typing\" {\r\n    return error.Hello;\r\n}\r\n")
+        let prefix = String(repeating: "// heading 🧩\r\n", count: 2_000)
+        let source = NSMutableString(string: prefix + "const label   = \"🧩\";\r\ntest \"typing\" {\r\n    return error.Hello;\r\n}\r\n")
         guard await analysis.tree(in: source as String, language: .zig) != nil else { throw Failure(detail: "parse the initial Zig tree") }
-        for (original, replacement) in [("🧩", "🚀!"), ("return", "retur"), ("Hello", "Hell")] {
+        for (original, replacement) in [("  = ", " = "), ("\"🧩\"", "\"🚀!\""), ("return", "retur"), ("Hello", "Hell")] {
             let range = source.range(of: original)
             source.replaceCharacters(in: range, with: replacement)
             let length = replacement.utf16.count
