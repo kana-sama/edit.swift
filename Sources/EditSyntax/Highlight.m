@@ -843,7 +843,7 @@ bool edit_syntax_tree_query_v2(const void *tree, const char *name, const char *q
         Preview range = {start * 2u, end * 2u, NULL};
         const bool result = queryTree(input, name, directory, 0, 0, ts_tree_root_node(snapshot), bracket ? NULL : &range);
         ts_tree_delete(snapshot);
-        return result;
+        return result && !deferred;
     }
 }
 

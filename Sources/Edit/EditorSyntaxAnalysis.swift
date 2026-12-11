@@ -41,6 +41,10 @@ final class EditorSyntaxAnalysis {
         await incremental.resolve(source, language: language)
     }
 
+    func currentTree(language: SyntaxLanguage, length: Int) -> SyntaxEngine.Tree? {
+        incremental.currentTree(language: language, length: length)
+    }
+
     func treeForEdit(in source: String, language: SyntaxLanguage, length: Int,
                      deadline: ContinuousClock.Instant) -> SyntaxEngine.Tree? {
         incremental.parseImmediately(source, language: language, length: length, deadline: deadline)
@@ -169,6 +173,11 @@ private final class IncrementalSyntaxSession {
         self.pending = nil
         if previous != nil { reuses += 1 }
         return parsed
+    }
+
+    func currentTree(language: SyntaxLanguage, length: Int) -> SyntaxEngine.Tree? {
+        guard self.language == language, self.length == length, pending == nil else { return nil }
+        return tree
     }
 
     func resolve(_ source: String, language: SyntaxLanguage) async -> SyntaxEngine.Tree? {

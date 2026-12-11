@@ -44,7 +44,8 @@ enum SyntaxCheck {
         let token = (input as NSString).range(of: "main")
         try await waitForColor(at: token, in: manager)
         try checkKeywordWeight(in: editor, manager: manager, keyword: "fn", identifier: "main", bold: true)
-        try await checkScrolling(document: document, manager: manager)
+        try await checkScrolling(document: document, manager: manager, language: .rust)
+        try await checkScrolling(document: document, manager: manager, language: .zig)
         editor.string = input
         document.setSyntaxLanguage(.plainText)
         try checkKeywordWeight(in: editor, manager: manager, keyword: "fn", identifier: "main", bold: false)
@@ -1147,33 +1148,87 @@ enum SyntaxCheck {
         throw Failure("Missing syntax color in the first frame after \(action).")
     }
 
-    private static func checkScrolling(document: DocumentWindow, manager: NSTextLayoutManager) async throws {
+    private static func checkScrolling(document: DocumentWindow, manager: NSTextLayoutManager,
+                                       language: SyntaxLanguage) async throws {
         let editor = document.editor
-        let lines = (0..<2_400).map { "    let token_\($0) = \"sample\"; // comment \($0)\n" }
-        let input = "fn main() {\n" + lines.joined() + "}\n"
+        document.window.appearance = NSAppearance(named: .darkAqua)
+        guard let highlighting = editor.syntaxHighlighting else { throw Failure("Missing scroll syntax highlighting.") }
+        let count = language == .zig ? 8_000 : 2_400
+        let declaration = language == .zig ? "test \"scroll\" {\n" : "fn main() {\n"
+        let binding = language == .zig ? "const" : "let"
+        let lines = (0..<count).map { "    \(binding) token_\($0) = \"sample\"; // comment \($0)\n" }
+        let input = declaration + lines.joined() + "}\n"
         let text = input as NSString
         // Use a different mode first so the full-buffer installation requests an immediate result.
         document.setSyntaxLanguage(.plainText)
         editor.string = input
         editor.didChangeText()
+        func token(on line: Int) -> NSRange {
+            let marker = text.range(of: "token_\(line) = ")
+            return NSRange(location: marker.upperBound, length: 8)
+        }
+        let openingToken = token(on: 0)
+        editor.scrollRangeToVisible(openingToken)
+        manager.textViewportLayoutController.layoutViewport()
         let start = ContinuousClock.now
-        document.setSyntaxLanguage(.rust)
-        let openingToken = text.range(of: "\"sample\"")
-        try await waitForColor(at: openingToken, in: manager)
+        document.setSyntaxLanguage(language)
+        try await waitForColor(at: openingToken, in: manager, expected: .string)
         let initial = start.duration(to: .now)
         print("Syntax first visible color in \(text.length) UTF-16 units: \(initial).")
 
-        for line in [1_200, 2_370, 40] {
-            let marker = text.range(of: "token_\(line) = ")
-            let token = NSRange(location: NSMaxRange(marker), length: 8)
-            editor.scrollRangeToVisible(token)
+        // Check each jump before the run loop can start a new background viewport query.
+        let destination = count / 3
+        for line in [count / 2, count - 30, 40, count / 2, destination] {
+            let range = token(on: line)
+            editor.scrollRangeToVisible(range)
             manager.textViewportLayoutController.layoutViewport()
             guard let viewport = manager.textViewportLayoutController.viewportRange,
-                  NSLocationInRange(token.location, editor.charRange(viewport, in: manager)) else {
+                  NSLocationInRange(range.location, editor.charRange(viewport, in: manager)) else {
                 throw Failure("The test scroll did not reach source line \(line).")
             }
-            try await waitForColor(at: token, in: manager)
+            do {
+                try requireGlyphColors(in: range, document: document, expected: .string)
+            } catch {
+                throw Failure("First \(language.displayName) scroll frame at line \(line): \(error.localizedDescription)")
+            }
         }
+
+        // Edit the newly exposed viewport before the deferred update can publish its colors.
+        highlighting.expireForegroundParseForCheck = true
+        defer { highlighting.expireForegroundParseForCheck = false }
+        var editedToken = token(on: destination)
+        let caret = NSRange(location: editedToken.location - 1, length: 0)
+        editor.setSelectedRange(caret)
+        editor.insertText(" ", replacementRange: caret)
+        guard editor.string == text.replacingCharacters(in: caret, with: " ") else {
+            throw Failure("The fast scroll fixture did not insert the space.")
+        }
+        editedToken.location += 1
+        manager.textViewportLayoutController.layoutViewport()
+        try requireGlyphColors(in: editedToken, document: document, expected: .string)
+        try await waitForFrame("install the tree query after scrolling and editing \(language.displayName)") {
+            highlighting.syntaxCoveredRangeForCheck.map { NSIntersectionRange($0, editedToken) } == editedToken
+        }
+
+        var hold = true
+        var waiting = false
+        highlighting.beforeInstallTreeTokensForCheck = {
+            waiting = true
+            defer { waiting = false }
+            while hold && !Task.isCancelled { try? await Task.sleep(for: .milliseconds(3)) }
+        }
+        defer {
+            hold = false
+            highlighting.beforeInstallTreeTokensForCheck = nil
+        }
+        editor.scrollRangeToVisible(token(on: 40))
+        manager.textViewportLayoutController.layoutViewport()
+        try await waitForFrame("hold a query for a different scroll position") { waiting }
+        editor.scrollRangeToVisible(editedToken)
+        manager.textViewportLayoutController.layoutViewport()
+        hold = false
+        try await waitForFrame("complete the superseded scroll query") { !waiting }
+        try requireGlyphColors(in: editedToken, document: document, expected: .string)
     }
 
     static func renderingForeground(at offset: Int, in manager: NSTextLayoutManager) -> NSColor? {

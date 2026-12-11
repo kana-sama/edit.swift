@@ -1934,6 +1934,7 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
         } else {
             super.textViewportLayoutControllerDidLayout(controller)
         }
+        syntaxHighlighting?.prepareScrolledViewportColors()
         if !wrapsWords, let manager = controller.textLayoutManager {
             // TextKit can lay out a wider line while AppKit still keeps the document at the exposed width.
             let textEnd = manager.usageBoundsForTextContainer.maxX + textContainerOrigin.x

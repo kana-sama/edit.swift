@@ -43,6 +43,7 @@ final class SyntaxHighlighting: NSObject, @MainActor NSTextContentStorageDelegat
     private var generation = 0
     private var syntaxCoveredRange: NSRange?
     private var syntaxRequestedRange: NSRange?
+    private var scrollQuery: (range: NSRange, spans: [SyntaxSpan]?)?
     private var semanticRequest: SemanticRequest?
     private var lastSemanticColors: (request: SemanticRequest, spans: [SyntaxSpan])?
     private var semanticTask: Task<Void, Never>?
@@ -96,8 +97,7 @@ final class SyntaxHighlighting: NSObject, @MainActor NSTextContentStorageDelegat
         if enabled {
             updateTreeSitter(language: language)
         } else {
-            cancelPending()
-            syntaxCoveredRange = nil
+            resetSyntaxCoverage()
             displayTree([])
         }
     }
@@ -223,9 +223,8 @@ final class SyntaxHighlighting: NSObject, @MainActor NSTextContentStorageDelegat
 
     private func updateTreeSitter(language: SyntaxLanguage) {
         if treeLanguage != language {
-            cancelPending()
+            resetSyntaxCoverage()
             treeLanguage = language
-            syntaxCoveredRange = nil
             displayTree([])
         }
         refreshSyntaxViewport()
@@ -235,6 +234,27 @@ final class SyntaxHighlighting: NSObject, @MainActor NSTextContentStorageDelegat
         let start = max(0, visible.location - 512)
         let end = min(text.length, visible.upperBound + 512)
         return text.lineRange(for: NSRange(location: start, length: end - start))
+    }
+
+    func prepareScrolledViewportColors() {
+        guard treeSitterEnabled, let language = treeLanguage, let editor, editor.syntaxLanguage == language,
+              let text = editor.textStorage?.mutableString, let manager = editor.textLayoutManager,
+              let viewport = manager.textViewportLayoutController.viewportRange, !viewport.isEmpty,
+              let syntaxCoveredRange else { return }
+        let visible = NSIntersectionRange(editor.charRange(viewport, in: manager),
+                                          NSRange(location: 0, length: text.length))
+        guard visible.length > 0, NSIntersectionRange(syntaxCoveredRange, visible) != visible,
+              scrollQuery.map({ NSIntersectionRange($0.range, visible) }) != visible,
+              let tree = editor.syntaxAnalysis.currentTree(language: language, length: text.length) else { return }
+
+        // A scroll can expose rows before the deferred viewport update runs.
+        // Query the existing tree within the frame budget and apply paint without relayout.
+        let range = syntaxRange(around: visible, in: text)
+        let spans = tree.highlights(in: range, deadline: .now + .milliseconds(4))
+        scrollQuery = (range, spans)
+        guard spans != nil else { return }
+        paint(viewport, using: manager)
+        invalidateVisibleViews(editor)
     }
 
     func refreshSyntaxViewport() {
@@ -251,6 +271,7 @@ final class SyntaxHighlighting: NSObject, @MainActor NSTextContentStorageDelegat
         syntaxRequestedRange = range
         let request = generation
         let source = editor.string
+        let prepared = scrollQuery?.range == range ? scrollQuery?.spans : nil
         task = Task { [weak self, weak editor] in
             defer {
                 if let self, self.generation == request {
@@ -259,14 +280,28 @@ final class SyntaxHighlighting: NSObject, @MainActor NSTextContentStorageDelegat
                     self.stopProgress()
                 }
             }
-            guard let editor, let tree = await editor.syntaxAnalysis.tree(in: source, language: language), !Task.isCancelled else { return }
-            let work = Task.detached(priority: .userInitiated) { tree.highlights(in: range) }
-            let spans = await withTaskCancellationHandler { await work.value } onCancel: { work.cancel() }
+            let spans: [SyntaxSpan]?
+            if let prepared {
+                spans = prepared
+            } else {
+                guard let editor, let tree = await editor.syntaxAnalysis.tree(in: source, language: language),
+                      !Task.isCancelled else { return }
+                let work = Task.detached(priority: .userInitiated) { tree.highlights(in: range) }
+                spans = await withTaskCancellationHandler { await work.value } onCancel: { work.cancel() }
+            }
 #if EDIT_AGENT_CHECKS
             if spans != nil { await self?.beforeInstallTreeTokensForCheck?() }
 #endif
             guard let self, !Task.isCancelled, self.generation == request, let spans else { return }
+            if let viewport = self.visibleRange().map({ NSIntersectionRange($0, document) }), viewport.length > 0,
+               NSIntersectionRange(range, viewport) != viewport {
+                // Later scrolling can return to the installed range without requesting another query.
+                self.syntaxRequestedRange = nil
+                self.refreshSyntaxViewport()
+                return
+            }
             self.syntaxCoveredRange = range
+            if self.scrollQuery?.range == range { self.scrollQuery = nil }
             // Refresh the installed viewport. Scrolling will request its own slice of this tree.
             self.displayTree(spans, in: range)
         }
@@ -282,10 +317,9 @@ final class SyntaxHighlighting: NSObject, @MainActor NSTextContentStorageDelegat
     func prepareForBufferReplacement() {
         cancelSemanticTokens()
         lastSemanticColors = nil
-        cancelPending()
+        resetSyntaxCoverage()
         editor?.syntaxAnalysis.cancel()
         treeLanguage = nil
-        syntaxCoveredRange = nil
         editedKeywordLayout = []
         treeKeywords = []
         paragraphKeywords = []
@@ -297,7 +331,7 @@ final class SyntaxHighlighting: NSObject, @MainActor NSTextContentStorageDelegat
     func install(_ snapshot: SyntaxSnapshot) {
         cancelSemanticTokens()
         lastSemanticColors = nil
-        cancelPending()
+        resetSyntaxCoverage()
         treeSitterEnabled = true
         treeLanguage = snapshot.language
         syntaxCoveredRange = snapshot.tree.map { NSRange(location: 0, length: $0.length) }
@@ -314,9 +348,8 @@ final class SyntaxHighlighting: NSObject, @MainActor NSTextContentStorageDelegat
     func cancel(clearingColors: Bool = true) {
         cancelSemanticTokens()
         lastSemanticColors = nil
-        cancelPending()
+        resetSyntaxCoverage()
         editor?.syntaxAnalysis.cancel()
-        syntaxCoveredRange = nil
         if clearingColors {
             updateLayers {
                 treeSpans = []
@@ -324,6 +357,12 @@ final class SyntaxHighlighting: NSObject, @MainActor NSTextContentStorageDelegat
                 treeKeywords = []
             }
         }
+    }
+
+    private func resetSyntaxCoverage() {
+        cancelPending()
+        syntaxCoveredRange = nil
+        scrollQuery = nil
     }
 
     private func cancelPending() {
@@ -475,13 +514,14 @@ final class SyntaxHighlighting: NSObject, @MainActor NSTextContentStorageDelegat
 
         // NSTextView can back each visible text fragment with a separate view.
         // An invalidation of the editor alone does not dirty those views.
-        func invalidateVisibleViews(_ view: NSView) {
-            let rect = view.visibleRect
-            guard !rect.isEmpty else { return }
-            view.setNeedsDisplay(rect)
-            for child in view.subviews { invalidateVisibleViews(child) }
-        }
         invalidateVisibleViews(editor)
+    }
+
+    private func invalidateVisibleViews(_ view: NSView) {
+        let rect = view.visibleRect
+        guard !rect.isEmpty else { return }
+        view.setNeedsDisplay(rect)
+        for child in view.subviews { invalidateVisibleViews(child) }
     }
 
     func prepareForDeletions(in ranges: [NSRange]) {
@@ -498,12 +538,21 @@ final class SyntaxHighlighting: NSObject, @MainActor NSTextContentStorageDelegat
 
     func storageDidEdit(_ storage: NSTextStorage, replacements: [EditorTextEdit]?) -> NSRange? {
         defer { wordDeletions.removeAll(keepingCapacity: true) }
+        if let scrollQuery, let fresh = scrollQuery.spans {
+            // A keystroke can arrive after the scroll frame but before its deferred update.
+            // Carry the colors from that frame through the edit in the old coordinates.
+            var affected = scrollQuery.range
+            if let first = fresh.first, let last = fresh.last {
+                affected = NSUnionRange(affected, NSRange(first.start..<last.end))
+            }
+            let previous = spans(overlapping: affected, from: treeSpans)
+            treeSpans.replaceSubrange(previous.startIndex..<previous.endIndex, with: fresh)
+        }
         lastSemanticColors = nil
         treeSpansAreStale = true
         semanticSpansAreStale = true
         if let treeLanguage, SyntaxEngine.supportsIncremental(treeLanguage) {
-            cancelPending()
-            syntaxCoveredRange = nil
+            resetSyntaxCoverage()
         }
         let edit = storage.editedRange
         let delta = storage.changeInLength
@@ -1221,7 +1270,9 @@ final class SyntaxHighlighting: NSObject, @MainActor NSTextContentStorageDelegat
             manager.addRenderingAttribute(.foregroundColor, value: color, for: target)
             hasRenderingColors = true
         }
-        let local = spans(overlapping: visible, from: treeSpans)
+        let colors = if let scrollQuery, let spans = scrollQuery.spans,
+                        NSIntersectionRange(scrollQuery.range, visible) == visible { spans } else { treeSpans }
+        let local = spans(overlapping: visible, from: colors)
         let semantic = spans(overlapping: visible, from: semanticSpans)
         for span in Array(local) + semantic where !span.isOdinImportPath {
             paintColor(span.color.nativeColor, in: NSIntersectionRange(visible, span.range))
