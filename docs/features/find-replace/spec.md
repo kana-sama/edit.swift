@@ -2,7 +2,7 @@
 
 ## In-buffer Find
 
-**⌘F** opens a compact Find field at the top right of the current buffer, over the text and below the glass header. Opening and closing it keeps the sidebar, editor viewport, and line wrapping in place. Search the live text of the current buffer, including unsaved changes. With no text buffer, accept the query and show zero matches. Rendered Markdown uses [Find in Preview](../markdown-preview/spec.md).
+**⌘F** opens a compact Find field at the top right of the current buffer, over the text and below the glass header. If the bar covers the active match, move it to the opposite vertical corner when that exposes more of the match. Keep it there until it obstructs another active match. Opening and closing it keeps the sidebar, editor viewport, and line wrapping in place. Search the live text of the current buffer, including unsaved changes. With no text buffer, accept the query and show zero matches. Rendered Markdown uses [Find in Preview](../markdown-preview/spec.md).
 
 In the source editor, both in-buffer Find and sidebar Search mark the active match with a persistent two-point outline outside the text selection. The outline is dark amber in Light appearance and pale gold in Dark appearance. It stays visible when AppKit draws the native selection over the orange fill. Other matches have a yellow fill. Moving to the next or previous result moves the outline with it.
 

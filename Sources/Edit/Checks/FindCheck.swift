@@ -6,6 +6,7 @@ enum FindCheck {
         try checkMatcher()
         try await checkWideMatchLayout(in: app.makeDocument())
         try await checkBufferFind(in: app, capture: capture)
+        try await checkObscuredMatch(in: app.makeDocument())
 
         let document = app.makeDocument()
         let window = document.window
@@ -314,6 +315,56 @@ enum FindCheck {
         document.performFind(.replace)
         try expect((window.firstResponder as? FindFieldTextView)?.placeholder == "Replace" && document.isSearchSidebarVisible,
                    "Replace opens in the sidebar")
+    }
+
+    private static func checkObscuredMatch(in document: DocumentWindow) async throws {
+        let window = document.window
+        let editor = document.editor
+        defer { window.close() }
+        window.setContentSize(NSSize(width: 820, height: 420))
+        let match = "needle"
+        let indent = String(repeating: " ", count: 85)
+        let rows = 31
+        editor.string = match + String(repeating: "\n" + indent + match, count: rows - 1)
+        let first = NSRange(location: 0, length: match.utf16.count)
+        let second = NSRange(location: first.upperBound + 1 + indent.utf16.count, length: first.length)
+        let third = NSRange(location: second.upperBound + 1 + indent.utf16.count, length: first.length)
+        editor.setSelectedRange(first)
+        window.makeFirstResponder(editor)
+        document.performFind(.find)
+        try await waitUntil("publish matches before navigating under the Find bar") {
+            descendant(of: window.contentView, type: NSTextField.self) { $0.stringValue == "1 of \(rows)" } != nil
+        }
+        let input = window.firstResponder
+        let field = try require(descendant(of: window.contentView, type: NSSearchField.self) {
+            $0.currentEditor() === input
+        }, "locate the focused Find field")
+        var ancestor: NSView? = field
+        while ancestor != nil && !(ancestor is NSGlassEffectView) { ancestor = ancestor?.superview }
+        let bar = try require(ancestor, "locate the floating Find bar")
+        func frame(_ range: NSRange) -> NSRect {
+            window.convertFromScreen(editor.firstRect(forCharacterRange: range, actualRange: nil))
+        }
+        func barFrame() -> NSRect { bar.convert(bar.bounds, to: nil) }
+        window.layoutIfNeeded()
+        let initial = barFrame()
+        try expect(initial.intersects(frame(second)), "the second match lies under the initial Find bar")
+        document.performFind(.next)
+        let moved = barFrame()
+        try expect(editor.selectedRange() == second && !moved.intersects(frame(second)) && moved != initial,
+                   "the next match is exposed on the first frame")
+        document.performFind(.next)
+        try expect(editor.selectedRange() == third && barFrame() == moved && !moved.intersects(frame(third)),
+                   "consecutive exposed matches keep the controls stationary")
+        document.performFind(.previous)
+        try expect(editor.selectedRange() == second && !barFrame().intersects(frame(second)) && window.firstResponder === input,
+                   "backward navigation leaves the match visible and keyboard focus in Find")
+        for _ in 2..<rows {
+            document.performFind(.next)
+            try expect(!barFrame().intersects(frame(editor.selectedRange())), "keep the active match exposed on every row")
+            if barFrame() == initial { break }
+        }
+        try expect(barFrame() == initial, "move Find back to its top corner when a match reaches the bottom corner")
     }
 
     private static func checkQueryFocusAndUndo(in document: DocumentWindow) async throws {

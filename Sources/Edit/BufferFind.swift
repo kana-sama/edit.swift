@@ -11,6 +11,7 @@ final class BufferFind: NSObject, NSSearchFieldDelegate {
     private let field = NSSearchField()
     private let input = InputFieldEditor.make()
     private let bar = NSGlassEffectView()
+    private var verticalAnchor: NSLayoutConstraint?
     private let count = NSTextField(labelWithString: "")
     private lazy var previous = button("chevron.up", "Previous Match", #selector(goBackward(_:)))
     private lazy var next = button("chevron.down", "Next Match", #selector(goForward(_:)))
@@ -68,7 +69,11 @@ final class BufferFind: NSObject, NSSearchFieldDelegate {
         content.addSubview(actions)
         bar.cornerRadius = 20
         bar.contentView = content
+        bar.translatesAutoresizingMaskIntoConstraints = false
+        let preferredWidth = bar.widthAnchor.constraint(equalToConstant: 284)
+        preferredWidth.priority = .defaultHigh
         NSLayoutConstraint.activate([
+            preferredWidth,
             field.topAnchor.constraint(equalTo: content.topAnchor, constant: 8),
             field.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 8),
             field.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -10),
@@ -106,12 +111,56 @@ final class BufferFind: NSObject, NSSearchFieldDelegate {
         return true
     }
 
+    private func installBar() {
+        let editorContentView = document.editorContentView
+        let area = editorContentView.safeAreaLayoutGuide
+        editorContentView.addSubview(bar, positioned: .above, relativeTo: nil)
+        let top = bar.topAnchor.constraint(equalTo: area.topAnchor, constant: 8)
+        verticalAnchor = top
+        NSLayoutConstraint.activate([
+            top,
+            bar.trailingAnchor.constraint(equalTo: area.trailingAnchor, constant: -12),
+            bar.leadingAnchor.constraint(greaterThanOrEqualTo: area.leadingAnchor, constant: 6),
+        ])
+    }
+
+    private func exposeMatch(_ range: NSRange) {
+        guard let anchor = verticalAnchor, let host = bar.superview else { return }
+        document.window.layoutIfNeeded()
+        let current = bar.frame
+        var segments = editor.highlightRects(for: [range]).map { host.convert($0, from: editor) }
+        if segments.isEmpty {
+            let rect = editor.firstRect(forCharacterRange: range, actualRange: nil)
+            guard rect.height > 0 else { return }
+            segments = [host.convert(document.window.convertFromScreen(rect), from: nil).insetBy(dx: -1, dy: 0)]
+        }
+        func coveredArea(_ frame: NSRect) -> CGFloat {
+            segments.reduce(0) { total, segment in
+                let overlap = frame.intersection(segment)
+                return total + (overlap.isEmpty ? 0 : overlap.width * overlap.height)
+            }
+        }
+        let covered = coveredArea(current)
+        guard covered > 0 else { return }
+        let moveDown = anchor.firstAttribute == .top
+        let scroll = document.scrollView
+        let area = host.convert(scroll.safeAreaRect, from: scroll)
+        let y = moveDown ? area.minY + 8 : host.safeAreaRect.maxY - 8 - current.height
+        guard coveredArea(current.offsetBy(dx: 0, dy: y - current.minY)) < covered else { return }
+        anchor.isActive = false
+        let next = moveDown ? bar.bottomAnchor.constraint(equalTo: scroll.safeAreaLayoutGuide.bottomAnchor, constant: -8)
+                            : bar.topAnchor.constraint(equalTo: host.safeAreaLayoutGuide.topAnchor, constant: 8)
+        next.isActive = true
+        verticalAnchor = next
+        document.window.layoutIfNeeded()
+    }
+
     func show() {
         let wasVisible = isVisible
         let previousQuery = field.stringValue
         let seed = document.window.firstResponder === editor && document.hasTextDocument ? editorSeed() : nil
         if !wasVisible {
-            document.installBufferFindBar(bar)
+            installBar()
             bar.isHidden = false
         }
         document.window.makeFirstResponder(field)
@@ -132,6 +181,7 @@ final class BufferFind: NSObject, NSSearchFieldDelegate {
         if contains(document.window.firstResponder) { document.focusContent() }
         bar.isHidden = true
         bar.removeFromSuperview()
+        verticalAnchor = nil
         cancelSearch()
         editPending = false
         document.resultDecorations.hideOverlayMatches()
@@ -347,6 +397,7 @@ final class BufferFind: NSObject, NSSearchFieldDelegate {
         let total = matches.count == 1 ? "1 match" : "\(matches.count) matches"
         let detail = selected.map { "\($0 + 1) of \(matches.count)" } ?? total
         showStatus(field.stringValue.isEmpty ? "" : matches.isEmpty ? "No results" : detail, hasMatches: !matches.isEmpty)
+        if let selected { exposeMatch(matches[selected]) }
         document.resultDecorations.showOverlayMatches(in: editor.string, ranges: matches,
                                                       selected: selected.map { matches[$0] })
     }

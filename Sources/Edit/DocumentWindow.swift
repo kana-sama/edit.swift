@@ -1178,20 +1178,6 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
 
     func handleBufferFindKey(_ event: NSEvent) -> Bool { bufferFind?.handleKey(event) == true }
 
-    func installBufferFindBar(_ bar: NSView) {
-        let area = editorContentView.safeAreaLayoutGuide
-        bar.translatesAutoresizingMaskIntoConstraints = false
-        editorContentView.addSubview(bar, positioned: .above, relativeTo: nil)
-        let preferredWidth = bar.widthAnchor.constraint(equalToConstant: 284)
-        preferredWidth.priority = .defaultHigh
-        NSLayoutConstraint.activate([
-            bar.topAnchor.constraint(equalTo: area.topAnchor, constant: 8),
-            bar.trailingAnchor.constraint(equalTo: area.trailingAnchor, constant: -12),
-            bar.leadingAnchor.constraint(greaterThanOrEqualTo: area.leadingAnchor, constant: 6),
-            preferredWidth,
-        ])
-    }
-
     func canFocusSidebar(_ mode: SidebarMode) -> Bool {
         guard !app.isQuitting, window.attachedSheet == nil else { return false }
         return switch mode {
