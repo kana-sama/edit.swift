@@ -628,7 +628,7 @@ final class ControlPanel: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSTab
         defer { dismiss(restoreFocus: false) }
         let expected: [String: Bool] = [
             "Toggle LSP Highlight": lspEnabled, "Toggle Tree-sitter Highlight": treeEnabled, "View: Toggle Word Wrap": false,
-            "View: Toggle Sidebar": true, "View: Toggle Bottom Panel": false, "View: Toggle Right Panel": false,
+            "View: Toggle Sidebar": true, "View: Toggle Right Panel": false,
             "Toggle Match Case": true, "Toggle Match Whole Word": false,
             "Toggle Regular Expression": false, "Toggle Replace Section": false
         ]

@@ -5,7 +5,7 @@ final class DocumentTitleBar: NSObject, NSToolbarDelegate {
     static let fileItemIdentifier = NSToolbarItem.Identifier("Edit.FileTitle")
     static let sidebarItemIdentifier = NSToolbarItem.Identifier("Edit.SidebarTitle")
     static let languageServerItemIdentifier = NSToolbarItem.Identifier("Edit.LanguageServer")
-    static let panelButtonsItemIdentifier = NSToolbarItem.Identifier("Edit.Panel.Buttons")
+    static let leftPanelItemIdentifier = NSToolbarItem.Identifier("Edit.Panel.Left")
     static let rightPanelItemIdentifier = NSToolbarItem.Identifier("Edit.Panel.Right")
     static let inspectorSpacesItemIdentifier = NSToolbarItem.Identifier("Edit.Inspector.Spaces")
     static let conflictsItemIdentifier = NSToolbarItem.Identifier("Edit.Conflicts")
@@ -38,7 +38,7 @@ final class DocumentTitleBar: NSObject, NSToolbarDelegate {
     private weak var sidebar: DocumentSidebar?
     private var sidebarHeaderVisible = false
     private var terminalDocked = false
-    private weak var bottomPanelButton: NSButton?
+    private weak var leftPanelButton: NSButton?
     private weak var rightPanelButton: NSButton?
     private let dividerContinuation = TitleBarDividers(frame: .zero)
     private var siblingRequest: Task<Void, Never>?
@@ -66,14 +66,15 @@ final class DocumentTitleBar: NSObject, NSToolbarDelegate {
     func installSidebar(_ sidebar: DocumentSidebar) {
         self.sidebar = sidebar
         guard !toolbar.items.contains(where: { $0.itemIdentifier == .sidebarTrackingSeparator }) else { return }
-        toolbar.insertItem(withItemIdentifier: .sidebarTrackingSeparator, at: 0)
+        toolbar.insertItem(withItemIdentifier: .sidebarTrackingSeparator, at: 1)
     }
 
     func setSidebarHeaderVisible(_ visible: Bool) {
+        updatePanelButtons()
         guard sidebarHeaderVisible != visible else { return }
         sidebarHeaderVisible = visible
         updateItems {
-            changeItem(Self.sidebarItemIdentifier, in: toolbar, visible: visible, at: 0)
+            changeItem(Self.sidebarItemIdentifier, in: toolbar, visible: visible, at: 1)
         }
         fitLabels()
     }
@@ -124,21 +125,22 @@ final class DocumentTitleBar: NSObject, NSToolbarDelegate {
         let trailing = terminalDocked ? Self.inspectorItemIdentifiers : []
         let conflicts = conflictControls == nil ? [] : [Self.conflictsItemIdentifier]
         let errors = errorNavigation == nil || diagnosticNavigationHidden ? [] : [Self.diagnosticErrorsItemIdentifier]
-        return leading + [Self.fileItemIdentifier, .flexibleSpace] + conflicts + errors +
-            [Self.languageServerItemIdentifier, Self.panelButtonsItemIdentifier] + trailing + [Self.rightPanelItemIdentifier]
+        return [Self.leftPanelItemIdentifier] + leading + [Self.fileItemIdentifier, .flexibleSpace] + conflicts + errors +
+            [Self.languageServerItemIdentifier] + trailing + [Self.rightPanelItemIdentifier]
     }
 
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
         Self.sidebarItemIdentifiers + [Self.fileItemIdentifier, .flexibleSpace, Self.conflictsItemIdentifier, Self.diagnosticErrorsItemIdentifier,
-            Self.languageServerItemIdentifier, Self.panelButtonsItemIdentifier, .inspectorTrackingSeparator,
+            Self.languageServerItemIdentifier, Self.leftPanelItemIdentifier, .inspectorTrackingSeparator,
             Self.inspectorSpacesItemIdentifier, Self.rightPanelItemIdentifier]
     }
 
     func toolbar(_ toolbar: NSToolbar, itemForItemIdentifier identifier: NSToolbarItem.Identifier,
                  willBeInsertedIntoToolbar flag: Bool) -> NSToolbarItem? {
         if identifier == Self.sidebarItemIdentifier { return sidebar?.makeSidebarHeader() }
-        if identifier == Self.panelButtonsItemIdentifier { return makePanelButtonItem(.below, identifier: identifier) }
-        if identifier == Self.rightPanelItemIdentifier { return makePanelButtonItem(.right, identifier: identifier) }
+        if identifier == Self.leftPanelItemIdentifier || identifier == Self.rightPanelItemIdentifier {
+            return makePanelButtonItem(identifier)
+        }
         if identifier == Self.inspectorSpacesItemIdentifier {
             let button = NSButton(title: "All spaces", target: document, action: #selector(DocumentWindow.toggleInspectorOverview(_:)))
             button.controlSize = .small
@@ -239,12 +241,12 @@ final class DocumentTitleBar: NSObject, NSToolbarDelegate {
         return item
     }
 
-    private func makePanelButtonItem(_ dock: TerminalDock, identifier: NSToolbarItem.Identifier) -> NSToolbarItem {
-        let bottom = dock == .below
-        let name = bottom ? "Bottom Panel" : "Right Panel"
-        let button = NSButton(title: "", target: self, action: bottom ? #selector(toggleBottomPanel) : #selector(toggleRightPanel))
-        button.identifier = .init(bottom ? "Edit.Panel.ToggleBottom" : "Edit.Panel.ToggleRight")
-        button.image = NSImage(systemSymbolName: bottom ? "rectangle.bottomthird.inset.filled" : "sidebar.right", accessibilityDescription: nil)
+    private func makePanelButtonItem(_ identifier: NSToolbarItem.Identifier) -> NSToolbarItem {
+        let left = identifier == Self.leftPanelItemIdentifier
+        let name = left ? "Left Sidebar" : "Right Panel"
+        let button = NSButton(title: "", target: self, action: left ? #selector(toggleLeftSidebar) : #selector(toggleRightPanel))
+        button.identifier = .init(left ? "Edit.Panel.ToggleLeft" : "Edit.Panel.ToggleRight")
+        button.image = NSImage(systemSymbolName: left ? "sidebar.left" : "sidebar.right", accessibilityDescription: nil)
         button.imagePosition = .imageOnly
         button.bezelStyle = .accessoryBarAction
         button.isBordered = false
@@ -252,7 +254,7 @@ final class DocumentTitleBar: NSObject, NSToolbarDelegate {
         button.setAccessibilityLabel(name)
         NSLayoutConstraint.activate([button.widthAnchor.constraint(equalToConstant: Self.panelButtonWidth),
                                      button.heightAnchor.constraint(equalToConstant: 24)])
-        if bottom { bottomPanelButton = button } else { rightPanelButton = button }
+        if left { leftPanelButton = button } else { rightPanelButton = button }
         updatePanelButtons()
 
         let item = NSToolbarItem(itemIdentifier: identifier)
@@ -264,13 +266,12 @@ final class DocumentTitleBar: NSObject, NSToolbarDelegate {
         return item
     }
 
-    @objc private func toggleBottomPanel() { document.togglePanel(.below) }
-    @objc private func toggleRightPanel() { document.togglePanel(.right) }
+    @objc private func toggleLeftSidebar() { document.sidebar.toggleFromToolbar() }
+    @objc private func toggleRightPanel() { document.togglePanel(.right, animated: true) }
 
     func updatePanelButtons() {
-        for (dock, button, name) in [(TerminalDock.below, bottomPanelButton, "Bottom Panel"),
-                                     (.right, rightPanelButton, "Right Panel")] {
-            let visible = document.isPanelVisible(dock)
+        for (visible, button, name) in [(document.isSidebarVisible, leftPanelButton, "Left Sidebar"),
+                                        (document.isTerminalDockedRight, rightPanelButton, "Right Panel")] {
             button?.state = visible ? .on : .off
             button?.contentTintColor = visible ? .controlAccentColor : .secondaryLabelColor
             button?.toolTip = (visible ? "Hide " : "Show ") + name
@@ -323,8 +324,8 @@ final class DocumentTitleBar: NSObject, NSToolbarDelegate {
             finishReveal(item.view)
             finishReveal(item.view?.superview)
         }
-        if let bottomPanelButton {
-            finishReveal(fileTitle?.ancestorShared(with: bottomPanelButton))
+        if let rightPanelButton {
+            finishReveal(fileTitle?.ancestorShared(with: rightPanelButton))
         }
         toolbarWindow?.displayIfNeeded()
     }
@@ -341,7 +342,7 @@ final class DocumentTitleBar: NSObject, NSToolbarDelegate {
         // AppKit's tracking separators require the toolbar and split view in the same window.
         // A detached toolbar can still continue the visible sidebar edges across its own material.
         let host = toolbar.items.reduce(fileTitle as NSView) { commonAncestor, item in
-            guard item.itemIdentifier == Self.sidebarItemIdentifier || item.itemIdentifier == Self.panelButtonsItemIdentifier,
+            guard item.itemIdentifier == Self.sidebarItemIdentifier || item.itemIdentifier == Self.rightPanelItemIdentifier,
                   let view = item.view, view.window === toolbarWindow, !item.isHidden else { return commonAncestor }
             return commonAncestor.ancestorShared(with: view) ?? commonAncestor
         }
@@ -390,7 +391,8 @@ final class DocumentTitleBar: NSObject, NSToolbarDelegate {
         // Each accessory button reserves one native toolbar item gap.
         let buttonSpacing: CGFloat = 8
         let serverWidth = ceil(button.intrinsicContentSize.width) + buttonSpacing
-        let buttonsWidth = (Self.panelButtonWidth + buttonSpacing) * (terminalDocked ? 1 : 2)
+        let buttonSlot = Self.panelButtonWidth + buttonSpacing
+        let buttonsWidth = (sidebarHeaderVisible ? 0 : buttonSlot) + (terminalDocked ? 0 : buttonSlot)
         let iconSpacing = document.showsEmptyFolder ? 0 : Self.iconSpacing
         let width = max(0, floor(exposed.maxX - max(exposed.minX, controls) - 40 - iconSpacing - serverWidth - buttonsWidth))
         let fileIdeal = document.showsEmptyFolder ? 0 : fileLabel?.intrinsicContentSize.width ?? 0
@@ -459,7 +461,7 @@ final class DocumentTitleBar: NSObject, NSToolbarDelegate {
             conflict?.onPreferredSizeChange = { [weak self] in self?.fitLabels() }
             let right = toolbar.items.firstIndex {
                 $0.itemIdentifier == Self.diagnosticErrorsItemIdentifier || $0.itemIdentifier == Self.languageServerItemIdentifier
-                    || $0.itemIdentifier == Self.panelButtonsItemIdentifier
+                    || $0.itemIdentifier == Self.rightPanelItemIdentifier
             } ?? toolbar.items.count
             changeItem(Self.conflictsItemIdentifier, in: toolbar, visible: conflict != nil, at: right)
             if let conflict, let item = toolbar.items.first(where: { $0.itemIdentifier == Self.conflictsItemIdentifier }),

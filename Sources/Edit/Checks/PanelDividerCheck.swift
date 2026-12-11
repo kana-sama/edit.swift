@@ -25,7 +25,7 @@ enum PanelDividerCheck {
         }
         let layout = nestedFirst ? pair(nested, empty()) : pair(empty(), nested)
         let space = TerminalSpaceState(id: UUID(), name: "Split", layout: layout, lastPane: selected)
-        let panel = TerminalPanelState(dock: .below, spaces: [space], selectedSpace: space.id, nextSpaceNumber: 2)
+        let panel = TerminalPanelState(dock: .right, spaces: [space], selectedSpace: space.id, nextSpaceNumber: 2)
         let state = DocumentTerminalState(panel: panel, sizes: TerminalDockSizes(), isVisible: true, wasFocused: false)
         func open(_ state: DocumentTerminalState) -> DocumentWindow {
             let document = app.makeDocument()
@@ -36,7 +36,7 @@ enum PanelDividerCheck {
         }
         let document = open(state)
         defer { document.window.close() }
-        let splits = panelSplits(in: document.editorContentView)
+        let splits = panelSplits(in: try PanelSessionCheck.panelView(.right, in: document.window))
         guard splits.count == (mixed ? 4 : 2), let root = splits.first else { throw Failure("find the test dividers") }
         let inner = splits.dropFirst().filter { $0.isVertical == root.isVertical }
         func position(_ split: NSSplitView) -> CGFloat {
@@ -55,14 +55,14 @@ enum PanelDividerCheck {
 
         guard let inside = inner.first else { throw Failure("find the inner divider") }
         try drag(inside, by: -delta, in: document.window)
-        try same(position(inside), fixed[0] - delta, "move the inner divider in a standard-size bottom panel")
+        try same(position(inside), fixed[0] - delta, "move the inner divider in a standard-size right panel")
         try same(position(root), rootStart + delta, "keep the outer divider fixed during the inner drag")
 
         let beforeSave = splits.map(position)
         guard let saved = document.sessionDocument().terminal else { throw Failure("save the resized layout") }
         let restored = open(saved)
         defer { restored.window.close() }
-        let reopened = panelSplits(in: restored.editorContentView)
+        let reopened = panelSplits(in: try PanelSessionCheck.panelView(.right, in: restored.window))
         guard reopened.count == splits.count, let restoredRoot = reopened.first else { throw Failure("restore all splits") }
         for (split, before) in zip(reopened, beforeSave) {
             let point = restoredRoot.convert(dividerPoint(split), from: split)
@@ -72,8 +72,7 @@ enum PanelDividerCheck {
             let columns = reopened.filter(\.isVertical)
             let fractions = columns.map { $0.arrangedSubviews[0].frame.width / ($0.bounds.width - $0.dividerThickness) }
             let originalWidth = restoredRoot.bounds.width
-            restored.window.setContentSize(NSSize(width: 1080, height: 680))
-            restored.window.layoutIfNeeded()
+            try PanelSessionCheck.resizeInspector(in: restored.window, to: originalWidth + 96)
             guard restoredRoot.bounds.width > originalWidth else { throw Failure("resize the entire panel") }
             for (split, fraction) in zip(columns, fractions) {
                 try same(split.arrangedSubviews[0].frame.width, (split.bounds.width - split.dividerThickness) * fraction,

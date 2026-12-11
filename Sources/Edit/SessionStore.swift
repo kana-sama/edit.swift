@@ -78,8 +78,41 @@ struct DocumentTerminalState: Codable, Sendable, Equatable {
         return [lastUsed]
     }
 
+    /// Collect both docks from older sessions before restoring their frames and live shells.
+    var inRightPanel: Self {
+        let saved = panels
+        guard otherPanel != nil || panel.dock == .below else { return self }
+        let active = saved.first(where: { $0.isVisible && $0.wasFocused })
+            ?? saved.first(where: { $0.isVisible }) ?? saved[0]
+        var spaces: [TerminalSpaceState] = []
+        var recency: [UUID] = []
+        var selected: UUID?
+        for entry in saved.sorted(by: { $0.panel.dock == .right && $1.panel.dock != .right }) {
+            spaces.append(contentsOf: entry.panel.spaces)
+            recency.append(contentsOf: entry.panel.spaceRecency ?? [])
+            var entrySelection = entry.panel.selectedSpace
+            if entry.panel.mode == .playdate {
+                let preview = UUID()
+                let layout = TerminalLayoutState.split(direction: .down, firstFraction: 0.5,
+                    first: .frame(id: preview, content: .preview, directory: nil),
+                    second: .frame(id: UUID(), content: .log, directory: nil))
+                let device = TerminalSpaceState(id: UUID(), name: "", layout: layout, lastPane: preview)
+                spaces.append(device)
+                entrySelection = device.id
+            }
+            if entry.panel.dock == active.panel.dock { selected = entrySelection }
+        }
+        let result = TerminalPanelState(dock: .right, spaces: spaces, selectedSpace: selected ?? spaces.first?.id,
+                                       nextSpaceNumber: spaces.count + 1, spaceRecency: recency)
+        return Self(panel: result, sizes: sizes, isVisible: saved.contains(where: \.isVisible),
+                    wasFocused: active.wasFocused, playdateGame: playdateGame ?? saved.compactMap { $0.panel.playdateGame }.first)
+    }
+
     func restoringHistory(from previous: Self?) -> Self {
-        guard let previous else { return self }
+        guard let previous else { return inRightPanel }
+        if panel.dock == .below || otherPanel != nil || previous.panel.dock == .below || previous.otherPanel != nil {
+            return inRightPanel.restoringHistory(from: previous.inRightPanel)
+        }
         var panes: [UUID: TerminalPaneState] = [:]
         func collect(_ layout: TerminalLayoutState) {
             switch layout {
@@ -113,10 +146,6 @@ struct DocumentTerminalState: Codable, Sendable, Equatable {
         var state = self
         state.panel = restore(panel)
         state.wasFocused = previous.panels.contains { $0.panel.dock == panel.dock && $0.wasFocused }
-        if let otherPanel {
-            state.otherPanel?.panel = restore(otherPanel.panel)
-            state.otherPanel?.wasFocused = previous.panels.contains { $0.panel.dock == otherPanel.panel.dock && $0.wasFocused }
-        }
         return state
     }
 }

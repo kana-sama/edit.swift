@@ -265,7 +265,7 @@ enum RunCodeLensCheck {
                    "leave similarly named and unnamed siblings unexecuted")
         try expect(document.window.firstResponder === editor, "keep keyboard focus in the editor")
         try expect(testsFrame.window === document.window && testsFrame.panel?.snapshot().spaces.count == 2 &&
-                   !document.isPanelVisible(.right), "reuse the configured Tests frame in the visible split")
+                   document.isPanelVisible(.right), "reuse the configured Tests frame in the visible split")
         try checkRestoredFrame(testsFrame, in: document, app: app)
 
         let edited = (editor.string as NSString).range(of: "true")
@@ -323,7 +323,7 @@ enum RunCodeLensCheck {
         rerun.performClick(nil)
         try await waitForOutput("rerun the last test after switching to a different file", in: document.window) { text in
             text.components(separatedBy: "\nRenamed tests.test.exact\n").count == 3 &&
-                text.components(separatedBy: "Zig exited with status 0.").count == 5
+                text.trimmingCharacters(in: .whitespacesAndNewlines).hasSuffix("Zig exited with status 0.")
         }
         try expect(document.window.title.hasSuffix("Plain.txt") && testsFrame.window === document.window,
                    "keep the current document and the original Tests frame during rerun")
@@ -390,19 +390,15 @@ enum RunCodeLensCheck {
     }
 
     private static func configureTestsFrame(in document: DocumentWindow) throws -> PanelFrameView {
-        document.togglePanel(.below)
+        document.togglePanel(.right)
         try PanelSessionCheck.fill(.tests, in: document)
-        let panel = try require(PanelFrameView.containing(document.window.firstResponder)?.panel, "find the bottom panel")
+        let panel = try require(PanelFrameView.containing(document.window.firstResponder)?.panel, "find the right panel")
         try PanelSessionCheck.createSpace(in: panel.view)
         try PanelSessionCheck.fill(.terminal, in: document)
         try PanelSessionCheck.frameAction("Split Right", in: panel.view)
         try PanelSessionCheck.fill(.tests, in: document)
         let frame = try require(PanelFrameView.containing(document.window.firstResponder), "choose Tests beside the shell")
         try expect(frame.kind == .tests, "identify Tests separately from the shell")
-        // The most recently focused panel also has a Tests frame, but is now hidden.
-        document.togglePanel(.right)
-        try PanelSessionCheck.fill(.tests, in: document)
-        document.togglePanel(.right)
         return frame
     }
 
@@ -523,22 +519,14 @@ enum RunCodeLensCheck {
         let previous = document.sessionDocument()
         let outputFrame = try require(PanelFrameView.containing(testsTerminal(in: document.window.contentView)),
                                       "find the test output frame")
-        let bottom = try require(outputFrame.panel, "find the starting bottom panel")
-        try expect(bottom.dock == .below, "start a fresh project's Tests below the editor")
-
-        document.togglePanel(.right)
-        let destination = try require(PanelFrameView.containing(document.window.firstResponder), "focus the right panel chooser")
-        document.window.layoutIfNeeded()
-        let pasteboard = NSPasteboard.withUniqueName()
-        defer { pasteboard.releaseGlobally() }
-        let drag = CheckDraggingInfo(source: outputFrame.header, location: destination.convert(
-            NSPoint(x: destination.bounds.midX, y: destination.bounds.midY), to: nil), pasteboard: pasteboard)
-        try expect(bottom.beginFrameDrag(outputFrame) && destination.performDragOperation(drag),
-                   "drag the Tests frame from the bottom into the right panel")
-        document.togglePanel(.below)
+        let panel = try require(outputFrame.panel, "find the Tests panel")
+        try expect(panel.dock == .right, "open Tests in the right panel")
+        try PanelSessionCheck.frameAction("Split Down", in: panel.view)
         try await wait("save the changed workspace layout while the original window is still open") {
-            guard let saved = app.workspacePanelLayouts.read(for: folder) else { return false }
-            return saved.state.panel.dock == .right && saved.state.isVisible && saved.state.otherPanel?.isVisible == false
+            guard let saved = app.workspacePanelLayouts.read(for: folder),
+                  let space = saved.state.panel.spaces.first(where: { $0.id == saved.state.panel.selectedSpace }),
+                  case .split(.down, _, _, _) = space.layout else { return false }
+            return saved.state.isVisible && saved.state.otherPanel == nil
         }
 
         var legacy = previous
@@ -547,7 +535,7 @@ enum RunCodeLensCheck {
         let session = SessionStore(url: folder.deletingLastPathComponent().appending(path: "stale-session.json"))
         for record in [previous, legacy] {
             try session.write(.init(documents: [record], activeIndex: 0, lastWindow: nil))
-            let old = try require(session.read(), "read the session saved before the panel move")
+            let old = try require(session.read(), "read the session saved before splitting the Tests frame")
             let restored = app.makeDocument()
             defer { restored.window.close() }
             await app.restore(old, reusing: restored)

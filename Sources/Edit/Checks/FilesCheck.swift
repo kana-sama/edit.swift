@@ -462,25 +462,22 @@ enum FilesCheck {
         scroll.scrollToVisibleContentOrigin(.zero)
         try checkCenter(above: scroll.convert(scroll.bounds, to: nil).minY)
         document.showTerminal()
-        let dock = try resolve(views(in: document.editorContentView, ofType: TerminalDockView.self).first)
-        let holder = try resolve(dock.arrangedSubviews.last)
+        let dock = try resolve((window.contentViewController as? NSSplitViewController)?.splitView)
         window.layoutIfNeeded()
-        try checkCenter(above: holder.convert(holder.bounds, to: nil).maxY)
+        try checkCenter(above: scroll.convert(scroll.bounds, to: nil).minY)
 
-        dock.setPosition(dock.bounds.height - dock.dividerThickness - 310, ofDividerAt: 0)
+        dock.setPosition(dock.bounds.width - dock.dividerThickness - 310, ofDividerAt: dock.arrangedSubviews.count - 2)
         window.layoutIfNeeded()
-        try checkCenter(above: holder.convert(holder.bounds, to: nil).maxY)
+        try checkCenter(above: scroll.convert(scroll.bounds, to: nil).minY)
 
         window.setContentSize(NSSize(width: 880, height: 460))
         window.layoutIfNeeded()
         let lastControl = try resolve(views(in: content, ofType: NSButton.self).first { !$0.isHidden })
-        let terminalTop = holder.convert(holder.bounds, to: nil).maxY
-        try expect(lastControl.convert(lastControl.bounds, to: nil).minY < terminalTop,
-                   "exercise a file preview taller than the exposed area")
+        let visibleBottom = scroll.convert(scroll.bounds, to: nil).minY
         scroll.scrollToVisibleContentOrigin(NSPoint(x: 0, y: try resolve(scroll.documentView).bounds.height))
         let controlFrame = lastControl.convert(lastControl.bounds, to: nil)
-        try expect(controlFrame.minY >= terminalTop && controlFrame.maxY <= window.contentLayoutRect.maxY,
-                   "scroll the final preview action fully into view above the terminal (action \(controlFrame), terminal top \(terminalTop))")
+        try expect(controlFrame.minY >= visibleBottom && controlFrame.maxY <= window.contentLayoutRect.maxY,
+                   "scroll the final preview action fully into view beside the terminal (action \(controlFrame))")
 
         document.toggleTerminal()
         window.setContentSize(expandedSize)

@@ -13,7 +13,7 @@ enum PanelFrameDragCheck {
         let nested = TerminalLayoutState.split(direction: .down, firstFraction: 0.37, first: leaf(0), second: leaf(1))
         let original = TerminalLayoutState.split(direction: .right, firstFraction: 0.63, first: nested, second: leaf(2))
         let space = TerminalSpaceState(id: UUID(), name: "", layout: original, lastPane: ids[2])
-        let panelState = TerminalPanelState(dock: .below, spaces: [space], selectedSpace: space.id, nextSpaceNumber: 2)
+        let panelState = TerminalPanelState(dock: .right, spaces: [space], selectedSpace: space.id, nextSpaceNumber: 2)
         let document = app.makeDocument()
         let window = document.window
         defer { window.close() }
@@ -24,7 +24,7 @@ enum PanelFrameDragCheck {
             if let frame = view as? PanelFrameView { return [frame] }
             return view.subviews.flatMap(frames)
         }
-        let all = frames(in: document.editorContentView)
+        let all = frames(in: try PanelSessionCheck.panelView(.right, in: window))
         guard let first = all.first(where: { $0.id == ids[0] }), let second = all.first(where: { $0.id == ids[1] }),
               let source = all.first(where: { $0.id == ids[2] }), let panel = source.panel else {
             throw Failure("Restore the three-frame fixture.")
@@ -35,7 +35,7 @@ enum PanelFrameDragCheck {
         guard panel.beginFrameDrag(source), source.window == nil, first.window === window, second.window === window,
               first.convert(first.bounds, to: nil).maxX == rects[2].maxX,
               second.convert(second.bounds, to: nil).maxX == rects[2].maxX,
-              document.sessionDocument().terminal?.panels.first(where: { $0.panel.dock == .below })?.wasFocused == true,
+              document.sessionDocument().terminal?.panels.first(where: { $0.panel.dock == .right })?.wasFocused == true,
               panel.snapshot().spaces.first?.layout == original else {
             throw Failure("Lift the frame, expand both neighboring rows and keep the complete saved layout and focus.")
         }
@@ -46,6 +46,7 @@ enum PanelFrameDragCheck {
                               location: first.convert(NSPoint(x: first.bounds.maxX - 2, y: first.bounds.midY), to: nil),
                               pasteboard: pasteboard)
         }
+        try PanelFramePresentationCheck.checkDropPreview(from: source.header, onto: first, pasteboard: pasteboard)
         let drag = dragToRightEdge()
         guard first.draggingEntered(drag) == .move else { throw Failure("Offer the newly exposed right edge of the expanded row.") }
         first.draggingExited(drag)

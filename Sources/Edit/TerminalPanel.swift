@@ -30,8 +30,6 @@ final class TerminalPanel: NSObject {
 
     let dock: TerminalDock
     let view = NSView()
-    weak var peer: TerminalPanel?
-    var onFrameFocus: (() -> Void)?
     var onLayoutChange: (() -> Void)?
     var onLastSpaceClosed: (() -> Void)?
     var onRerun: ((TerminalPane, RunTarget) -> Void)?
@@ -141,7 +139,7 @@ final class TerminalPanel: NSObject {
             fill(preview, with: .preview)
             let logs = makeFrame()
             fill(logs, with: .log)
-            let split = TerminalSplitView(frame: .zero, direction: dock == .below ? .right : .down)
+            let split = TerminalSplitView(frame: .zero, direction: .down)
             split.first.display(preview)
             split.second.display(logs)
             let space = TerminalSpace(id: UUID(), layout: split, selected: preview.id)
@@ -195,9 +193,6 @@ final class TerminalPanel: NSObject {
         return responder === pane.terminal || responder.isDescendant(of: pane.terminal)
     }
 
-    var hasTerminal: Bool { spaces.contains { $0.interactiveTerminal != nil } }
-    var hasTestFrame: Bool { spaces.contains { $0.testFrame != nil } }
-    var hasVisibleTestFrame: Bool { visible && canvas.overview == nil && selectedSpace?.testFrame != nil }
     var hasVisibleTerminal: Bool { canvas.overview == nil && selectedSpace?.interactiveTerminal != nil }
 
     var hasLeanInfoview: Bool { spaces.contains { $0.leanFrame != nil } }
@@ -322,7 +317,6 @@ final class TerminalPanel: NSObject {
         guard frameDrag == nil, let space = selectedSpace, frame.panel === self, space.frames.contains(frame) else { return }
         space.last = frame
         if frame.terminalPane?.isTestOutput == false { space.lastTerminal = frame.id }
-        onFrameFocus?()
     }
 
     private func focus(_ frame: PanelFrame, from input: PanelSpaceInput = .pointer) {
@@ -382,7 +376,7 @@ final class TerminalPanel: NSObject {
 
     private func configureView() {
         view.identifier = .init("Edit.Terminal.Panel")
-        view.setAccessibilityLabel(dock == .below ? "Bottom Panel" : "Right Panel")
+        view.setAccessibilityLabel("Right Panel")
         view.clipsToBounds = true
         content.identifier = .init("Edit.Terminal.Content")
         canvas.identifier = .init("Edit.Panel.Canvas")
@@ -777,10 +771,7 @@ final class TerminalPanel: NSObject {
     private func makeOverview(reusing reusable: PanelSpaceOverviewController?, presenting: Bool) -> PanelSpaceOverviewController? {
         guard !closed, visible, selectedSpace != nil else { return nil }
         if !presenting { prepareNewSpaceTile() }
-        if presenting {
-            cancelFrameDrag()
-            onFrameFocus?()
-        }
+        if presenting { cancelFrameDrag() }
         if let reusable {
             reusable.update(spaces: spacePreviews, selected: selectedSpace?.id)
             if presenting { followVisiblePreviews(in: reusable) }
@@ -1137,9 +1128,9 @@ final class TerminalPanel: NSObject {
     }
 
     func moveFrame(_ id: UUID, from source: TerminalPanel, beside targetID: UUID, edge: PanelDropEdge) -> Bool {
-        guard !closed, self === source || peer === source, let space = selectedSpace, let sourceSpace = source.selectedSpace,
+        guard !closed, self === source, let space = selectedSpace, let sourceSpace = source.selectedSpace,
               let frame = sourceSpace.frames.first(where: { $0.id == id }) else { return false }
-        if source === self, let drag = frameDrag, drag.frame === frame, drag.sibling == nil,
+        if let drag = frameDrag, drag.frame === frame, drag.sibling == nil,
            (drag.temporary as? PanelFrameView)?.id == targetID {
             restoreDragLayout(restoreFocus: false)
             focus(frame)
@@ -1151,10 +1142,6 @@ final class TerminalPanel: NSObject {
         source.detach(frame, from: sourceSpace)
         frame.panel = self
         insert(frame, beside: target, edge: edge)
-        if source !== self {
-            source.refreshOverview()
-            source.updatePresentedFrames()
-        }
         refreshOverview()
         updatePresentedFrames()
         focus(frame)

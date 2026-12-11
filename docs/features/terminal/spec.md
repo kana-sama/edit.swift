@@ -4,7 +4,7 @@ Run a local shell in a frame of a [panel space](../panel-spaces/spec.md). Each E
 
 ## Open, hide, and focus
 
-Control plus the physical key above Tab works across keyboard layouts. From the editor, sidebar, preview or Control, reveal and focus a terminal. From Control also dismiss the palette. When no terminal exists, create one. On first use this opens a space with one shell. From a focused terminal, the same shortcut hides its panel and returns focus to the document. Holding the shortcut does not repeat the action. Hiding panels, moving frames and switching spaces preserve existing shells and scrollback.
+Control plus the physical key above Tab works across keyboard layouts. From the editor, sidebar, preview or Control, reveal and focus a terminal. From Control also dismiss the palette. When no terminal exists, create one. On first use this opens a space with one shell. From a focused terminal, the same shortcut hides its panel and returns focus to the document. Holding the shortcut does not repeat the action. Hiding the right panel, moving frames and switching spaces preserve existing shells and scrollback.
 
 When changing folders, keep the outgoing document, title and panels together until the destination is ready. Save the outgoing layout and history, close its shell processes, and restore the new context. Close Workspace switches back to the standalone context. Other windows keep their shells running. Opening files within the current context and changing directories in a shell leave its ownership unchanged.
 
@@ -16,7 +16,7 @@ Keep up to 2,000 recent scrollback rows and the last visible alternate screen in
 
 Leave the trailing input prompt out of saved history when its single line is identified by OSC 133 or matches the prompt observed at shell startup while bracketed paste is enabled. Preserve output, lines with typed input, and history saved by older versions.
 
-Quitting ends the shell processes. Reopening Edit starts fresh login shells in the window’s current context, including hidden panels and unselected spaces. Start shells for inactive contexts when those contexts open again in the same window. Restore frozen terminals with their history and the Restart button. Replay the saved output before the shell starts. Use the saved directory when available and the home directory if it no longer exists. Closing an individual window closes all its terminal spaces. If a file is missing at startup, keep its window available when it has terminal history to restore.
+Quitting ends the shell processes. Reopening Edit starts fresh login shells in the window’s current context, including a hidden inspector and unselected spaces. Start shells for inactive contexts when those contexts open again in the same window. Restore frozen terminals with their history and the Restart button. Replay the saved output before the shell starts. Use the saved directory when available and the home directory if it no longer exists. Closing an individual window closes all its terminal spaces. If a file is missing at startup, keep its window available when it has terminal history to restore.
 
 ## Shell and display
 
@@ -44,7 +44,7 @@ With a terminal focused, Command-Plus or Command-Equal increases its text size, 
 
 - Open a shell with Control and the physical key above Tab. Click the buffer or sidebar and use the shortcut again. Repeat from Control. Verify focus, hiding and restoring the same terminal.
 - Switch from light to dark appearance and back with a shell and a Tests frame open. Verify that existing output and the cursor stay readable and the shell keeps running.
-- Run a command and move the frame within and between panels. Check its PID, directory, scrollback and input. Run `exit` in a split. Verify the chooser appears there and its sibling keeps running.
+- Run a command and move the frame within the inspector and between spaces. Check its PID, directory, scrollback and input. Run `exit` in a split. Verify the chooser appears there and its sibling keeps running.
 - Kill a shell by PID. Check that its frame keeps both scrollback and the last full-screen output, blocks input, and stays frozen on reopen. Click Restart and check that a fresh shell accepts input below the retained output.
 - Start a shell while Edit holds an open pipe. Close Edit's writer and verify the reader sees end of file while the shell stays alive.
 - Start separate shells in two windows on the same folder. Switch folders or close the workspace in one window. Check that only its outgoing processes exit. Return and verify the fresh shells with their saved history. Include a shell in a hidden panel.

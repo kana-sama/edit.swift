@@ -29,23 +29,18 @@ enum PanelSessionCheck {
         defer { if app.documents.contains(where: { $0 === document }) { document.window.close() } }
         document.setFolder(first)
 
-        document.togglePanel(.below)
-        let bottom = try panelView(.below, in: document.window)
+        document.togglePanel(.right)
+        let host = try panelView(.right, in: document.window)
         try fill(.terminal, in: document)
-        try createSpace(in: bottom)
+        try createSpace(in: host)
         try fill(.preview, in: document)
         let game = first.appending(path: "First.pdx")
         document.playdateSession?.select(game)
-        try checkPlaydateHeader(in: bottom, game: game)
-        document.togglePanel(.right)
-        let right = try panelView(.right, in: document.window)
-        try fill(.log, in: document)
-        try createSpace(in: right)
-        try fill(.terminal, in: document)
+        try checkPlaydateHeader(in: host, game: game)
         let control = ControlPanel(app: app)
         let window = document.window
-        for (host, index) in [(bottom, 0), (right, 1)] {
-            try select(index, in: host)
+        for activationKey in [kVK_Return, kVK_Space] {
+            try select(0, in: host)
             guard let shell = window.firstResponder as? LocalProcessTerminalView,
                   let panel = PanelFrameView.containing(shell)?.panel,
                   let canvas = find("Edit.Panel.Canvas", in: host) as? PanelSpaceCanvas else {
@@ -64,15 +59,15 @@ enum PanelSessionCheck {
                 throw Failure("Isolate the ordered overview fixture.")
             }
             try control.checkTerminalCommands(in: document, expected: true, executing: "panel.show-all-spaces")
-            guard panel.overviewForCheck != nil, panel.peer?.overviewForCheck == nil, !canvas.isTransitioning,
+            guard panel.overviewForCheck != nil, !canvas.isTransitioning,
                   let card = window.firstResponder as? NSButton, showsOverviewFocus(card) else {
                 throw Failure("Open the focused panel from Command Mode immediately with its keyboard outline.")
             }
-            try pressPanelKey(index == 0 ? kVK_Return : kVK_Space, in: window)
+            try pressPanelKey(activationKey, in: window)
             guard window.firstResponder === shell, panel.overviewForCheck == nil, !canvas.isTransitioning else {
                 throw Failure("Return to the same shell synchronously with Return or Space.")
             }
-            if host === right {
+            if activationKey == kVK_Return {
                 guard let toolbar = window.toolbar?.items.first(where: { $0.itemIdentifier == DocumentTitleBar.inspectorSpacesItemIdentifier }),
                       let allSpaces = toolbar.view as? NSButton else { throw Failure("Find the inspector's All spaces button.") }
                 try activate(allSpaces)
@@ -103,49 +98,41 @@ enum PanelSessionCheck {
                                       windowNumber: document.window.windowNumber, context: nil, characters: "`",
                                       charactersIgnoringModifiers: "`", isARepeat: false, keyCode: TerminalShortcuts.toggleKeyCode)
         guard let toggle, let terminal, document.handleTerminalKey(toggle), !document.isPanelVisible(.right),
-              document.isPanelVisible(.below), document.handleTerminalKey(toggle), document.window.firstResponder === terminal else {
-            throw Failure("Return to the same shell when both panels contain a terminal.")
+              document.handleTerminalKey(toggle), document.window.firstResponder === terminal else {
+            throw Failure("Return to the same shell when reopening the panel.")
         }
-        try select(1, in: bottom)
-        let rightBefore = try saved(.right, in: document)
-        let bottomBefore = try saved(.below, in: document)
-        try select(0, in: right)
-        try select(1, in: bottom)
+        try select(1, in: host)
+        let before = try saved(.right, in: document)
         try control.checkTerminalCommands(in: document, expected: true, executing: "terminal.split-down")
-        let bottomAfter = try saved(.below, in: document)
-        let rightAfter = try saved(.right, in: document)
-        guard bottomBefore.spaces.count == 2, rightBefore.spaces.count == 2,
-              rightAfter.selectedSpace == rightBefore.spaces[0].id, rightAfter.spaces == rightBefore.spaces,
-              bottomAfter.selectedSpace == bottomBefore.spaces[1].id,
-              case .split(.down, _, _, _) = bottomAfter.spaces[1].layout,
+        let after = try saved(.right, in: document)
+        guard before.spaces.count == 2, after.selectedSpace == before.spaces[1].id,
+              after.spaces[0] == before.spaces[0], case .split(.down, _, _, _) = after.spaces[1].layout,
               let choice = document.window.firstResponder as? NSButton,
               ["Edit.Panel.Choose.terminal", "Edit.Panel.ChooseMenu"].contains(choice.identifier?.rawValue ?? ""),
               !choice.isHiddenOrHasHiddenAncestor else {
-            throw Failure("Execute Split Frame Down from the selected bottom preview while the right log keeps its own space and layout.")
+            throw Failure("Execute Split Frame Down in the selected preview while the shell keeps its own space and layout.")
         }
         try fill(.log, in: document)
         document.playdateSession?.device.onLog?("Building First.pdx")
         document.playdateSession?.device.onFrame?(Data(repeating: 0xAA, count: 12_000))
-        let overview = try openOverview(in: bottom)
+        let overview = try openOverview(in: host)
         guard case let .split(.down, fraction, .frame(.preview, title, _, image), .frame(.log, _, lines, _)) = overview.spaces[1].layout,
               (0..<1).contains(fraction), title == game.lastPathComponent, image?.width == 400, lines.contains("Building First.pdx") else {
-            throw Failure("Show the actual screen above its log in the bottom space miniature.")
+            throw Failure("Show the actual screen above its log in the space miniature.")
         }
-        try select(1, in: bottom)
-        let originalBottom = try saved(.below, in: document)
-        let originalRight = try saved(.right, in: document)
-        document.togglePanel(.below)
-        guard !document.isPanelVisible(.below), document.isPanelVisible(.right),
-              try saved(.right, in: document) == originalRight else { throw Failure("Hide only the bottom panel.") }
+        try select(1, in: host)
+        let original = try saved(.right, in: document)
+        document.togglePanel(.right)
+        guard !document.isPanelVisible(.right), try saved(.right, in: document) == original else {
+            throw Failure("Retain the selected space while its panel is hidden.")
+        }
 
         document.setFolder(second)
-        guard !document.isPanelVisible(.below), !document.isPanelVisible(.right),
-              document.playdateSession == nil else { throw Failure("Start the new folder with its own empty panels.") }
+        guard !document.isPanelVisible(.right), document.playdateSession == nil else { throw Failure("Start the new folder with its own panel.") }
         document.togglePanel(.right)
         try fill(.preview, in: document)
-        document.togglePanel(.below)
+        try createSpace(in: panelView(.right, in: window))
         try fill(.terminal, in: document)
-        let secondBottom = try saved(.below, in: document)
         let secondRight = try saved(.right, in: document)
         let store = SessionStore(url: root.appending(path: "session.json"))
         try store.write(.init(documents: [document.sessionDocument()], activeIndex: 0, lastWindow: nil))
@@ -154,20 +141,17 @@ enum PanelSessionCheck {
         let reopened = app.makeDocument()
         defer { reopened.window.close() }
         await app.restore(session, reusing: reopened)
-        guard reopened.isPanelVisible(.below), reopened.isPanelVisible(.right),
-              reopened.window.firstResponder is LocalProcessTerminalView, reopened.playdateSession?.game == nil,
-              try saved(.below, in: reopened) == secondBottom, try saved(.right, in: reopened) == secondRight
-        else { throw Failure("Reopen the active folder with both panels visible, independent contents and terminal focus.") }
-
-        reopened.setFolder(first)
-        guard !reopened.isPanelVisible(.below), reopened.isPanelVisible(.right), reopened.playdateSession?.game == game,
-              try saved(.below, in: reopened) == originalBottom, try saved(.right, in: reopened) == originalRight else {
-            throw Failure("Restore both layouts, their selected spaces and the game path for the inactive folder.")
+        guard reopened.isPanelVisible(.right), reopened.window.firstResponder is LocalProcessTerminalView,
+              reopened.playdateSession?.game == nil, try saved(.right, in: reopened) == secondRight else {
+            throw Failure("Reopen the active folder with its spaces and terminal focus.")
         }
-        reopened.togglePanel(.below)
-        let revealed = try saved(.below, in: reopened)
-        guard revealed.spaces.count == 2, revealed.selectedSpace == originalBottom.selectedSpace,
-              reopened.isPanelVisible(.right) else { throw Failure("Reveal the saved split without changing the right panel.") }
+        reopened.setFolder(first)
+        guard !reopened.isPanelVisible(.right), reopened.playdateSession?.game == game,
+              try saved(.right, in: reopened) == original else { throw Failure("Restore the previous folder's layout and game.") }
+        reopened.togglePanel(.right)
+        guard try saved(.right, in: reopened).selectedSpace == original.selectedSpace else {
+            throw Failure("Reveal the saved split in the selected space.")
+        }
     }
 
     private static func checkContentButtons() throws {
@@ -432,9 +416,19 @@ enum PanelSessionCheck {
         return nil
     }
 
+    static func resizeInspector(in window: NSWindow, to width: CGFloat) throws {
+        guard let host = window.contentViewController as? NSSplitViewController,
+              let inspector = host.splitViewItems.firstIndex(where: { $0.behavior == .inspector }), inspector > 0 else {
+            throw Failure("Find the inspector divider.")
+        }
+        let split = host.splitView
+        split.setPosition(split.bounds.maxX - split.dividerThickness - width, ofDividerAt: inspector - 1)
+        window.layoutIfNeeded()
+    }
+
     static func panelView(_ dock: TerminalDock, in window: NSWindow) throws -> NSView {
         let inspector = (window.contentViewController as? NSSplitViewController)?.splitViewItems.first { $0.behavior == .inspector }
-        let host = dock == .right ? inspector?.viewController.view : find("Edit.Terminal.Dock", in: window.contentView)
+        let host = inspector?.viewController.view
         guard let panel = find("Edit.Terminal.Panel", in: host) else { throw Failure("Find the visible \(dock) panel.") }
         return panel
     }
@@ -535,13 +529,13 @@ enum PanelSessionCheck {
         defer { window.close() }
         window.setContentSize(NSSize(width: 820, height: 530))
         document.editor.string = "const std = @import(\"std\");\n\npub fn main() void {\n    std.debug.print(\"Hello, Playdate!\\n\", .{});\n}\n"
-        document.togglePanel(.below)
-        let host = try panelView(.below, in: document.window)
+        document.togglePanel(.right)
+        let host = try panelView(.right, in: document.window)
         try fill(.terminal, in: document)
         guard let terminal = window.firstResponder as? LocalProcessTerminalView,
               let panel = PanelFrameView.containing(terminal)?.panel,
               let canvas = find("Edit.Panel.Canvas", in: panel.view) as? PanelSpaceCanvas,
-              let original = panel.snapshot().selectedSpace else { throw Failure("Find the bottom panel canvas.") }
+              let original = panel.snapshot().selectedSpace else { throw Failure("Find the panel canvas.") }
         try frameAction("Split Right", in: host)
         try fill(.log, in: document)
         window.layoutIfNeeded()
@@ -693,7 +687,7 @@ enum PanelSessionCheck {
         guard panel.snapshot().selectedSpace == current, canvas.subviews.count == 1,
               canvas.subviews.first?.isHidden == false else { throw Failure("Finish an interrupted zoom on the chosen space.") }
         _ = try openOverview(in: host)
-        document.togglePanel(.below)
+        document.togglePanel(.right)
         guard window.firstResponder === document.editor else { throw Failure("Return typing to the editor when hiding the overview.") }
     }
 
@@ -748,8 +742,8 @@ enum PanelSessionCheck {
     private static func checkSpaceManagement(in app: Edit) throws {
         let document = app.makeDocument()
         defer { document.window.close() }
-        document.togglePanel(.below)
-        let host = try panelView(.below, in: document.window)
+        document.togglePanel(.right)
+        let host = try panelView(.right, in: document.window)
         try fill(.terminal, in: document)
         guard let shell = document.window.firstResponder as? LocalProcessTerminalView,
               let frame = PanelFrameView.containing(shell), let panel = frame.panel,
@@ -842,15 +836,14 @@ enum PanelSessionCheck {
         let document = app.makeDocument()
         defer { document.window.close() }
         document.togglePanel(.right)
-        document.togglePanel(.below)
-        let host = try panelView(.below, in: document.window)
+        let host = try panelView(.right, in: document.window)
         let firstFrame = try frame(in: host)
         guard let panel = firstFrame.panel, let first = panel.snapshot().selectedSpace else {
-            throw Failure("Create an initial bottom space.")
+            throw Failure("Create an initial panel space.")
         }
         try fill(.tests, in: document)
         try createSpace(in: host)
-        guard let second = panel.snapshot().selectedSpace else { throw Failure("Create a second bottom space.") }
+        guard let second = panel.snapshot().selectedSpace else { throw Failure("Create a second panel space.") }
         try createSpace(in: host)
         try select(0, in: host)
         try select(2, in: host)
@@ -859,9 +852,9 @@ enum PanelSessionCheck {
         let restored = app.makeDocument()
         defer { restored.window.close() }
         restored.restoreTerminal(stored)
-        let restoredHost = try panelView(.below, in: restored.window)
+        let restoredHost = try panelView(.right, in: restored.window)
         let selected = try frame(in: restoredHost)
-        guard let restoredPanel = selected.panel else { throw Failure("Restore the bottom spaces.") }
+        guard let restoredPanel = selected.panel else { throw Failure("Restore the panel spaces.") }
         try frameAction("Close Frame", in: restoredHost)
         let previous = try frame(in: restoredHost)
         guard restoredPanel.snapshot().selectedSpace == first, restoredPanel.snapshot().spaces.count == 2,
@@ -873,11 +866,11 @@ enum PanelSessionCheck {
         guard restoredPanel.snapshot().selectedSpace == second else { throw Failure("Return to the next visited space.") }
         let gallery = try openOverview(in: restoredHost)
         try press("Edit.Panel.DeleteSpace.\(second.uuidString)", in: gallery.view)
-        guard restoredPanel.snapshot().spaces.isEmpty, !restored.isPanelVisible(.below), restored.isPanelVisible(.right) else {
+        guard restoredPanel.snapshot().spaces.isEmpty, !restored.isPanelVisible(.right) else {
             throw Failure("Hide only the panel whose final space closed.")
         }
-        restored.togglePanel(.below)
-        let reopened = try frame(in: panelView(.below, in: restored.window))
+        restored.togglePanel(.right)
+        let reopened = try frame(in: panelView(.right, in: restored.window))
         guard reopened.kind == .empty, restoredPanel.snapshot().selectedSpace != second else {
             throw Failure("Start with a fresh frame when reopening the empty panel.")
         }

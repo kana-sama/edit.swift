@@ -18,27 +18,25 @@ final class PanelMotionCheck: NSObject {
                                                               reason: "Measure interactive panel rendering")
         defer { ProcessInfo.processInfo.endActivity(activity) }
         let meter = PanelMotionCheck()
-        for dock in [TerminalDock.below, .right] {
-            try await meter.check(dock, in: app)
-        }
+        try await meter.check(in: app)
         if !meter.overruns.isEmpty {
             throw Failure("Missed the 60 Hz target in " + meter.overruns.joined(separator: ", ") + ".")
         }
     }
 
-    private func check(_ dock: TerminalDock, in app: Edit) async throws {
+    private func check(in app: Edit) async throws {
         let document = app.makeDocument()
         let window = document.window
         defer { window.close() }
         window.setFrame(NSRect(x: -12_000, y: -12_000, width: 1024, height: 680), display: false)
         let spaces = (0..<6).map { _ in
             let shell = UUID()
-            let layout = TerminalLayoutState.split(direction: dock == .below ? .right : .down, firstFraction: 0.55,
+            let layout = TerminalLayoutState.split(direction: .down, firstFraction: 0.55,
                 first: .frame(id: shell, content: .terminal, directory: nil),
                 second: .frame(id: UUID(), content: .log, directory: nil))
             return TerminalSpaceState(id: UUID(), name: "", layout: layout, lastPane: shell)
         }
-        let state = TerminalPanelState(dock: dock, spaces: spaces, selectedSpace: spaces[0].id, nextSpaceNumber: 7)
+        let state = TerminalPanelState(dock: .right, spaces: spaces, selectedSpace: spaces[0].id, nextSpaceNumber: 7)
         document.restoreTerminal(.init(panel: state, sizes: .init(), isVisible: true, wasFocused: true))
         window.orderBack(nil)
         window.layoutIfNeeded()
@@ -55,11 +53,10 @@ final class PanelMotionCheck: NSObject {
         }
         guard window.alphaValue == 0, window.ignoresMouseEvents, !NSApp.isActive,
               let canvas = find("Edit.Panel.Canvas", in: window.contentView) as? PanelSpaceCanvas,
-              let dockSplit = (dock == .below ? find("Edit.Terminal.Dock", in: window.contentView) as? NSSplitView
-                               : (window.contentViewController as? NSSplitViewController)?.splitView),
+              let dockSplit = (window.contentViewController as? NSSplitViewController)?.splitView,
               let screen = NSScreen.main else { throw Failure("Prepare the isolated panel and display.") }
-        let index = dock == .below ? 0 : dockSplit.arrangedSubviews.count - 2
-        let label = dock == .below ? "bottom" : "right"
+        let index = dockSplit.arrangedSubviews.count - 2
+        let label = "right"
         var lastRect: CGRect?
         var presentedChanges = 0
         func sampleZoom() {

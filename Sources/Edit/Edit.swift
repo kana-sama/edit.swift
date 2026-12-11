@@ -232,6 +232,7 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
                     // The text editor check uses its own undo grouping and sample text.
                     initial.window.close()
                     makeDocument()
+                    try await SidePanelsCheck.run(in: self)
                     try await TerminalCheck.run(in: self)
                     print("Edit passed its native terminal checks without activation.")
                     let sample = try await FilesCheck.run(in: self)
@@ -886,12 +887,6 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
     @objc func findNext(_ sender: Any?) { activeDocument?.performFind(.next) }
     @objc func findPrevious(_ sender: Any?) { activeDocument?.performFind(.previous) }
 
-    @objc func toggleBottomPanel(_ sender: Any?) {
-        guard let document = activeDocument else { return }
-        controlPanel?.dismiss(restoreFocus: true)
-        document.togglePanel(.below)
-    }
-
     @objc func toggleLeanInfoview(_ sender: Any?) {
         controlPanel?.dismiss(restoreFocus: true)
         activeDocument?.toggleLeanInfoview()
@@ -1120,7 +1115,7 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
         case #selector(openSidebarFind(_:)): return activeDocument?.canPerformFind(.findInSidebar) ?? false
         case #selector(openWorkspaceFind(_:)): return activeDocument?.canPerformFind(.findWorkspace) ?? false
         case #selector(openReplace(_:)): return activeDocument?.canPerformFind(.replace) ?? false
-        case #selector(toggleSidebar(_:)), #selector(focusScratches(_:)), #selector(toggleBottomPanel(_:)),
+        case #selector(toggleSidebar(_:)), #selector(focusScratches(_:)),
              #selector(toggleRightPanel(_:)):
             return activeDocument.map { $0.window.attachedSheet == nil } ?? false
         case #selector(toggleLeanInfoview(_:)):
@@ -2035,7 +2030,6 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
         let jujutsuItem = view.addCommand("Open Jujutsu", #selector(focusJujutsu(_:)), "", [.command, .shift])
         jujutsuItem.target = self
         focusJujutsuItem = jujutsuItem
-        view.addCommand("Toggle Bottom Panel", #selector(toggleBottomPanel(_:))).target = self
         let infoview = view.addCommand("Toggle Lean Infoview", #selector(toggleLeanInfoview(_:)), "", [.command, .shift])
         infoview.target = self
         leanInfoviewItem = infoview
@@ -2145,9 +2139,12 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
                 let target = screenshot.map { URL(fileURLWithPath: $0).deletingPathExtension().path + "-\(suffix).png" }
                 try checkWindow(window, screenshot: target)
             }
+        case "side-panels":
+            try await SidePanelsCheck.run(in: self)
         case "panel-motion":
             try await PanelMotionCheck.run(in: self)
         case "terminal":
+            try await SidePanelsCheck.run(in: self)
             try await TerminalCheck.checkFolderSessions(in: self)
             try await TerminalCheck.run(in: self, captureOverview: { overview in
                 let target = screenshot.map { URL(fileURLWithPath: $0).deletingPathExtension().path + "-spaces.png" }

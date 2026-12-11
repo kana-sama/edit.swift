@@ -10,46 +10,50 @@ enum PanelSpaceSwipeCheck {
 
     static func run(in app: Edit) async throws {
         let document = app.makeDocument()
-        let window = document.window
-        defer { window.close() }
+        let other = app.makeDocument()
+        var window = document.window
+        defer { document.window.close(); other.window.close() }
         window.setContentSize(NSSize(width: 1100, height: 650))
-        document.togglePanel(.below)
-        let bottom = try PanelSessionCheck.panelView(.below, in: window)
+        document.togglePanel(.right)
+        let primary = try PanelSessionCheck.panelView(.right, in: window)
         try PanelSessionCheck.fill(.terminal, in: document)
         guard let firstFrame = window.focusedPanelFrame, let panel = firstFrame.panel,
-              let canvas = PanelSessionCheck.find("Edit.Panel.Canvas", in: bottom) as? PanelSpaceCanvas,
-              let layer = canvas.swipeLayerForCheck else { throw Failure("Find the bottom panel and its terminal.") }
-        try PanelSessionCheck.createSpace(in: bottom)
+              let canvas = PanelSessionCheck.find("Edit.Panel.Canvas", in: primary) as? PanelSpaceCanvas,
+              let layer = canvas.swipeLayerForCheck else { throw Failure("Find the first panel and its terminal.") }
+        try PanelSessionCheck.createSpace(in: primary)
         try PanelSessionCheck.fill(.tests, in: document)
         guard let tests = window.focusedPanelFrame else { throw Failure("Focus the Tests frame.") }
-        try PanelSessionCheck.createSpace(in: bottom)
-        try PanelSessionCheck.select(0, in: bottom)
-        document.togglePanel(.right)
-        let right = try PanelSessionCheck.panelView(.right, in: window)
-        guard let peer = panel.peer,
+        try PanelSessionCheck.createSpace(in: primary)
+        try PanelSessionCheck.select(0, in: primary)
+        other.window.setContentSize(window.contentRect(forFrameRect: window.frame).size)
+        other.togglePanel(.right)
+        let right = try PanelSessionCheck.panelView(.right, in: other.window)
+        guard let peer = other.window.focusedPanelFrame?.panel,
               let rightCanvas = PanelSessionCheck.find("Edit.Panel.Canvas", in: right) as? PanelSpaceCanvas else {
             throw Failure("Find the independent right panel.")
         }
-        try PanelSessionCheck.fill(.leanInfoview, in: document)
-        guard let report = window.focusedPanelFrame?.body as? LeanInfoviewView else {
+        try PanelSessionCheck.fill(.leanInfoview, in: other)
+        guard let report = other.window.focusedPanelFrame?.body as? LeanInfoviewView else {
             throw Failure("Create a Lean report in the neighboring space.")
         }
         try PanelSessionCheck.createSpace(in: right)
-        try PanelSessionCheck.select(0, in: bottom)
-        window.setFrameOrigin(NSPoint(x: -10_000, y: -10_000))
-        window.orderBack(nil)
-        window.layoutIfNeeded()
+        try PanelSessionCheck.select(0, in: primary)
+        for host in [document.window, other.window] {
+            host.setFrameOrigin(NSPoint(x: -10_000, y: -10_000))
+            host.orderBack(nil)
+            host.layoutIfNeeded()
+        }
         guard window.alphaValue == 0, window.ignoresMouseEvents, !NSApp.isActive else {
             throw Failure("Keep the native fixture offscreen and inactive.")
         }
         let ids = panel.snapshot().spaces.map(\.id)
         let peerIDs = peer.snapshot().spaces.map(\.id)
-        guard ids.count == 3, peerIDs.count == 2 else { throw Failure("Create three bottom spaces and two right spaces.") }
+        guard ids.count == 3, peerIDs.count == 2 else { throw Failure("Create three spaces in one window and two in the other.") }
         let point = canvas.convert(NSPoint(x: canvas.bounds.midX, y: canvas.bounds.midY), to: nil)
         let rightPoint = right.convert(NSPoint(x: right.bounds.midX, y: right.bounds.midY), to: nil)
-        let editorPoint = NSPoint(x: point.x, y: point.y + canvas.bounds.height)
+        let editorPoint = document.editor.convert(NSPoint(x: 8, y: 8), to: nil)
         let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-        var bottomSwipeGap: CGFloat?
+        var firstSwipeGap: CGFloat?
         var rightSwipeGap: CGFloat?
         var dividerColor: CGColor?
         canvas.effectiveAppearance.performAsCurrentDrawingAppearance {
@@ -142,7 +146,7 @@ enum PanelSpaceSwipeCheck {
             throw Failure("Slide the native Tests layout in with its header while the first space stays selected.")
         }
         if !reduceMotion {
-            bottomSwipeGap = try checkSwipeEdges(in: canvas, toward: .next, color: dividerColor)
+            firstSwipeGap = try checkSwipeEdges(in: canvas, toward: .next, color: dividerColor)
         }
         try wheel(phase: .cancelled)
         try await settle()
@@ -171,6 +175,7 @@ enum PanelSpaceSwipeCheck {
         try wheel(phase: .ended)
         try await settle()
         try await edge(2, delta: -170)
+        window = other.window
 
         if !reduceMotion {
             window.showPanelControlFocusForCheck = true
@@ -231,6 +236,7 @@ enum PanelSpaceSwipeCheck {
             try await settle()
         }
 
+        window = document.window
         document.focusContent()
         try wheel(150, phase: .began)
         if !reduceMotion {
@@ -239,7 +245,9 @@ enum PanelSpaceSwipeCheck {
         try wheel(phase: .ended)
         try await settle()
         let position = LSPPosition(line: 22, character: 16)
-        let model = document.leanInfoview.model
+        window = other.window
+        other.focusContent()
+        let model = other.leanInfoview.model
         // Supply report updates directly without starting a language server in this fixture.
         model.onVisibilityChange = nil
         model.display(.result(fileName: "SwipeProof.lean", position: position, goals: nil, expectedType: nil, messages: []))
@@ -271,7 +279,7 @@ enum PanelSpaceSwipeCheck {
         try wheel(phase: .ended)
         try await settle()
         guard panel.snapshot().selectedSpace == ids[1], peer.snapshot().selectedSpace == peerIDs[0],
-              window.firstResponder === document.editor else {
+              window.firstResponder === other.editor else {
             throw Failure("Swipe right to the preceding space and switch the right panel independently of editor focus.")
         }
         let expectedTitle = reduceMotion ? "SwipeProof.lean:23:16" : "HeldProof.lean:23:16"
@@ -317,13 +325,13 @@ enum PanelSpaceSwipeCheck {
         }
         if !reduceMotion {
             try checkGap(rightSwipeGap, between: peerIDs, in: overview, canvas: rightCanvas)
-            let bottomOverview = try PanelSessionCheck.openOverview(in: bottom)
-            try checkGap(bottomSwipeGap, between: ids, in: bottomOverview, canvas: canvas)
+            let firstOverview = try PanelSessionCheck.openOverview(in: primary)
+            try checkGap(firstSwipeGap, between: ids, in: firstOverview, canvas: canvas)
         }
 
         try PanelSessionCheck.select(1, in: right)
         try await settle()
-        try PanelSessionCheck.fill(.preview, in: document)
+        try PanelSessionCheck.fill(.preview, in: other)
         window.layoutIfNeeded()
         window.showPanelControlFocusForCheck = true
         guard let frame = window.focusedPanelFrame, let preview = frame.body as? PlaydatePreviewView,

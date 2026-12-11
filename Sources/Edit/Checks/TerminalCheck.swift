@@ -33,14 +33,7 @@ enum TerminalCheck {
         try expect(document.handleTerminalKey(toggle) && document.isTerminalVisible, "reveal the terminal by physical key")
         let terminal = try require(window.firstResponder as? LocalProcessTerminalView, "focus the first terminal")
         let panel = try require(view("Edit.Terminal.Panel", in: window.contentView), "find the native panel")
-        let editorFrame = windowPosition(of: document.scrollView)
-        let panelFrame = windowPosition(of: panel)
-        try expect(abs(panelFrame.minY - editorFrame.minY) < 1 && panelFrame.maxY < editorFrame.maxY,
-                   "dock over the bottom of the buffer")
-        try checkBottomGlass(in: document, panel: panel)
-        let bottomDock = try require(view("Edit.Terminal.Dock", in: window.contentView) as? NSSplitView,
-                                     "find the bottom dock divider")
-        try checkDividerCursor(bottomDock, index: 0, grip: 1.5)
+        _ = try checkRightSidebar(in: document, panel: panel)
         try expect(terminal.backgroundOpacity == 0, "show glass through the terminal's default background")
         try await checkShell(in: terminal)
         try await checkScrollAndClear(in: document, terminal: terminal,
@@ -64,41 +57,8 @@ enum TerminalCheck {
         try expect(document.handleTerminalKey(toggle) && window.firstResponder === terminal,
                    "recover the same terminal when reopening")
 
-        let bottom = try panelController(in: panel)
-        let openRight = try panelToggle(.right, in: window)
-        openRight.performClick(nil)
-        let rightPanel = try PanelSessionCheck.panelView(.right, in: window)
+        let rightPanel = panel
         let controller = try panelController(in: rightPanel)
-        try expect(document.isPanelVisible(.below) && document.isPanelVisible(.right),
-                   "open both panels using the document header")
-        let moving = try require(bottom.snapshot().spaces.first?.lastPane, "identify the running terminal frame")
-        let pid = terminal.process.shellPid
-        let source = try require(view("Edit.Panel.FrameHeader", in: bottom.view), "find the draggable frame header")
-        let destination = try require(view("Edit.Panel.Frame", in: controller.view) as? PanelFrameView, "find the destination frame")
-        window.layoutIfNeeded()
-        let center = NSPoint(x: destination.bounds.midX, y: destination.bounds.midY)
-        let pasteboard = NSPasteboard.withUniqueName()
-        defer { pasteboard.releaseGlobally() }
-        let startingFocus = window.firstResponder
-        guard let movingFrame = PanelFrameView.containing(source), bottom.beginFrameDrag(movingFrame) else {
-            throw Failure("Lift the running shell from the panel.")
-        }
-        try expect(terminal.window == nil && bottom.snapshot().spaces.first?.lastPane == moving,
-                   "remove the last live frame from the visible layout while keeping its saved space intact")
-        try PanelFramePresentationCheck.checkDropPreview(from: source, onto: destination, pasteboard: pasteboard)
-        let drag = CheckDraggingInfo(source: source, location: destination.convert(center, to: nil), pasteboard: pasteboard)
-        try expect(destination.draggingEntered(drag) == .move, "accept a header dragged to the center of an empty frame")
-        destination.draggingExited(drag)
-        bottom.cancelFrameDrag()
-        try expect(terminal.isDescendant(of: bottom.view) && window.firstResponder === startingFocus &&
-                   controller.snapshot().spaces.first?.lastPane != moving,
-                   "keep both layouts intact after an abandoned drag")
-        try expect(bottom.beginFrameDrag(movingFrame) && destination.draggingEntered(drag) == .move &&
-                   destination.performDragOperation(drag) &&
-                   terminal.window === window && terminal.process.shellPid == pid &&
-                   controller.snapshot().spaces.first?.lastPane == moving &&
-                   view("Edit.Panel.ChooseContent", in: bottom.view) != nil,
-                   "move a live terminal to the other panel and leave an empty frame in its place")
         try PanelFramePresentationCheck.run(in: document, responder: terminal)
         try PanelSessionCheck.frameAction("Split Right", in: rightPanel)
         let right = try chooseTerminal(in: rightPanel)
@@ -168,20 +128,14 @@ enum TerminalCheck {
         try checkLeftHeader(in: window, sidebar: sidebar)
         try checkLeftHeaderAfterFullScreen(in: document, sidebar: sidebar)
         try checkRightSidebarFullScreenRoundTrip(in: document, panel: rightPanel, leftSidebar: sidebar)
-        try checkBottomGlass(in: document, panel: panel)
-        try expect(windowPosition(of: panel).minX >= windowPosition(of: sidebar).maxX - 2 &&
-                   windowPosition(of: panel).maxX <= windowPosition(of: rightPanel).minX + 2,
-                   "keep the bottom panel between the leading and trailing sidebars")
-        try checkBottomHeight(in: app)
-        try checkBottomUnderlay(in: app)
         try await checkRestoration(in: app, visible: document, controller: controller, pane: right)
         try await PanelSessionCheck.run(in: app, captureOverview: captureOverview)
         try checkFrameMenu(in: app)
         try await checkShellExit(in: app)
         try await checkFrozenShell(in: app)
         try await checkFrameTitlesAndContextActions(in: app)
-        try checkImmediateTerminalToggles(in: app)
-        try checkDetachedInspectorDivider(in: app)
+        try await checkImmediateTerminalToggles(in: app)
+        try await checkDetachedInspectorDivider(in: app)
         try expect(!NSApp.isActive && !window.isVisible, "keep the entire terminal check in the background")
     }
 
@@ -234,14 +188,6 @@ enum TerminalCheck {
         firstPane.send(txt: "first marker\r")
         try await waitFor("read the first project's output") { containsText("Shell output: first marker", in: firstPane) }
         let firstPID = firstPane.process.shellPid
-        document.togglePanel(.right)
-        let destination = try panelController(in: PanelSessionCheck.panelView(.right, in: document.window))
-        let firstPanel = try bottomDock(in: document)
-        let source = try panelController(in: firstPanel)
-        try expect(destination.moveFrame(try require(source.snapshot().spaces.first?.lastPane, "find the project shell"),
-                                          from: source, beside: try require(destination.snapshot().spaces.first?.lastPane, "find the right frame"),
-                                          edge: .center), "move the running project shell to the right")
-        document.togglePanel(.below)
         document.window.makeFirstResponder(firstPane)
         _ = try await app.openFile(second, in: document)
         try expect(!document.isTerminalVisible && document.sessionDocument().terminal == nil &&
@@ -503,7 +449,7 @@ enum TerminalCheck {
         defer { try? FileManager.default.removeItem(at: folder) }
 
         document.showTerminal()
-        let panel = try require(view("Edit.Terminal.Panel", in: window.contentView), "find the bottom panel")
+        let panel = try require(view("Edit.Terminal.Panel", in: window.contentView), "find the right panel")
         let terminal = try require(window.firstResponder as? LocalProcessTerminalView, "focus the first terminal")
         let controller = try panelController(in: panel)
         let original = try require(controller.snapshot().selectedSpace, "identify the first space")
@@ -569,14 +515,14 @@ enum TerminalCheck {
         let shellPID = terminal.process.shellPid
         try expect(shellPID > 0 && menuAction("Kill Terminal", in: contextMenu(for: terminal)),
                    "kill the clicked pane through the context menu")
-        try expect(document.isPanelVisible(.below) && terminal.window === window,
+        try expect(document.isPanelVisible(.right) && terminal.window === window,
                    "preserve the visible terminal after killing its shell")
         try await waitFor("stop the clicked pane's process") {
             !terminal.process.running && terminal.process.shellPid == 0 && kill(shellPID, 0) == -1 && errno == ESRCH
         }
     }
 
-    private static func checkImmediateTerminalToggles(in app: Edit) throws {
+    private static func checkImmediateTerminalToggles(in app: Edit) async throws {
         let document = app.makeDocument()
         let window = document.window
         defer { window.close() }
@@ -592,24 +538,19 @@ enum TerminalCheck {
         terminal.linkHighlightMode = .hoverWithModifier
         try expect(window.acceptsMouseMovedEvents, "keep hover delivery after the terminal stops tracking links")
         let frame = window.frame
-        document.togglePanel(.below)
-        for side in [TerminalDock.below, .right] {
-            document.togglePanel(side)
-            let controller = try panelController(in: PanelSessionCheck.panelView(side, in: window))
-            if side == .right {
-                try checkTitleButtonHover(in: window)
-                try checkInspectorToolbar(in: window, document: document, panel: controller)
-            }
-            let settled = windowPosition(of: controller.view)
-            for _ in 0..<3 {
-                document.togglePanel(side)
-                try expect(!document.isPanelVisible(side) && controller.view.window == nil && window.frame == frame,
-                           "hide each panel immediately without resizing the window")
-                document.togglePanel(side)
-                try expect(document.isPanelVisible(side) && controller.view.window === window &&
-                           windowPosition(of: controller.view) == settled, "restore the panel at its saved dimensions")
-            }
-            document.togglePanel(side)
+        let controller = try panelController(in: PanelSessionCheck.panelView(.right, in: window))
+        try checkTitleButtonHover(in: window)
+        try await checkInspectorToolbar(in: window, document: document, panel: controller)
+        let settled = windowPosition(of: controller.view)
+        for _ in 0..<3 {
+            document.togglePanel(.right)
+            let editor = document.editorContentView
+            let exposed = editor.convert(editor.safeAreaRect, to: nil)
+            try expect(!document.isPanelVisible(.right) && exposed.maxX >= window.contentLayoutRect.maxX - 2 && window.frame == frame,
+                       "return the inspector's width to the editor immediately without resizing the window")
+            document.togglePanel(.right)
+            try expect(document.isPanelVisible(.right) && windowPosition(of: controller.view) == settled,
+                       "restore the panel at its saved dimensions")
         }
     }
 
@@ -631,7 +572,7 @@ enum TerminalCheck {
         }
     }
 
-    private static func checkInspectorToolbar(in host: NSWindow, document: DocumentWindow, panel: TerminalPanel) throws {
+    private static func checkInspectorToolbar(in host: NSWindow, document: DocumentWindow, panel: TerminalPanel) async throws {
         let spaces = try require(spacesButton(in: host), "find All spaces in the inspector toolbar")
         try expect(spaces.title == "All spaces" && spaces.image == nil, "label the overview with plain All spaces text")
         let spacesFrame = windowPosition(of: spaces)
@@ -640,15 +581,26 @@ enum TerminalCheck {
             try expect((panel.overviewForCheck != nil) == open, "open and close the overview through All spaces")
         }
 
-        let right = try panelToggle(.right, in: host)
+        let right = try panelToggle("Edit.Panel.ToggleRight", in: host)
         let openFrame = windowPosition(of: right)
         let inset = host.frame.width - openFrame.maxX
         try expect(right.window === host && (0...22).contains(inset), "keep the sidebar toggle at the window edge (inset \(inset))")
         let point = NSPoint(x: openFrame.midX, y: openFrame.midY)
         for open in [false, true] {
             try click(at: point, in: host)
+            try await waitFor("finish the clicked inspector transition") {
+                guard let split = document.window.contentViewController as? NSSplitViewController,
+                      let pane = split.splitViewItems.last?.viewController.view else { return false }
+                if (spacesButton(in: host) != nil) != open { return false }
+                guard let layer = pane.layer?.presentation(), let parent = split.splitView.layer?.presentation() else {
+                    return !open || !document.window.isVisible
+                }
+                let rect = layer.convert(layer.bounds, to: parent)
+                return open ? rect.minX < parent.bounds.maxX - 2 && abs(rect.maxX - parent.bounds.maxX) < 2
+                            : rect.minX >= parent.bounds.maxX - 1
+            }
             host.layoutIfNeeded()
-            let toggle = try panelToggle(.right, in: host)
+            let toggle = try panelToggle("Edit.Panel.ToggleRight", in: host)
             let bounds = windowPosition(of: toggle)
             try expect(document.isPanelVisible(.right) == open && toggle.state == (open ? .on : .off) &&
                        abs(bounds.midX - point.x) <= 1 && abs(bounds.midY - point.y) <= 1,
@@ -761,8 +713,8 @@ enum TerminalCheck {
         let tracking = EditApplication.ClickCursorTracking(currentCursor: { cursorImages.last ?? .iBeam },
                                                             setCursor: { cursorImages.append($0) })
         defer { tracking.end() }
-        for dock in [TerminalDock.below, .right] {
-            let button = try panelToggle(dock, in: window)
+        for id in ["Edit.Panel.ToggleLeft", "Edit.Panel.ToggleRight"] {
+            let button = try panelToggle(id, in: window)
             let frame = windowPosition(of: button)
             for x in [frame.minX + 2, frame.midX, frame.maxX - 2] {
                 let location = NSPoint(x: x, y: frame.midY)
@@ -785,7 +737,7 @@ enum TerminalCheck {
             }
         }
         let inspector = try require((window.contentViewController as? NSSplitViewController)?.splitViewItems.last?.viewController.view, "find the right panel")
-        let button = try panelToggle(.right, in: window)
+        let button = try panelToggle("Edit.Panel.ToggleRight", in: window)
         let freeHeader = NSPoint(x: windowPosition(of: inspector).midX, y: windowPosition(of: button).midY)
         try expect(freeHeader.y > window.contentLayoutRect.maxY, "sample uncovered titlebar above the terminal")
         let outer = try require(window.contentView?.superview, "find the titlebar tracking host")
@@ -802,7 +754,7 @@ enum TerminalCheck {
         try expect(cursorImages == [.pointingHand, .arrow], "switch from a titlebar button to a steady arrow on empty chrome")
     }
 
-    private static func checkDetachedInspectorDivider(in app: Edit) throws {
+    private static func checkDetachedInspectorDivider(in app: Edit) async throws {
         let document = app.makeDocument()
         let window = document.window
         defer { window.close() }
@@ -838,7 +790,7 @@ enum TerminalCheck {
         companion.layoutIfNeeded()
         try expect(companion.isVisible && !NSApp.isActive && document.titleBar.toolbarWindow === companion,
                    "host the toolbar in a transparent, inactive companion window")
-        try checkInspectorToolbar(in: companion, document: document, panel: panelController(in: inspector))
+        try await checkInspectorToolbar(in: companion, document: document, panel: panelController(in: inspector))
         document.titleBar.fullScreenTransitionDidFinish()
         let continuation = try require(view("Edit.TitleBar.Dividers", in: companion.contentView?.superview) as? TitleBarDividers,
                                        "continue the sidebar edges in a detached toolbar")
@@ -970,115 +922,6 @@ enum TerminalCheck {
                    "leave the adjacent pane's cursor outside the divider grip")
     }
 
-    private static func checkBottomGlass(in document: DocumentWindow, panel: NSView) throws {
-        document.window.layoutIfNeeded()
-        let dock = try bottomDock(in: document)
-        let holder = try require(dock.arrangedSubviews.last, "find the bottom dock's holder")
-        let glass = try require(holder.subviews.first { $0 is NSGlassEffectView } as? NSGlassEffectView,
-                                "find the dock's glass background")
-        let holderFrame = windowPosition(of: holder)
-        let glassFrame = windowPosition(of: glass)
-        try expect(glass.style == .regular && glass.cornerRadius == 0 && holder.clipsToBounds &&
-                   glassFrame.minX < holderFrame.minX && glassFrame.minY < holderFrame.minY &&
-                   glassFrame.maxX > holderFrame.maxX && glassFrame.maxY > holderFrame.maxY &&
-                   panel.superview === holder && panel.frame == holder.bounds,
-                   "fill the bottom dock with glass (panel \(panel.frame), holder \(holder.bounds), glass \(glassFrame))")
-        try checkPaneRegion(in: panel)
-    }
-
-    private static func bottomDock(in document: DocumentWindow) throws -> TerminalDockView {
-        try require(view("Edit.Terminal.Dock", in: document.editorContentView) as? TerminalDockView, "find the bottom dock")
-    }
-
-    private static func checkBottomHeight(in app: Edit) throws {
-        let document = app.makeDocument()
-        let window = document.window
-        defer { window.close() }
-
-        func resizeWindow(to height: CGFloat) {
-            var frame = window.frame
-            frame.size.height = height
-            window.setFrame(frame, display: false)
-            window.layoutIfNeeded()
-        }
-
-        resizeWindow(to: 620)
-        document.showTerminal()
-        let dock = try bottomDock(in: document)
-        let buffer = try require(dock.arrangedSubviews.first, "find space above the bottom dock")
-        let holder = try require(dock.arrangedSubviews.last, "find the bottom pane")
-        let height: CGFloat = 300
-        dock.setPosition(dock.bounds.height - dock.dividerThickness - height, ofDividerAt: 0)
-        try expect(abs(holder.frame.height - height) < 1 && abs(dock.savedHeight - height) < 1,
-                   "remember the divider's chosen terminal height")
-        for windowHeight in [CGFloat(740), 515] {
-            resizeWindow(to: windowHeight)
-            try expect(abs(holder.frame.height - height) < 1, "keep the terminal height when both panes fit")
-        }
-
-        resizeWindow(to: 360)
-        try expect(holder.frame.height < height && buffer.frame.height >= 109,
-                   "compress the terminal to leave room for the buffer")
-        try expect(document.sessionDocument().terminal?.sizes.belowHeight == height,
-                   "save the chosen height while the terminal is compressed")
-        document.toggleTerminal()
-        document.showTerminal()
-        try expect(holder.frame.height < height, "reopen the compressed terminal in the small window")
-        resizeWindow(to: 620)
-        try expect(abs(holder.frame.height - height) < 1, "restore the chosen height once both panes fit again")
-    }
-
-    private static func checkBottomUnderlay(in app: Edit) throws {
-        let document = app.makeDocument()
-        let window = document.window
-        let scroll = document.scrollView
-        let editor = document.editor
-        defer { window.close() }
-        var frame = window.frame
-        frame.size = NSSize(width: 1024, height: 620)
-        window.setFrame(frame, display: false)
-        let line = String(repeating: "Window text ", count: 22) + "\n"
-        editor.string = String(repeating: line, count: 70)
-        document.performFind(.toggleSidebar)
-        document.showTerminal()
-        document.focusContent()
-        window.layoutIfNeeded()
-
-        let split = try require(window.contentViewController as? NSSplitViewController, "find the sidebar split")
-        let sidebar = try require(split.splitViewItems.first?.viewController.view, "find the leading sidebar")
-        let dock = try bottomDock(in: document)
-        let holder = try require(dock.arrangedSubviews.last, "find the bottom glass panel")
-        let sidebarFrame = windowPosition(of: sidebar)
-        let panelFrame = windowPosition(of: holder)
-        let clipFrame = windowPosition(of: scroll.contentView)
-        try expect(abs(panelFrame.minX - sidebarFrame.maxX) < 2,
-                   "stop the bottom panel at the sidebar edge (\(panelFrame), sidebar \(sidebarFrame))")
-        try expect(clipFrame.minX <= sidebarFrame.minX + 1 && clipFrame.minY <= panelFrame.minY + 1 &&
-                   abs(scroll.contentInsets.bottom - dock.coveredHeight) < 2,
-                   "extend the clip behind both panels and inset scrolling above the terminal (clip \(clipFrame), bottom inset \(scroll.contentInsets.bottom), coverage \(dock.coveredHeight))")
-
-        let openArea = NSPoint(x: dock.bounds.midX, y: 100)
-        let hostPoint = dock.convert(openArea, to: document.editorContentView)
-        try expect(dock.hitTest(hostPoint) == nil, "pass clicks above the divider to the editor")
-
-        scroll.scrollToVisibleContentOrigin(NSPoint(x: 140, y: 0))
-        editor.textLayoutManager?.textViewportLayoutController.layoutViewport()
-        func glyphFrame(_ range: NSRange) -> NSRect {
-            window.convertFromScreen(editor.firstRect(forCharacterRange: range, actualRange: nil))
-        }
-        let stride = line.utf16.count
-        let behindSidebar = glyphFrame(NSRange(location: stride * 3 + 4, length: 1))
-        try expect(behindSidebar.height > 0 && sidebarFrame.contains(behindSidebar) && clipFrame.contains(behindSidebar),
-                   "scroll editor text underneath the sidebar")
-        let lowerGlyph = try require((16..<40).map { NSRange(location: stride * $0 + 30, length: 1) }.first {
-            let glyph = glyphFrame($0)
-            return glyph.height > 0 && panelFrame.contains(glyph) && clipFrame.contains(glyph)
-        }, "lay out editor text underneath the terminal")
-        editor.scrollRangeToVisible(lowerGlyph)
-        try expect(glyphFrame(lowerGlyph).minY >= panelFrame.maxY - 1,
-                   "reveal a glyph above the terminal when navigating to it")
-    }
-
     private static func checkPaneRegion(in panel: NSView) throws {
         let region = try require(view("Edit.Terminal.Content", in: panel), "find the pane region")
         let frame = windowPosition(of: region)
@@ -1154,13 +997,12 @@ enum TerminalCheck {
                                   "continue the inspector divider through the toolbar")
         let tracking = try require(items[divider] as? NSTrackingSeparatorToolbarItem, "use a native inspector separator")
         let spaces = try require(spacesButton(in: window), "find All spaces in the inspector toolbar")
-        let right = windowPosition(of: try panelToggle(.right, in: window))
-        let bottom = windowPosition(of: try panelToggle(.below, in: window))
+        let right = windowPosition(of: try panelToggle("Edit.Panel.ToggleRight", in: window))
         let overview = windowPosition(of: spaces)
         try expect(tracking.splitView === split.splitView && tracking.dividerIndex == split.splitViewItems.count - 2 &&
-                   bottom.maxX <= sidebar.minX + 1 && overview.minX >= sidebar.minX - 1 &&
+                   overview.minX >= sidebar.minX - 1 &&
                    overview.maxX <= right.minX && right.maxX <= sidebar.maxX + 1,
-                   "keep the bottom toggle in the editor, with All spaces and the right toggle inside the inspector")
+                   "keep All Spaces and the right toggle inside the inspector")
         try expect(window.titlebarAccessoryViewControllers.isEmpty, "keep the right sidebar in the same title bar layout as the editor")
         let editor = document.editorContentView
         let exposedEditor = editor.convert(editor.safeAreaRect, to: nil)
@@ -1276,8 +1118,8 @@ enum TerminalCheck {
         let document = app.makeDocument()
         defer { document.window.close() }
         document.window.setContentSize(NSSize(width: 900, height: 600))
-        document.togglePanel(.below)
-        let host = try bottomDock(in: document)
+        document.togglePanel(.right)
+        let host = try PanelSessionCheck.panelView(.right, in: document.window)
         func actions(in host: NSView) throws -> NSMenu {
             let button = try require(view("Edit.Panel.FrameMenu", in: host) as? NSButton, "find the frame actions")
             let menu = try require(button.menu, "find the frame menu")
@@ -1326,6 +1168,9 @@ enum TerminalCheck {
         let right = try require(PanelFrameView.containing(document.window.firstResponder), "focus the new right frame")
         let outer = try require(view("Edit.Terminal.Split", in: host) as? NSSplitView, "keep the outer split")
         document.window.layoutIfNeeded()
+        let inspectorSplit = try require(document.window.contentViewController as? NSSplitViewController, "find the inspector divider")
+        inspectorSplit.splitView.setPosition(inspectorSplit.splitView.bounds.width - 600, ofDividerAt: inspectorSplit.splitViewItems.count - 2)
+        document.window.layoutIfNeeded()
         let originalSplit = outer.arrangedSubviews[0].frame.maxX
         let close = try require(view("Edit.Panel.FrameClose", in: header) as? NSButton, "find the direct close button")
         try expect(document.window.makeFirstResponder(close), "focus a visible header control")
@@ -1357,10 +1202,10 @@ enum TerminalCheck {
                    "remove an empty frame and expand its sibling")
         try press("Edit.Panel.FrameClose", in: header)
         let remaining = try require(PanelFrameView.containing(document.window.firstResponder), "focus the previous space")
-        try expect(shell.window == nil && document.isPanelVisible(.below) && remaining.kind == .empty,
+        try expect(shell.window == nil && document.isPanelVisible(.right) && remaining.kind == .empty,
                    "close the terminal space and return to the previous chooser")
         try press("Edit.Panel.FrameClose", in: remaining.header)
-        try expect(!document.isPanelVisible(.below) && document.window.firstResponder === document.editor,
+        try expect(!document.isPanelVisible(.right) && document.window.firstResponder === document.editor,
                    "hide the panel and restore editor focus after closing its last frame")
     }
 
@@ -1407,7 +1252,7 @@ enum TerminalCheck {
         let last = try require(single.window.firstResponder as? LocalProcessTerminalView, "focus the only pane")
         last.startProcess(executable: "/bin/sh", args: ["-c", "exit"])
         try await waitFor("clear the final shell") { last.window == nil }
-        try expect(single.isPanelVisible(.below) && view("Edit.Panel.ChooseContent", in: single.window.contentView) != nil,
+        try expect(single.isPanelVisible(.right) && view("Edit.Panel.ChooseContent", in: single.window.contentView) != nil,
                    "keep the final chooser visible")
         single.showTerminal()
         try expect(single.window.firstResponder is LocalProcessTerminalView && single.window.firstResponder !== last,
@@ -1480,7 +1325,7 @@ enum TerminalCheck {
         try await waitFor("empty the frame after exiting from inside the restarted shell") {
             terminal.window == nil && view("Edit.Panel.ChooseContent", in: pane) != nil
         }
-        try expect(document.isPanelVisible(.below), "keep the panel open on explicit shell exit")
+        try expect(document.isPanelVisible(.right), "keep the panel open on explicit shell exit")
     }
 
     private static func checkRestoration(in app: Edit, visible: DocumentWindow, controller: TerminalPanel,
@@ -1499,9 +1344,6 @@ enum TerminalCheck {
         """.write(to: shell, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: shell.path)
 
-        let dock = try bottomDock(in: visible)
-        dock.setPosition(dock.bounds.height - dock.dividerThickness - 172, ofDividerAt: 0)
-        visible.togglePanel(.below)
         visible.window.makeFirstResponder(pane)
         let split = try checkRightSidebar(in: visible, panel: controller.view)
         split.splitView.setPosition(split.splitView.bounds.width - split.splitView.dividerThickness - 283,
@@ -1535,8 +1377,7 @@ enum TerminalCheck {
         let hiddenRecord = hidden.sessionDocument()
         let saved = try require(visibleRecord.terminal, "save the visible terminal")
         try expect(saved.isVisible && saved.wasFocused && hiddenRecord.terminal?.isVisible == false, "record both visibility states")
-        try expect(abs(saved.sizes.belowHeight - 172) < 2 && abs(saved.sizes.rightWidth - 283) < 2,
-                   "save a dock height of 172 and a sidebar width of 283 (got \(saved.sizes.belowHeight), \(saved.sizes.rightWidth))")
+        try expect(abs(saved.sizes.rightWidth - 283) < 2, "save the right panel width")
 
         let file = FileManager.default.temporaryDirectory.appendingPathComponent("terminal-session-\(UUID().uuidString).json")
         defer { try? FileManager.default.removeItem(at: file) }
@@ -1596,8 +1437,8 @@ enum TerminalCheck {
                    styledRow.cells.first { $0.text == "色" }?.attribute.fg == .trueColor(red: 17, green: 34, blue: 51) &&
                    styledRow.cells.first { $0.text == "✓" }?.attribute.fg == .defaultColor,
                    "restore indexed and RGB color runs and the reset to the default color after reopening")
-        try expect(!inactive.isTerminalVisible && view("Edit.Terminal.Panel", in: inactive.window.contentView) == nil,
-                   "keep the running hidden panel detached from the window")
+        try expect(!inactive.isTerminalVisible && !inactive.isPanelVisible(.right),
+                   "keep the restored terminal hidden until requested")
         let hiddenAgain = inactive.sessionDocument()
         try expect(hiddenAgain.terminal?.isVisible == false, "retain unopened terminal state for a second quit")
         inactive.showTerminal()
@@ -1625,7 +1466,7 @@ enum TerminalCheck {
         try expect(menuAction("Kill Terminal", in: contextMenu(for: reopened)),
                    "stop the restored shell in the previously hidden panel")
         try await waitFor("keep the final terminal frozen in its visible panel") {
-            !reopened.process.running && reopened.window === inactive.window && inactive.isPanelVisible(.below) &&
+            !reopened.process.running && reopened.window === inactive.window && inactive.isPanelVisible(.right) &&
                 view("Edit.Terminal.RestartShell", in: inactive.window.contentView) != nil
         }
     }
@@ -1720,7 +1561,7 @@ enum TerminalCheck {
         let shell = try require(window.firstResponder as? LocalProcessTerminalView, "find the shell for the appearance check")
         try await checkShell(in: shell)
         let pid = shell.process.shellPid
-        document.togglePanel(.right)
+        try PanelSessionCheck.frameAction("Split Down", in: PanelSessionCheck.panelView(.right, in: window))
         try PanelSessionCheck.fill(.tests, in: document)
         let tests = try require(window.firstResponder as? LocalProcessTerminalView, "find the Tests terminal")
         window.layoutIfNeeded()
@@ -1849,7 +1690,7 @@ enum TerminalCheck {
         let pty = terminal.process.childfd
         let views = oldPanel.liveTerminalViews
         let id = try require(views.keys.first, "take the live terminal by its frame ID")
-        let replacement = TerminalPanel(dock: .below, directory: { document.relativeFileDirectory },
+        let replacement = TerminalPanel(dock: .right, directory: { document.relativeFileDirectory },
                                         onFileLink: { _ in }, shell: "/bin/zsh",
                                         restoredState: oldPanel.snapshot(), liveTerminals: views,
                                         leanInfoview: document.leanInfoview.model,
@@ -1898,8 +1739,7 @@ enum TerminalCheck {
         try activate(button)
     }
 
-    private static func panelToggle(_ dock: TerminalDock, in window: NSWindow) throws -> NSButton {
-        let id = dock == .right ? "Edit.Panel.ToggleRight" : "Edit.Panel.ToggleBottom"
+    private static func panelToggle(_ id: String, in window: NSWindow) throws -> NSButton {
         let buttons = window.toolbar?.items.compactMap { view(id, in: $0.view) as? NSButton } ?? []
         try expect(buttons.count == 1, "show exactly one document header toggle " + id)
         return try require(buttons.first, "find the document header toggle " + id)
@@ -1941,8 +1781,8 @@ enum TerminalCheck {
     }
 
     private static func checkToolbar(in window: NSWindow) throws {
-        _ = try panelToggle(.below, in: window)
-        _ = try panelToggle(.right, in: window)
+        _ = try panelToggle("Edit.Panel.ToggleLeft", in: window)
+        _ = try panelToggle("Edit.Panel.ToggleRight", in: window)
     }
 
     private static func require<Value>(_ value: Value?, _ description: String) throws -> Value {

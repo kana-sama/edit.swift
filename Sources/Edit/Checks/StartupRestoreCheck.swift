@@ -164,7 +164,7 @@ enum StartupRestoreCheck {
         host.orderBack(nil)
         host.layoutIfNeeded()
 
-        let ids = [DocumentTitleBar.fileItemIdentifier, DocumentTitleBar.panelButtonsItemIdentifier,
+        let ids = [DocumentTitleBar.fileItemIdentifier, DocumentTitleBar.leftPanelItemIdentifier,
                    DocumentTitleBar.rightPanelItemIdentifier]
         let views = ids.compactMap { id in toolbar.items.first { $0.itemIdentifier == id }?.view }
         try expect(!document.isSidebarVisible && views.count == ids.count && views.allSatisfy { $0.window === host },

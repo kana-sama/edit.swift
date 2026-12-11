@@ -116,7 +116,7 @@ class PanelFrameView: NSView {
 
     private func dragTarget(_ sender: NSDraggingInfo) -> (PanelFrameView, PanelDropEdge)? {
         guard let source = (sender.draggingSource as? PanelFrameHeader)?.owner, source !== self,
-              let panel, let sourcePanel = source.panel, sourcePanel === panel || sourcePanel === panel.peer,
+              let panel, let sourcePanel = source.panel, sourcePanel === panel,
               let window, sourcePanel.isDragging(source, in: window), bounds.width > 0, bounds.height > 0 else { return nil }
         let location = convert(sender.draggingLocation, from: nil)
         guard bounds.contains(location) else { return nil }

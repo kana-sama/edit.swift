@@ -4,6 +4,18 @@ import UniformTypeIdentifiers
 
 @MainActor
 enum PanelLayout {
+    // Finder’s sidebar action changes the split item in a 300 ms implicit AppKit animation group.
+    static func slide(_ item: NSSplitViewItem, collapsed: Bool, completion: (@MainActor @Sendable () -> Void)? = nil) {
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = 0.3
+            context.allowsImplicitAnimation = true
+            item.isCollapsed = collapsed
+            item.viewController.view.window?.layoutIfNeeded()
+        } completionHandler: {
+            if let completion { Task { @MainActor in completion() } }
+        }
+    }
+
     static func withoutAnimation(_ update: () -> Void) {
         NSAnimationContext.runAnimationGroup { context in
             context.duration = 0
@@ -93,10 +105,9 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
     let editorContentView: NSView
     let documentSplitView = DocumentPanelSplitView(frame: .zero)
     private var documentSplit: NSSplitViewController?
-    private var panels: [TerminalDock: TerminalPanel] = [:]
+    private var terminalPanel: TerminalPanel?
     private(set) lazy var leanInfoview = DocumentLeanInfoview(document: self, preferences: app.leanGoalPreferences)
     private var openedLeanScopes: Set<URL> = []
-    private var lastUsedPanel: TerminalDock = .below
     private(set) var playdateSession: PlaydatePanelSession?
     private var inactiveTerminals: [String?: DocumentTerminalState] = [:]
     private var panelLayoutWindowID = UUID()
@@ -104,12 +115,12 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
     private var lastWorkspacePanelLayout: DocumentTerminalState?
     private var workspacePanelSave: Task<Void, Never>?
     private var restoringPanelLayout = false
-    private var terminalDockView: TerminalDockView?
+    private var inspectorTransition = 0
     private var terminalSidebar: NSSplitViewItem?
     private var terminalSidebarPanelConstraints: [NSLayoutConstraint] = []
     private var terminalSidebarWidth = TerminalDockSizes().rightWidth
-    private var pendingPanelFocus: [TerminalDock: Bool] = [:]
-    var isTerminalVisible: Bool { orderedPanels.contains { isPanelVisible($0.dock) && $0.hasVisibleTerminal } }
+    private var pendingPanelFocus: Bool?
+    var isTerminalVisible: Bool { isTerminalDockedRight && terminalPanel?.hasVisibleTerminal == true }
     private var runStart: Task<Void, Never>?
     private(set) lazy var titleBar = DocumentTitleBar(document: self, app: app)
     private(set) lazy var languageFeatures = DocumentLanguageFeatures(document: self, app: app)
@@ -501,7 +512,7 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
 
     var canRequestOpen: Bool { window.attachedSheet == nil && activity.acceptsOpenRequest }
     var canRestoreSession: Bool {
-        folderURL == nil && displayedFileURL == nil && !sidebar.hasContent && panels.isEmpty && inactiveTerminals.isEmpty &&
+        folderURL == nil && displayedFileURL == nil && !sidebar.hasContent && terminalPanel == nil && inactiveTerminals.isEmpty &&
             !window.isDocumentEdited && autosave.generation == 0 && openRequestGeneration == 0 &&
             !editor.hasMarkedText() && canReplaceBuffer
     }
@@ -617,26 +628,13 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
         return split
     }
 
-    var isTerminalDockedRight: Bool { terminalSidebar != nil }
+    var isTerminalDockedRight: Bool { terminalSidebar?.isCollapsed == false }
 
-    func isPanelVisible(_ dock: TerminalDock) -> Bool {
-        switch dock {
-        case .below: terminalDockView?.superview != nil
-        case .right: terminalSidebar != nil
-        }
-    }
-
-    private var orderedPanels: [TerminalPanel] {
-        [lastUsedPanel, lastUsedPanel == .below ? .right : .below].compactMap { panels[$0] }
-    }
+    func isPanelVisible(_ dock: TerminalDock) -> Bool { dock == .right && isTerminalDockedRight }
 
     private func panel(containing responder: NSResponder?) -> TerminalPanel? {
-        if responder is PanelSpaceCanvas {
-            return orderedPanels.first { isPanelVisible($0.dock) && $0.containsFrameResponder(responder) }
-        }
-        guard !panels.isEmpty, let panel = PanelFrameView.containing(responder)?.panel,
-              panels[panel.dock] === panel, isPanelVisible(panel.dock) else { return nil }
-        return panel
+        guard isTerminalDockedRight, let terminalPanel, terminalPanel.containsFrameResponder(responder) else { return nil }
+        return terminalPanel
     }
 
     func panelHasFocus(_ responder: NSResponder?) -> Bool {
@@ -654,7 +652,7 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
         let terminal = focused?.containsTerminalResponder(responder) == true ? focused : nil
         if TerminalShortcuts.isToggle(event) {
             if !event.isARepeat {
-                if let terminal { hidePanel(terminal.dock) }
+                if terminal != nil { hidePanel() }
                 else { showTerminal() }
             }
             return true
@@ -678,31 +676,30 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
         return true
     }
 
-    func togglePanel(_ dock: TerminalDock) {
+    func togglePanel(_ dock: TerminalDock, animated: Bool = false) {
         guard !app.isQuitting, window.attachedSheet == nil else { return }
-        if isPanelVisible(dock) {
-            hidePanel(dock)
+        guard dock == .right else { return }
+        if isTerminalDockedRight {
+            hidePanel(animated: animated)
         } else {
-            preparePanels()
-            guard let panel = panels[dock] else { return }
+            let panel = preparePanel()
             panel.prepareSpace()
-            showPanel(panel)
+            showPanel(panel, animated: animated)
             panel.focusPanel()
         }
     }
 
     func toggleLeanInfoview() {
         guard !app.isQuitting, window.attachedSheet == nil else { return }
-        if let panel = orderedPanels.first(where: { $0.hasVisibleLeanInfoview }) {
-            hidePanel(panel.dock)
+        if isTerminalDockedRight && terminalPanel?.hasVisibleLeanInfoview == true {
+            hidePanel()
         } else {
             showLeanInfoview()
         }
     }
 
     private func showLeanInfoview() {
-        preparePanels()
-        guard let panel = orderedPanels.first(where: { $0.hasLeanInfoview }) ?? panels[.right] else { return }
+        let panel = preparePanel()
         panel.revealLeanInfoview()
         showPanel(panel)
     }
@@ -716,15 +713,15 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
             guard let self, app.documents.contains(where: { $0 === self }), !app.isQuitting,
                   hasEditableTextDocument, resolvedSyntaxLanguage == .lean, let currentFile = self.fileURL,
                   (folderURL ?? currentFile.deletingLastPathComponent()) == scope,
-                  !orderedPanels.contains(where: { $0.hasLeanInfoview }) else { return }
+                  terminalPanel?.hasLeanInfoview != true else { return }
             showLeanInfoview()
         }
     }
 
     func toggleTerminal() {
         guard !app.isQuitting, window.attachedSheet == nil else { return }
-        if let panel = orderedPanels.first(where: { isPanelVisible($0.dock) && $0.hasVisibleTerminal }) {
-            hidePanel(panel.dock)
+        if isTerminalVisible {
+            hidePanel()
         } else {
             showTerminal()
         }
@@ -732,10 +729,7 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
 
     func showTerminal() {
         guard !app.isQuitting, window.attachedSheet == nil else { return }
-        preparePanels()
-        let ordered = orderedPanels
-        guard let panel = ordered.first(where: { $0.hasVisibleTerminal })
-                ?? ordered.first(where: { $0.hasTerminal }) ?? ordered.first else { return }
+        let panel = preparePanel()
         showPanel(panel)
         panel.focusLastTerminal()
     }
@@ -774,7 +768,7 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
         if source != nil {
             guard canReplaceBuffer, editor.isEditable, !editor.hasMarkedText(), editor.conflictEdits.isEmpty else { return }
         }
-        if let panel = orderedPanels.first(where: { $0.revealRunningCommand() }) {
+        if let panel = terminalPanel, panel.revealRunningCommand() {
             showPanel(panel)
             return
         }
@@ -803,10 +797,7 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
                     pane.run(invocation)
                     return
                 }
-                preparePanels()
-                let ordered = orderedPanels
-                guard let panel = ordered.first(where: { $0.hasVisibleTestFrame })
-                        ?? ordered.first(where: { $0.hasTestFrame }) ?? ordered.first else { return }
+                let panel = preparePanel()
                 panel.run(invocation)
                 showPanel(panel)
             } catch {
@@ -819,17 +810,17 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
     }
 
     func restoreTerminal(_ state: DocumentTerminalState?, liveTerminals: [UUID: TerminalSessionView] = [:]) {
-        guard let state else { return }
+        guard let state = state?.inRightPanel else { return }
         restoringPanelLayout = true
         defer {
             restoringPanelLayout = false
             lastWorkspacePanelLayout = terminalSessionState(.layout)
         }
-        preparePanels(restoring: state, liveTerminals: liveTerminals)
-        for saved in state.panels where saved.isVisible { pendingPanelFocus[saved.panel.dock] = saved.wasFocused }
-        if pendingFullScreen && pendingPanelFocus[.right] != nil { _ = installDocumentSplit() }
+        let panel = preparePanel(restoring: state, liveTerminals: liveTerminals)
+        pendingPanelFocus = state.isVisible ? state.wasFocused : nil
+        if pendingFullScreen && state.isVisible { _ = installDocumentSplit() }
         restoreVisiblePanelsIfReady()
-        for panel in panels.values { panel.startSavedShells() }
+        panel.startSavedShells()
     }
 
     func restoreTerminals(from record: SessionDocument, useLegacyWorkspaceLayout: Bool,
@@ -852,20 +843,14 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
     }
 
     private func restoreVisiblePanelsIfReady() {
-        guard !pendingFullScreen, !pendingPanelFocus.isEmpty else { return }
-        let restoring = pendingPanelFocus
-        pendingPanelFocus.removeAll()
+        guard !pendingFullScreen, let focused = pendingPanelFocus, let panel = terminalPanel else { return }
+        pendingPanelFocus = nil
         let wasRestoring = restoringPanelLayout
         restoringPanelLayout = true
         defer { restoringPanelLayout = wasRestoring }
-        for dock in [TerminalDock.right, .below] {
-            guard restoring[dock] != nil, let panel = panels[dock] else { continue }
-            panel.prepareSpace()
-            showPanel(panel)
-        }
-        if let focused = restoring.first(where: { $0.value })?.key {
-            panels[focused]?.focusPanel()
-        }
+        panel.prepareSpace()
+        showPanel(panel)
+        if focused { panel.focusPanel() }
     }
 
     var relativeFileDirectory: URL {
@@ -890,67 +875,49 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
         return session
     }
 
-    private func preparePanels(restoring saved: DocumentTerminalState? = nil, liveTerminals: [UUID: TerminalSessionView] = [:]) {
-        guard panels.isEmpty else { return }
-        lastUsedPanel = saved?.panel.dock ?? .below
-        let sizes = saved?.sizes ?? TerminalDockSizes()
-        terminalSidebarWidth = sizes.rightWidth.isFinite && sizes.rightWidth > 0 ? sizes.rightWidth : TerminalDockSizes().rightWidth
-        let shell = TerminalPanel.loginShell(forAgentCheck: app.isAgentCheck)
-        for dock in [TerminalDock.below, .right] {
-            let panel = TerminalPanel(dock: dock, directory: { [unowned self] in relativeFileDirectory },
-                                      onFileLink: { [weak self] link in
-                                          guard let self else { return }
-                                          app.openTerminalLink(link, relativeTo: relativeFileDirectory, in: self)
-                                      }, shell: shell, restoredState: saved?.panels.first(where: { $0.panel.dock == dock })?.panel,
-                                      liveTerminals: liveTerminals,
-                                      leanInfoview: leanInfoview.model,
-                                      playdateSession: { [unowned self] in sharedPlaydateSession() })
-            panel.onFrameFocus = { [weak self] in self?.lastUsedPanel = dock }
-            panel.onLayoutChange = { [weak self] in self?.scheduleWorkspacePanelSave() }
-            panel.onLastSpaceClosed = { [weak self] in self?.hidePanel(dock) }
-            panel.onRerun = { [weak self] pane, target in self?.startRun(target, rerunningIn: pane) }
-            panels[dock] = panel
-            if dock == .below {
-                terminalDockView = TerminalDockView(terminal: panel.view, height: sizes.belowHeight) { [weak self] height in
-                    self?.setEditorBottomInset(height)
-                }
-                terminalDockView?.onDividerChange = { [weak self] in self?.scheduleWorkspacePanelSave() }
-            }
-        }
-        panels[.below]?.peer = panels[.right]
-        panels[.right]?.peer = panels[.below]
+    private func preparePanel(restoring saved: DocumentTerminalState? = nil,
+                              liveTerminals: [UUID: TerminalSessionView] = [:]) -> TerminalPanel {
+        if let terminalPanel { return terminalPanel }
+        if let width = saved?.sizes.rightWidth, width.isFinite && width > 0 { terminalSidebarWidth = width }
+        else { terminalSidebarWidth = TerminalDockSizes().rightWidth }
+        let panel = TerminalPanel(dock: .right, directory: { [unowned self] in relativeFileDirectory },
+                                  onFileLink: { [weak self] link in
+                                      guard let self else { return }
+                                      app.openTerminalLink(link, relativeTo: relativeFileDirectory, in: self)
+                                  }, shell: TerminalPanel.loginShell(forAgentCheck: app.isAgentCheck),
+                                  restoredState: saved?.panel, liveTerminals: liveTerminals, leanInfoview: leanInfoview.model,
+                                  playdateSession: { [unowned self] in sharedPlaydateSession() })
+        terminalPanel = panel
+        panel.onLayoutChange = { [weak self] in self?.scheduleWorkspacePanelSave() }
+        panel.onLastSpaceClosed = { [weak self] in self?.hidePanel() }
+        panel.onRerun = { [weak self] pane, target in self?.startRun(target, rerunningIn: pane) }
         if let game = saved?.playdateGame ?? saved?.panel.playdateGame { sharedPlaydateSession().select(game) }
+        return panel
     }
 
-    private func showPanel(_ panel: TerminalPanel) {
-        guard !isPanelVisible(panel.dock) else { return }
-        preserveEditorViewport {
-            if panel.dock == .right { showTerminalSidebar(panel) }
-            else { terminalDockView?.show(in: editorContentView) }
-            panel.setVisible(true)
-            titleBar.updatePanelButtons()
+    private func showPanel(_ panel: TerminalPanel, animated: Bool = false) {
+        guard !isTerminalDockedRight else { return }
+        let sliding = animated && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        if terminalSidebar == nil {
+            preserveEditorViewport { installTerminalSidebar(panel, initiallyCollapsed: sliding) }
         }
+        guard let item = terminalSidebar else { return }
+        panel.setVisible(true)
+        setInspectorCollapsed(false, item: item, animated: sliding)
         scheduleWorkspacePanelSave()
     }
 
     private func terminalSessionState(_ contents: TerminalSnapshotContents = .session) -> DocumentTerminalState? {
-        guard let primary = panels[lastUsedPanel], let terminalDockView else { return nil }
-        func snapshot(_ panel: TerminalPanel) -> DocumentTerminalState.SavedPanel {
-            let pending = pendingPanelFocus[panel.dock]
-            return .init(panel: panel.snapshot(contents),
-                         isVisible: isPanelVisible(panel.dock) || pending != nil,
-                         wasFocused: contents != .layout && (pending ?? panel.containsFrameResponder(window.firstResponder)))
-        }
-        let sizes = TerminalDockSizes(belowHeight: terminalDockView.savedHeight, rightWidth: currentTerminalSidebarWidth)
-        let saved = snapshot(primary)
-        return DocumentTerminalState(panel: saved.panel, sizes: sizes, isVisible: saved.isVisible,
-                                     wasFocused: saved.wasFocused, otherPanel: primary.peer.map(snapshot),
+        guard let panel = terminalPanel else { return nil }
+        return DocumentTerminalState(panel: panel.snapshot(contents), sizes: .init(rightWidth: currentTerminalSidebarWidth),
+                                     isVisible: isTerminalDockedRight || pendingPanelFocus != nil,
+                                     wasFocused: contents != .layout && (pendingPanelFocus ?? panel.containsFrameResponder(window.firstResponder)),
                                      playdateGame: playdateSession?.game)
     }
 
     private func scheduleWorkspacePanelSave() {
         guard folderURL != nil, !restoringPanelLayout, workspacePanelSave == nil else { return }
-        // Panel commands can update both panels and focus in one AppKit action.
+        // Save the final layout and focus after the current AppKit action.
         workspacePanelSave = Task { [weak self] in
             guard !Task.isCancelled else { return }
             self?.finishWorkspacePanelSave()
@@ -973,7 +940,7 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
         }
     }
 
-    private func showTerminalSidebar(_ panel: TerminalPanel) {
+    private func installTerminalSidebar(_ panel: TerminalPanel, initiallyCollapsed: Bool) {
         let split = installDocumentSplit()
         let controller = NSViewController()
         let host = NSView()
@@ -981,7 +948,9 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
         controller.view = host
         let item = NSSplitViewItem(inspectorWithViewController: controller)
         item.allowsFullHeightLayout = true
-        item.canCollapse = false
+        item.canCollapse = true
+        item.canCollapseFromWindowResize = false
+        item.collapseBehavior = .preferResizingSiblingsWithFixedSplitView
         item.minimumThickness = Self.minimumTerminalSidebarWidth
         item.maximumThickness = NSSplitViewItem.unspecifiedDimension
         item.preferredThicknessFraction = min(0.75, terminalSidebarWidth / max(documentSplitView.bounds.width, 1))
@@ -1003,12 +972,40 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
                                       ofDividerAt: split.splitViewItems.count - 2)
         // AppKit reapplies a preferred fraction when entering full screen.
         item.preferredThicknessFraction = NSSplitViewItem.unspecifiedDimension
-        titleBar.resize()
-        titleBar.setTerminalDocked(true)
+        if initiallyCollapsed {
+            item.isCollapsed = true
+            window.layoutIfNeeded()
+        }
     }
 
     private var currentTerminalSidebarWidth: CGFloat {
-        terminalSidebar?.viewController.view.frame.width ?? terminalSidebarWidth
+        guard isTerminalDockedRight, let width = terminalSidebar?.viewController.view.frame.width, width > 0
+        else { return terminalSidebarWidth }
+        return width
+    }
+
+    private func setInspectorCollapsed(_ collapsed: Bool, item: NSSplitViewItem, animated: Bool) {
+        inspectorTransition += 1
+        let transition = inspectorTransition
+        @MainActor func didFinish() {
+            guard collapsed, transition == inspectorTransition, terminalSidebar === item else { return }
+            terminalPanel?.setVisible(false)
+            titleBar.setTerminalDocked(false)
+        }
+        if animated && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            PanelLayout.slide(item, collapsed: collapsed, completion: didFinish)
+        } else {
+            preserveEditorViewport {
+                item.isCollapsed = collapsed
+                if !collapsed, let split = documentSplit {
+                    documentSplitView.setPosition(documentSplitView.bounds.maxX - terminalSidebarWidth,
+                                                  ofDividerAt: split.splitViewItems.count - 2)
+                }
+            }
+            didFinish()
+        }
+        if !collapsed { titleBar.setTerminalDocked(true) }
+        titleBar.updatePanelButtons()
     }
 
     @objc private func documentSplitDidResize(_ notification: Notification) {
@@ -1023,25 +1020,17 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
         titleBar.setTerminalDocked(false)
         NSLayoutConstraint.deactivate(terminalSidebarPanelConstraints)
         terminalSidebarPanelConstraints.removeAll()
-        panels[.right]?.view.removeFromSuperview()
+        terminalPanel?.view.removeFromSuperview()
         self.terminalSidebar = nil
         documentSplit?.removeSplitViewItem(terminalSidebar)
         titleBar.resize()
     }
 
-    private func hidePanel(_ dock: TerminalDock, restoringContentFocus: Bool = true) {
-        guard let panel = panels[dock], isPanelVisible(dock) else { return }
+    private func hidePanel(animated: Bool = false, restoringContentFocus: Bool = true) {
+        guard isTerminalDockedRight, let panel = terminalPanel, let item = terminalSidebar else { return }
         if restoringContentFocus && panel.containsFrameResponder(window.firstResponder) { focusContent() }
-        let responder = window.firstResponder
-        panel.setVisible(false)
-        preserveEditorViewport {
-            if dock == .right { detachRightPanel() }
-            else { terminalDockView?.hide() }
-            titleBar.updatePanelButtons()
-        }
-        if let responder = responder as? NSView, responder.window === window, window.firstResponder !== responder {
-            window.makeFirstResponder(responder)
-        }
+        terminalSidebarWidth = currentTerminalSidebarWidth
+        setInspectorCollapsed(true, item: item, animated: animated)
         scheduleWorkspacePanelSave()
     }
 
@@ -1054,18 +1043,9 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
         }
     }
 
-    private func setEditorBottomInset(_ height: CGFloat) {
-        for case let view? in [scrollView as NSView?, filePreviewView, emptyFolderView, markdownPreview] {
-            var insets = view.additionalSafeAreaInsets
-            guard insets.bottom != height else { continue }
-            insets.bottom = height
-            view.additionalSafeAreaInsets = insets
-        }
-    }
-
     @objc func toggleInspectorOverview(_ sender: Any?) {
         guard isTerminalDockedRight, window.attachedSheet == nil else { return }
-        panels[.right]?.toggleOverview()
+        terminalPanel?.toggleOverview()
     }
 
     @objc func showAllSpacesFromControl(_ item: NSMenuItem) {
@@ -1074,31 +1054,30 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
     }
 
     @objc func splitTerminalFromControl(_ item: NSMenuItem) {
-        guard window.attachedSheet == nil, !app.isQuitting, isPanelVisible(lastUsedPanel),
+        guard window.attachedSheet == nil, !app.isQuitting, isTerminalDockedRight,
               let direction = item.representedObject as? TerminalSplitDirection else { return }
-        panels[lastUsedPanel]?.split(direction)
+        terminalPanel?.split(direction)
     }
 
     func closeTerminalSessions() {
-        for panel in panels.values { panel.close() }
+        terminalPanel?.close()
         playdateSession?.close()
         playdateSession = nil
     }
 
     var hasStoppableTerminalSessions: Bool {
-        runStart?.isCancelled == false || panels.values.contains(where: \.hasStoppableTerminals)
+        runStart?.isCancelled == false || terminalPanel?.hasStoppableTerminals == true
     }
 
     func stopTerminalSessions() {
         runStart?.cancel()
-        for panel in panels.values { panel.stopTerminalSessions() }
+        terminalPanel?.stopTerminalSessions()
     }
 
-    var terminalProcessIDs: [pid_t] { panels.values.flatMap(\.terminalProcessIDs) }
+    var terminalProcessIDs: [pid_t] { terminalPanel?.terminalProcessIDs ?? [] }
 
     func runtimeWindow() -> EditorRuntimeWindow {
-        var terminals: [UUID: TerminalSessionView] = [:]
-        for panel in panels.values { terminals.merge(panel.liveTerminalViews) { current, _ in current } }
+        let terminals = terminalPanel?.liveTerminalViews ?? [:]
         let state = try? JSONEncoder().encode(terminalSessionState(.liveTransfer))
         let rendered = markdownPreview.flatMap { $0.hasCurrentDocument ? $0 : nil }
         return EditorRuntimeWindow(window: window, terminals: terminals, terminalState: state, renderedMarkdown: rendered)
@@ -1717,8 +1696,6 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
         view.translatesAutoresizingMaskIntoConstraints = false
         if let presentation {
             editorContentView.addSubview(view, positioned: .below, relativeTo: presentation)
-        } else if let dock = terminalDockView, dock.superview === editorContentView {
-            editorContentView.addSubview(view, positioned: .below, relativeTo: dock)
         } else {
             editorContentView.addSubview(view)
         }
@@ -1728,7 +1705,6 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
             view.topAnchor.constraint(equalTo: editorContentView.topAnchor),
             view.bottomAnchor.constraint(equalTo: editorContentView.bottomAnchor),
         ])
-        setEditorBottomInset(terminalDockView?.coveredHeight ?? 0)
     }
 
     private func updateDocumentHeader() {
@@ -2659,13 +2635,12 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
         let terminalHadFocus = panelHasFocus(window.firstResponder)
         if let state = terminalSessionState() {
             inactiveTerminals[folderURL?.path] = state
-            pendingPanelFocus.removeAll()
+            pendingPanelFocus = nil
             restoringPanelLayout = true
-            hidePanel(.below, restoringContentFocus: false)
-            hidePanel(.right, restoringContentFocus: false)
+            hidePanel(restoringContentFocus: false)
+            detachRightPanel()
             closeTerminalSessions()
-            panels.removeAll()
-            terminalDockView = nil
+            terminalPanel = nil
             restoringPanelLayout = false
         }
         lastWorkspacePanelLayout = nil
@@ -3559,7 +3534,6 @@ extension DocumentWindow {
             var keepView = false
             defer { if !keepView { view.removeFromSuperview() } }
             let visible = (markdownPreview as NSView?) ?? (filePreviewView as NSView?) ?? (emptyFolderView as NSView?) ?? scrollView
-            view.additionalSafeAreaInsets.bottom = terminalDockView?.coveredHeight ?? 0
             pinToEditorContent(view, below: visible)
             window.layoutIfNeeded()
             view.show(html: document.html, highlighted: highlighted, reading: reading, writable: writable,

@@ -87,7 +87,7 @@ enum ProcessMetricsCheck {
             terminalWorkers = readyWorkers()
         }
         let terminalRoots = app.processUsageGroups
-        peer.togglePanel(.below)
+        peer.togglePanel(.right)
         guard !peer.isTerminalVisible, app.processUsageGroups == terminalRoots,
               document.languageFeatures.statusButton.window === document.window,
               document.languageFeatures.statusIndicatorForCheck == nil else {

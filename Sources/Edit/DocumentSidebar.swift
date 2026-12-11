@@ -169,6 +169,8 @@ final class DocumentSidebar: NSObject, NSMenuDelegate {
     private unowned let app: Edit
     private let controller = NSViewController()
     private lazy var item = NSSplitViewItem(sidebarWithViewController: controller)
+    private var animateToolbarToggle = false
+    private var pendingToolbarHide: UUID?
     private var splitView: NSSplitView { document.documentSplitView }
     private var installed = false
     private weak var sidebarHeader: SidebarMenuItem?
@@ -227,6 +229,13 @@ final class DocumentSidebar: NSObject, NSMenuDelegate {
         case .next, .previous: return search?.canPerform(command) ?? !document.findSettings.query.isEmpty
         default: return search?.canPerform(command) == true
         }
+    }
+
+    func toggleFromToolbar() {
+        guard document.window.attachedSheet == nil else { return }
+        animateToolbarToggle = !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        defer { animateToolbarToggle = false }
+        document.performFind(.toggleSidebar)
     }
 
     func performFind(_ command: FindCommand, transferring query: FindQuery? = nil) {
@@ -613,6 +622,7 @@ final class DocumentSidebar: NSObject, NSMenuDelegate {
         item.allowsFullHeightLayout = true
         item.maximumThickness = Self.maximumWidth
         item.canCollapse = true
+        item.collapseBehavior = .preferResizingSiblingsWithFixedSplitView
         item.preferredThicknessFraction = min(0.7, CGFloat(width) / max(splitView.bounds.width, 1))
         item.isCollapsed = true
         split.insertSplitViewItem(item, at: 0)
@@ -652,13 +662,11 @@ final class DocumentSidebar: NSObject, NSMenuDelegate {
         let responder = window.firstResponder
         let desiredWidth = max(width, Self.minimumWidth)
         let needsOpening = !installed || !isVisible || item.isCollapsed
-        PanelLayout.withoutAnimation {
-            installIfNeeded()
-            setVisible(true)
-            if needsOpening {
-                item.preferredThicknessFraction = min(0.7, CGFloat(desiredWidth) / max(splitView.bounds.width, 1))
-                setSidebarCollapsed(false, desiredWidth: desiredWidth)
-            }
+        PanelLayout.withoutAnimation { installIfNeeded() }
+        setVisible(true)
+        if needsOpening {
+            item.preferredThicknessFraction = min(0.7, CGFloat(desiredWidth) / max(splitView.bounds.width, 1))
+            setSidebarCollapsed(false, desiredWidth: desiredWidth)
         }
         if let input {
             search?.cancelPendingFocus()
@@ -677,12 +685,16 @@ final class DocumentSidebar: NSObject, NSMenuDelegate {
         scratches?.setActive(false)
         sourceControl?.setActive(false)
         search?.clearTransientFocus()
-        PanelLayout.withoutAnimation { setSidebarCollapsed(true) }
+        setSidebarCollapsed(true)
         search?.refreshDecorations()
     }
 
     private func updateSidebarToolbarVisibility() {
-        document.titleBar.setSidebarHeaderVisible(isVisible && !item.isCollapsed)
+        if pendingToolbarHide == nil {
+            document.titleBar.setSidebarHeaderVisible(isVisible && !item.isCollapsed)
+        } else {
+            document.titleBar.updatePanelButtons()
+        }
         guard let header = sidebarHeader, let options = header.options else { return }
         let optionsHidden = options.menu.items.isEmpty
         PanelLayout.withoutAnimation {
@@ -692,9 +704,24 @@ final class DocumentSidebar: NSObject, NSMenuDelegate {
     }
 
     private func setSidebarCollapsed(_ collapsed: Bool, desiredWidth: CGFloat? = nil) {
-        item.isCollapsed = collapsed
-        if let desiredWidth { splitView.setPosition(desiredWidth, ofDividerAt: 0) }
-        document.window.layoutIfNeeded()
+        pendingToolbarHide = nil
+        if animateToolbarToggle && collapsed {
+            let transition = UUID()
+            pendingToolbarHide = transition
+            PanelLayout.slide(item, collapsed: true) { [weak self] in
+                guard let self, pendingToolbarHide == transition else { return }
+                pendingToolbarHide = nil
+                updateSidebarToolbarVisibility()
+            }
+        } else if animateToolbarToggle {
+            PanelLayout.slide(item, collapsed: false)
+        } else {
+            PanelLayout.withoutAnimation {
+                item.isCollapsed = collapsed
+                if let desiredWidth { splitView.setPosition(desiredWidth, ofDividerAt: 0) }
+                document.window.layoutIfNeeded()
+            }
+        }
         document.titleBar.resize()
         updateSidebarToolbarVisibility()
     }

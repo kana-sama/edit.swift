@@ -44,14 +44,17 @@ enum PanelFramePresentationCheck {
         }
         let originalWindow = window.frame
         let position = inner.arrangedSubviews[0].frame.maxY
-        let inspectorDivider = inspector.splitViewItems.count - 2
-        let inspectorPosition = inspector.splitView.arrangedSubviews[inspectorDivider].frame.maxX
+        guard let inspectorItem = inspector.splitViewItems.first(where: { $0.behavior == .inspector }) else {
+            throw Failure("Find the visible inspector before resizing it.")
+        }
+        let inspectorView = inspectorItem.viewController.view
+        let inspectorWidth = inspectorView.frame.width
         window.setFrameOrigin(NSPoint(x: -16_000, y: -16_000))
         window.orderBack(nil)
         defer {
             window.orderOut(nil)
             window.setFrame(originalWindow, display: false)
-            inspector.splitView.setPosition(inspectorPosition, ofDividerAt: inspectorDivider)
+            try? PanelSessionCheck.resizeInspector(in: window, to: inspectorWidth)
             inner.setPosition(position, ofDividerAt: 0)
             window.layoutIfNeeded()
         }
@@ -66,9 +69,10 @@ enum PanelFramePresentationCheck {
 
         let focusedColor = try headerColor(of: frame)
         func checkPaint(_ operation: String) throws {
+            let color = try headerColor(of: frame)
             guard window.focusedPanelFrame === frame, frame.header.isFocused,
-                  try distance(headerColor(of: frame), focusedColor) < 0.06 else {
-                throw Failure("Keep the active header emphasized during \(operation).")
+                  distance(color, focusedColor) < 0.06 else {
+                throw Failure("Keep the active header emphasized during \(operation) (focused \(frame.header.isFocused), fill \(color), initial \(focusedColor)).")
             }
         }
         func mouse(_ type: NSEvent.EventType, by offset: CGFloat) throws -> NSEvent {
@@ -104,8 +108,11 @@ enum PanelFramePresentationCheck {
         if let failure { throw failure }
         guard step == 2 else { throw Failure("Sample both intermediate drag positions.") }
 
-        inspector.splitView.setPosition(inspectorPosition - 40, ofDividerAt: inspectorDivider)
+        try PanelSessionCheck.resizeInspector(in: window, to: inspectorWidth + 40)
         displayCycle()
+        guard abs(inspectorView.frame.width - inspectorWidth - 40) <= 1 else {
+            throw Failure("Move the visible inspector edge by 40 points before checking its focused header (\(inspectorWidth) to \(inspectorView.frame.width)).")
+        }
         try checkPaint("panel resize")
         var larger = window.frame
         larger.size.width += 80
@@ -196,7 +203,11 @@ enum PanelFramePresentationCheck {
 
     static func headerColor(of frame: PanelFrameView) throws -> NSColor {
         let header = frame.header
-        let rect = NSRect(x: floor(header.bounds.midX), y: header.bounds.maxY - 3, width: 1, height: 1)
+        // The center can move onto a toolbar button as the title yields room during resize.
+        let rect = NSRect(x: header.bounds.minX + 1, y: header.bounds.midY, width: 1, height: 1)
+        guard header.bounds.contains(rect), !header.subviews.contains(where: { !$0.isHidden && $0.frame.intersects(rect) }) else {
+            throw Failure("Sample the unobstructed background of the frame header.")
+        }
         guard let bitmap = header.bitmapImageRepForCachingDisplay(in: rect) else {
             throw Failure("Capture the frame header.")
         }

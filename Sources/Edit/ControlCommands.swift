@@ -86,7 +86,6 @@ struct ControlCommand {
         case #selector(Edit.toggleFormatOnSave(_:)): return document.isFormatOnSaveEnabled
         case #selector(Edit.toggleMarkdownPreview(_:)): return document.isShowingMarkdownPreview
         case #selector(Edit.toggleSidebar(_:)): return document.isSidebarVisible
-        case #selector(Edit.toggleBottomPanel(_:)): return document.isPanelVisible(.below)
         case #selector(Edit.toggleRightPanel(_:)): return document.isPanelVisible(.right)
         case #selector(Edit.toggleLeanInfoview(_:)): return document.leanInfoview.model.isPresented
         case #selector(NSWindow.toggleFullScreen(_:)): return document.window.styleMask.contains(.fullScreen)
@@ -157,10 +156,6 @@ struct ControlCommand {
         }
         if action == #selector(Edit.toggleRightPanel(_:)) {
             document.togglePanel(.right)
-            return
-        }
-        if action == #selector(Edit.toggleBottomPanel(_:)) {
-            document.togglePanel(.below)
             return
         }
         if action == #selector(NSWindow.toggleFullScreen(_:)) {

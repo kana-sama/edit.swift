@@ -17,10 +17,14 @@ enum HeaderCheck {
     static func panelControlWidth(in window: NSWindow) throws -> CGFloat {
         window.layoutIfNeeded()
         let items = window.toolbar?.items ?? []
-        guard let bottom = items.first(where: { $0.itemIdentifier == DocumentTitleBar.panelButtonsItemIdentifier })?.view,
+        guard let left = items.first(where: { $0.itemIdentifier == DocumentTitleBar.leftPanelItemIdentifier })?.view,
               let right = items.first(where: { $0.itemIdentifier == DocumentTitleBar.rightPanelItemIdentifier })?.view,
-              bottom.window === window, right.window === window else { throw Failure("measure both panel controls in the header") }
-        return ceil(bottom.convert(bottom.bounds, to: nil).union(right.convert(right.bounds, to: nil)).width)
+              left.window === window, right.window === window else { throw Failure("measure the two pinned panel controls") }
+        // An open sidebar or inspector provides its own toolbar space for its pinned control.
+        let sidebarOpen = items.contains { $0.itemIdentifier == DocumentTitleBar.sidebarItemIdentifier }
+        let inspectorOpen = items.contains { $0.itemIdentifier == .inspectorTrackingSeparator }
+        let leftSlot = sidebarOpen ? 0 : left.bounds.width + 8
+        return ceil(leftSlot + (inspectorOpen ? 0 : right.bounds.width))
     }
 
     private static func fileLabel(in window: NSWindow) -> NSTextField? {
@@ -541,7 +545,7 @@ enum HeaderCheck {
         document.toggleSidebarFocus(.worktree)
         document.restoreTerminal(DocumentTerminalState(
             panel: TerminalPanelState(dock: .right, spaces: [], selectedSpace: nil, nextSpaceNumber: 1),
-            sizes: TerminalDockSizes(belowHeight: 220, rightWidth: 425), isVisible: true, wasFocused: false
+            sizes: TerminalDockSizes(rightWidth: 425), isVisible: true, wasFocused: false
         ))
         window.layoutIfNeeded()
         let split = document.documentSplitView
@@ -592,11 +596,11 @@ enum HeaderCheck {
         try FileManager.default.createDirectory(at: nestedFolder, withIntermediateDirectories: true)
         let nestedFile = nestedFolder.appending(path: "Brewfile")
         try Data("Sample\n".utf8).write(to: nestedFile)
-        guard let bottom = window.toolbar?.items.first(where: { $0.itemIdentifier == DocumentTitleBar.panelButtonsItemIdentifier })?.view,
-              bottom.window === window, bottom.visibleRect.contains(bottom.bounds) else {
-            throw Failure("keep the bottom panel control visible alongside the file title")
+        guard let right = window.toolbar?.items.first(where: { $0.itemIdentifier == DocumentTitleBar.rightPanelItemIdentifier })?.view,
+              right.window === window, right.visibleRect.contains(right.bounds) else {
+            throw Failure("keep the right panel control visible alongside the file title")
         }
-        let widePosition = terminalDivider + 65 + bottom.bounds.width
+        let widePosition = terminalDivider + 65 + right.bounds.width
         split.setPosition(widePosition, ofDividerAt: divider)
         _ = try await app.openFile(nestedFile, in: document)
         try expectTitle(nestedFile, fits: true)

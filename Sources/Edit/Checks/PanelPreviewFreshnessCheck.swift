@@ -15,8 +15,8 @@ enum PanelPreviewFreshnessCheck {
         let window = document.window
         defer { window.close() }
         window.setContentSize(NSSize(width: 800, height: 550))
-        document.togglePanel(.below)
-        let host = try PanelSessionCheck.panelView(.below, in: window)
+        document.togglePanel(.right)
+        let host = try PanelSessionCheck.panelView(.right, in: window)
         try PanelSessionCheck.fill(.terminal, in: document)
         guard let shell = window.firstResponder as? LocalProcessTerminalView,
               let panel = PanelFrameView.containing(shell)?.panel, let shellID = panel.snapshot().selectedSpace else {
@@ -58,6 +58,7 @@ enum PanelPreviewFreshnessCheck {
         guard image(shellID) === previous else { throw Failure(description: "Reuse unchanged terminal pixels.") }
         window.setContentSize(NSSize(width: 1100, height: 550))
         window.layoutIfNeeded()
+        try PanelSessionCheck.resizeInspector(in: window, to: host.bounds.width + 140)
         try await wait("Reflow the shell at the new panel width and capture both spaces at the new aspect.") {
             let bounds = gallery.view.bounds
             return shell.terminalDimensions.cols > columns && image(shellID) !== previous &&
