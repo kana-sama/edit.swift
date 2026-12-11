@@ -24,6 +24,8 @@ Apply `.gitignore` patterns to directories, including scoped rules, glob pattern
 
 Type a literal path from the active folder followed by a slash to search within that subfolder. For an ordinary folder, include its searchable descendants. For an excluded folder, show only its direct files and type the next path component followed by a slash to descend. Text after the last slash filters the files in the requested scope.
 
+When another query starts, keep the current results or empty message in place until the new results arrive. Repeated searches with no matches keep the message and palette height steady.
+
 ## Acceptance
 
 Open documents, close one, and open Control. Filter by name and path, navigate in both directions, and open an entry with Return. Check that the file opens in the current window, even if another window has the same path, and that recently deleted paths can be removed. With two results, select the second row and verify that both fit without scrolling. Scroll a long list, then narrow it to two results and check that the list returns to the top. Escape returns to the previous focus. With Control open, verify that ⌘Return does not insert a line, ⌘W closes the palette, and ⌘A and ⌘Z operate on the query.

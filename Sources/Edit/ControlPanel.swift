@@ -186,9 +186,8 @@ final class ControlPanel: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSTab
                                         alternateCharacters: alternateCharacters(for: query),
                                         preferShorterTitles: mode == .commands)
         apply(orderedRows(rows, pinnedFiles: pinnedFiles, query: query), selected: retry?.id ?? initialID,
-              error: retry?.message, emptyMessage: mode.isSymbolMode ? nil : "No matching results")
+              error: retry?.message, emptyMessage: deferred ? nil : "No matching results")
         if mode == .files || mode.isSymbolMode || migratesPins {
-            if deferred, retry?.message == nil { feedback.isHidden = true }
             search(preserving: retry?.id ?? initialID, error: retry?.message)
         }
         if !app.isAgentCheck {
@@ -783,7 +782,6 @@ final class ControlPanel: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSTab
         let rowsWithPins = folder == nil ? includingPins(pinnedFiles, in: rows) : rows
         let isFileSearch = mode == .files
         let isCommandSearch = mode == .commands
-        if error == nil { feedback.stringValue = "" }
         pending = true
         request = Task { [weak self] in
             let worker = Task.detached(priority: .userInitiated) {
@@ -939,7 +937,7 @@ final class ControlPanel: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSTab
             setSearching(true)
             try? await Task.sleep(for: .milliseconds(350))
             guard current == generation, pending else { return }
-            apply([], selected: nil, emptyMessage: nil)
+            if !entries.isEmpty { apply([], selected: nil, emptyMessage: nil) }
         }
     }
 
@@ -1524,6 +1522,17 @@ final class ControlPanel: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSTab
         }
         apply(ControlMatching.rank(fileEntries(), query: "not-a-real-result"), selected: nil)
         guard table.numberOfRows == 0, !feedback.isHidden else { throw CheckFailure.invalidPanel }
+        let emptyFrame = panel.frame
+        updateQuery("not-a-real-result-either")
+        search()
+        guard pending, feedback.stringValue == "No matching results", !feedback.isHidden, panel.frame == emptyFrame else {
+            throw CheckFailure.invalidPanel
+        }
+        await request?.value
+        guard entries.isEmpty, feedback.stringValue == "No matching results", panel.frame == emptyFrame else {
+            throw CheckFailure.invalidPanel
+        }
+        updateQuery("")
         configure(.commands)
         let commands = sourceEntries()
         guard leadingIcon.image === Self.commandImage, !input.isBezeled, !input.drawsBackground,
