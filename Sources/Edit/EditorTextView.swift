@@ -1400,7 +1400,7 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
         restoreViewport(position)
     }
 
-    private func restoreViewport(_ position: EditorPosition) {
+    func restoreViewport(_ position: EditorPosition) {
         guard let scroll = enclosingScrollView,
               position.horizontalOffset.isFinite, position.verticalOffset.isFinite else { return }
         let viewport = textLayoutManager?.textViewportLayoutController
@@ -1529,7 +1529,7 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
         if changedWidth { setFontSize(fontSize, tabWidthChanged: true, preservingViewport: preservingViewport) }
     }
 
-    private func setFontSize(_ size: CGFloat, tabWidthChanged: Bool = false, preservingViewport: Bool = true) {
+    func setFontSize(_ size: CGFloat, tabWidthChanged: Bool = false, preservingViewport: Bool = true) {
         let newSize = min(max(size, 6), 72)
         let anchor = preservingViewport && (newSize != fontSize || tabWidthChanged) ? zoomAnchor() : nil
         fontSize = newSize

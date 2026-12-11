@@ -505,10 +505,11 @@ final class DocumentTitleBar: NSObject, NSToolbarDelegate {
             folderButton?.title = name.isEmpty ? folder.path : name
             folderButton?.toolTip = folder.path
         }
-        fileLabel?.isHidden = document.showsEmptyFolder
-        languageIcon?.isHidden = document.showsEmptyFolder
-        fileLabel?.stringValue = document.displayName
-        if document.canChooseIndentation {
+        let previewURL = document.symbolPreview?.url
+        fileLabel?.isHidden = document.showsEmptyFolder && previewURL == nil
+        languageIcon?.isHidden = document.showsEmptyFolder && previewURL == nil
+        fileLabel?.stringValue = previewURL?.lastPathComponent ?? document.displayName
+        if previewURL == nil && document.canChooseIndentation {
             fileLabel?.press = { [weak self] in self?.showFileSettingsPopover() ?? false }
             fileLabel?.setAccessibilityRole(.button)
             fileLabel?.setAccessibilityHelp("File settings")
@@ -518,13 +519,15 @@ final class DocumentTitleBar: NSObject, NSToolbarDelegate {
             fileLabel?.setAccessibilityHelp(nil)
             closeFileSettingsPopover()
         }
-        let url = document.scratchFile == nil ? (document.worktreeFileURL ?? document.fileIconURL) : nil
+        let url = previewURL ?? (document.scratchFile == nil ? (document.worktreeFileURL ?? document.fileIconURL) : nil)
         fileLabel?.toolTip = url?.path ?? document.displayName
         pathLabel?.toolTip = url?.path
         pathLabel?.stringValue = url.map(directoryPrefix(for:)) ?? ""
         updateCaretLabel()
         fitLabels()
-        if document.fileIconURL == nil && document.manualSyntaxLanguage == nil {
+        if let previewURL {
+            languageIcon?.image = FileIcons.image(for: previewURL, appearance: document.window.effectiveAppearance)
+        } else if document.fileIconURL == nil && document.manualSyntaxLanguage == nil {
             languageIcon?.image = NSImage(systemSymbolName: "doc", accessibilityDescription: nil)
         } else {
             languageIcon?.image = FileIcons.image(for: document.fileIconURL, appearance: document.window.effectiveAppearance,
@@ -550,8 +553,8 @@ final class DocumentTitleBar: NSObject, NSToolbarDelegate {
 
     private func updateCaretLabel() {
         guard let caretLabel else { return }
-        let editor = document.editor
-        guard document.hasTextDocument, !document.isShowingMarkdownPreview,
+        let editor = document.symbolPreview?.editor ?? document.editor
+        guard document.symbolPreview != nil || (document.hasTextDocument && !document.isShowingMarkdownPreview),
               let text = editor.textStorage?.mutableString else {
             caretLabel.stringValue = ""
             caretLabel.toolTip = nil

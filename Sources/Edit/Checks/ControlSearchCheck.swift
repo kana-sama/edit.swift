@@ -91,6 +91,8 @@ enum ControlSearchCheck {
                                           file: compilerFile, caret: compilerPrefix.utf16.count + 33)
         try await panel.checkFileLocation("src/main.zig:2", in: document, file: compilerFile, caret: "// line\n".utf16.count)
 
+        try await panel.checkDistantSymbol(in: document, url: compilerFile, external: external)
+
         let literal = try file("Editor/src/main.zig:111:34")
         try await panel.checkFileLocation("src/main.zig:111:34", in: document, file: literal, caret: 0)
 

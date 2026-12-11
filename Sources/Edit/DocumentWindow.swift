@@ -118,6 +118,28 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
     var isReplayingNavigation = false
     private var navigationBufferID = UUID()
     private var restoringNavigationSelection = false
+    private(set) var symbolPreview: ControlSymbolPreview?
+
+    func withoutRecordingNavigation(_ change: () -> Void) {
+        let previous = restoringNavigationSelection
+        restoringNavigationSelection = true
+        defer { restoringNavigationSelection = previous }
+        change()
+    }
+
+    func showSymbolPreview(_ preview: ControlSymbolPreview?) {
+        guard symbolPreview !== preview else { return }
+        symbolPreview?.scroll.removeFromSuperview()
+        symbolPreview = preview
+        if let preview {
+            pinToEditorContent(preview.scroll)
+            preview.scroll.additionalSafeAreaInsets = scrollView.additionalSafeAreaInsets
+            editorContentView.layoutSubtreeIfNeeded()
+        }
+        updateWindowTitle()
+        titleBar.update()
+        updateDocumentHeader()
+    }
     private(set) var detectedIndentation = Indentation.standard
     private var untitledIndentation = IndentationOverride()
     private var untitledSaveCleanupEnabled = true
@@ -1721,7 +1743,9 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
     }
 
     private func updateDocumentHeader() {
-        titleBar.setDocumentStatus(revision: sourceControlRevisionBanner, conflict: conflictPanel)
+        titleBar.setDiagnosticNavigationHidden(symbolPreview != nil)
+        titleBar.setDocumentStatus(revision: symbolPreview == nil ? sourceControlRevisionBanner : nil,
+                                   conflict: symbolPreview == nil ? conflictPanel : nil)
     }
 
     func restoreDraft(_ record: SessionDocument, text: String, identity: FileIdentity? = nil, scratch: ScratchFile? = nil,
@@ -2932,15 +2956,21 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
         if file.diskStamp != nil { fileRefresh.observe(file.url, stamp: file.diskStamp) }
     }
 
-    private func updateTitle(revealInWorktree: Bool = true) {
-        if window.representedURL != displayedFileURL { window.representedURL = displayedFileURL }
+    private func updateWindowTitle() {
+        let url = symbolPreview?.url ?? displayedFileURL
+        if window.representedURL != url { window.representedURL = url }
+        let fileName = symbolPreview?.url.lastPathComponent ?? displayName
         if let folderURL {
             let folderName = folderURL.lastPathComponent
             let name = folderName.isEmpty ? folderURL.path : folderName
-            window.title = showsEmptyFolder ? name : "\(name) — \(displayName)"
+            window.title = showsEmptyFolder && symbolPreview == nil ? name : "\(name) — \(fileName)"
         } else {
-            window.title = displayName
+            window.title = fileName
         }
+    }
+
+    private func updateTitle(revealInWorktree: Bool = true) {
+        updateWindowTitle()
         titleBar.update()
         languageFeatures.updateDocument()
         openLeanInfoviewIfNeeded()

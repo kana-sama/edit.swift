@@ -95,6 +95,9 @@ enum OdinLSPCheck {
         try require(try await lsp.workspaceSymbols(query: "double_value").contains {
             $0.name == "double_value" && $0.location.url.path == helper.path
         }, "include OLS results in workspace symbol search")
+        try await ControlPanel(app: app).checkSymbols(in: document, documentSymbol: "main", workspaceSymbol: "double_value",
+                                                       workspaceFile: helper, capture: captureHover)
+        try await wait("synchronize the caller after browsing symbols", session: session) { session.supportsDocumentSymbols }
 
         let unsaved = "\nunsaved_only :: 4\n"
         editor.insertText(unsaved, replacementRange: NSRange(location: text.utf16.count, length: 0))

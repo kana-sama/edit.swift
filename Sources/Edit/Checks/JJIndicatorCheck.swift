@@ -119,6 +119,15 @@ enum JJIndicatorCheck {
         guard let panel = document.conflictPanel, panel.navigation.mode == .conflicts,
               let first = document.displayedConflicts.first, let last = document.displayedConflicts.last,
               document.displayedConflicts.count == 2 else { throw Failure("open directly in Conflicts") }
+        let preview = ControlSymbolPreview(url: ordinary, source: .init(base), in: document, app: app, prepared: nil)
+        document.showSymbolPreview(preview)
+        document.window.layoutIfNeeded()
+        try expect(panel.window == nil || panel.isHiddenOrHasHiddenAncestor, "hide source conflict controls for an external symbol")
+        document.showSymbolPreview(nil)
+        document.window.layoutIfNeeded()
+        try expect(panel.window != nil && !panel.isHiddenOrHasHiddenAncestor && document.conflictPanel === panel,
+                   "restore the same visible conflict controls after dismissing a symbol preview")
+
         func control<T: NSControl>(_ id: String, in view: NSView) -> T? {
             if let match = view as? T, match.identifier?.rawValue == id { return match }
             return view.subviews.lazy.compactMap { control(id, in: $0) as T? }.first

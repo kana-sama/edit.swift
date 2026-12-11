@@ -18,7 +18,7 @@ With ZLS 0.17.0, refresh the workspace before the next search after leaving a Zi
 
 ## Results and navigation
 
-Use Control's native result rows, wrapping keyboard selection, Return and click activation, and Escape dismissal. Keep focus in the query while selecting a result. Opening a symbol in another file uses the current window and the usual save flow. Activation focuses the editor and records the source and destination in [Go Back and Go Forward](../navigation-history/spec.md).
+Use Control's native result rows, wrapping keyboard selection, Return and click activation, and Escape dismissal. Keep focus in the query while selecting a result and [preview the selected symbol](../control-symbol-preview/spec.md). Opening a symbol in another file uses the current window and the usual save flow. Activation focuses the editor and records the source and destination in [Go Back and Go Forward](../navigation-history/spec.md).
 
 Ignore out-of-date answers after editing the query, dismissing the palette, or changing the working context. Keep previous results inert while fetching newer results. Show the mode's empty or server-unavailable state when appropriate.
 

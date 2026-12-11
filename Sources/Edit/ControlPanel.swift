@@ -94,6 +94,13 @@ final class ControlPanel: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSTab
     private var scratchLoad: Task<[ScratchFile], Error>?
     private var resultsFolder: URL?
     private var navigationContext: NavigationContext?
+    private var previewRequest: Task<Void, Never>?
+    private var previewID: String?
+    private var previewSource: (url: URL, edit: UInt, source: ControlSymbolPreview.Source)?
+    private var restoreSymbolPosition: (() -> Void)?
+    #if EDIT_AGENT_CHECKS
+    private var holdSymbolPreviewForCheck: (() async -> Void)?
+    #endif
     private var documentSymbols: (context: NavigationContext, symbols: [LSPSymbol])?
     private var generation = 0
     private var opening = 0
@@ -119,6 +126,7 @@ final class ControlPanel: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSTab
 
     func folderDidChange(in document: DocumentWindow) {
         guard self.document === document, mode == .files || mode.isSymbolMode else { return }
+        endSymbolPreview()
         configure(mode)
         apply([], selected: nil, emptyMessage: nil)
         search()
@@ -151,6 +159,7 @@ final class ControlPanel: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSTab
         dismiss(restoreFocus: false)
         guard document.window.attachedSheet == nil else { return }
         app.supersedePickedWindowFocus()
+        document.showSymbolPreview(nil)
         document.requestAutosave()
         self.document = document
         let focus = document.window.firstResponder
@@ -226,6 +235,7 @@ final class ControlPanel: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSTab
     private func switchMode(to mode: Mode, query: String) {
         let resetsRows = self.mode != mode && (self.mode.isSymbolMode || mode.isSymbolMode ||
                                                 self.mode == .worktrees || mode == .worktrees)
+        if self.mode != mode { endSymbolPreview() }
         configure(mode)
         if resetsRows { apply([], selected: nil, emptyMessage: nil) }
         updateQuery(query)
@@ -255,8 +265,9 @@ final class ControlPanel: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSTab
         if self.document === document { dismiss(restoreFocus: restoreFocus) }
     }
 
-    func dismiss(restoreFocus: Bool) {
+    func dismiss(restoreFocus: Bool, retaining preview: ControlSymbolPreview? = nil) {
         guard let document else { return }
+        endSymbolPreview(retaining: preview)
         self.document = nil
         querySession?.value = input.stringValue
         panel.makeFirstResponder(nil)
@@ -733,6 +744,8 @@ final class ControlPanel: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSTab
 
     private func search(preserving id: String? = nil, error: String? = nil) {
         request?.cancel()
+        previewRequest?.cancel()
+        previewID = nil
         generation &+= 1
         let current = generation
         pinsChangedInPlace = false
@@ -984,6 +997,7 @@ final class ControlPanel: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSTab
             reveal(row)
         }
         updatingRows = false
+        updateSymbolPreview()
         updateButtons(at: [table.selectedRow, table.hovered])
     }
 
@@ -1251,6 +1265,10 @@ final class ControlPanel: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSTab
             ?? workspaceFile.lastPathComponent
         defer { dismiss(restoreFocus: false) }
 
+        func listsWorkspaceFile(_ entry: ControlEntry) -> Bool {
+            entry.detail == workspacePath || entry.detail?.hasSuffix(" · " + workspacePath) == true
+        }
+
         func enter(_ query: String) async throws {
             show(in: document)
             focusQuery()
@@ -1278,6 +1296,31 @@ final class ControlPanel: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSTab
             throw CheckFailure.invalidSymbols("jump to the one-based line with Return and restore editor focus")
         }
 
+        let originRanges = [NSRange(location: 0, length: 0), NSRange(location: secondLine, length: 1)]
+        document.editor.setCaretSelections(originRanges, record: false, primaryAffinity: .upstream)
+        let originalPosition = document.editor.capturePosition()
+        try await enter(":")
+        await previewRequest?.value
+        let firstSymbol = document.editor.selectedRange()
+        guard firstSymbol.length > 0, entries.count >= 2, input.currentEditor() === panel.firstResponder else {
+            throw CheckFailure.invalidSymbols("preview the first symbol without moving focus out of the query")
+        }
+        moveSelection(by: 1)
+        await previewRequest?.value
+        guard document.editor.selectedRange().length > 0, document.editor.selectedRange() != firstSymbol,
+              let escape = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+                                            windowNumber: panel.windowNumber, context: nil, characters: "\u{1b}",
+                                            charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: 53),
+              intercept(escape) == nil, self.document == nil, document.editor.caretSelections == originRanges,
+              document.editor.activeEnd(of: originRanges[1]) == secondLine else {
+            throw CheckFailure.invalidSymbols("browse multiple symbols and restore backward native selections with Escape")
+        }
+        let restoredPosition = document.editor.capturePosition()
+        guard abs(originalPosition.verticalOffset - restoredPosition.verticalOffset) < 1,
+              abs(originalPosition.horizontalOffset - restoredPosition.horizontalOffset) < 1 else {
+            throw CheckFailure.invalidSymbols("restore the original viewport after browsing")
+        }
+
         try await enter(":\(documentSymbol.uppercased())")
         guard mode == .documentSymbols, input.stringValue == documentSymbol.uppercased(),
               let row = entries.firstIndex(where: { $0.entry.title == documentSymbol }),
@@ -1297,12 +1340,48 @@ final class ControlPanel: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSTab
               let row = entries.firstIndex(where: {
                   guard $0.entry.title == workspaceSymbol, case .symbol(let location, _) = $0.entry.navigation else { return false }
                   return location.url.standardizedFileURL == workspaceFile.standardizedFileURL &&
-                      $0.entry.detail == workspacePath
+                      listsWorkspaceFile($0.entry)
               }), case .symbol(let projectLocation, _) = entries[row].entry.navigation else {
             throw CheckFailure.invalidSymbols("find a project symbol in another file and show its path")
         }
         try capture(view, "workspace-symbols")
-        guard let jump = activate(row: row) else { throw CheckFailure.invalidSymbols("open the workspace symbol") }
+        table.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
+        await previewRequest?.value
+        guard let remote = document.symbolPreview, remote.url == workspaceFile.standardizedFileURL,
+              remote.scroll.window === document.window, !remote.scroll.isHiddenOrHasHiddenAncestor,
+              document.window.title.hasSuffix(workspaceFile.lastPathComponent),
+              (remote.editor.string as NSString).substring(with: remote.editor.selectedRange()) == workspaceSymbol,
+              document.fileURL == originalFile, input.currentEditor() === panel.firstResponder else {
+            throw CheckFailure.invalidSymbols("display the selected external symbol with its title while keeping the original buffer")
+        }
+        guard intercept(escape) == nil, self.document == nil, document.symbolPreview == nil,
+              document.window.title.hasSuffix(originalFile.lastPathComponent), document.editor.selectedRange() == localCaret else {
+            throw CheckFailure.invalidSymbols("cancel the external preview and restore the originating document immediately")
+        }
+
+        // Deliberately hold the next result between preparation and display.
+        var waiting: CheckedContinuation<Void, Never>?
+        holdSymbolPreviewForCheck = { await withCheckedContinuation { waiting = $0 } }
+        defer { holdSymbolPreviewForCheck = nil; waiting?.resume() }
+        try await enter("#\(workspaceSymbol)")
+        let deadline = ContinuousClock.now + .seconds(5)
+        while waiting == nil && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(5)) }
+        guard waiting != nil, document.symbolPreview == nil, document.window.title.hasSuffix(originalFile.lastPathComponent),
+              document.editor.selectedRange() == localCaret else {
+            throw CheckFailure.invalidSymbols("retain the complete original presentation while the preview loads")
+        }
+        let cancelledPreview = previewRequest
+        dismiss(restoreFocus: false)
+        holdSymbolPreviewForCheck = nil
+        waiting?.resume()
+        waiting = nil
+        await cancelledPreview?.value
+        guard document.symbolPreview == nil, document.window.title.hasSuffix(originalFile.lastPathComponent) else {
+            throw CheckFailure.invalidSymbols("discard a delayed external result after dismissal")
+        }
+        try await enter("#\(workspaceSymbol)")
+        guard let row = entries.firstIndex(where: { $0.entry.title == workspaceSymbol && listsWorkspaceFile($0.entry) }),
+              let jump = activate(row: row) else { throw CheckFailure.invalidSymbols("open the workspace symbol") }
         await jump.value
         guard self.document == nil, document.fileURL == workspaceFile,
               document.editor.selectedRange() == symbolCaret(projectLocation, in: document),
@@ -1328,7 +1407,7 @@ final class ControlPanel: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSTab
             }
             try await enter("#\(workspaceSymbol)")
             guard mode == .workspaceSymbols, entries.contains(where: {
-                $0.entry.title == workspaceSymbol && $0.entry.detail == workspacePath
+                $0.entry.title == workspaceSymbol && listsWorkspaceFile($0.entry)
             }) else {
                 throw CheckFailure.invalidSymbols("find the workspace symbol while a plain text file is open (\(feedback.stringValue), \(entries.map(\.entry.title)))")
             }
@@ -1338,6 +1417,87 @@ final class ControlPanel: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSTab
             }
         }
         document.editor.setCaretSelections([originalCaret], record: false)
+    }
+
+    func checkDistantSymbol(in document: DocumentWindow, url: URL, external: URL) async throws {
+        show(in: document, mode: .commands)
+        defer { dismiss(restoreFocus: false) }
+        focusQuery()
+        configure(.workspaceSymbols)
+        navigationContext = NavigationContext(document)
+        let origin = document.editor.capturePosition()
+        let point = LSPPosition(line: 110, character: 3)
+        let name = String(repeating: "x", count: 40)
+        let location = LSPLocation(url: url, range: .init(start: point, end: point))
+        let row = ControlEntry(id: "distant", title: name, navigation: .symbol(location, kind: 12))
+        let adjacent = ControlEntry(id: "adjacent", title: "x", navigation: .symbol(location, kind: 12))
+        apply([row, adjacent].map { .init(entry: $0, titleCharacters: [], detailCharacters: []) }, selected: nil)
+        await previewRequest?.value
+        let range = document.editor.selectedRange()
+        guard (document.editor.string as NSString).substring(with: range) == name,
+              let line = document.editor.laidOutLineBounds(at: range.location),
+              document.scrollView.documentVisibleRect.intersects(line),
+              document.editor.capturePosition().verticalOffset > origin.verticalOffset + 100 else {
+            throw CheckFailure.invalidSymbols("scroll to and visibly select a distant point-location symbol")
+        }
+        let glyph = NSRange(location: range.location, length: 1)
+        func glyphFrame() -> NSRect { document.editor.firstRect(forCharacterRange: glyph, actualRange: nil) }
+        let before = glyphFrame()
+        panel.setFrameOrigin(NSPoint(x: max(document.window.frame.minX, before.midX - panel.frame.width / 2),
+                                     y: before.midY - panel.frame.height / 2))
+        guard panel.frame.intersects(before) else { throw CheckFailure.invalidSymbols("place the native panel over the target glyph") }
+        moveSelection(by: 1)
+        await previewRequest?.value
+        guard document.editor.selectedRange() == glyph, !panel.frame.intersects(glyphFrame()) else {
+            throw CheckFailure.invalidSymbols("reveal the selected glyph outside the Control panel")
+        }
+        let exposedOrigin = document.scrollView.visibleContentOrigin
+        exposePreview(glyph, in: document.editor)
+        guard document.scrollView.visibleContentOrigin == exposedOrigin else { throw CheckFailure.invalidSymbols("keep an exposed symbol still") }
+        pending = true
+        updateSymbolPreview()
+        guard document.editor.selectedRange() == glyph else { throw CheckFailure.invalidSymbols("keep old preview while searching") }
+        pending = false
+        apply([], selected: nil)
+        guard document.editor.caretSelections == origin.selections,
+              abs(document.editor.capturePosition().verticalOffset - origin.verticalOffset) < 1 else {
+            throw CheckFailure.invalidSymbols("restore the original scrolled position after a search with no results")
+        }
+
+        let symbol = "notes"
+        let externalText = try String(contentsOf: external, encoding: .utf8)
+        let word = (externalText as NSString).range(of: symbol)
+        let start = LSPPosition(line: 0, character: word.location)
+        let target = LSPLocation(url: external, range: .init(start: start, end: start))
+        let remote = ControlEntry(id: "external", title: symbol, navigation: .symbol(target, kind: 12))
+        apply([.init(entry: remote, titleCharacters: [], detailCharacters: [])], selected: nil)
+        await previewRequest?.value
+        guard let preview = document.symbolPreview, preview.editor.string == externalText,
+              preview.editor.selectedRange() == word, document.window.title.hasSuffix(external.lastPathComponent) else {
+            throw CheckFailure.invalidSymbols("show the external file, selection, and title together")
+        }
+        let (gate, release) = AsyncStream<Void>.makeStream()
+        var held = false
+        document.beforeInstallFileForCheck = { _ in
+            held = true
+            for await _ in gate { break }
+        }
+        defer { release.finish(); document.beforeInstallFileForCheck = nil }
+        navigationContext = NavigationContext(document)
+        guard let jump = activate(row: 0) else { throw CheckFailure.invalidSymbols("commit the external preview") }
+        let deadline = ContinuousClock.now + .seconds(5)
+        while !held && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(5)) }
+        guard held, document.symbolPreview === preview, preview.scroll.window === document.window,
+              document.fileURL == url, document.window.title.hasSuffix(external.lastPathComponent) else {
+            throw CheckFailure.invalidSymbols("retain the preview and title while the accepted file is loading")
+        }
+        release.finish()
+        await jump.value
+        guard document.symbolPreview == nil, document.fileURL == external, document.editor.string == externalText,
+              document.editor.selectedRange() == NSRange(location: word.location, length: 0),
+              document.window.title.hasSuffix(external.lastPathComponent) else {
+            throw CheckFailure.invalidSymbols("transfer the preview to the actual editor at the accepted symbol")
+        }
     }
 
     func checkHidden(in document: DocumentWindow) async throws {
@@ -2339,9 +2499,145 @@ final class ControlPanel: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSTab
         }
     }
 
+    private func endSymbolPreview(retaining preview: ControlSymbolPreview? = nil) {
+        previewRequest?.cancel()
+        previewRequest = nil
+        previewID = nil
+        previewSource = nil
+        restoreSymbolPosition?()
+        restoreSymbolPosition = nil
+        if document?.symbolPreview !== preview { document?.showSymbolPreview(nil) }
+    }
+
+    private func updateSymbolPreview() {
+        guard !pending else { return }
+        guard let document, mode.isSymbolMode, entries.indices.contains(table.selectedRow),
+              case .symbol(let location, _) = entries[table.selectedRow].entry.navigation else {
+            endSymbolPreview()
+            return
+        }
+        let entry = entries[table.selectedRow].entry
+        guard previewID != entry.id else { return }
+        previewRequest?.cancel()
+        previewID = entry.id
+        let url = location.url.standardizedFileURL
+        let local = url == document.fileURL?.standardizedFileURL
+        let context = NavigationContext(document)
+        let edit = document.editGeneration
+        let useEditor = local && !document.isShowingMarkdownPreview && document.editor.focusRanges == nil &&
+            document.editor.renameRange == nil
+        guard !local || (document.hasEditableTextDocument && document.editor.conflictEdits.isEmpty) else {
+            endSymbolPreview()
+            return
+        }
+        let cached = previewSource.flatMap { $0.url == url && $0.edit == edit ? $0.source : nil }
+        let currentText = local && cached == nil ? document.editor.sourceString : nil
+        let language = app.syntaxOverrides.language(for: url) ?? SyntaxLanguage.detected(at: url)
+        let prepareSyntax = !useEditor && document.symbolPreview?.url != url &&
+            app.workspaceHighlighting.isEnabled(.treeSitter, in: document.folderURL)
+        let lineHeight = max(1, document.editor.defaultParagraphStyle?.maximumLineHeight ?? 18)
+        let lines = Int(ceil(document.scrollView.bounds.height / lineHeight)) + 2
+        previewRequest = Task { [weak self, weak document] in
+            let worker = Task.detached(priority: .userInitiated) {
+                let source: ControlSymbolPreview.Source
+                if let cached { source = cached }
+                else if let currentText { source = .init(currentText) }
+                else { source = try .init(FileBuffer.read(url).text) }
+                try Task.checkCancellation()
+                guard let range = source.selection(location.range, named: entry.title) else { throw LSPFailure.invalidPosition }
+                let syntax = prepareSyntax ? SyntaxEngine.prepareOpening(source.text, language: language,
+                                                                         topOffset: range.location, visibleLines: lines) : nil
+                return (source, range, syntax)
+            }
+            do {
+                let (source, range, syntax) = try await withTaskCancellationHandler {
+                    try await worker.value
+                } onCancel: { worker.cancel() }
+                #if EDIT_AGENT_CHECKS
+                await self?.holdSymbolPreviewForCheck?()
+                #endif
+                guard !Task.isCancelled, let self, let document, previewID == entry.id,
+                      context == NavigationContext(document), document.editGeneration == edit else { return }
+                previewSource = (url, edit, source)
+                if useEditor {
+                    if restoreSymbolPosition == nil {
+                        let editor = document.editor
+                        let origin = editor.capturePosition()
+                        let navigation = editor.multiCaret.navigation
+                        let affinity = editor.selectionAffinity
+                        restoreSymbolPosition = { [weak document] in
+                            guard let document, document.openRequestGeneration == context.openGeneration,
+                                  document.editGeneration == edit else { return }
+                            document.withoutRecordingNavigation {
+                                editor.setCaretSelections(origin.selections, record: false, navigation: navigation,
+                                                         primaryAffinity: affinity)
+                                editor.restoreViewport(origin)
+                            }
+                        }
+                    }
+                    document.withoutRecordingNavigation {
+                        document.editor.setCaretSelections([range], record: false)
+                        document.editor.revealNavigationSelection(range)
+                    }
+                    document.showSymbolPreview(nil)
+                } else {
+                    let preview = document.symbolPreview.flatMap { $0.url == url && cached != nil ? $0 : nil } ??
+                        ControlSymbolPreview(url: url, source: source, in: document, app: app, prepared: syntax)
+                    document.showSymbolPreview(preview)
+                    preview.reveal(range)
+                    document.titleBar.updateCaretPosition()
+                }
+                exposePreview(range, in: document.symbolPreview?.editor ?? document.editor)
+            } catch {
+                guard !Task.isCancelled, let self, previewID == entry.id else { return }
+                endSymbolPreview()
+                feedback.stringValue = error.localizedDescription
+                feedback.isHidden = false
+                position()
+            }
+        }
+    }
+
+    private func exposePreview(_ range: NSRange, in editor: EditorTextView) {
+        guard let window = editor.window, let scroll = editor.enclosingScrollView else { return }
+        let area = window.convertToScreen(scroll.convert(scroll.safeAreaRect, to: nil))
+        var symbol = editor.firstRect(forCharacterRange: range, actualRange: nil)
+        guard symbol.height > 0 else { return }
+        symbol = symbol.insetBy(dx: -2, dy: -3)
+        let dx = symbol.minX < area.minX ? symbol.minX - area.minX : max(0, min(symbol.width, area.width) + symbol.minX - area.maxX)
+        if dx != 0 {
+            let origin = scroll.visibleContentOrigin
+            scroll.scrollToVisibleContentOrigin(NSPoint(x: origin.x + dx, y: origin.y))
+            symbol.origin.x -= scroll.visibleContentOrigin.x - origin.x
+        }
+        let frame = panel.frame
+        guard symbol.intersects(frame) else { return }
+
+        // Prefer a small scroll that fully exposes the symbol on either side of Control.
+        let shifts = [frame.minY - symbol.maxY, frame.maxY - symbol.minY].sorted { abs($0) < abs($1) }
+        let clip = scroll.contentView
+        for shift in shifts {
+            let proposed = clip.bounds.offsetBy(dx: 0, dy: shift)
+            let available = clip.constrainBoundsRect(proposed).minY - clip.bounds.minY
+            let exposed = symbol.offsetBy(dx: 0, dy: available)
+            guard !frame.intersects(exposed), exposed.minY >= area.minY, exposed.maxY <= area.maxY else { continue }
+            var origin = scroll.visibleContentOrigin
+            origin.y += available
+            scroll.scrollToVisibleContentOrigin(origin)
+            return
+        }
+        // A short document can run out of scroll travel. Move the palette into the available space.
+        let positions = [symbol.minY - frame.height, symbol.maxY].sorted { abs($0 - frame.minY) < abs($1 - frame.minY) }
+        if let y = positions.first(where: { $0 >= area.minY && $0 + frame.height <= area.maxY }) {
+            panel.setFrameOrigin(NSPoint(x: frame.minX, y: y))
+        }
+    }
+
     private func activateNavigation(_ target: ControlNavigation, entry: ControlEntry,
                                     in document: DocumentWindow) -> Task<Void, Never>? {
         guard navigationContext == NavigationContext(document) else { search(preserving: entry.id); return nil }
+        restoreSymbolPosition?()
+        restoreSymbolPosition = nil
         let origin = document.navigationLocation
         switch target {
         case let .line(range, text):
@@ -2367,18 +2663,23 @@ final class ControlPanel: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSTab
             let query = input.stringValue
             let mode = mode
             let openGeneration = document.openRequestGeneration
-            dismiss(restoreFocus: true)
+            let preview = document.symbolPreview.flatMap { $0.url == url ? $0 : nil }
+            dismiss(restoreFocus: true, retaining: preview)
             let dismissedOpening = opening
             return Task {
+                defer {
+                    if document.symbolPreview === preview { document.showSymbolPreview(nil) }
+                }
                 @MainActor func stillWanted() -> Bool {
                     opening == dismissedOpening && self.document == nil && !app.isQuitting
                 }
                 guard document.openRequestGeneration == openGeneration, stillWanted() else { return }
                 do {
-                    guard try await app.openFile(url, in: document, focusEditor: false, filesOnly: true, shouldOpen: stillWanted) != nil,
+                    guard try await app.openFile(url, in: document, focusEditor: false,
+                                                 filePosition: .symbol(location.range, from: origin),
+                                                 filesOnly: true, shouldOpen: stillWanted) != nil,
                           document.openRequestGeneration == openGeneration &+ 1, stillWanted() else { return }
-                    guard let caret = symbolCaret(location, in: document) else { throw LSPFailure.invalidPosition }
-                    document.navigate(to: caret, from: origin)
+                    guard symbolCaret(location, in: document) != nil else { throw LSPFailure.invalidPosition }
                 } catch {
                     guard document.openRequestGeneration == openGeneration &+ 1, stillWanted(),
                           app.isAgentCheck || document.window.isKeyWindow else { return }
@@ -2448,6 +2749,7 @@ final class ControlPanel: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSTab
 
     func tableViewSelectionDidChange(_ notification: Notification) {
         if !updatingRows {
+            updateSymbolPreview()
             let visible = table.rows(in: table.visibleRect)
             updateButtons(at: Array(visible.location..<NSMaxRange(visible)))
         }
