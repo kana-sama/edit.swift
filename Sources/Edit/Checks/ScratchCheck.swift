@@ -50,12 +50,12 @@ enum ScratchCheck {
         await app.recentFiles.record(newer)
         try await ControlPanel(app: app).checkScratchRecency(in: document, scratch: scratch, older: source, newer: newer)
         try await ControlPanel(app: app).checkScratches(in: document, scratch: scratch, global: global)
-        document.toggleSidebarFocus(.scratches)
-        try expect(document.sidebarMode == .scratches && document.isSidebarVisible, "show Scratches in a folder window")
-        folderless.toggleSidebarFocus(.scratches)
+        document.toggleSidebarFocus(.worktree)
+        try expect(document.sidebarMode == .worktree && document.isSidebarVisible, "show Scratches in a folder window")
+        folderless.toggleSidebarFocus(.worktree)
         folderless.performFind(.toggleSidebar)
         folderless.performFind(.toggleSidebar)
-        try expect(folderless.sidebarMode == .scratches && folderless.isSidebarVisible,
+        try expect(folderless.sidebarMode == .worktree && folderless.isSidebarVisible,
                    "remember Scratches when toggling the sidebar without a folder")
 
         let nestedPath = try resolve(ScratchStore.folderPath(for: nested))
@@ -85,7 +85,7 @@ enum ScratchCheck {
         await app.restore(EditorSession(documents: [record], activeIndex: 0, lastWindow: nil), reusing: reopened)
         try expect(reopened.scratchFile?.id == scratch.id && reopened.scratchFile?.folderPath == nestedPath &&
                    reopened.editor.string == document.editor.string && reopened.window.isDocumentEdited &&
-                   reopened.sidebarMode == .scratches && reopened.isSidebarVisible,
+                   reopened.sidebarMode == .worktree && reopened.isSidebarVisible,
                    "session restoration recovers the scratch draft, moved category, and sidebar")
 
         let exported = project.appending(path: "Exported.txt")
@@ -112,7 +112,7 @@ enum ScratchCheck {
             try await Task.sleep(for: .milliseconds(20))
         }
         try expect(folderless.showsEmptyFolder && !folderless.isBusy && folderless.scratchFile == nil
-                   && folderless.window.representedURL == nil && folderless.sidebarMode == .scratches
+                   && folderless.window.representedURL == nil && folderless.sidebarMode == .worktree
                    && folderless.isSidebarVisible && app.documents.contains { $0 === folderless },
                    "closing a scratch with the Close command leaves its folder and Scratches sidebar open")
         try expect(try FileBuffer.read(scratchPath).text == textAtClose, "closing a scratch flushes its edits")

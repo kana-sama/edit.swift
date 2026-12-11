@@ -1,5 +1,22 @@
 import AppKit
 
+struct SidebarEditHistory<Change> {
+    struct Entry {
+        let change: Change
+        let time = ContinuousClock.now
+        init(_ change: Change) { self.change = change }
+    }
+    var undo: [Entry] = []
+    var redo: [Entry] = []
+    var lastNewEdit: ContinuousClock.Instant?
+    mutating func record(_ change: Change) {
+        let entry = Entry(change)
+        undo.append(entry)
+        redo.removeAll()
+        lastNewEdit = entry.time
+    }
+}
+
 @MainActor
 final class WorktreeActions {
     enum NameRequest {
@@ -49,10 +66,7 @@ final class WorktreeActions {
         }
     }
 
-    private struct History {
-        var undo: [FileChange] = []
-        var redo: [FileChange] = []
-    }
+    private typealias History = SidebarEditHistory<FileChange>
 
     private struct ChangeResult {
         let inverse: FileChange?
@@ -196,16 +210,20 @@ final class WorktreeActions {
         }
     }
 
-    func undoActionName(in root: URL, redo: Bool) -> String? {
-        guard operationDocument(in: root) != nil, let history = historyByFolder[WorktreeFileOperations.path(root)] else {
-            return nil
-        }
-        return (redo ? history.redo.last : history.undo.last)?.name
+    func nextUndo(in root: URL, redo: Bool, after cutoff: ContinuousClock.Instant?) -> (name: String, time: ContinuousClock.Instant)? {
+        guard operationDocument(in: root) != nil, let history = historyByFolder[WorktreeFileOperations.path(root)],
+              let entry = redo ? history.redo.last : history.undo.last,
+              !redo || cutoff.map({ $0 < entry.time }) != false else { return nil }
+        return (entry.change.name, entry.time)
+    }
+
+    func lastNewEdit(in root: URL) -> ContinuousClock.Instant? {
+        historyByFolder[WorktreeFileOperations.path(root)]?.lastNewEdit
     }
 
     func undo(in root: URL, redo: Bool, updateSelection: @escaping (SelectionChange) -> Void) {
         let key = WorktreeFileOperations.path(root)
-        guard var history = historyByFolder[key], let change = redo ? history.redo.last : history.undo.last else {
+        guard var history = historyByFolder[key], let change = (redo ? history.redo.last : history.undo.last)?.change else {
             return
         }
         let title = redo ? "Could Not Redo \(change.name)" : "Could Not Undo \(change.name)"
@@ -213,12 +231,12 @@ final class WorktreeActions {
             let result = try await self.execute(change, within: root)
             if redo {
                 history.redo.removeLast()
-                if let remaining = result.remaining { history.redo.append(remaining) }
-                if let inverse = result.inverse { history.undo.append(inverse) }
+                if let remaining = result.remaining { history.redo.append(.init(remaining)) }
+                if let inverse = result.inverse { history.undo.append(.init(inverse)) }
             } else {
                 history.undo.removeLast()
-                if let remaining = result.remaining { history.undo.append(remaining) }
-                if let inverse = result.inverse { history.redo.append(inverse) }
+                if let remaining = result.remaining { history.undo.append(.init(remaining)) }
+                if let inverse = result.inverse { history.redo.append(.init(inverse)) }
             }
             self.historyByFolder[key] = history
             if let selection = result.selection { updateSelection(selection) }
@@ -228,15 +246,14 @@ final class WorktreeActions {
 
     private func recordUndo(_ change: FileChange, in root: URL) {
         let key = WorktreeFileOperations.path(root)
-        historyByFolder[key, default: History()].undo.append(change)
-        historyByFolder[key]?.redo.removeAll()
+        historyByFolder[key, default: History()].record(change)
     }
 
     func fileReplaced(_ previous: FileIdentity, with current: FileIdentity) {
         // An atomic save by Edit replaces the inode of the same document.
         for history in historyByFolder.values {
             for change in history.undo + history.redo {
-                for item in change.items where item.identity == previous { item.identity = current }
+                for item in change.change.items where item.identity == previous { item.identity = current }
             }
         }
     }

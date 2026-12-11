@@ -21,24 +21,30 @@ enum ScratchTreeCheck {
         let (dotFile, _) = try await store.create(name: ".Dest.txt", text: "Destination", format: FileFormat(), in: destination)
         let (global, _) = try await store.create(name: "Global Tree Test.txt", text: "Global", format: FileFormat(), in: nil)
         let window = app.makeDocument()
-        defer { window.window.close() }
+        let other = app.makeDocument()
+        defer { window.window.close(); other.window.close() }
+        let regular = source.appending(path: "Regular.txt")
+        try Data("Source".utf8).write(to: regular)
+        let destRegular = destination.appending(path: "Working.txt")
+        try Data("Another file".utf8).write(to: destRegular)
         _ = try await app.openFile(source, in: window)
-        window.toggleSidebarFocus(.scratches)
-        let tree = try require(window.scratchOutline, "the Scratches outline is available")
-        try expect(tree.allowsMultipleSelection && tree.accessibilityLabel() == "Scratches",
-                   "Scratches uses a multiselect outline")
-        try await waitFor("both project categories appear") {
-            row(named: source.lastPathComponent, in: tree) != nil && row(named: destination.lastPathComponent, in: tree) != nil
+        _ = try await app.openFile(destination, in: other)
+        window.toggleSidebarFocus(.worktree)
+        other.toggleSidebarFocus(.worktree)
+        let tree = try require(window.worktreeSidebar?.outline, "the project Worktree is available")
+        let destTree = try require(other.worktreeSidebar?.outline, "the second Worktree is available")
+        try await waitFor("project files and scratches appear together") {
+            row(named: "Scratches", in: tree) != nil && row(named: regular.lastPathComponent, in: tree) != nil &&
+                row(named: "Scratches", in: destTree) != nil
         }
         let options = try require(window.window.toolbar?.items.compactMap { $0 as? SidebarMenuItem }.first?.options,
-                                  "the Scratches toolbar menu is available")
-        try expect(options.menu.items.map(\.title) == ["New File…"], "Scratches only offers New File in the toolbar menu")
-        let group = try require(row(named: destination.lastPathComponent, in: tree), "the destination category is visible")
-        let groupItem = try require(tree.item(atRow: group), "the destination category can be expanded")
-        tree.expandItem(groupItem)
-        try await waitFor("a dot-prefixed scratch appears in the tree") { row(named: dotFile.name, in: tree) != nil }
-        tree.collapseItem(groupItem)
-        let sourceRow = try require(row(named: source.lastPathComponent, in: tree), "the source category appears")
+                                  "the Worktree toolbar menu is available")
+        try expect(options.menu.item(withTitle: "Reconnect Project Scratches…") != nil, "Worktree offers project recovery")
+        let group = try require(row(named: "Scratches", in: destTree), "the destination group is visible")
+        let groupItem = try require(destTree.item(atRow: group), "the destination group can be expanded")
+        destTree.expandItem(groupItem)
+        try await waitFor("a dot-prefixed scratch appears in its project") { row(named: dotFile.name, in: destTree) != nil }
+        let sourceRow = try require(row(named: "Scratches", in: tree), "the source group appears")
         let sourceItem = try require(tree.item(atRow: sourceRow), "the source category is a tree item")
         try expect(tree.isExpandable(sourceItem) && tree.level(forRow: sourceRow) == 0,
                    "project categories are expandable root-level rows")
@@ -46,6 +52,8 @@ enum ScratchTreeCheck {
         try await waitFor("the category expands to its scratch files") {
             members.allSatisfy { row(named: $0.name, in: tree) != nil }
         }
+        try expect(row(named: global.name, in: tree) == nil && row(named: dotFile.name, in: tree) == nil &&
+                   row(named: members[0].name, in: destTree) == nil, "the outline contains only this project's scratches")
         let alpha = try require(row(named: members[0].name, in: tree), "Alpha is visible")
         try expect(tree.level(forRow: alpha) == 1, "scratch files appear one level under their category")
 
@@ -77,8 +85,7 @@ enum ScratchTreeCheck {
         }
         try expect(fileMenu.item(withTitle: "Hide") == nil && fileMenu.item(withTitle: "Unhide") == nil,
                    "the scratch file menu has no hidden-file commands")
-        let destinationRow = try require(row(named: destination.lastPathComponent, in: tree), "the destination category appears")
-        let categoryMenu = try require(menu(at: destinationRow, in: tree), "the category has a context menu")
+        let categoryMenu = try require(menu(at: sourceRow, in: tree), "the category has a context menu")
         try expect(categoryMenu.item(withTitle: "New File…") != nil && categoryMenu.item(withTitle: "New Folder…") == nil,
                    "the category permits new scratches and omits folder creation")
 
@@ -113,14 +120,12 @@ enum ScratchTreeCheck {
         try expect(pasteboard.writeObjects(writers), "write selected scratch URLs to a disposable drag pasteboard")
         let drag = CheckDraggingInfo(source: tree, location: .zero, pasteboard: pasteboard)
         drag.numberOfValidItemsForDrop = writers.count
-        let targetRow = try require(row(named: destination.lastPathComponent, in: tree), "the drop target is visible")
-        let destinationItem = try require(tree.item(atRow: targetRow), "the drop target is a tree item")
-        let operation = dataSource.outlineView?(tree, validateDrop: drag, proposedItem: destinationItem,
-                                               proposedChildIndex: NSOutlineViewDropOnItemIndex)
+        let destData = try require(destTree.dataSource, "the drop target has a data source")
+        let operation = destData.outlineView?(destTree, validateDrop: drag, proposedItem: groupItem,
+                                              proposedChildIndex: NSOutlineViewDropOnItemIndex)
         try expect(operation == .move, "dropping on another project accepts a move")
-        try expect(dataSource.outlineView?(tree, acceptDrop: drag, item: destinationItem,
-                                          childIndex: NSOutlineViewDropOnItemIndex) == true,
-                   "the shared outline drop handler accepts the selected files")
+        try expect(destData.outlineView?(destTree, acceptDrop: drag, item: groupItem, childIndex: NSOutlineViewDropOnItemIndex) == true,
+                   "the other project's Worktree accepts the selected scratches")
         let destinationPath = ScratchStore.folderPath(for: destination)
         let ids = Set(members.map(\.id))
         try await waitFor("all selected scratches move to the destination and retain identity") {
@@ -129,31 +134,84 @@ enum ScratchTreeCheck {
         }
         try expect(window.scratchFile?.id == members[0].id && window.editor.string == "Alpha",
                    "moving the active scratch keeps its editor open")
-        try await waitFor("the moved active scratch is revealed and selected at its destination") {
-            guard let row = row(named: members[0].name, in: tree), let item = tree.item(atRow: row),
-                  let parent = tree.parent(forItem: item),
-                  let target = self.row(named: destination.lastPathComponent, in: tree) else { return false }
-            return tree.row(forItem: parent) == target && tree.selectedRowIndexes.contains(row)
+        try await waitFor("moving removes source rows and publishes them in the destination only") {
+            row(named: members[0].name, in: tree) == nil && row(named: members[0].name, in: destTree) != nil
         }
-
-        let movedRow = try require(row(named: members[0].name, in: tree), "the moved scratch can be renamed")
-        let renameMenu = try require(menu(at: movedRow, in: tree), "the moved scratch has a menu")
+        let movedRow = try require(row(named: members[0].name, in: destTree), "the moved scratch can be renamed")
+        try click(movedRow, in: destTree)
+        try await waitFor("the destination opens the moved scratch") { other.scratchFile?.id == members[0].id }
+        let renameMenu = try require(menu(at: movedRow, in: destTree), "the moved scratch has a menu")
         renameMenu.performActionForItem(at: renameMenu.indexOfItem(withTitle: "Rename…"))
-        let field = try require(window.window.firstResponder as? NSTextView, "rename uses the Worktree field editor")
+        let field = try require(other.window.firstResponder as? NSTextView, "rename uses the Worktree field editor")
         try expect(field.isFieldEditor, "rename edits the scratch name in its row")
         field.insertText("Renamed.swift", replacementRange: NSRange(location: 0, length: field.string.utf16.count))
         let enter = try require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
-                                                windowNumber: window.window.windowNumber, context: nil, characters: "\r",
+                                                windowNumber: other.window.windowNumber, context: nil, characters: "\r",
                                                 charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36),
                                 "the inline Return event is available")
         field.keyDown(with: enter)
         try await waitFor("renaming updates the active file and its row") {
-            window.scratchFile?.name == "Renamed.swift" && row(named: "Renamed.swift", in: tree) != nil
+            window.scratchFile?.name == "Renamed.swift" && row(named: "Renamed.swift", in: destTree) != nil
         }
         try expect(window.scratchFile?.id == members[0].id && window.resolvedSyntaxLanguage == .swift,
                    "rename keeps the scratch identity and updates syntax detection")
-        try expect(tree.tryToPerform(Selector(("undo:")), with: nil), "undo dispatches through the Worktree outline")
+        try expect(destTree.tryToPerform(Selector(("undo:")), with: nil), "undo dispatches through the Worktree outline")
         try await waitFor("undo restores the original name") { window.scratchFile?.name == members[0].name }
+        let regularRow = try require(row(named: destRegular.lastPathComponent, in: destTree), "a project file shares the outline")
+        let regularMenu = try require(menu(at: regularRow, in: destTree), "the project file can be renamed")
+        regularMenu.performActionForItem(at: regularMenu.indexOfItem(withTitle: "Rename…"))
+        let name = try require(other.window.firstResponder as? NSTextView, "the project file name editor")
+        name.insertText("Changed.txt", replacementRange: NSRange(location: 0, length: name.string.utf16.count))
+        name.keyDown(with: enter)
+        try await waitFor("the file rename reaches disk") { row(named: "Changed.txt", in: destTree) != nil }
+        try expect(other.worktreeSidebar?.undoActionName(redo: true) == nil, "a file edit clears the previously undone scratch redo")
+        try expect(destTree.tryToPerform(Selector(("undo:")), with: nil), "Undo routes through the mixed tree")
+        try await waitFor("one Undo reverts the latest file action in the mixed tree") {
+            row(named: destRegular.lastPathComponent, in: destTree) != nil && other.scratchFile?.name == members[0].name
+        }
+
+        let movedFolder = root.appending(path: "Renamed Project", directoryHint: .isDirectory)
+        try FileManager.default.moveItem(at: destination, to: movedFolder)
+        let originalPath = try require(destinationPath, "the previous project has a path")
+        let movedPath = try require(ScratchStore.folderPath(for: movedFolder), "the moved project has a path")
+        other.setFolder(movedFolder)
+        try await waitFor("switching folders removes the previous group's rows") { row(named: members[0].name, in: destTree) == nil }
+        ScratchWorktreeActions(document: other, app: app).reconnect(from: originalPath, to: movedPath)
+        try await waitFor("reconnecting restores the entire group and updates the open scratch") {
+            other.scratchFile?.folderPath == movedPath && row(named: "Scratches", in: destTree) != nil
+        }
+        let stored = ScratchStore(root: store.url(for: members[0]).deletingLastPathComponent().deletingLastPathComponent())
+        let afterRestart = try await stored.files()
+        let content = try FileBuffer.read(stored.url(for: members[0])).text
+        try expect(Set(afterRestart.filter { $0.folderPath == movedPath }.map(\.id)) == ids.union([dotFile.id]) &&
+                   afterRestart.first(where: { $0.id == global.id })?.folderPath == nil &&
+                   content == "Alpha",
+                   "reopening the index preserves project membership, contents and identity after the directory moved")
+        let groupRow = try require(row(named: "Scratches", in: destTree), "the reconnected group is visible")
+        destTree.expandItem(destTree.item(atRow: groupRow))
+        let betaRow = try require(row(named: members[1].name, in: destTree), "a second reconnected scratch can open")
+        let (pending, release) = AsyncStream<Void>.makeStream()
+        var staged = false
+        other.beforeInstallFileForCheck = { file in
+            guard file.url == FileBuffer.canonicalURL(stored.url(for: members[1])) else { return }
+            staged = true
+            for await _ in pending { break }
+        }
+        defer { release.finish(); other.beforeInstallFileForCheck = nil }
+        let title = other.window.title
+        try click(betaRow, in: destTree)
+        try await waitFor("hold the incoming scratch before its first frame") { staged }
+        try expect(other.editor.string == "Alpha" && other.window.title == title, "the pending scratch retains the outgoing contents and title")
+        other.setFolder(source)
+        release.finish()
+        try await waitFor("finish the obsolete open request after switching projects") { !other.isBusy }
+        try expect(other.scratchFile?.id == members[0].id && other.editor.string == "Alpha",
+                   "a delayed scratch cannot replace the buffer: \(other.scratchFile?.name ?? "nil") / \(other.editor.string)")
+        try expect(other.window.title == "\(source.lastPathComponent) — \(members[0].name)",
+                   "the switched project title still names the outgoing scratch: \(other.window.title)")
+        try expect(row(named: members[1].name, in: destTree) == nil, "remove the previous project's scratch rows on switching")
+        let legacy = try JSONDecoder().decode(SidebarMode.self, from: Data(#""scratches""#.utf8))
+        try expect(legacy == .worktree, "legacy scratch sidebars restore into Worktree")
     }
 
     private static func click(_ row: Int, in tree: NSOutlineView, modifiers: NSEvent.ModifierFlags = []) throws {

@@ -384,7 +384,6 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
     private var jjDocumentChanges: JJDocumentChanges?
     var jjLiveFileStatus: JJWorkingCopyFileStatus? { jjDocumentChanges?.localStatus }
     private var pendingSourceControlDiffFile: URL?
-    var scratchOutline: NSOutlineView? { sidebar.scratchOutline }
     private var appearanceObservation: NSKeyValueObservation?
     private(set) var manualSyntaxLanguage: SyntaxLanguage?
 
@@ -1175,9 +1174,8 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
         return switch mode {
         case .search: hasTextDocument
         case .references: sidebar.hasReferences
-        case .worktree: folderURL != nil
+        case .worktree: true
         case .sourceControl: hasJujutsuWorkspace
-        case .scratches: true
         }
     }
 

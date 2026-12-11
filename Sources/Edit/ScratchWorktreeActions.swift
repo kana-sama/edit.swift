@@ -22,8 +22,9 @@ final class ScratchWorktreeActions {
     private weak var document: DocumentWindow?
     private unowned let app: Edit
     private let commands: SidebarFileCommands
-    private var undoChanges: [Change] = []
-    private var redoChanges: [Change] = []
+    private var histories: [String?: SidebarEditHistory<Change>] = [:]
+    private var scope: String? { ScratchStore.folderPath(for: document?.folderURL) }
+    var lastNewEdit: ContinuousClock.Instant? { histories[scope]?.lastNewEdit }
 
     init(document: DocumentWindow, app: Edit) {
         self.document = document
@@ -75,8 +76,8 @@ final class ScratchWorktreeActions {
         return menu
     }
 
-    func addCreationItems(to menu: NSMenu, create: @escaping () -> Void) {
-        menu.addItem(commands.action("New File…", enabled: canWork, body: create))
+    func addCreationItems(to menu: NSMenu, title: String = "New File…", create: @escaping () -> Void) {
+        menu.addItem(commands.action(title, enabled: canWork, body: create))
     }
 
     private func moveMenu(for files: [ScratchFile], categories: [String?]) -> NSMenu {
@@ -140,8 +141,40 @@ final class ScratchWorktreeActions {
         }
     }
 
-    func copy(_ files: [ScratchFile]) {
-        SidebarFileCommands.copy(files.map(app.scratchStore.url(for:)))
+    func choosePreviousProject(for folder: URL) async {
+        guard let document, let destination = ScratchStore.folderPath(for: folder), canWork else { return }
+        do {
+            let records = try await app.scratchStore.files()
+            guard document.folderURL == folder, canWork else { return }
+            let paths = Set(records.compactMap(\.folderPath)).subtracting([destination]).sorted()
+            guard !paths.isEmpty else {
+                await document.showError("No Other Project Scratches", detail: "Every saved project scratch is already in this Worktree.")
+                return
+            }
+            let alert = NSAlert()
+            alert.messageText = "Reconnect Project Scratches"
+            alert.informativeText = "Choose the previous location of this project. Its scratches will be attached to " + destination + "."
+            let picker = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 390, height: 28), pullsDown: false)
+            picker.addItems(withTitles: paths)
+            alert.accessoryView = picker
+            alert.addButton(withTitle: "Reconnect")
+            alert.addButton(withTitle: "Cancel")
+            guard await alert.beginSheetModal(for: document.window) == .alertFirstButtonReturn,
+                  document.folderURL == folder, let old = picker.selectedItem?.title else { return }
+            reconnect(from: old, to: destination)
+        } catch {
+            await document.showError("Could Not Load Scratches", detail: error.localizedDescription)
+        }
+    }
+
+    func reconnect(from old: String, to destination: String) {
+        guard old != destination else { return }
+        run("Could Not Reconnect Scratches") { [self] in
+            let (before, updated) = try await app.scratchStore.reconnect(from: old, to: destination)
+            guard !updated.isEmpty else { return }
+            record(.metadata(before, name: "Reconnect Scratches"))
+            app.scratchesDidChange(updated: updated)
+        }
     }
 
     func trash(_ files: [ScratchFile], didRemove: @escaping () -> Void) {
@@ -169,13 +202,15 @@ final class ScratchWorktreeActions {
         return trashed
     }
 
-    func undoActionName(redo: Bool) -> String? {
-        guard canWork else { return nil }
-        return (redo ? redoChanges.last : undoChanges.last)?.name
+    func nextUndo(redo: Bool, after cutoff: ContinuousClock.Instant?) -> (name: String, time: ContinuousClock.Instant)? {
+        guard canWork, let history = histories[scope], let entry = redo ? history.redo.last : history.undo.last,
+              !redo || cutoff.map({ $0 < entry.time }) != false else { return nil }
+        return (entry.change.name, entry.time)
     }
 
     func undo(redo: Bool, reveal: @escaping ([ScratchFile]) -> Void) {
-        guard let change = redo ? redoChanges.last : undoChanges.last else { return }
+        let project = scope
+        guard var history = histories[project], let change = (redo ? history.redo.last : history.undo.last)?.change else { return }
         run("Could Not \(redo ? "Redo" : "Undo") \(change.name)") { [self] in
             let inverse: Change
             switch change {
@@ -195,18 +230,18 @@ final class ScratchWorktreeActions {
                 inverse = .restore(try await trash(files))
             }
             if redo {
-                redoChanges.removeLast()
-                undoChanges.append(inverse)
+                history.redo.removeLast()
+                history.undo.append(.init(inverse))
             } else {
-                undoChanges.removeLast()
-                redoChanges.append(inverse)
+                history.undo.removeLast()
+                history.redo.append(.init(inverse))
             }
+            histories[project] = history
         }
     }
 
     private func record(_ change: Change) {
-        undoChanges.append(change)
-        redoChanges.removeAll()
+        histories[scope, default: .init()].record(change)
     }
 
     @discardableResult

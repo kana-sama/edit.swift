@@ -187,8 +187,18 @@ actor ScratchStore {
         try move([id], to: folderPath).first
     }
 
+    func reconnect(from old: String, to destination: String) throws -> (previous: [ScratchFile], updated: [ScratchFile]) {
+        var files = try files()
+        let previous = files.filter { $0.folderPath == old }
+        return (previous, try move(previous.map(\.id), to: destination, in: &files))
+    }
+
     func move(_ ids: [UUID], to folderPath: String?) throws -> [ScratchFile] {
         var files = try files()
+        return try move(ids, to: folderPath, in: &files)
+    }
+
+    private func move(_ ids: [UUID], to folderPath: String?, in files: inout [ScratchFile]) throws -> [ScratchFile] {
         let moving = try indices(for: ids, in: files).filter { files[$0].folderPath != folderPath }
         guard !moving.isEmpty else { return [] }
         var reserved = names(in: folderPath, files: files)

@@ -1,13 +1,20 @@
 import AppKit
 
 enum SidebarMode: String, Codable, Sendable {
-    case search, worktree, scratches, sourceControl, references
+    case search, worktree, sourceControl, references
+
+    init(from decoder: Decoder) throws {
+        let value = try decoder.singleValueContainer()
+        let raw = try value.decode(String.self)
+        if raw == "scratches" { self = .worktree }
+        else if let mode = Self(rawValue: raw) { self = mode }
+        else { throw DecodingError.dataCorruptedError(in: value, debugDescription: "Unknown sidebar mode") }
+    }
 
     var title: String {
         switch self {
         case .search: "Search"
         case .worktree: "Worktree"
-        case .scratches: "Scratches"
         case .sourceControl: "Jujutsu"
         case .references: "References"
         }
@@ -184,20 +191,18 @@ final class DocumentSidebar: NSObject, NSMenuDelegate {
 
     private var search: FindSidebar?
     private(set) var worktree: SidebarFileTree?
-    private var scratches: SidebarFileTree?
     private(set) var sourceControl: SourceControlSidebar?
     private var references: ReferencesSidebar?
     private var scratchReload: Task<Void, Never>?
+    private var canReconnectScratches = false
 
-    var mode: SidebarMode { rememberedMode ?? (document.folderURL == nil ? .scratches : .search) }
+    var mode: SidebarMode { rememberedMode ?? (document.folderURL == nil ? .worktree : .search) }
     var isSearchVisible: Bool { isVisible && mode == .search }
     private var worktreeVisible: Bool { isVisible && mode == .worktree }
-    private var scratchesVisible: Bool { isVisible && mode == .scratches }
     private var sourceControlVisible: Bool { isVisible && mode == .sourceControl }
     private var worktreeFile: URL? { document.scratchFile == nil ? document.worktreeFileURL : nil }
-    var scratchOutline: NSOutlineView? { scratches?.outline }
     var hasReferences: Bool { references != nil }
-    var hasContent: Bool { search != nil || worktree != nil || scratches != nil || sourceControl != nil || hasReferences }
+    var hasContent: Bool { search != nil || worktree != nil || sourceControl != nil || hasReferences }
     var worktreeShowsHidden: Bool { worktree?.showsHidden ?? restoredWorktreeShowsHidden }
 
     init(document: DocumentWindow, app: Edit) {
@@ -272,7 +277,6 @@ final class DocumentSidebar: NSObject, NSMenuDelegate {
         switch availableMode(mode) {
         case .search: showSearch()
         case .worktree: showWorktree(focus: false)
-        case .scratches: showScratches(focus: false)
         case .sourceControl: showSourceControl(focus: false)
         case .references: showReferences(focus: false)
         }
@@ -312,7 +316,6 @@ final class DocumentSidebar: NSObject, NSMenuDelegate {
         switch mode {
         case .search: searchPanel().openField(replace: false, reveal: revealSearch)
         case .worktree: showWorktree()
-        case .scratches: showScratches()
         case .sourceControl: showSourceControl()
         case .references: showReferences()
         }
@@ -341,39 +344,24 @@ final class DocumentSidebar: NSObject, NSMenuDelegate {
         search?.refreshDecorations()
     }
 
-    private func showWorktree(focus: Bool = true) {
-        guard let folder = document.folderURL else { return }
-        document.requestAutosave()
-        let browser: SidebarFileTree
-        if let worktree {
-            browser = worktree
-        } else {
-            browser = SidebarFileTree(document: document, app: app, mode: .worktree)
-            worktree = browser
-            browser.setDiagnosticPaths(app.pathsWithLanguageErrors)
-            if restoredWorktreeShowsHidden { browser.setShowsHidden(true) }
-            installContent(browser.view)
-        }
-        selectMode(.worktree)
-        browser.update(folder: folder, currentFile: worktreeFile)
-        present(focusing: focus ? browser.outline : nil)
-        browser.setActive(true)
+    private func ensureWorktree() -> SidebarFileTree {
+        if let worktree { return worktree }
+        let browser = SidebarFileTree(document: document, app: app, mode: .worktree)
+        worktree = browser
+        browser.view.isHidden = mode != .worktree
+        browser.setDiagnosticPaths(app.pathsWithLanguageErrors)
+        if restoredWorktreeShowsHidden { browser.setShowsHidden(true) }
+        installContent(browser.view)
+        return browser
     }
 
-    private func showScratches(focus: Bool = true) {
+    private func showWorktree(focus: Bool = true) {
         document.requestAutosave()
-        let list: SidebarFileTree
-        if let scratches {
-            list = scratches
-        } else {
-            list = SidebarFileTree(document: document, app: app, mode: .scratches)
-            scratches = list
-            installContent(list.view)
-        }
-        selectMode(.scratches)
-        list.updateScratchCurrent(document.scratchFile?.id, reveal: true)
-        present(focusing: focus ? list.outline : nil)
-        list.setActive(true)
+        let browser = ensureWorktree()
+        selectMode(.worktree)
+        browser.update(folder: document.folderURL, currentFile: worktreeFile)
+        present(focusing: focus ? browser.outline : nil)
+        browser.setActive(true)
         reloadScratches()
     }
 
@@ -434,16 +422,22 @@ final class DocumentSidebar: NSObject, NSMenuDelegate {
     }
 
     func reloadScratches() {
-        guard scratchesVisible, let scratches else { return }
+        guard worktreeVisible, let worktree else { return }
         scratchReload?.cancel()
         let store = app.scratchStore
-        scratchReload = Task { [weak self, weak scratches] in
+        scratchReload = Task { [weak self, weak worktree] in
             do {
                 let files = try await store.files()
-                guard !Task.isCancelled, let self, scratchesVisible else { return }
-                scratches?.updateScratches(files, current: document.scratchFile?.id)
+                guard !Task.isCancelled, let self, worktreeVisible else { return }
+                let project = ScratchStore.folderPath(for: document.folderURL)
+                let reconnect = project != nil && files.contains { $0.folderPath != nil && $0.folderPath != project }
+                if reconnect != canReconnectScratches {
+                    canReconnectScratches = reconnect
+                    updateSidebarMenu()
+                }
+                worktree?.updateScratches(files, current: document.scratchFile?.id)
             } catch {
-                guard !Task.isCancelled, let self, scratchesVisible else { return }
+                guard !Task.isCancelled, let self, worktreeVisible else { return }
                 await document.showError("Could Not Load Scratches", detail: error.localizedDescription)
             }
         }
@@ -455,11 +449,9 @@ final class DocumentSidebar: NSObject, NSMenuDelegate {
         rememberedMode = mode
         search?.view.isHidden = mode != .search
         worktree?.view.isHidden = mode != .worktree
-        scratches?.view.isHidden = mode != .scratches
         sourceControl?.view.isHidden = mode != .sourceControl
         references?.view.isHidden = mode != .references
         if mode != .worktree { worktree?.setActive(false) }
-        if mode != .scratches { scratches?.setActive(false) }
         if mode != .sourceControl { sourceControl?.setActive(false) }
         document.updateOccurrenceFindSettings()
         if changed && mode != .search { search?.switchedAway() }
@@ -469,7 +461,7 @@ final class DocumentSidebar: NSObject, NSMenuDelegate {
     func folderChanged() {
         if document.folderURL == nil, search == nil { document.findScope = .buffer }
         search?.folderChanged()
-        if worktreeVisible, let folder = document.folderURL { worktree?.update(folder: folder, currentFile: worktreeFile) }
+        if worktreeVisible { worktree?.update(folder: document.folderURL, currentFile: worktreeFile) }
         switchToAvailableMode()
         reloadScratches()
         sourceControl?.update(folder: document.folderURL)
@@ -487,7 +479,6 @@ final class DocumentSidebar: NSObject, NSMenuDelegate {
 
     private func availableMode(_ mode: SidebarMode) -> SidebarMode {
         if mode == .sourceControl, !document.hasJujutsuWorkspace { return document.folderURL == nil ? .search : .worktree }
-        if mode == .worktree, document.folderURL == nil { return .search }
         if mode == .references, !hasReferences { return .search }
         return mode
     }
@@ -507,13 +498,13 @@ final class DocumentSidebar: NSObject, NSMenuDelegate {
 
     func documentTitleChanged(reveal: Bool) {
         search?.updateName()
-        if worktreeVisible, let folder = document.folderURL {
-            worktree?.update(folder: folder, currentFile: worktreeFile, revealCurrentFile: reveal)
+        if worktreeVisible {
+            worktree?.update(folder: document.folderURL, currentFile: worktreeFile, revealCurrentFile: reveal)
+            worktree?.updateScratchCurrent(document.scratchFile?.id, reveal: reveal)
         }
-        scratches?.updateScratchCurrent(document.scratchFile?.id, reveal: reveal)
     }
 
-    func revealCurrentScratch() { scratches?.revealCurrentScratch() }
+    func revealCurrentScratch() { worktree?.revealCurrentScratch() }
 
     func editorBufferReplaced() { search?.bufferReplaced() }
 
@@ -570,8 +561,6 @@ final class DocumentSidebar: NSObject, NSMenuDelegate {
         if menu.items.isEmpty {
             menu.addItem(withTitle: SidebarMode.worktree.title, action: #selector(selectWorktreeSidebar(_:)),
                          keyEquivalent: "").target = self
-            menu.addItem(withTitle: SidebarMode.scratches.title, action: #selector(selectScratchSidebar(_:)),
-                         keyEquivalent: "").target = self
             menu.addItem(withTitle: SidebarMode.sourceControl.title, action: #selector(selectSourceControlSidebar(_:)),
                          keyEquivalent: "").target = self
             menu.addItem(withTitle: SidebarMode.search.title, action: #selector(selectSearchSidebar(_:)),
@@ -581,7 +570,6 @@ final class DocumentSidebar: NSObject, NSMenuDelegate {
             menu.addItem(withTitle: SidebarMode.references.title, action: #selector(selectReferencesSidebar(_:)),
                          keyEquivalent: "").target = self
         }
-        menu.item(withTitle: SidebarMode.worktree.title)?.isEnabled = document.folderURL != nil
         menu.item(withTitle: SidebarMode.sourceControl.title)?.isEnabled = document.hasJujutsuWorkspace
         picker.selectItem(at: menu.indexOfItem(withTitle: mode.title))
     }
@@ -593,14 +581,16 @@ final class DocumentSidebar: NSObject, NSMenuDelegate {
             menu.addItem(.separator())
             addTreeMode(to: menu, enabled: searchTreeMode)
         case .worktree:
-            guard let worktree, document.folderURL != nil else { return }
+            guard let worktree else { return }
             worktree.addRootCreationItems(to: menu)
+            guard document.folderURL != nil else { return }
+            let reconnect = menu.addItem(withTitle: "Reconnect Project Scratches…", action: #selector(reconnectScratches(_:)), keyEquivalent: "")
+            reconnect.target = self
+            reconnect.isEnabled = canReconnectScratches
             menu.addItem(.separator())
             let hidden = menu.addItem(withTitle: "Show Hidden Files", action: #selector(toggleHiddenFiles(_:)), keyEquivalent: "")
             hidden.target = self
             hidden.state = worktree.showsHidden ? .on : .off
-        case .scratches:
-            scratches?.addRootCreationItems(to: menu)
         case .sourceControl:
             menu.addItem(withTitle: "Refresh Changes", action: #selector(refreshSourceControl(_:)), keyEquivalent: "").target = self
         case .references:
@@ -643,7 +633,6 @@ final class DocumentSidebar: NSObject, NSMenuDelegate {
         }
         updateSidebarToolbarVisibility()
         worktree?.setActive(worktreeVisible)
-        scratches?.setActive(scratchesVisible)
         sourceControl?.setActive(sourceControlVisible)
         if !isVisible {
             search?.clearTransientFocus()
@@ -682,7 +671,6 @@ final class DocumentSidebar: NSObject, NSMenuDelegate {
         if focusIsInSidebar { returnFocus() }
         setVisible(false)
         worktree?.setActive(false)
-        scratches?.setActive(false)
         sourceControl?.setActive(false)
         search?.clearTransientFocus()
         setSidebarCollapsed(true)
@@ -744,9 +732,9 @@ final class DocumentSidebar: NSObject, NSMenuDelegate {
         showWorktree()
     }
 
-    @objc private func selectScratchSidebar(_ sender: Any?) {
-        rememberFocus()
-        showScratches()
+    @objc private func reconnectScratches(_ sender: Any?) {
+        guard let folder = document.folderURL else { return }
+        Task { await worktree?.choosePreviousScratchProject(for: folder) }
     }
 
     @objc private func selectSourceControlSidebar(_ sender: Any?) {

@@ -29,7 +29,7 @@ enum WorktreeCheck {
         let document = app.makeDocument()
         defer { document.window.close() }
         document.toggleSidebarFocus(.worktree)
-        try expect(document.worktreeSidebar == nil, "Worktree is unavailable before opening a folder")
+        try expect(document.worktreeSidebar != nil, "Worktree is available for global scratches before opening a folder")
         _ = try await app.openFile(project, in: document)
         _ = try await app.openFile(readme, in: document)
         document.toggleSidebarFocus(.worktree)
@@ -590,7 +590,7 @@ enum WorktreeCheck {
         var selectionChanged = false
         actions.undo(in: root, redo: false) { _ in selectionChanged = true }
         try await waitFor("a refused undo keeps the original action available") {
-            selectionChanged || actions.undoActionName(in: root, redo: false) == "Rename"
+            selectionChanged || actions.nextUndo(in: root, redo: false, after: nil)?.name == "Rename"
         }
         let newOccupant = try String(contentsOf: renamed, encoding: .utf8)
         try expect(!selectionChanged && !files.fileExists(atPath: original.path) && newOccupant == "new occupant",

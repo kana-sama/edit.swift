@@ -52,7 +52,7 @@ final class SidebarWorktreeSource: NSObject {
         for task in requests.values { task.cancel() }
     }
 
-    func setFolder(_ folder: URL) {
+    func setFolder(_ folder: URL?) {
         guard self.folder != folder else { return }
         for task in requests.values { task.cancel() }
         requests.removeAll()
@@ -191,12 +191,6 @@ final class SidebarWorktreeSource: NSObject {
 
 @MainActor
 final class SidebarScratchSource {
-    struct Category {
-        let folder: String?
-        let title: String
-        let files: [ScratchFile]
-    }
-
     let actions: ScratchWorktreeActions
     private let store: ScratchStore
     private(set) var files: [ScratchFile] = []
@@ -207,32 +201,15 @@ final class SidebarScratchSource {
         actions = ScratchWorktreeActions(document: document, app: app)
     }
 
-    func replaceContents(_ files: [ScratchFile], project: String?) -> [Category] {
-        self.files = files
+    func replaceContents(_ allFiles: [ScratchFile], project: String?) -> Bool {
+        let scoped = allFiles.filter { $0.folderPath == project }.sorted {
+            let comparison = $0.name.localizedStandardCompare($1.name)
+            return comparison == .orderedSame ? $0.name < $1.name : comparison == .orderedAscending
+        }
+        guard self.project != project || files != scoped else { return false }
         self.project = project
-        var groups = Dictionary(grouping: files, by: \.folderPath)
-        if let project, groups[project] == nil { groups[project] = [] }
-        let folders = groups.keys.compactMap { $0 }.sorted {
-            let comparison = Self.folderName($0).localizedStandardCompare(Self.folderName($1))
-            return comparison == .orderedSame ? $0 < $1 : comparison == .orderedAscending
-        }
-        let paths: [String?] = [nil] + folders.map(Optional.some)
-        let names = Dictionary(grouping: paths) { Self.folderName($0).lowercased() }
-        return paths.map { folder in
-            let name = Self.folderName(folder)
-            let title: String
-            if let folder, (names[name.lowercased()]?.count ?? 0) > 1 {
-                let parent = (folder as NSString).deletingLastPathComponent as NSString
-                title = "\(name) — \(parent.abbreviatingWithTildeInPath)"
-            } else {
-                title = name
-            }
-            let members = (groups[folder] ?? []).sorted {
-                let comparison = $0.name.localizedStandardCompare($1.name)
-                return comparison == .orderedSame ? $0.name < $1.name : comparison == .orderedAscending
-            }
-            return Category(folder: folder, title: title, files: members)
-        }
+        files = scoped
+        return true
     }
 
     func file(_ id: UUID) -> ScratchFile? { files.first { $0.id == id } }
@@ -259,9 +236,4 @@ final class SidebarScratchSource {
         return SidebarTreeTransfer(operation: .copy) { [actions] in actions.transfer(urls, to: category) }
     }
 
-    private static func folderName(_ folder: String?) -> String {
-        guard let folder else { return "Global" }
-        let name = URL(filePath: folder, directoryHint: .isDirectory).lastPathComponent
-        return name.isEmpty ? folder : name
-    }
 }

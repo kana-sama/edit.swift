@@ -906,9 +906,7 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
         focusSidebar(.worktree)
     }
 
-    @objc func focusScratches(_ sender: Any?) {
-        focusSidebar(.scratches)
-    }
+
 
     @objc func focusJujutsu(_ sender: Any?) {
         focusSidebar(.sourceControl)
@@ -1115,14 +1113,14 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
         case #selector(openSidebarFind(_:)): return activeDocument?.canPerformFind(.findInSidebar) ?? false
         case #selector(openWorkspaceFind(_:)): return activeDocument?.canPerformFind(.findWorkspace) ?? false
         case #selector(openReplace(_:)): return activeDocument?.canPerformFind(.replace) ?? false
-        case #selector(toggleSidebar(_:)), #selector(focusScratches(_:)),
+        case #selector(toggleSidebar(_:)),
              #selector(toggleRightPanel(_:)):
             return activeDocument.map { $0.window.attachedSheet == nil } ?? false
         case #selector(toggleLeanInfoview(_:)):
             return activeDocument.map { ($0.resolvedSyntaxLanguage == .lean || $0.leanInfoview.model.isPresented)
                 && $0.window.attachedSheet == nil } ?? false
         case #selector(toggleWorktreeSidebar(_:)):
-            return activeDocument.map { $0.folderURL != nil && $0.window.attachedSheet == nil } ?? false
+            return activeDocument?.canFocusSidebar(.worktree) == true
         case #selector(focusJujutsu(_:)):
             return activeDocument?.canFocusSidebar(.sourceControl) ?? false
         case #selector(findNext(_:)): return activeDocument?.canPerformFind(.next) ?? false
@@ -2026,7 +2024,6 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
         view.addCommand("Markdown: preview", #selector(toggleMarkdownPreview(_:))).target = self
         view.addCommand("Toggle Sidebar", #selector(toggleSidebar(_:)), "b").target = self
         view.addCommand("Open Worktree", #selector(toggleWorktreeSidebar(_:)), "e", [.command, .shift]).target = self
-        view.addCommand("Focus Scratches", #selector(focusScratches(_:)), "w", [.command, .shift]).target = self
         let jujutsuItem = view.addCommand("Open Jujutsu", #selector(focusJujutsu(_:)), "", [.command, .shift])
         jujutsuItem.target = self
         focusJujutsuItem = jujutsuItem
@@ -2289,6 +2286,9 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
                 }
                 try checkWindow(window, screenshot: target)
             }
+        case "scratches":
+            try await ScratchCheck.run(in: self)
+            try await ScratchTreeCheck.run(in: self)
         case "worktree":
             try await WorktreeCheck.run(in: self) { window, suffix in
                 let target = screenshot.map { suffix.isEmpty ? $0 : URL(filePath: $0).deletingPathExtension().path + suffix + ".png" }

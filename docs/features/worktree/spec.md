@@ -18,6 +18,8 @@ Drag files and folders between folders in Edit, or use Option to copy them. Drop
 
 Undo and Redo check that the operation still refers to the same file, folder, or symbolic link. An item that has taken the original item's place stays where it is, and Worktree reports the conflict. A file saved by Edit after a rename remains associated with that rename in history.
 
+Worktree includes the active project’s [scratch files](../scratch-files/spec.md#project-scratches-in-worktree). A folderless Worktree offers global scratches.
+
 ## Acceptance
 
 Press Down from an open, ignored file and hold the next file before presentation. The deselected name returns to its normal gray on the first frame and keeps that color while the previous document and title remain visible and when the next document and title appear.

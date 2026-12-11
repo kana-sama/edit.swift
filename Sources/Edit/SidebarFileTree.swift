@@ -2,7 +2,7 @@ import AppKit
 
 @MainActor
 final class SidebarFileTree: NSObject, NSOutlineViewDataSource, NSOutlineViewDelegate, NSTextFieldDelegate {
-    enum Mode { case worktree, scratches, sourceControl }
+    enum Mode { case worktree, sourceControl }
 
     private enum RowID: Hashable {
         case file(String)
@@ -113,6 +113,7 @@ final class SidebarFileTree: NSObject, NSOutlineViewDataSource, NSOutlineViewDel
     private unowned let app: Edit
     private let mode: Mode
     private var root: Item?
+    private var scratchGroup: Item?
     private var outside: Item?
     private var currentRow: RowID?
     private var currentDirectories: Set<RowID> = []
@@ -142,7 +143,7 @@ final class SidebarFileTree: NSObject, NSOutlineViewDataSource, NSOutlineViewDel
         directoriesChanged: { [weak self] paths, reload in self?.refreshDirectories(paths, reload: reload) },
         editName: { [weak self] in self?.beginNameEdit($0, in: $1) }
     ) : nil
-    private lazy var scratchSource = mode == .scratches ? SidebarScratchSource(document: document, app: app) : nil
+    private lazy var scratchSource = mode == .worktree ? SidebarScratchSource(document: document, app: app) : nil
 
     var view: NSView { container }
     var outline: NSOutlineView { tree }
@@ -175,7 +176,6 @@ final class SidebarFileTree: NSObject, NSOutlineViewDataSource, NSOutlineViewDel
         tree.floatsGroupRows = false
         switch mode {
         case .worktree: tree.setAccessibilityLabel("Worktree")
-        case .scratches: tree.setAccessibilityLabel("Scratches")
         case .sourceControl: tree.setAccessibilityLabel("Changed Files")
         }
         tree.dataSource = self
@@ -202,7 +202,6 @@ final class SidebarFileTree: NSObject, NSOutlineViewDataSource, NSOutlineViewDel
             scroll.topAnchor.constraint(equalTo: container.safeAreaLayoutGuide.topAnchor),
             scroll.bottomAnchor.constraint(equalTo: container.bottomAnchor),
         ])
-        if mode == .scratches { updateScratches([], current: document.scratchFile?.id) }
     }
 
     func setActive(_ active: Bool) {
@@ -218,7 +217,7 @@ final class SidebarFileTree: NSObject, NSOutlineViewDataSource, NSOutlineViewDel
         if mode == .worktree { document.updateJJContext() }
         if active {
             rowToReveal = currentRow
-            if mode == .scratches, !currentDirectories.isSubset(of: expanded) {
+            if currentScratchID != nil, !currentDirectories.isSubset(of: expanded) {
                 expanded.formUnion(currentDirectories)
                 reloadTree()
             } else {
@@ -228,33 +227,45 @@ final class SidebarFileTree: NSObject, NSOutlineViewDataSource, NSOutlineViewDel
         }
     }
 
-    func update(folder: URL, currentFile: URL?, revealCurrentFile: Bool = true) {
-        let folder = folder.standardizedFileURL
-        let rootID = RowID.fileURL(folder)
+    func update(folder: URL?, currentFile: URL?, revealCurrentFile: Bool = true) {
+        let folder = folder?.standardizedFileURL
+        let rootID = folder.map(RowID.fileURL) ?? .scratchRoot
         let rootChanged = root?.id != rootID
         if rootChanged {
             restoredSelection.removeAll()
             pendingOpen = nil
             selectionRevision &+= 1
             if let nameEdit { finishNameEdit(nameEdit) }
-            root = Item(folder, directory: true)
+            root = Item(rootID, directory: true, fileURL: folder)
+            scratchGroup = nil
+            currentScratchID = nil
+            pendingScratchFiles = nil
             expanded.removeAll()
             worktreeSource?.setFolder(folder)
         }
 
         let file = currentFile?.standardizedFileURL
         let fileID = file.map(RowID.fileURL)
+        if !rootChanged, document.scratchFile != nil {
+            if let outside {
+                expanded.remove(outside.id)
+                self.outside = nil
+                reloadTree()
+            }
+            return
+        }
         guard rootChanged || currentRow != fileID else { return }
+        currentScratchID = nil
         currentRow = fileID
         currentDirectories = []
         if !rootChanged, let outside { expanded.remove(outside.id) }
         outside = nil
         // Loading a previous selection must not move the highlight back during rapid navigation.
         rowToReveal = revealCurrentFile && openingFile == nil ? fileID : nil
-        if let file, WorktreeFileOperations.contains(file, in: folder) {
+        if let file, let folder, WorktreeFileOperations.contains(file, in: folder) {
             currentDirectories = ancestors(of: file, in: folder)
             expanded.formUnion(currentDirectories.subtracting([rootID]))
-        } else if let file {
+        } else if folder != nil, let file {
             let parent = Item(file.deletingLastPathComponent(), directory: true, outside: true)
             parent.visibleChildren = [Item(file, directory: false, outside: true)]
             outside = parent
@@ -264,14 +275,9 @@ final class SidebarFileTree: NSObject, NSOutlineViewDataSource, NSOutlineViewDel
     }
 
     func updateScratches(_ files: [ScratchFile], current: UUID?) {
-        guard let scratchSource else { return }
+        guard mode == .worktree else { return }
         if nameEdit != nil {
             pendingScratchFiles = files
-            return
-        }
-        let project = document.folderURL.map(WorktreeFileOperations.path)
-        guard root == nil || files != scratchSource.files || project != scratchSource.project else {
-            updateScratchCurrent(current, reveal: true)
             return
         }
         installScratchFiles(files, current: current, preserving: selectedItems.map(\.id))
@@ -347,42 +353,33 @@ final class SidebarFileTree: NSObject, NSOutlineViewDataSource, NSOutlineViewDel
         reloadTree()
     }
 
-    private func installScratchFiles(_ files: [ScratchFile], current: UUID?, preserving selection: [RowID]) {
-        guard let scratchSource else { return }
-        if root == nil {
-            root = Item(.scratchRoot, directory: true)
-            root?.isLoaded = true
+    private func installScratchFiles(_ files: [ScratchFile], current: UUID?, preserving selection: [RowID], forceReload: Bool = false) {
+        guard let scratchSource, root != nil else { return }
+        let project = ScratchStore.folderPath(for: document.folderURL)
+        let changed = scratchSource.replaceContents(files, project: project)
+        guard changed || scratchGroup == nil || forceReload else {
+            updateScratchCurrent(current, reveal: true)
+            return
         }
-        guard let root else { return }
-        let selected = Set(selection)
-        let previous = Dictionary(uniqueKeysWithValues: root.children.map { ($0.id, $0) })
-        let previousFiles = Dictionary(uniqueKeysWithValues: root.children.flatMap(\.children).map { ($0.id, $0) })
-        let project = document.folderURL.map(WorktreeFileOperations.path)
-        let categories = scratchSource.replaceContents(files, project: project)
-        var kept = selection.filter { previous[$0] != nil }
-        root.children = categories.map { entry in
-            let categoryID = RowID.scratchCategory(entry.folder)
-            let category = previous[categoryID] ?? Item(categoryID, directory: true)
-            category.displayName = entry.title
-            category.isLoaded = true
-            category.children = entry.files.map { file in
-                let id = RowID.scratch(file.id)
-                let item = previousFiles[id] ?? Item(id, directory: false)
-                if selected.contains(id) {
-                    kept.append(id)
-                    if item.scratchFile?.folderPath != file.folderPath { expanded.insert(categoryID) }
-                }
-                item.scratchFile = file
-                return item
-            }
-            return category
+        let id = RowID.scratchCategory(project)
+        let group = scratchGroup.flatMap { $0.id == id ? $0 : nil } ?? Item(id, directory: true)
+        let previous = Dictionary(uniqueKeysWithValues: group.children.map { ($0.id, $0) })
+        group.displayName = "Scratches"
+        group.isLoaded = true
+        group.children = scratchSource.files.map { file in
+            let id = RowID.scratch(file.id)
+            let item = previous[id] ?? Item(id, directory: false)
+            item.scratchFile = file
+            return item
         }
-        setScratchCurrent(current, reveal: true)
-        reloadTree(keeping: kept)
+        group.visibleChildren = group.children
+        scratchGroup = group
+        if current != nil || currentScratchID != nil { setScratchCurrent(current, reveal: true) }
+        reloadTree(keeping: selection)
     }
 
     func updateScratchCurrent(_ id: UUID?, reveal: Bool) {
-        guard mode == .scratches, currentScratchID != id else { return }
+        guard mode == .worktree, currentScratchID != id else { return }
         // Refreshing an unchanged outline resets AppKit's selection anchor during click-to-open.
         setScratchCurrent(id, reveal: reveal)
         if reveal && openingFile == nil {
@@ -391,7 +388,7 @@ final class SidebarFileTree: NSObject, NSOutlineViewDataSource, NSOutlineViewDel
     }
 
     func revealCurrentScratch() {
-        guard mode == .scratches, openingFile == nil, let currentRow else { return }
+        guard currentScratchID != nil, openingFile == nil, let currentRow else { return }
         rowToReveal = currentRow
         expanded.formUnion(currentDirectories)
         revealActiveScratch()
@@ -544,9 +541,15 @@ final class SidebarFileTree: NSObject, NSOutlineViewDataSource, NSOutlineViewDel
         reselectRestoredItems()
     }
 
+    private var visibleScratchGroup: Item? {
+        guard let scratchGroup, !scratchGroup.children.isEmpty || nameEdit?.draftParent === scratchGroup || root?.fileURL == nil else { return nil }
+        return scratchGroup
+    }
+
     private func updateVisibleChildren(of item: Item) {
         guard let directoryPath = item.id.filePath else {
             item.visibleChildren = item.children
+            if item === root, let group = visibleScratchGroup { item.visibleChildren.append(group) }
             return
         }
         let parentHidden = item !== root && (item.hasHiddenParent || isHidden(item))
@@ -561,6 +564,7 @@ final class SidebarFileTree: NSObject, NSOutlineViewDataSource, NSOutlineViewDel
            !item.visibleChildren.contains(where: { $0.id == currentRow }) {
             item.visibleChildren.append(Item(URL(filePath: currentPath), directory: false))
         }
+        if item === root, let group = visibleScratchGroup { item.visibleChildren.append(group) }
     }
 
     private func reloadTree(keeping ids: [RowID]? = nil) {
@@ -639,7 +643,7 @@ final class SidebarFileTree: NSObject, NSOutlineViewDataSource, NSOutlineViewDel
         let row = tree.row(forItem: item)
         guard row >= 0 else { return }
         self.rowToReveal = nil
-        if mode == .worktree || !tree.selectedRowIndexes.contains(row) {
+        if rowToReveal.filePath != nil || !tree.selectedRowIndexes.contains(row) {
             tree.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
         }
         tree.scrollRowToVisible(row)
@@ -648,8 +652,8 @@ final class SidebarFileTree: NSObject, NSOutlineViewDataSource, NSOutlineViewDel
     private func item(at id: RowID) -> Item? {
         switch id {
         case .scratchRoot: return root?.id == id ? root : nil
-        case .scratchCategory: return root?.visibleChildren.first { $0.id == id }
-        case .scratch: return root?.visibleChildren.lazy.compactMap { $0.visibleChildren.first { $0.id == id } }.first
+        case .scratchCategory: return scratchGroup?.id == id ? scratchGroup : nil
+        case .scratch: return scratchGroup?.children.first { $0.id == id }
         case .draft: return provisionalEntry?.id == id ? provisionalEntry : nil
         case .file(let path): return fileItem(at: path)
         case .revisionPath: return revisionItems[id]
@@ -813,7 +817,7 @@ final class SidebarFileTree: NSObject, NSOutlineViewDataSource, NSOutlineViewDel
             document.focusContent()
             return
         }
-        if mode == .scratches && !tree.selectedRowIndexes.contains(row) {
+        if item.scratchFile != nil && !tree.selectedRowIndexes.contains(row) {
             selectRows(IndexSet(integer: row))
         }
         rowToReveal = nil
@@ -826,9 +830,10 @@ final class SidebarFileTree: NSObject, NSOutlineViewDataSource, NSOutlineViewDel
                 let opened: Bool
                 switch target {
                 case .scratch(let id):
-                    guard let scratch = self.scratchSource?.file(id) else { continue }
+                    guard let scratch = self.scratchSource?.file(id), let project = self.root else { continue }
                     opened = await document.openScratch(scratch, focusEditor: false) {
-                        self.isActive && (self.pendingOpen == nil || self.pendingOpen?.target == target)
+                        self.isActive && self.root === project && self.scratchSource?.file(id) != nil &&
+                            (self.pendingOpen == nil || self.pendingOpen?.target == target)
                     }
                 case .file(let url):
                     let folder = document.folderURL
@@ -1100,24 +1105,23 @@ final class SidebarFileTree: NSObject, NSOutlineViewDataSource, NSOutlineViewDel
         }
         edit.field.removeFromSuperview()
         let kept = selection ?? edit.selection
-        if mode == .scratches, let pendingScratchFiles {
+        if let pendingScratchFiles {
             self.pendingScratchFiles = nil
-            installScratchFiles(pendingScratchFiles, current: document.scratchFile?.id, preserving: kept)
+            installScratchFiles(pendingScratchFiles, current: document.scratchFile?.id, preserving: kept, forceReload: true)
         } else {
             reloadTree(keeping: kept)
         }
     }
 
     func addRootCreationItems(to menu: NSMenu) {
-        if let scratchSource {
-            let folderPath = document.folderURL.map(WorktreeFileOperations.path)
-            scratchSource.actions.addCreationItems(to: menu) { [weak self] in
-                self?.beginScratchCreation(in: folderPath)
-            }
-            return
+        if let folder = document.folderURL {
+            worktreeSource?.actions.addCreationItems(to: menu, in: folder, root: folder)
         }
-        guard let folder = document.folderURL else { return }
-        worktreeSource?.actions.addCreationItems(to: menu, in: folder, root: folder)
+        if let scratchSource {
+            scratchSource.actions.addCreationItems(to: menu, title: "New Scratch…") { [weak self] in
+                self?.beginScratchCreation(in: ScratchStore.folderPath(for: self?.document.folderURL))
+            }
+        }
     }
 
     func menu(at row: Int) -> NSMenu? {
@@ -1128,7 +1132,9 @@ final class SidebarFileTree: NSObject, NSOutlineViewDataSource, NSOutlineViewDel
             tree.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
         }
         if mode == .sourceControl { return sourceControlMenu(for: item) }
-        if let scratchSource { return scratchMenu(for: item, in: root, actions: scratchSource.actions) }
+        if let scratchSource, item === scratchGroup || item.scratchFile != nil || (item === root && root.fileURL == nil) {
+            return scratchMenu(for: item, selection: selectedItems.compactMap(\.scratchFile), actions: scratchSource.actions)
+        }
         guard let url = item.fileURL, let folder = root.fileURL, let actions = worktreeSource?.actions else { return nil }
         let selection = row >= 0 ? selectedItems.filter { $0 !== provisionalEntry } : []
         let urls = selection.compactMap(\.fileURL)
@@ -1173,13 +1179,14 @@ final class SidebarFileTree: NSObject, NSOutlineViewDataSource, NSOutlineViewDel
         onDiscardSourceControlFile?(restore)
     }
 
-    private func scratchMenu(for item: Item, in root: Item, actions: ScratchWorktreeActions) -> NSMenu {
-        let selection = selectedItems.compactMap(\.scratchFile)
-        let categories = root.children.map(\.scratchCategory)
+    func choosePreviousScratchProject(for folder: URL) async {
+        await scratchSource?.actions.choosePreviousProject(for: folder)
+    }
+
+    private func scratchMenu(for item: Item, selection: [ScratchFile], actions: ScratchWorktreeActions) -> NSMenu {
         let file = item.scratchFile
-        let folderPath = item === root
-            ? document.folderURL.map(WorktreeFileOperations.path)
-            : file?.folderPath ?? item.scratchCategory
+        let folderPath = file?.folderPath ?? item.scratchCategory
+        let categories: [String?] = [nil] + [ScratchStore.folderPath(for: document.folderURL)].compactMap { $0 }
         return actions.menu(
             file: file, folderPath: folderPath, selection: selection, categories: categories,
             rename: { [weak self] in self?.rename(item) },
@@ -1193,7 +1200,13 @@ final class SidebarFileTree: NSObject, NSOutlineViewDataSource, NSOutlineViewDel
     }
 
     private func beginScratchCreation(in folderPath: String?) {
-        guard scratchSource?.actions.canWork == true, let parent = item(at: .scratchCategory(folderPath)) else { return }
+        guard let scratchSource, scratchSource.actions.canWork, let root else { return }
+        if scratchGroup == nil { installScratchFiles([], current: nil, preserving: selectedItems.map(\.id)) }
+        guard let parent = scratchGroup, parent.id == .scratchCategory(folderPath) else { return }
+        if !root.visibleChildren.contains(parent) {
+            root.visibleChildren.append(parent)
+            tree.reloadData()
+        }
         beginNameEdit(.scratch(file: nil, category: folderPath), entry: makeDraft(in: parent, directory: false), draftParent: parent)
     }
 
@@ -1206,26 +1219,32 @@ final class SidebarFileTree: NSObject, NSOutlineViewDataSource, NSOutlineViewDel
 
     func trashSelection() {
         guard let root, nameEdit == nil else { return }
-        if mode == .scratches {
-            trashScratches(selectedItems.compactMap(\.scratchFile))
+        let selection = selectedItems
+        if !selection.isEmpty, selection.allSatisfy({ $0.scratchFile != nil }) {
+            trashScratches(selection.compactMap(\.scratchFile))
             return
         }
-        let selection = selectedItems
         guard selection.allSatisfy(\.canChangeName) else { return }
         let items = selection.compactMap(\.fileURL)
         guard let folder = root.fileURL, let actions = worktreeSource?.actions, actions.canTrash(items, in: folder) else { return }
         actions.trash(items, within: folder, updateSelection: fileSelectionUpdate(in: folder))
     }
 
-    func undoActionName(redo: Bool) -> String? {
-        if let scratchSource { return scratchSource.actions.undoActionName(redo: redo) }
-        guard let folder = root?.fileURL else { return nil }
-        return worktreeSource?.actions.undoActionName(in: folder, redo: redo)
+    private func nextUndo(redo: Bool) -> (name: String, scratch: Bool)? {
+        let folder = root?.fileURL
+        let fileActions = worktreeSource?.actions
+        let scratchActions = scratchSource?.actions
+        let file = folder.flatMap { fileActions?.nextUndo(in: $0, redo: redo, after: scratchActions?.lastNewEdit) }
+        let scratch = scratchActions?.nextUndo(redo: redo, after: folder.flatMap { fileActions?.lastNewEdit(in: $0) })
+        if let scratch, file.map({ $0.time < scratch.time }) != false { return (scratch.name, true) }
+        return file.map { ($0.name, false) }
     }
 
+    func undoActionName(redo: Bool) -> String? { nextUndo(redo: redo)?.name }
+
     func undoFileChange(redo: Bool) {
-        guard let root, nameEdit == nil else { return }
-        if let scratchSource {
+        guard let root, nameEdit == nil, let change = nextUndo(redo: redo) else { return }
+        if change.scratch, let scratchSource {
             let revision = selectionRevision
             scratchSource.actions.undo(redo: redo) { [weak self] files in
                 guard let self, selectionRevision == revision,
@@ -1337,17 +1356,14 @@ final class SidebarFileTree: NSObject, NSOutlineViewDataSource, NSOutlineViewDel
             }
             return
         }
-        if let scratchSource {
-            scratchSource.actions.copy(selectedItems.compactMap(\.scratchFile))
-            return
+        let urls = selectedItems.filter { $0 !== provisionalEntry && (!$0.isDirectory || !$0.outside) }.compactMap { item in
+            item.scratchFile.map(app.scratchStore.url(for:)) ?? item.fileURL
         }
-        let urls = selectedItems.filter { $0 !== provisionalEntry && (!$0.isDirectory || !$0.outside) }.compactMap(\.fileURL)
         if !urls.isEmpty { SidebarFileCommands.copy(urls) }
     }
 
     func pasteIntoSelection() {
-        if let scratchSource {
-            guard let category = scratchDestination(for: selectedItems.first) else { return }
+        if let scratchSource, let category = scratchDestination(for: selectedItems.first) {
             _ = scratchSource.actions.transfer(SidebarFileCommands.fileURLs(on: .general), to: category.scratchCategory)
             return
         }
@@ -1363,9 +1379,7 @@ final class SidebarFileTree: NSObject, NSOutlineViewDataSource, NSOutlineViewDel
     func outlineView(_ outlineView: NSOutlineView, pasteboardWriterForItem object: Any) -> (any NSPasteboardWriting)? {
         guard mode != .sourceControl, let item = object as? Item, item !== provisionalEntry,
               !item.outside || !item.isDirectory else { return nil }
-        if let scratchSource {
-            return item.scratchFile.map { scratchSource.backingURL(for: $0) as NSURL }
-        }
+        if let file = item.scratchFile { return app.scratchStore.url(for: file) as NSURL }
         return item.fileURL.map { $0 as NSURL }
     }
 
@@ -1383,14 +1397,15 @@ final class SidebarFileTree: NSObject, NSOutlineViewDataSource, NSOutlineViewDel
 
     private func drop(_ info: any NSDraggingInfo, onto target: Item?) -> (item: Item?, transfer: SidebarTreeTransfer)? {
         let source = (info.draggingSource as? SidebarFileTreeOutline)?.owner
-        if let scratchSource {
-            guard let category = scratchDestination(for: target),
-                  let transfer = scratchSource.drop(info, into: category.scratchCategory, from: source?.scratchSource)
+        let urls = SidebarFileCommands.fileURLs(on: info.draggingPasteboard)
+        let dragsScratches = !urls.isEmpty && urls.allSatisfy(app.scratchStore.identifiesScratch(at:))
+        if let scratchSource, let category = scratchDestination(for: target) {
+            guard let transfer = scratchSource.drop(info, into: category.scratchCategory, from: dragsScratches ? source?.scratchSource : nil)
             else { return nil }
             return (category, transfer)
         }
         guard let directory = destination(for: target),
-              let transfer = worktreeSource?.drop(info, into: directory, fromWorktree: source?.mode == .worktree)
+              let transfer = worktreeSource?.drop(info, into: directory, fromWorktree: source?.mode == .worktree && !urls.contains(where: app.scratchStore.identifiesScratch(at:)))
         else { return nil }
         let item = target.flatMap { $0.isDirectory ? $0 : itemAtParent(of: $0) }
         return (item === root ? nil : item, transfer)
@@ -1398,10 +1413,10 @@ final class SidebarFileTree: NSObject, NSOutlineViewDataSource, NSOutlineViewDel
 
     private func scratchDestination(for item: Item?) -> Item? {
         guard let item, item !== root else {
-            return self.item(at: .scratchCategory(scratchSource?.project))
+            return root?.fileURL == nil ? scratchGroup : nil
         }
         guard item !== provisionalEntry else { return nil }
-        if item.isDirectory { return item }
+        if item === scratchGroup { return item }
         return item.scratchFile.flatMap { self.item(at: .scratchCategory($0.folderPath)) }
     }
 

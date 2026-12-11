@@ -1039,11 +1039,9 @@ final class ControlPanel: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSTab
             dismiss(restoreFocus: true)
             document.performFind(modifiers.contains(.shift) ? .findWorkspace : .find)
             return nil
-        case ("e", [.command, .shift]), ("w", [.command, .shift]):
-            let mode: SidebarMode = key == "e" ? .worktree : .scratches
-            guard mode != .worktree || document.folderURL != nil else { return nil }
+        case ("e", [.command, .shift]):
             dismiss(restoreFocus: true)
-            document.toggleSidebarFocus(mode)
+            document.toggleSidebarFocus(.worktree)
             return nil
         case ("f", [.command, .option]):
             dismiss(restoreFocus: true)
@@ -2416,8 +2414,8 @@ final class ControlPanel: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSTab
         }
 
         show(in: probe, mode: .commands)
-        guard intercept(key("W", 13, [.command, .shift])) == nil, document == nil,
-              let outline = probe.scratchOutline, probe.sidebarMode == .scratches && probe.isSidebarVisible,
+        guard intercept(key("E", 14, [.command, .shift])) == nil, document == nil,
+              let outline = probe.worktreeSidebar?.outline, probe.sidebarMode == .worktree && probe.isSidebarVisible,
               probe.window.firstResponder === outline else {
             throw CheckFailure.shortcutEscaped
         }

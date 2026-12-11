@@ -557,9 +557,9 @@ enum FindCheck {
                        "an unused sidebar stays hidden and has no remembered mode")
             document.performFind(.toggleSidebar)
             let picker = try sidebarMenu(in: document.window, showsTitle: true)
-            try expect(document.isSidebarVisible && document.scratchOutline != nil &&
-                       picker.modePicker?.selectedItem?.title == "Scratches",
-                       "Command-B shows Scratches when a folderless window has no saved sidebar mode")
+            try expect(document.isSidebarVisible && document.worktreeSidebar != nil &&
+                       picker.modePicker?.selectedItem?.title == "Worktree",
+                       "Command-B shows Worktree when a folderless window has no saved sidebar mode")
             document.performFind(.findInSidebar)
             let field = try require(document.window.firstResponder as? FindFieldTextView, "empty search field")
             try expect(field.string.isEmpty, "windows without saved search state start with an empty query")
@@ -1072,9 +1072,9 @@ enum FindCheck {
         let picker = try sidebarMenu(in: window, showsTitle: true)
         let options = try sidebarMenu(in: window)
         let items = picker.menu.items
-        try expect(!picker.isHidden && items.map(\.title) == ["Worktree", "Scratches", "Jujutsu", "Search"] &&
-                   !items[0].isEnabled && !items[0].isHidden && items[1].isEnabled &&
-                   !items[2].isEnabled && !items[2].isHidden && items[3].isEnabled && items[3].state == .on,
+        try expect(!picker.isHidden && items.map(\.title) == ["Worktree", "Jujutsu", "Search"] &&
+                   items[0].isEnabled && !items[0].isHidden && !items[1].isEnabled &&
+                   !items[1].isHidden && items[2].isEnabled && items[2].state == .on,
                    "the sidebar title is a mode switcher with unavailable modes listed")
         let menuButton = try require(options.view as? NSButton, "native ellipsis button")
         try expect(!options.isHidden && !menuButton.isBordered && options.menu.items.filter { !$0.isSeparatorItem }.map(\.title) == ["Refresh Search", "Tree Mode"] &&
@@ -1378,21 +1378,6 @@ enum FindCheck {
         try expect(document.isSidebarVisible && window.firstResponder === findField,
                    "repeating Find in Sidebar keeps focus in Find")
         app.openSidebarFind(nil)
-        let viewMenu = try require(NSApplication.shared.mainMenu?.item(withTitle: "View")?.submenu,
-                                   "the View menu handles sidebar shortcuts")
-        let focusScratches = try require(
-            NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [.command, .shift],
-                             timestamp: 0, windowNumber: window.windowNumber, context: nil, characters: "W",
-                             charactersIgnoringModifiers: "w", isARepeat: false, keyCode: 13),
-            "Shift-Command-W key event"
-        )
-        try expect(viewMenu.performKeyEquivalent(with: focusScratches) && document.sidebarMode == .scratches &&
-                   document.isSidebarVisible && window.firstResponder === document.scratchOutline,
-                   "Shift-Command-W focuses Scratches through the View menu")
-        try expect(viewMenu.performKeyEquivalent(with: focusScratches) && document.sidebarMode == .scratches &&
-                   document.isSidebarVisible && window.firstResponder === document.editor,
-                   "repeating Shift-Command-W keeps Scratches visible and returns to the editor")
-        app.openSidebarFind(nil)
         app.toggleWorktreeSidebar(nil)
         let outline = try require(document.worktreeSidebar?.outline, "Command-Shift-E focuses Worktree")
         try expect(document.isSidebarVisible && document.sidebarMode == .worktree && window.firstResponder === outline,
@@ -1449,8 +1434,8 @@ enum FindCheck {
         try expect(menu.item(withTitle: "Worktree")?.isEnabled == true, "opening a folder enables Worktree")
         menu.performActionForItem(at: menu.indexOfItem(withTitle: "Worktree"))
         try expect(document.isSidebarVisible && document.sidebarMode == .worktree &&
-                   menu.items.map(\.title) == ["Worktree", "Scratches", "Jujutsu", "Search"] &&
-                   ellipsis.menu.items.map(\.title) == ["New File…", "New Folder…", "", "Show Hidden Files"] &&
+                   menu.items.map(\.title) == ["Worktree", "Jujutsu", "Search"] &&
+                   ellipsis.menu.items.map(\.title) == ["New File…", "New Folder…", "New Scratch…", "Reconnect Project Scratches…", "", "Show Hidden Files"] &&
                    ellipsis.menu.item(withTitle: "New File…")?.isEnabled == true &&
                    ellipsis.menu.item(withTitle: "New Folder…")?.isEnabled == true &&
                    menu.item(withTitle: "Jujutsu")?.isEnabled == false &&

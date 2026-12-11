@@ -53,7 +53,7 @@ enum FolderCheck {
         try expect(app.documents.contains { $0 === document } && document.sessionDocument().folderPath == nil &&
                    document.fileURL == nil && document.contentResponder === editor && window.representedURL == nil &&
                    window.title == "Untitled" && editor.string.isEmpty && editor.isEditable &&
-                   window.firstResponder === editor && !document.isSidebarVisible && !document.canFocusSidebar(.worktree),
+                   window.firstResponder === editor && !document.isSidebarVisible && document.canFocusSidebar(.worktree),
                    "the first standalone presentation is an empty editable Untitled in the same window")
         try capture(window, "standalone")
         let saved = try String(contentsOf: inside, encoding: .utf8)
