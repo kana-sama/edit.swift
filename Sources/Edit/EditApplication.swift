@@ -31,6 +31,8 @@ extension EditApplication {
                 return .openHand
             case let selector as ModeSelector:
                 return selector.isEnabled ? .pointingHand : .arrow
+            case let icon as TitleBarIcon where icon.press != nil:
+                return .pointingHand
             case let label as TitleBarLabel where label.press != nil:
                 return .pointingHand
             case let split as NSSplitView where hit === foregroundHit:

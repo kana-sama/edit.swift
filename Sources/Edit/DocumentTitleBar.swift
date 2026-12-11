@@ -201,8 +201,6 @@ final class DocumentTitleBar: NSObject, NSToolbarDelegate {
         caretLabel = caret
         let icon = TitleBarIcon()
         icon.imageScaling = .scaleProportionallyDown
-        icon.setAccessibilityLabel("Change Language Mode")
-        icon.toolTip = "Change Language Mode"
         icon.widthAnchor.constraint(equalToConstant: Self.iconWidth).isActive = true
         icon.heightAnchor.constraint(equalTo: icon.widthAnchor).isActive = true
         fileLabel = label
@@ -511,16 +509,16 @@ final class DocumentTitleBar: NSObject, NSToolbarDelegate {
         fileLabel?.isHidden = document.showsEmptyFolder && previewURL == nil
         languageIcon?.isHidden = document.showsEmptyFolder && previewURL == nil
         fileLabel?.stringValue = previewURL?.lastPathComponent ?? document.displayName
-        if previewURL == nil && document.canChooseIndentation {
-            fileLabel?.press = { [weak self] in self?.showFileSettingsPopover() ?? false }
-            fileLabel?.setAccessibilityRole(.button)
-            fileLabel?.setAccessibilityHelp("File settings")
-        } else {
-            fileLabel?.press = nil
-            fileLabel?.setAccessibilityRole(.staticText)
-            fileLabel?.setAccessibilityHelp(nil)
-            closeFileSettingsPopover()
-        }
+        let settingsAvailable = previewURL == nil && document.canChooseIndentation
+        languageIcon?.press = settingsAvailable ? { [weak self] in self?.showFileSettingsPopover() ?? false } : nil
+        languageIcon?.setAccessibilityRole(settingsAvailable ? .button : .image)
+        languageIcon?.setAccessibilityLabel(settingsAvailable ? "File Settings" : "File icon")
+        languageIcon?.toolTip = settingsAvailable ? "File Settings" : nil
+        if !settingsAvailable { closeFileSettingsPopover() }
+        let canShowSiblings = siblingFile != nil
+        fileLabel?.press = canShowSiblings ? { [weak self] in self?.showSiblingMenu() ?? false } : nil
+        fileLabel?.setAccessibilityRole(canShowSiblings ? .button : .staticText)
+        fileLabel?.setAccessibilityHelp(canShowSiblings ? "Show files in this folder" : nil)
         let url = previewURL ?? (document.scratchFile == nil ? (document.worktreeFileURL ?? document.fileIconURL) : nil)
         fileLabel?.toolTip = url?.path ?? document.displayName
         pathLabel?.toolTip = url?.path
@@ -647,20 +645,24 @@ final class DocumentTitleBar: NSObject, NSToolbarDelegate {
 
     func handleSecondaryClick(at location: NSPoint, in window: NSWindow) -> Bool {
         guard document.window.attachedSheet == nil else { return false }
-        let show: () -> Void
         if let folderButton, hits(folderButton, at: location, in: window) {
             showFolderMenu(folderButton)
             return true
-        } else if let languageIcon, document.hasTextDocument, hits(languageIcon, at: location, in: window) {
-            show = { self.showLanguagePicker() }
-        } else if let fileLabel, document.displayedFileURL != nil, hits(fileLabel, at: location, in: window) {
-            show = { self.showSiblingMenu(from: fileLabel) }
-        } else {
-            return false
         }
+        guard document.symbolPreview == nil,
+              let anchor = [fileLabel as NSView?, languageIcon].compactMap({ $0 }).first(where: { hits($0, at: location, in: window) })
+        else { return false }
+        let menu: NSMenu?
+        if let scratch = document.scratchFile {
+            menu = document.sidebar.contextMenu(for: scratch)
+        } else if let file = document.worktreeFileURL {
+            menu = document.sidebar.contextMenu(for: file)
+        } else { return false }
+        guard let menu else { return false }
+        siblingRequest?.cancel()
         closeFileSettingsPopover()
         app.dismissControlForTitleClick()
-        show()
+        popUp(menu, from: anchor)
         return true
     }
 
@@ -669,8 +671,9 @@ final class DocumentTitleBar: NSObject, NSToolbarDelegate {
             showFolderMenu(folderButton)
             return true
         }
-        guard let fileLabel, hits(fileLabel, at: location, in: window) else { return false }
-        return showFileSettingsPopover()
+        if let languageIcon, hits(languageIcon, at: location, in: window) { return languageIcon.press?() == true }
+        if let fileLabel, hits(fileLabel, at: location, in: window) { return fileLabel.press?() == true }
+        return false
     }
 
     private func hits(_ view: NSView, at location: NSPoint, in window: NSWindow) -> Bool {
@@ -680,15 +683,15 @@ final class DocumentTitleBar: NSObject, NSToolbarDelegate {
     }
 
     private func showFileSettingsPopover() -> Bool {
-        guard document.canChooseIndentation, let fileLabel, fileLabel.window != nil,
-              !fileLabel.isHiddenOrHasHiddenAncestor else { return false }
+        guard document.symbolPreview == nil, document.canChooseIndentation, let languageIcon, languageIcon.window != nil,
+              !languageIcon.isHiddenOrHasHiddenAncestor else { return false }
         siblingRequest?.cancel()
         app.dismissControlForTitleClick()
         if fileSettingsPopover == nil {
             fileSettingsPopover = FileSettingsPopover(document: document)
         }
         updateFileSettingsPopover()
-        fileSettingsPopover?.toggle(at: fileLabel, testing: app.isAgentCheck)
+        fileSettingsPopover?.toggle(at: languageIcon, testing: app.isAgentCheck)
         return true
     }
 
@@ -712,16 +715,23 @@ final class DocumentTitleBar: NSObject, NSToolbarDelegate {
         popUp(recentWorktreesMenu(), from: button)
     }
 
-    private func showSiblingMenu(from label: TitleBarLabel) {
+    private var siblingFile: URL? {
+        document.symbolPreview == nil && document.scratchFile == nil ? document.worktreeFileURL : nil
+    }
+
+    private func showSiblingMenu() -> Bool {
+        guard document.canReplaceBuffer, let file = siblingFile, let label = fileLabel else { return false }
         siblingRequest?.cancel()
-        guard document.canReplaceBuffer, let file = document.worktreeFileURL else { return }
+        closeFileSettingsPopover()
+        app.dismissControlForTitleClick()
         let wasKeyWindow = document.window.isKeyWindow
         siblingRequest = Task { [weak self, weak label] in
             let files = await Self.loadSiblingFiles(of: file)
-            guard !Task.isCancelled, let self, let label, document.worktreeFileURL == file,
+            guard !Task.isCancelled, let self, let label, siblingFile == file,
                   document.canReplaceBuffer, !wasKeyWindow || document.window.isKeyWindow else { return }
             popUp(siblingFilesMenu(files, current: file), from: label)
         }
+        return true
     }
 
     @objc func showLanguagePicker() {
@@ -824,6 +834,8 @@ final class TitleBarLabel: NSTextField {
 }
 
 @MainActor
-private final class TitleBarIcon: NSImageView {
-    override var mouseDownCanMoveWindow: Bool { true }
+final class TitleBarIcon: NSImageView {
+    var press: (() -> Bool)?
+    override var mouseDownCanMoveWindow: Bool { press == nil }
+    override func accessibilityPerformPress() -> Bool { press?() ?? super.accessibilityPerformPress() }
 }

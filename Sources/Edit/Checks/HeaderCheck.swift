@@ -123,8 +123,8 @@ enum HeaderCheck {
         try expect(recentWorktrees.items.first?.state == .on, "the folder menu marks the current project")
         try expect(recentWorktrees.items.allSatisfy { $0.image != nil && $0.preferredImageVisibility == .visible },
                    "all recent worktrees show icons on macOS 27")
-        try titleClick(fileTitle, in: document.window)
-        try await waitFor("a secondary click on the file title opens sibling files") {
+        try titleClick(fileTitle, in: document.window, type: .leftMouseDown)
+        try await waitFor("a primary click on the file title opens sibling files") {
             document.titleBar.agentContextMenu?.title == "Files in This Folder"
         }
         guard let siblings = document.titleBar.agentContextMenu else { throw Failure("the file menu is available") }
@@ -135,7 +135,8 @@ enum HeaderCheck {
         try expect(siblings.items.allSatisfy { $0.image != nil && $0.preferredImageVisibility == .visible },
                    "all sibling files show icons on macOS 27")
 
-        try await checkDetachedToolbar(in: document, app: app)
+        try await checkHeaderFileMenu(in: document, name: fileTitle)
+        try await checkDetachedToolbar(in: document)
 
         let count = app.documents.count
         siblings.performActionForItem(at: 1)
@@ -200,8 +201,8 @@ enum HeaderCheck {
         document.window.layoutIfNeeded()
 
         guard let icon = fileIcon(in: document) else { throw Failure("the file shows a language icon") }
-        try titleClick(icon, in: document.window)
-        try app.checkHeaderLanguagePicker(in: document)
+        try titleClick(icon, in: document.window, type: .leftMouseDown)
+        try expect(document.titleBar.fileSettingsPopoverForCheck != nil, "the icon opens settings for an untitled buffer")
 
         document.performFind(.toggleSidebar)
         document.window.layoutIfNeeded()
@@ -268,11 +269,11 @@ enum HeaderCheck {
         let editor = document.editor
         try expect(editor.indentationSettings == Indentation(style: .spaces, width: 2), "detect two-space indentation on open")
         window.layoutIfNeeded()
-        guard let filename = fileLabel(in: window) else { throw Failure("file settings have a filename anchor") }
-        let point = filename.convert(NSPoint(x: filename.bounds.midX, y: filename.bounds.midY), to: nil)
+        guard let icon = fileIcon(in: document) else { throw Failure("file settings have a file icon anchor") }
+        let point = icon.convert(NSPoint(x: icon.bounds.midX, y: icon.bounds.midY), to: nil)
         try expect(EditApplication.clickCursor(in: window, at: point) === NSCursor.pointingHand,
-                   "the actionable filename displays the pointing hand")
-        try titleClick(filename, in: window, type: .leftMouseDown)
+                   "the file settings icon displays the pointing hand")
+        try titleClick(icon, in: window, type: .leftMouseDown)
         func find(_ identifier: String, in view: NSView) -> NSView? {
             if view.identifier?.rawValue == identifier { return view }
             return view.subviews.lazy.compactMap { find(identifier, in: $0) }.first
@@ -285,7 +286,7 @@ enum HeaderCheck {
               let cleanup = find("Edit.FileSettings.CleanUpOnSave", in: content) as? NSSwitch,
               let wrapMenuItem = NSApp.mainMenu?.item(withTitle: "View")?.submenu?.item(withTitle: "Toggle Word Wrap"),
               let wrapMenuAction = wrapMenuItem.action else {
-            throw Failure("clicking the filename opens file settings")
+            throw Failure("clicking the file icon opens file settings")
         }
         func choices(_ selector: ModeSelector) -> [String] {
             selector.subviews.compactMap { ($0 as? NSButton)?.title }
@@ -315,7 +316,7 @@ enum HeaderCheck {
         style.buttonForCheck(at: 1).performClick(nil)
         language.performClick(nil)
         try app.checkHeaderLanguagePicker(in: document)
-        try titleClick(filename, in: window, type: .leftMouseDown)
+        try titleClick(icon, in: window, type: .leftMouseDown)
         wrap.state = .on
         _ = wrap.sendAction(wrap.action, to: wrap.target)
         try expect(document.resolvedSyntaxLanguage == .rust && language.title == SyntaxLanguage.rust.displayName &&
@@ -329,7 +330,7 @@ enum HeaderCheck {
         wrap.state = .on
         _ = wrap.sendAction(wrap.action, to: wrap.target)
         _ = try await app.openFile(tabs, in: document)
-        try titleClick(filename, in: window, type: .leftMouseDown)
+        try titleClick(icon, in: window, type: .leftMouseDown)
         try expect(document.resolvedSyntaxLanguage == .plainText && language.title == SyntaxLanguage.plainText.displayName &&
                    document.detectedIndentation == Indentation(style: .tabs, width: 4) &&
                    !editor.wrapsWords && wrap.state == .off && cleanup.state == .on, "a different file keeps its own settings")
@@ -339,7 +340,7 @@ enum HeaderCheck {
         try expect(editor.indentationSettings == Indentation(style: .tabs, width: 2) && width.selectedSegment == 1,
                    "choosing two columns replaces the legacy width")
         _ = try await app.openFile(spaces, in: document)
-        try titleClick(filename, in: window, type: .leftMouseDown)
+        try titleClick(icon, in: window, type: .leftMouseDown)
         try expect(language.title == SyntaxLanguage.rust.displayName && document.resolvedSyntaxLanguage == .rust &&
                    style.selectedSegment == 1 && width.selectedSegment == 2 && wrap.state == .on &&
                    editor.indentationSettings == Indentation(style: .tabs, width: 4) && editor.wrapsWords && cleanup.state == .off,
@@ -619,7 +620,32 @@ enum HeaderCheck {
                    "the path expands again as the editor regains room")
     }
 
-    private static func checkDetachedToolbar(in document: DocumentWindow, app: Edit) async throws {
+    private static func checkHeaderFileMenu(in document: DocumentWindow, name: NSTextField) async throws {
+        let window = document.window
+        if document.isSidebarVisible { document.performFind(.toggleSidebar) }
+        try titleClick(name, in: window)
+        guard let header = document.titleBar.agentContextMenu, let rename = header.item(withTitle: "Rename…") else {
+            throw Failure("the title offers Worktree actions before opening the sidebar")
+        }
+        try expect(!document.isSidebarVisible, "opening the context menu leaves the sidebar closed")
+        header.performActionForItem(at: header.index(of: rename))
+        try await waitFor("Rename reveals the nested file and selects its basename in the Worktree row") {
+            guard let editor = window.firstResponder as? NSTextView else { return false }
+            return document.isSidebarVisible && editor.isFieldEditor && editor.string == "Main.swift" &&
+                editor.selectedRange() == NSRange(location: 0, length: 4)
+        }
+        (window.firstResponder as? NSTextView)?.doCommand(by: #selector(NSResponder.cancelOperation(_:)))
+        guard let browser = document.worktreeSidebar, browser.outline.selectedRow >= 0,
+              let rowMenu = browser.menu(at: browser.outline.selectedRow) else {
+            throw Failure("compare the file title menu with the selected Worktree row")
+        }
+        try expect(header.items.map(\.title) == rowMenu.items.map(\.title) &&
+                   header.items.map(\.isEnabled) == rowMenu.items.map(\.isEnabled),
+                   "the header and Worktree offer the same file commands and access (header \(header.items.map(\.title)), row \(rowMenu.items.map(\.title)))")
+        document.performFind(.toggleSidebar)
+    }
+
+    private static func checkDetachedToolbar(in document: DocumentWindow) async throws {
         let window = document.window
         guard let toolbar = window.toolbar else { throw Failure("the document has a toolbar to reveal in fullscreen") }
         // Host the real toolbar in another window without switching the user's Space.
@@ -650,14 +676,21 @@ enum HeaderCheck {
             let recent = document.titleBar.agentContextMenu
             try expect(recent !== previous && recent?.title == "Recent Worktrees",
                        "opening recent worktrees from the detached toolbar")
-            try titleClick(file, in: host, controlClick: controlClick)
-            try await waitFor("opening sibling files from the detached toolbar") {
-                document.titleBar.agentContextMenu !== recent &&
-                    document.titleBar.agentContextMenu?.items.map(\.title) == ["Main.swift", "Notes.txt"]
+            for target in [file, icon] as [NSView] {
+                try titleClick(target, in: host, controlClick: controlClick)
+                guard let menu = document.titleBar.agentContextMenu, menu !== recent,
+                      menu.item(withTitle: "Rename…")?.isEnabled == true,
+                      menu.item(withTitle: "Copy Relative Path") != nil else {
+                    throw Failure("open the Worktree file context menu from the detached toolbar")
+                }
             }
-            try titleClick(icon, in: host, controlClick: controlClick)
-            try app.checkHeaderLanguagePicker(in: document)
         }
+        try titleClick(file, in: host, type: .leftMouseDown)
+        try await waitFor("a plain click opens sibling files from the detached toolbar") {
+            document.titleBar.agentContextMenu?.items.map(\.title) == ["Main.swift", "Notes.txt"]
+        }
+        try titleClick(icon, in: host, type: .leftMouseDown)
+        try expect(document.titleBar.fileSettingsPopoverForCheck != nil, "open file settings from the detached toolbar")
     }
 
     private static func titleClick(_ view: NSView, in window: NSWindow, type: NSEvent.EventType = .rightMouseDown,

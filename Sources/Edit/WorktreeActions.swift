@@ -106,6 +106,7 @@ final class WorktreeActions {
     }
 
     func menu(for item: URL, isDirectory: Bool, selection: [URL], root: URL, access: MenuAccess, findHere: NSMenuItem?,
+              rename: (() -> Void)? = nil,
               trashSelection: @escaping () -> Void) -> NSMenu {
         let menu = NSMenu()
         menu.autoenablesItems = false
@@ -126,7 +127,8 @@ final class WorktreeActions {
         commands.addClipboardItems(to: menu, for: selection.isEmpty ? [item] : selection, relativeTo: root, paste: paste)
         if access.rename {
             menu.addItem(.separator())
-            menu.addItem(commands.action("Rename…", enabled: canWork) { [weak self] in self?.editName(.rename(item), root) })
+            let rename = rename ?? { [weak self] in self?.editName(.rename(item), root) }
+            menu.addItem(commands.action("Rename…", enabled: canWork, body: rename))
             commands.addTrashItem(to: menu, enabled: access.trash && canTrash(selection, in: root), perform: trashSelection)
         }
         if editable {

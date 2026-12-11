@@ -355,6 +355,28 @@ final class DocumentSidebar: NSObject, NSMenuDelegate {
         return browser
     }
 
+    private lazy var standaloneFileCommands = SidebarFileCommands(document: document, app: app)
+
+    func contextMenu(for file: URL) -> NSMenu? {
+        if let folder = document.folderURL {
+            let browser = ensureWorktree()
+            browser.update(folder: folder, currentFile: file)
+            return browser.contextMenu(for: file, in: folder)
+        }
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        standaloneFileCommands.addOpenItems(to: menu, for: file, isDirectory: false)
+        menu.addItem(.separator())
+        standaloneFileCommands.addClipboardItems(to: menu, for: [file], relativeTo: nil)
+        return menu
+    }
+
+    func revealForRename(_ file: URL, in folder: URL) {
+        guard document.folderURL.map(WorktreeFileOperations.path) == WorktreeFileOperations.path(folder) else { return }
+        showWorktree()
+        worktree?.renameFileWhenRevealed(file, in: folder)
+    }
+
     private func showWorktree(focus: Bool = true) {
         document.requestAutosave()
         let browser = ensureWorktree()
@@ -363,6 +385,19 @@ final class DocumentSidebar: NSObject, NSMenuDelegate {
         present(focusing: focus ? browser.outline : nil)
         browser.setActive(true)
         reloadScratches()
+    }
+
+    func contextMenu(for scratch: ScratchFile) -> NSMenu? {
+        ensureWorktree().contextMenu(for: scratch)
+    }
+
+    func revealScratchForRename(_ file: ScratchFile) {
+        if file.folderPath == ScratchStore.folderPath(for: document.folderURL) {
+            showWorktree()
+            worktree?.renameScratchWhenRevealed(file.id)
+        } else {
+            Task { await ensureWorktree().renameUnlistedScratch(file) }
+        }
     }
 
     private func showSourceControl(focus: Bool = true) {

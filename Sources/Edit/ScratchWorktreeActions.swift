@@ -177,6 +177,21 @@ final class ScratchWorktreeActions {
         }
     }
 
+    func renameUnlisted(_ file: ScratchFile) async {
+        guard let document, canWork else { return }
+        let alert = NSAlert()
+        alert.messageText = "Rename Scratch"
+        let field = NSTextField(string: file.name)
+        field.frame.size = NSSize(width: 300, height: 24)
+        alert.accessoryView = field
+        alert.window.initialFirstResponder = field
+        alert.addButton(withTitle: "Rename")
+        alert.addButton(withTitle: "Cancel")
+        guard await alert.beginSheetModal(for: document.window) == .alertFirstButtonReturn else { return }
+        do { _ = try await commitName(field.stringValue, file: file, folderPath: file.folderPath) }
+        catch { await document.showError("Could Not Rename Scratch", detail: error.localizedDescription) }
+    }
+
     func trash(_ files: [ScratchFile], didRemove: @escaping () -> Void) {
         guard !files.isEmpty else { return }
         run("Could Not Move Scratches to Trash") { [self] in

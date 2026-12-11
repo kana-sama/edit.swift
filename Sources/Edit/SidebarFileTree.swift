@@ -118,6 +118,7 @@ final class SidebarFileTree: NSObject, NSOutlineViewDataSource, NSOutlineViewDel
     private var currentRow: RowID?
     private var currentDirectories: Set<RowID> = []
     private var rowToReveal: RowID?
+    private var pendingRename: RowID?
     private var restoredSelection: [RowID] = []
     private var selectionRevision: UInt64 = 0
     private var restoringSelection = false
@@ -208,6 +209,7 @@ final class SidebarFileTree: NSObject, NSOutlineViewDataSource, NSOutlineViewDel
         guard isActive != active else { return }
         isActive = active
         if !active {
+            pendingRename = nil
             restoredSelection.removeAll()
             selectionRevision &+= 1
             pendingOpen = nil
@@ -232,6 +234,7 @@ final class SidebarFileTree: NSObject, NSOutlineViewDataSource, NSOutlineViewDel
         let rootID = folder.map(RowID.fileURL) ?? .scratchRoot
         let rootChanged = root?.id != rootID
         if rootChanged {
+            pendingRename = nil
             restoredSelection.removeAll()
             pendingOpen = nil
             selectionRevision &+= 1
@@ -639,6 +642,15 @@ final class SidebarFileTree: NSObject, NSOutlineViewDataSource, NSOutlineViewDel
     }
 
     private func revealPendingItem() {
+        if let pendingRename, let item = item(at: pendingRename), tree.row(forItem: item) >= 0 {
+            self.pendingRename = nil
+            if nameEdit == nil, document.window.firstResponder === tree {
+                // Escape restores the selection that existed when inline editing began.
+                selectRows(IndexSet(integer: tree.row(forItem: item)))
+                rename(item)
+                return
+            }
+        }
         guard nameEdit == nil, let rowToReveal, let item = item(at: rowToReveal) else { return }
         let row = tree.row(forItem: item)
         guard row >= 0 else { return }
@@ -822,6 +834,7 @@ final class SidebarFileTree: NSObject, NSOutlineViewDataSource, NSOutlineViewDel
         }
         rowToReveal = nil
         pendingOpen = (target, focusContent ? selectionRevision : nil)
+        pendingRename = nil
         guard openingFile == nil else { return }
         openingFile = Task { [weak self, app, document] in
             defer { self?.openingFile = nil }
@@ -923,6 +936,18 @@ final class SidebarFileTree: NSObject, NSOutlineViewDataSource, NSOutlineViewDel
     func renameSelection() {
         guard tree.selectedRowIndexes.count == 1, let item = selectedItems.first else { return }
         rename(item)
+    }
+
+    func renameScratchWhenRevealed(_ id: UUID) {
+        pendingRename = .scratch(id)
+        expanded.insert(.scratchCategory(ScratchStore.folderPath(for: document.folderURL)))
+        reloadTree()
+    }
+
+    func renameFileWhenRevealed(_ file: URL, in folder: URL) {
+        pendingRename = .fileURL(file)
+        expanded.formUnion(ancestors(of: file, in: folder))
+        reloadTree()
     }
 
     private func rename(_ item: Item) {
@@ -1155,6 +1180,21 @@ final class SidebarFileTree: NSObject, NSOutlineViewDataSource, NSOutlineViewDel
         }
     }
 
+    func contextMenu(for file: URL, in folder: URL) -> NSMenu? {
+        guard let actions = worktreeSource?.actions else { return nil }
+        // Worktree may never have been shown. Apply its directory-link boundary even before its rows load.
+        let canRename = item(at: .fileURL(file))?.canChangeName ??
+            (WorktreeFileOperations.canTrash(file, within: folder) &&
+             WorktreeFileOperations.contains(file.deletingLastPathComponent().resolvingSymlinksInPath(),
+                                            in: folder.resolvingSymlinksInPath()))
+        let access = WorktreeActions.MenuAccess(create: false, rename: canRename, trash: canRename)
+        return actions.menu(for: file, isDirectory: false, selection: [file], root: folder, access: access,
+                            findHere: nil, rename: { [weak self] in self?.document.sidebar.revealForRename(file, in: folder) }) { [weak self] in
+            guard let self else { return }
+            actions.trash([file], within: folder, updateSelection: fileSelectionUpdate(in: folder))
+        }
+    }
+
     @objc private func findHere(_ sender: NSMenuItem) {
         guard let directory = sender.representedObject as? URL, document.canPerformFind(.findWorkspace) else { return }
         document.sidebar.findInWorkspace(directory)
@@ -1183,13 +1223,27 @@ final class SidebarFileTree: NSObject, NSOutlineViewDataSource, NSOutlineViewDel
         await scratchSource?.actions.choosePreviousProject(for: folder)
     }
 
+    func renameUnlistedScratch(_ file: ScratchFile) async {
+        await scratchSource?.actions.renameUnlisted(file)
+    }
+
+    func contextMenu(for scratch: ScratchFile) -> NSMenu? {
+        guard let scratchSource else { return nil }
+        let item = item(at: .scratch(scratch.id)) ?? Item(.scratch(scratch.id), directory: false)
+        item.scratchFile = scratch
+        return scratchMenu(for: item, selection: [scratch], actions: scratchSource.actions)
+    }
+
     private func scratchMenu(for item: Item, selection: [ScratchFile], actions: ScratchWorktreeActions) -> NSMenu {
         let file = item.scratchFile
         let folderPath = file?.folderPath ?? item.scratchCategory
         let categories: [String?] = [nil] + [ScratchStore.folderPath(for: document.folderURL)].compactMap { $0 }
         return actions.menu(
             file: file, folderPath: folderPath, selection: selection, categories: categories,
-            rename: { [weak self] in self?.rename(item) },
+            rename: { [weak self] in
+                guard let self, let file else { return }
+                document.sidebar.revealScratchForRename(file)
+            },
             create: { [weak self] in self?.beginScratchCreation(in: folderPath) },
             remove: { [weak self] in
                 guard let self else { return }
