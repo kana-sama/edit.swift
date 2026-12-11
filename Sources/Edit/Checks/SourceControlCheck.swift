@@ -1588,7 +1588,11 @@ enum SourceControlCheck {
                    excess.map { NSFontManager.shared.traits(of: $0).contains(.boldFontMask) } == false &&
                    red == .systemRed && second.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor != .systemRed,
                    "emphasize 50 complete characters and color only the subject overflow")
-        try expect(editor.bounds.height > scroll.contentSize.height, "scroll a long body inside the popover")
+        // TextKit fits the text view to its content during the window's display pass.
+        content.window?.displayIfNeeded()
+        scroll.scrollToVisibleContentOrigin(NSPoint(x: 0, y: editor.bounds.maxY))
+        try expect(scroll.documentVisibleRect.minY > 0 && scroll.documentVisibleRect.maxY >= editor.bounds.maxY - 1,
+                   "reach the end of a long description inside the popover")
         editor.undoManager?.undo()
         try expect(editor.string == revision.description, "undo edits in the description editor")
         editor.undoManager?.redo()
