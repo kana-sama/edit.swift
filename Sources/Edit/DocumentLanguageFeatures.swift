@@ -279,6 +279,7 @@ final class DocumentLanguageFeatures: NSObject, NSUserInterfaceValidations {
 
     func close() {
         isClosed = true
+        document.editor.quickFixLens.update(from: nil)
         resetInlayHints()
         document.editor.languageAssistance?.contextChanged()
         symbolRename.cancel()
@@ -370,13 +371,15 @@ final class DocumentLanguageFeatures: NSObject, NSUserInterfaceValidations {
     private func updateDiagnostics() {
         let isCurrent = sourceURL != nil && sourceURL == document.fileURL
             && sourceLanguage == document.resolvedSyntaxLanguage && document.editor.conflictEdits.isEmpty
-        if isCurrent, let provider = sourceSession(supporting: \.isServerReady) {
+        let provider = isCurrent ? sourceSession(supporting: \.isServerReady) : nil
+        if let provider {
             if let errors = provider.diagnostics {
                 document.editor.setDiagnostics(errors, leanOutputs: provider.leanInlineOutputs)
             }
         } else {
             document.editor.setDiagnostics([])
         }
+        document.editor.quickFixLens.update(from: provider)
         document.editor.languageInteractionEnabled = sourceURL != nil && (sourceSessions.contains {
             $0.supportsDefinition || $0.supportsHover || $0.supportsReferences || $0.supportsRename
         } || document.editor.hasDiagnosticDecorations)

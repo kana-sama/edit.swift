@@ -1056,14 +1056,14 @@ final class EditorLanguageAssistance {
         return view
     }
 
-    private nonisolated static func edits(_ items: [LSPTextEdit], in index: LSPTextIndex) throws -> [EditorTextEdit] {
+    nonisolated static func edits(_ items: [LSPTextEdit], in index: LSPTextIndex) throws -> [EditorTextEdit] {
         try items.map { item in
             guard let range = index.nsRange(item.range, clampingColumns: false) else { throw LSPFailure.invalidMessage }
             return EditorTextEdit(range: range, text: item.newText)
         }
     }
 
-    private nonisolated static func orderedEdits(_ edits: [EditorTextEdit]) throws -> [EditorTextEdit] {
+    nonisolated static func orderedEdits(_ edits: [EditorTextEdit]) throws -> [EditorTextEdit] {
         let edits = edits.sorted { ($0.range.location, $0.range.length) < ($1.range.location, $1.range.length) }
         guard zip(edits, edits.dropFirst()).allSatisfy({ first, second in
             first.range.upperBound <= second.range.location && first.range.location != second.range.location

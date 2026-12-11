@@ -85,6 +85,7 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
     var onFindEditorInteraction: (() -> Void)?
     weak var findDecorations: FindDecorations?
     var onBufferEdit: ((NSTextStorage, [EditorTextEdit]?) -> Void)?
+    lazy var quickFixLens = EditorQuickFixLens(editor: self)
     var testCodeLens: EditorTestCodeLens?
     lazy var inlayHints = EditorInlayHints(editor: self)
     private var applyingTextEdits: [EditorTextEdit]?
@@ -2044,6 +2045,7 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
             self.jjInlineDiff?.layout()
             self.jjConflictDecorations?.layoutActions()
             self.testCodeLens?.layout()
+            self.quickFixLens.layout()
 #if EDIT_AGENT_CHECKS
             self.didRefreshLinesForCheck?(self.currentLineHighlight.frame)
 #endif
@@ -2283,6 +2285,7 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
     var diagnosticsArePending: Bool { diagnosticExpiry != nil }
     var diagnosticMessagesByLineEnd: [Int: DiagnosticMessage] = [:]
     var diagnosticMinimumWidth: CGFloat = 0
+    var diagnosticWidthsBeforeFix: [Int: CGFloat] = [:]
     private var textForeground: EditorTextForeground?
 
     func setDiagnostics(_ errors: [LSPError], leanOutputs: [LeanInlineOutput] = []) {

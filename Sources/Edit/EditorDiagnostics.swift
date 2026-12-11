@@ -48,6 +48,7 @@ extension EditorTextView {
 
     func updateDiagnosticWidth() {
         var width: CGFloat = 0
+        diagnosticWidthsBeforeFix.removeAll(keepingCapacity: true)
         if !wrapsWords, !diagnosticMessagesByLineEnd.isEmpty, let source = textStorage?.mutableString {
             let attributes: [NSAttributedString.Key: Any] = [
                 .font: font ?? Self.defaultFont, .paragraphStyle: defaultParagraphStyle ?? .default
@@ -59,9 +60,20 @@ extension EditorTextView {
                 let code = source.substring(with: NSRange(location: start, length: end - start)) as NSString
                 let textEnd = textContainerOrigin.x + (textContainer?.lineFragmentPadding ?? 0)
                     + code.size(withAttributes: attributes).width
-                width = max(width, textEnd + (buttonWidths[end] ?? 0) + gap + messageWidth(message) + Self.diagnosticTrailingSpace)
+                let base = textEnd + (buttonWidths[end] ?? 0) + gap + messageWidth(message) + Self.diagnosticTrailingSpace
+                diagnosticWidthsBeforeFix[end] = base
+                width = max(width, base + quickFixLens.extraWidth(at: end))
             }
         }
+        setDiagnosticMinimumWidth(width)
+    }
+
+    func includeQuickFixWidth(at end: Int) {
+        guard let base = diagnosticWidthsBeforeFix[end] else { return }
+        setDiagnosticMinimumWidth(max(diagnosticMinimumWidth, base + quickFixLens.extraWidth(at: end)))
+    }
+
+    private func setDiagnosticMinimumWidth(_ width: CGFloat) {
         let minimum = ceil(width)
         let previous = diagnosticMinimumWidth
         guard previous != minimum else { return }
@@ -84,7 +96,7 @@ extension EditorTextView {
         let truncation: CTLine
     }
 
-    private var diagnosticViewport: NSRange? {
+    var diagnosticViewport: NSRange? {
         guard hasDiagnosticDecorations, renameRange == nil, !hasMarkedText(), conflictEdits.isEmpty,
               let manager = textLayoutManager, let viewport = manager.textViewportLayoutController.viewportRange else { return nil }
         return charRange(viewport, in: manager)
@@ -112,6 +124,7 @@ extension EditorTextView {
     }
 
     private struct DiagnosticRow {
+        let end: Int
         let bounds: NSRect
         let baseline: CGFloat
         let message: DiagnosticMessage
@@ -121,7 +134,7 @@ extension EditorTextView {
         diagnosticMessagesByLineEnd.compactMap { end, message in
             guard end >= visible.location, end <= visible.upperBound,
                   let row = diagnosticRowMetrics(at: end) else { return nil }
-            return DiagnosticRow(bounds: row.bounds, baseline: row.baseline, message: message)
+            return DiagnosticRow(end: end, bounds: row.bounds, baseline: row.baseline, message: message)
         }
     }
 
@@ -133,7 +146,7 @@ extension EditorTextView {
         return ends
     }
 
-    private func diagnosticRowMetrics(at end: Int) -> (bounds: NSRect, baseline: CGFloat)? {
+    func diagnosticRowMetrics(at end: Int) -> (bounds: NSRect, baseline: CGFloat)? {
         guard let source = textStorage?.mutableString, end == source.length else { return laidOutLineMetrics(at: end) }
         return LineEditing.line(at: end, in: source).start < end
             ? laidOutLineMetrics(at: end - 1) : laidOutFinalEmptyLineMetrics()
@@ -145,7 +158,7 @@ extension EditorTextView {
 
     private func messageFrame(for row: DiagnosticRow) -> NSRect {
         let gap = diagnosticGap
-        let x = max(row.bounds.maxX, testCodeLens?.trailingEdge(on: row.bounds) ?? 0) + gap
+        let x = max(row.bounds.maxX, testCodeLens?.trailingEdge(on: row.bounds) ?? 0, quickFixLens.trailingEdge(at: row.end)) + gap
         let naturalWidth = messageWidth(row.message)
         // In wrap mode the text view already tracks the unobscured editor width.
         let width = wrapsWords ? min(naturalWidth, bounds.maxX - Self.diagnosticTrailingSpace - x) : naturalWidth

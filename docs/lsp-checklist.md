@@ -21,6 +21,8 @@ Edit uses full [semantic token results](features/lsp-highlighting/spec.md) for s
 Edit [underlines published errors and warnings and shows their messages after the affected lines](features/lsp-diagnostics/spec.md). While the server checks an edit, these marks briefly follow the surviving text.
 The [Worktree marks files and collapsed folders with published errors](features/lsp-worktree-diagnostics/spec.md).
 
+[Quick Fix](features/lsp-quick-fixes/spec.md) applies server-provided edits from a button beside a diagnosed row. The native check exercises ZLS.
+
 [Completion, signature help, and formatting](features/lsp-editing/spec.md) use shared commands gated by each server’s capabilities.
 The [Format on Save switch](features/format-on-save/spec.md) runs document formatting on an explicit Save.
 
@@ -41,6 +43,7 @@ The [Format on Save switch](features/format-on-save/spec.md) runs document forma
 | [`completionItem/resolve`][lsp-completionitem-resolve]                       | ❌     | ✅            | ✅         | ❌     | ✅     | ✅      |
 | [`textDocument/signatureHelp`][lsp-signaturehelp]                            | ✅     | ✅            | ✅         | ✅     | ✅     | ✅      |
 | [`textDocument/formatting`][lsp-formatting]                                  | ✅     | ✅            | ✅         | ✅     | ✅     | ❌      |
+| [`textDocument/codeAction`][lsp-codeaction]                                  | ✅     |              |           |       |       |        |
 | [`textDocument/prepareRename`][lsp-preparerename]                            | ✅     | ✅            | ✅         | ✅     | ✅     | ✅      |
 | [`textDocument/rename`][lsp-rename]                                          | ✅     | ✅            | ✅         | ✅     | ✅     | ✅      |
 | [`textDocument/publishDiagnostics`][lsp-publishdiagnostics]                  | ✅     | ✅            | ✅         | ✅     | ✅     | ✅      |
@@ -68,7 +71,6 @@ The [Format on Save switch](features/format-on-save/spec.md) runs document forma
 | [`textDocument/colorPresentation`][lsp-colorpresentation]                    | ❌     | ❌            |           | ❌     | ❌     | ❌      |
 | [`textDocument/diagnostic`][lsp-diagnostic]                                  | ❌     | ❌            |           | ❌     |       | ❌      |
 | [`workspace/diagnostic/refresh`][lsp-diagnostic-refresh]                     | ❌     | ❌            |           | ❌     |       | ❌      |
-| [`textDocument/codeAction`][lsp-codeaction]                                  |       |              |           |       |       |        |
 | [`codeAction/resolve`][lsp-codeaction-resolve]                               | ❌     |              |           | ❌     | ❌     |        |
 | [`textDocument/rangeFormatting`][lsp-rangeformatting]                        | ❌     | ❌            |           | ❌     | ❌     | ❌      |
 | [`textDocument/onTypeFormatting`][lsp-ontypeformatting]                      | ❌     | ❌            |           | ❌     | ❌     | ❌      |

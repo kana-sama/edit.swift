@@ -47,6 +47,7 @@ enum LSPDiagnosticsCheck {
 
         app.workspaceLanguageServers.setStopped(true, for: .zigAnalyzer, in: root)
         document.setFolder(root)
+        try await checkQuickFix(in: app, document: document, root: root)
         try await checkTypingDiagnostics(in: app, document: document, root: root)
         let editor = document.editor
         try require(try await app.openFile(zig, in: document) === document, "open Zig fixture")
@@ -224,6 +225,58 @@ enum LSPDiagnosticsCheck {
         try await wait("stop the fixture servers") { features.serversStoppedForCheck }
     }
 
+    private static func checkQuickFix(in app: Edit, document: DocumentWindow, root: URL) async throws {
+        let file = root.appending(path: "QuickFix.zig")
+        let source = "pub fn number() u8 {\n    var value: u8 = 1;\n    return value;\n}\n"
+        let location = LSPPosition(line: 1, character: 4)
+        let range = LSPRange(start: location, end: .init(line: 1, character: 7))
+        let context = LSPQuickFixContext(range: range, diagnostics: [])
+        let snapshot = LSPDocument(url: file, language: .zig, text: source, revision: 3)
+        let index = LSPTextIndex(source)
+        let change: [String: Any] = ["range": range.parameters, "newText": "const"]
+        let uri = file.absoluteString
+        func supported(_ edit: [String: Any], extra: [String: Any] = [:]) throws -> Bool {
+            let fields: [String: Any] = ["title": "test", "kind": "quickfix", "edit": edit]
+            let data = try JSONSerialization.data(withJSONObject: fields.merging(extra) { _, new in new })
+            let response = try JSONDecoder().decode(LSPQuickFix.Response.self, from: data)
+            return response.fix(in: snapshot, index: index, context: context, server: .zls) != nil
+        }
+        let edits = ["changes": [uri: [change]]]
+        try require(try supported(edits), "accept a complete edit for the active file")
+        try require(try !supported(["changes": [uri: [change, change]]]), "reject overlapping quick fix edits")
+        try require(try !supported(["changes": [uri: [change], root.appending(path: "Other.zig").absoluteString: [change]]]),
+                    "reject an entire cross-file fix")
+        try require(try !supported(["documentChanges": [["textDocument": ["uri": uri, "version": 2], "edits": [change]]]]),
+                    "reject a fix targeting an earlier version")
+        try require(try !supported(edits, extra: ["command": ["command": "extra", "title": "extra"]]),
+                    "reject a fix that requires a follow-up command before making any edits")
+        try require(try !supported(edits, extra: ["disabled": ["reason": "unavailable"]]), "reject disabled actions")
+        let fixed = source.replacingOccurrences(of: "var value", with: "const value")
+        try source.write(to: file, atomically: true, encoding: .utf8)
+        try require(try await app.openFile(file, in: document) === document, "open quick fix fixture")
+        let editor = document.editor
+        func lens() -> NSButton? {
+            editor.subviews.compactMap { $0 as? NSButton }.first { $0.identifier?.rawValue == "Edit.QuickFix" && !$0.isHidden }
+        }
+        try await wait("show a real ZLS quick fix to the right of the diagnostic row") { lens() != nil }
+        guard let button = lens(), let row = editor.diagnosticRowMetrics(at: button.tag) else {
+            throw Failure(detail: "find the laid-out quick fix")
+        }
+        try require(button.frame.minX > row.bounds.maxX && abs(button.frame.midY - row.bounds.midY) < 2,
+                    "keep the quick fix outside the source on the same row")
+        button.performClick(nil)
+        try require(editor.string == fixed, "apply the ZLS replacement to the buffer")
+        button.performClick(nil)
+        try require(editor.string == fixed, "ignore an obsolete quick fix after the document revision changes")
+        editor.undoManager?.undo()
+        try require(editor.string == source, "restore the original source with one Undo")
+        editor.undoManager?.redo()
+        try require(editor.string == fixed, "redo the complete quick fix")
+        try await wait("clear fixed diagnostics and their quick fix") {
+            editor.diagnostics.isEmpty && lens() == nil
+        }
+    }
+
     private static func checkTypingDiagnostics(in app: Edit, document: DocumentWindow, root: URL) async throws {
         let file = root.appending(path: "Typing.zig")
         let source = "test \"hello\" {\n    const std = @import(\"std\");\n    const name = 0;\n}\n"
@@ -248,7 +301,8 @@ enum LSPDiagnosticsCheck {
                 throw Failure(detail: "keep '\(message)' on the line containing \(token) (pending \(pending))")
             }
             let gap = ("0000" as NSString).size(withAttributes: [.font: editor.font ?? EditorTextView.defaultFont]).width
-            let area = NSRect(x: row.maxX + gap, y: row.minY, width: 84, height: row.height)
+            let messageX = max(row.maxX, editor.quickFixLens.trailingEdge(at: line.contentEnd)) + gap
+            let area = NSRect(x: messageX, y: row.minY, width: 84, height: row.height)
             let underline = NSRect(x: tokenRect.minX, y: tokenRect.maxY - 3, width: tokenRect.width, height: 3)
             let tint = NSRect(x: row.maxX + 2, y: row.minY + 2, width: 4, height: 1)
             let hover = editor.diagnosticHover(at: NSPoint(x: area.minX + 4, y: area.midY))

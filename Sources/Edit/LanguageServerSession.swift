@@ -54,6 +54,11 @@ final class LanguageServerSession {
     var canRestart: Bool { canControl && phase != .stopping }
     var supportsDefinition: Bool { isReady && capabilities?.definition == true }
     var supportsReferences: Bool { isReady && capabilities?.references == true }
+    var supportsQuickFixes: Bool { isReady && capabilities?.codeActions == true }
+    var quickFixReport: LSPDocumentErrors? {
+        guard supportsQuickFixes, documentErrors?.revision == revision else { return nil }
+        return documentErrors
+    }
     var supportsHover: Bool { isReady && capabilities?.hover == true }
     var supportsLeanInfo: Bool { isReady && server == .lean }
     var leanMessages: [LeanMessage] {
@@ -350,6 +355,15 @@ final class LanguageServerSession {
         let snapshot = document
         let generation = generation
         let result = try await connection.workspaceSymbols(query: query, synchronizing: snapshot)
+        try validate(revision: snapshot.revision, generation: generation)
+        return result
+    }
+
+    func quickFixes(for context: LSPQuickFixContext) async throws -> [LSPQuickFix] {
+        guard supportsQuickFixes, let connection else { throw LSPFailure.unavailable }
+        let snapshot = document
+        let generation = generation
+        let result = try await connection.quickFixes(for: context, in: snapshot)
         try validate(revision: snapshot.revision, generation: generation)
         return result
     }

@@ -151,6 +151,8 @@ struct LSPDocumentErrors: Sendable {
     let errors: [LSPError]
     let leanMessages: [LeanMessage]
     let leanOutputs: [LeanInlineOutput]
+    var quickFixes: [Int: LSPQuickFixContext] = [:]
+    let id = UUID()
 }
 
 struct LSPDiagnosticUpdate: Sendable {

@@ -63,6 +63,7 @@ struct LSPCapabilities: Decodable, Sendable {
     let documentSymbols: Bool
     let workspaceSymbols: Bool
     let rename: Bool
+    let codeActions: Bool
     let prepareRename: Bool
     let completion: Completion?
     let signature: Signature?
@@ -75,7 +76,7 @@ struct LSPCapabilities: Decodable, Sendable {
     private enum CodingKeys: String, CodingKey {
         case definitionProvider, referencesProvider, hoverProvider, textDocumentSync, positionEncoding
         case documentHighlightProvider, documentSymbolProvider, workspaceSymbolProvider, renameProvider, semanticTokensProvider
-        case completionProvider, signatureHelpProvider, documentFormattingProvider, inlayHintProvider
+        case codeActionProvider, completionProvider, signatureHelpProvider, documentFormattingProvider, inlayHintProvider
     }
 
     private struct SyncOptions: Decodable {
@@ -83,6 +84,8 @@ struct LSPCapabilities: Decodable, Sendable {
         let change: Change?
         let save: Save?
     }
+
+    private struct CodeActionOptions: Decodable { let codeActionKinds: [String]? }
 
     private struct RenameOptions: Decodable { let prepareProvider: Bool? }
 
@@ -100,6 +103,10 @@ struct LSPCapabilities: Decodable, Sendable {
         inlayHints = supports(.inlayHintProvider)
         documentSymbols = supports(.documentSymbolProvider)
         workspaceSymbols = supports(.workspaceSymbolProvider)
+        let actionKinds = (try? values.decode(CodeActionOptions.self, forKey: .codeActionProvider))?.codeActionKinds
+        codeActions = supports(.codeActionProvider) && (actionKinds?.contains {
+            $0.isEmpty || $0 == "quickfix" || $0.hasPrefix("quickfix.")
+        } ?? true)
         rename = supports(.renameProvider)
         prepareRename = (try? values.decode(RenameOptions.self, forKey: .renameProvider))?.prepareProvider == true
         completion = try? values.decode(Completion.self, forKey: .completionProvider)
@@ -156,6 +163,7 @@ final class LanguageServerConnection: @unchecked Sendable {
         case leanConnect(URL), leanGoal(LeanGoalMethod, offset: Int, session: String)
         case documentHighlight(Int), documentSymbols, workspaceSymbols(String)
         case semanticTokensFull, semanticTokensDelta(String), semanticTokensRange(NSRange?), inlayHints
+        case codeActions(LSPQuickFixContext)
         case prepareRename(Int), rename(Int, String)
         case completion(Int, String?, Bool), resolveCompletion(Data), signatureHelp(Int, LSPSignatureContext)
         case formatting(Int, Bool)
@@ -175,6 +183,7 @@ final class LanguageServerConnection: @unchecked Sendable {
             case .inlayHints: "textDocument/inlayHint"
             case .documentSymbols: "textDocument/documentSymbol"
             case .workspaceSymbols: "workspace/symbol"
+            case .codeActions: "textDocument/codeAction"
             case .prepareRename: "textDocument/prepareRename"
             case .rename: "textDocument/rename"
             case .completion: "textDocument/completion"
@@ -573,6 +582,18 @@ final class LanguageServerConnection: @unchecked Sendable {
         return result
     }
 
+    @concurrent func quickFixes(for context: LSPQuickFixContext, in snapshot: LSPDocument) async throws -> [LSPQuickFix] {
+        let response = try await request(.codeActions(context), document: snapshot)
+        try Task.checkCancellation()
+        let actions = try decodeReply([LSPQuickFix.Response].self, from: response) ?? []
+        let index = try await onQueue {
+            guard let index = self.index, self.document?.revision == snapshot.revision else { throw CancellationError() }
+            return index
+        }
+        return actions.compactMap { $0.fix(in: snapshot, index: index, context: context, server: server) }
+            .sorted { $0.preferred && !$1.preferred }
+    }
+
     func resolveCompletion(_ item: LSPCompletionItem, in snapshot: LSPDocument) async throws -> LSPCompletionItem {
         guard let wire = item.wire else { return item }
         let response = try await request(.resolveCompletion(wire), document: snapshot)
@@ -683,7 +704,9 @@ final class LanguageServerConnection: @unchecked Sendable {
         if case .initialize = request {
             var textDocument: [String: Any] = [
                 "definition": ["linkSupport": true],
-                "publishDiagnostics": ["versionSupport": true],
+                "publishDiagnostics": ["versionSupport": true, "dataSupport": true],
+                "codeAction": ["codeActionLiteralSupport": ["codeActionKind": ["valueSet": ["quickfix"]]],
+                               "isPreferredSupport": true],
                 "hover": ["contentFormat": ["markdown", "plaintext"]],
                 "documentSymbol": ["hierarchicalDocumentSymbolSupport": true],
                 "inlayHint": ["dynamicRegistration": false],
@@ -759,6 +782,11 @@ final class LanguageServerConnection: @unchecked Sendable {
         switch request {
         case .initialize, .workspaceSymbols, .resolveCompletion, .leanConnect: return [:]
         case .documentSymbols, .semanticTokensFull: return params
+        case .codeActions(let context):
+            params["range"] = context.range.parameters
+            params["context"] = ["only": ["quickfix"], "triggerKind": 2,
+                                 "diagnostics": try context.diagnostics.map { try JSONSerialization.jsonObject(with: $0) }]
+            return params
         case .formatting(let tabSize, let insertSpaces):
             params["options"] = ["tabSize": tabSize, "insertSpaces": insertSpaces]
             return params
@@ -959,7 +987,7 @@ final class LanguageServerConnection: @unchecked Sendable {
                     updateProgress(notification.params)
                 } else if method == "textDocument/publishDiagnostics",
                           let notification = try? decoder.decode(Parameters<LSPPublishedDiagnostics>.self, from: data) {
-                    publishDiagnostics(notification.params)
+                    publishDiagnostics(notification.params, wire: data)
                 }
                 return
             }
@@ -1028,7 +1056,7 @@ final class LanguageServerConnection: @unchecked Sendable {
         }
     }
 
-    private func publishDiagnostics(_ report: LSPPublishedDiagnostics) {
+    private func publishDiagnostics(_ report: LSPPublishedDiagnostics, wire: Data) {
         guard report.url.isFileURL else { return }
         let activePath = document?.url.map(WorktreeFileOperations.path)
         let reportedPath = WorktreeFileOperations.path(report.url)
@@ -1040,7 +1068,9 @@ final class LanguageServerConnection: @unchecked Sendable {
             let outputs = messages.compactMap { LeanInlineOutput($0, in: index) }
             diagnosticUpdates.yield(.init(path: path, hasErrors: errors.contains { $0.severity == .error },
                                           documentErrors: .init(revision: document.revision, errors: errors,
-                                                                leanMessages: messages, leanOutputs: outputs)))
+                                                                leanMessages: messages, leanOutputs: outputs,
+                                                                quickFixes: capabilities?.codeActions == true && !errors.isEmpty
+                                                                    ? report.quickFixContexts(wire: wire, index: index) : [:])))
         } else {
             diagnosticUpdates.yield(.init(path: path, hasErrors: report.hasErrors, documentErrors: nil))
         }
