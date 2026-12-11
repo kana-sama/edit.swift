@@ -2274,6 +2274,7 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
         drawSelectionContinuation(in: dirtyRect.intersection(bounds))
     }
 
+    var onDiagnosticsChange: (([LSPError]) -> Void)?
     private(set) var diagnostics: [LSPError] = []
     private(set) var leanInlineOutputs: [LeanInlineOutput] = []
     var hasDiagnosticDecorations: Bool { !diagnostics.isEmpty || !leanInlineOutputs.isEmpty }
@@ -2318,9 +2319,11 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
     }
 
     private func displayDiagnostics(_ errors: [LSPError], leanOutputs: [LeanInlineOutput]) {
-        guard errors != diagnostics || leanOutputs != leanInlineOutputs else { return }
+        let errorsChanged = errors != diagnostics
+        guard errorsChanged || leanOutputs != leanInlineOutputs else { return }
         diagnostics = errors
         leanInlineOutputs = leanOutputs
+        if errorsChanged { onDiagnosticsChange?(errors) }
         rebuildDiagnosticMessages()
         languageInteraction.diagnosticsDidChange()
         refreshTextForeground(redraw: true)

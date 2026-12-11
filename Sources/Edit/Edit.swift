@@ -947,6 +947,9 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
     @objc func toggleInlayHints(_ sender: Any?) { activeDocument?.toggleInlayHints() }
     @objc func toggleTreeSitterHighlight(_ sender: Any?) { activeDocument?.toggleHighlighting(.treeSitter) }
 
+    @objc func nextDiagnosticError(_ sender: Any?) { activeDocument?.titleBar.errorNavigation?.navigate(by: 1) }
+    @objc func previousDiagnosticError(_ sender: Any?) { activeDocument?.titleBar.errorNavigation?.navigate(by: -1) }
+
     @objc func goBack(_ sender: Any?) { navigateInCurrentWindow(.back) }
     @objc func goForward(_ sender: Any?) { navigateInCurrentWindow(.forward) }
 
@@ -1086,6 +1089,8 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
             let layer: HighlightingLayer = item.action == #selector(toggleLSPHighlight(_:)) ? .lsp : .treeSitter
             (item as? NSMenuItem)?.state = activeDocument?.isHighlightingEnabled(layer) == true ? .on : .off
             return activeDocument?.canChangeWorkspaceSettings ?? false
+        case #selector(nextDiagnosticError(_:)), #selector(previousDiagnosticError(_:)):
+            return activeDocument?.titleBar.errorNavigation?.canNavigate(by: item.action == #selector(nextDiagnosticError(_:)) ? 1 : -1) == true
         case #selector(goBack(_:)), #selector(goForward(_:)):
             guard let document = currentNavigationDocument else { return false }
             return canNavigate(item.action == #selector(goBack(_:)) ? .back : .forward, in: document)
@@ -2032,6 +2037,9 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
         go.addCommand("Go Back", #selector(goBack(_:)), "-", [.control]).target = self
         go.addCommand("Go Forward", #selector(goForward(_:)), "-", [.control, .shift]).target = self
         go.addItem(.separator())
+        let f8 = String(NSEvent.SpecialKey.f8.unicodeScalar)
+        go.addCommand("Next Error", #selector(nextDiagnosticError(_:)), f8, []).target = self
+        go.addCommand("Previous Error", #selector(previousDiagnosticError(_:)), f8, [.shift]).target = self
         go.addCommand("Go to Line or Symbol…", #selector(showDocumentSymbols(_:))).target = self
         go.addCommand("Go to Workspace Symbol…", #selector(showWorkspaceSymbols(_:))).target = self
 

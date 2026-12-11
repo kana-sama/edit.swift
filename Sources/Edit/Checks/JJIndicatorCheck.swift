@@ -137,6 +137,26 @@ enum JJIndicatorCheck {
         try expect(panel.navigation.borderWidth == 0 && counter.frame.maxX <= previous.frame.minX &&
                    previous.frame.maxX <= next.frame.minX, "show a flat conflict group with both arrows after the count")
         try expect(!previous.isEnabled && next.isEnabled && counter.stringValue == "2", "start before the first conflict")
+
+        let selection = editor.selectedRange()
+        let viewport = document.scrollView.documentVisibleRect
+        let word = (editor.string as NSString).range(of: "Row 1\n")
+        editor.setDiagnostics([.init(range: word, lineEnd: word.upperBound - 1, message: "Misspelled identifier")])
+        document.window.layoutIfNeeded()
+        let items = document.titleBar.toolbar.items
+        guard let index = items.firstIndex(where: { $0.itemIdentifier == DocumentTitleBar.conflictsItemIdentifier }),
+              items.indices.contains(index + 1), let errors = items[index + 1].view as? DiagnosticErrorNavigation,
+              let host = panel.window, host === errors.window, !errors.isHiddenOrHasHiddenAncestor else {
+            throw Failure("show errors immediately beside conflicts in the same document header")
+        }
+        let conflictRect = panel.convert(panel.bounds, to: nil)
+        let errorRect = errors.convert(errors.bounds, to: nil)
+        try expect(conflictRect.maxX <= errorRect.minX && abs(conflictRect.midY - errorRect.midY) < 2 &&
+                   errorRect.width >= errors.intrinsicContentSize.width && document.scrollView.documentVisibleRect == viewport &&
+                   editor.selectedRange() == selection, "fit both navigators on one row without moving the code")
+        editor.setDiagnostics([])
+        try expect(document.conflictPanel === panel && next.isEnabled,
+                   "clearing diagnostics keeps the conflict controls active")
         next.performClick(nil)
         try expect(editor.selectedRange().location == first.range.location && counter.stringValue == "1/2",
                    "jump to the first conflict from above it")

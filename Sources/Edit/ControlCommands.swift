@@ -21,7 +21,7 @@ struct ControlCommand {
         let symbols: [(NSEvent.ModifierFlags, String)] = [(.control, "⌃"), (.option, "⌥"), (.shift, "⇧"), (.command, "⌘")]
         let prefix = symbols.compactMap { flags.contains($0.0) ? $0.1 : nil }.joined()
         let display = ["\r": "Return", "\t": "Tab", "\u{F700}": "↑", "\u{F701}": "↓",
-                       "\u{F702}": "←", "\u{F703}": "→", " ": "Space"]
+                       "\u{F702}": "←", "\u{F703}": "→", String(NSEvent.SpecialKey.f8.unicodeScalar): "F8", " ": "Space"]
         return prefix + (display[item.keyEquivalent] ?? item.keyEquivalent.uppercased())
     }
 
@@ -29,6 +29,9 @@ struct ControlCommand {
         guard let action = item.action, !item.isHidden else { return false }
         if action == #selector(DocumentWindow.splitTerminalFromControl(_:)) || action == #selector(DocumentWindow.showAllSpacesFromControl(_:)) {
             return document.window.attachedSheet == nil && document.panelHasFocus(focus)
+        }
+        if let direction = Self.errorDirection(for: action) {
+            return document.titleBar.errorNavigation?.canNavigate(by: direction) == true
         }
         if action == #selector(Edit.focusSelection(_:)) { return document.canFocusSelection }
         if action == #selector(Edit.exitFocus(_:)) { return document.canExitFocus }
@@ -108,6 +111,10 @@ struct ControlCommand {
         guard let action = item.action else { return }
         if action == #selector(DocumentWindow.splitTerminalFromControl(_:)) {
             document.splitTerminalFromControl(item)
+            return
+        }
+        if let direction = Self.errorDirection(for: action) {
+            document.titleBar.errorNavigation?.navigate(by: direction)
             return
         }
         if action == #selector(Edit.focusSelection(_:)) {
@@ -291,7 +298,7 @@ struct ControlCommand {
             if action == #selector(Edit.toggleFormatOnSave(_:)) {
                 title = "Toggle \(item.title)"
             } else if action == #selector(Edit.hotSwapEdit(_:)) || action == #selector(Edit.restartEdit(_:))
-                        || action == #selector(Edit.goBack(_:)) || action == #selector(Edit.goForward(_:))
+                        || action == #selector(Edit.goBack(_:)) || action == #selector(Edit.goForward(_:)) || errorDirection(for: action) != nil
                         || action == #selector(Edit.toggleMarkdownPreview(_:)) || highlightingLayer(for: action) != nil
                         || action == #selector(Edit.toggleInlayHints(_:)) || assistance {
                 title = item.title
@@ -300,6 +307,14 @@ struct ControlCommand {
             }
             return [ControlCommand(id: NSStringFromSelector(action), title: title, item: item,
                                    documentOnly: isBracketCommand(action) || isCaseCommand(action) || assistance)]
+        }
+    }
+
+    private static func errorDirection(for action: Selector) -> Int? {
+        switch action {
+        case #selector(Edit.nextDiagnosticError(_:)): 1
+        case #selector(Edit.previousDiagnosticError(_:)): -1
+        default: nil
         }
     }
 

@@ -9,6 +9,7 @@ final class DocumentTitleBar: NSObject, NSToolbarDelegate {
     static let rightPanelItemIdentifier = NSToolbarItem.Identifier("Edit.Panel.Right")
     static let inspectorSpacesItemIdentifier = NSToolbarItem.Identifier("Edit.Inspector.Spaces")
     static let conflictsItemIdentifier = NSToolbarItem.Identifier("Edit.Conflicts")
+    static let diagnosticErrorsItemIdentifier = NSToolbarItem.Identifier("Edit.DiagnosticErrors")
     private static let sidebarItemIdentifiers: [NSToolbarItem.Identifier] = [sidebarItemIdentifier, .sidebarTrackingSeparator]
     private static let inspectorItemIdentifiers: [NSToolbarItem.Identifier] = [.inspectorTrackingSeparator, inspectorSpacesItemIdentifier, .flexibleSpace]
     private static let panelButtonWidth: CGFloat = 26
@@ -31,6 +32,8 @@ final class DocumentTitleBar: NSObject, NSToolbarDelegate {
     private weak var fileWidth: NSLayoutConstraint?
     private weak var pathWidth: NSLayoutConstraint?
     private weak var revisionStatus: SourceControlRevisionBanner?
+    private(set) var errorNavigation: DiagnosticErrorNavigation?
+    private var diagnosticNavigationHidden = false
     private weak var conflictControls: JJConflictPanel?
     private weak var sidebar: DocumentSidebar?
     private var sidebarHeaderVisible = false
@@ -120,12 +123,13 @@ final class DocumentTitleBar: NSObject, NSToolbarDelegate {
             sidebarHeaderVisible ? Self.sidebarItemIdentifiers : [.sidebarTrackingSeparator]
         let trailing = terminalDocked ? Self.inspectorItemIdentifiers : []
         let conflicts = conflictControls == nil ? [] : [Self.conflictsItemIdentifier]
-        return leading + [Self.fileItemIdentifier, .flexibleSpace] + conflicts +
+        let errors = errorNavigation == nil || diagnosticNavigationHidden ? [] : [Self.diagnosticErrorsItemIdentifier]
+        return leading + [Self.fileItemIdentifier, .flexibleSpace] + conflicts + errors +
             [Self.languageServerItemIdentifier, Self.panelButtonsItemIdentifier] + trailing + [Self.rightPanelItemIdentifier]
     }
 
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        Self.sidebarItemIdentifiers + [Self.fileItemIdentifier, .flexibleSpace, Self.conflictsItemIdentifier,
+        Self.sidebarItemIdentifiers + [Self.fileItemIdentifier, .flexibleSpace, Self.conflictsItemIdentifier, Self.diagnosticErrorsItemIdentifier,
             Self.languageServerItemIdentifier, Self.panelButtonsItemIdentifier, .inspectorTrackingSeparator,
             Self.inspectorSpacesItemIdentifier, Self.rightPanelItemIdentifier]
     }
@@ -149,13 +153,13 @@ final class DocumentTitleBar: NSObject, NSToolbarDelegate {
             item.view = button
             return item
         }
-        if identifier == Self.conflictsItemIdentifier {
+        if identifier == Self.conflictsItemIdentifier || identifier == Self.diagnosticErrorsItemIdentifier {
             let item = NSToolbarItem(itemIdentifier: identifier)
-            item.label = "Change Navigation"
+            item.label = identifier == Self.conflictsItemIdentifier ? "Change Navigation" : "Error Navigation"
             item.isBordered = false
             item.autovalidates = false
-            item.visibilityPriority = .high
-            item.view = conflictControls
+            item.visibilityPriority = .user
+            item.view = identifier == Self.conflictsItemIdentifier ? conflictControls : errorNavigation
             return item
         }
         if identifier == Self.languageServerItemIdentifier {
@@ -172,7 +176,8 @@ final class DocumentTitleBar: NSObject, NSToolbarDelegate {
         item.label = "Document"
         item.isBordered = false
         item.autovalidates = false
-        item.visibilityPriority = .high
+        // Keep the document identity and navigation together ahead of trailing items during overflow.
+        item.visibilityPriority = .user
 
         let button = ProjectButton(title: "", target: self, action: #selector(showFolderMenu(_:)))
         button.isBordered = false
@@ -396,7 +401,8 @@ final class DocumentTitleBar: NSObject, NSToolbarDelegate {
         func controlsWidth() -> CGFloat {
             let conflict = conflictControls.map { $0.width(for: format) + 12 } ?? 0
             let status = revisionStatus.map { $0.width(for: revision) + Self.itemSpacing } ?? 0
-            return ceil(conflict + status)
+            let errors = diagnosticNavigationHidden ? 0 : errorNavigation.map { $0.intrinsicContentSize.width + buttonSpacing } ?? 0
+            return ceil(conflict + errors + status)
         }
         func titleWidth() -> CGFloat { width - controlsWidth() }
         if conflictControls != nil, folderIdeal + fileIdeal > titleWidth() { format = .menu }
@@ -449,14 +455,43 @@ final class DocumentTitleBar: NSObject, NSToolbarDelegate {
         if conflictChanged {
             conflictControls?.onPreferredSizeChange = nil
             conflictControls = conflict
+            conflict?.isHidden = false
             conflict?.onPreferredSizeChange = { [weak self] in self?.fitLabels() }
             let right = toolbar.items.firstIndex {
-                $0.itemIdentifier == Self.languageServerItemIdentifier || $0.itemIdentifier == Self.panelButtonsItemIdentifier
+                $0.itemIdentifier == Self.diagnosticErrorsItemIdentifier || $0.itemIdentifier == Self.languageServerItemIdentifier
+                    || $0.itemIdentifier == Self.panelButtonsItemIdentifier
             } ?? toolbar.items.count
             changeItem(Self.conflictsItemIdentifier, in: toolbar, visible: conflict != nil, at: right)
             if let conflict, let item = toolbar.items.first(where: { $0.itemIdentifier == Self.conflictsItemIdentifier }),
                item.view !== conflict { item.view = conflict }
         }
+        fitLabels()
+    }
+
+    func setDiagnostics(_ diagnostics: [LSPError]) {
+        let errors = diagnostics.filter { $0.severity == .error }
+        guard !errors.isEmpty || errorNavigation != nil else { return }
+        let previousWidth = errorNavigation?.intrinsicContentSize.width
+        if errors.isEmpty {
+            errorNavigation = nil
+        } else {
+            if errorNavigation == nil { errorNavigation = DiagnosticErrorNavigation(document: document) }
+            errorNavigation?.setErrors(errors)
+        }
+        if previousWidth != errorNavigation?.intrinsicContentSize.width { updateErrorItem() }
+    }
+
+    func setDiagnosticNavigationHidden(_ hidden: Bool) {
+        guard diagnosticNavigationHidden != hidden else { return }
+        diagnosticNavigationHidden = hidden
+        if errorNavigation != nil { updateErrorItem() }
+    }
+
+    private func updateErrorItem() {
+        let visible = errorNavigation != nil && !diagnosticNavigationHidden
+        let right = toolbar.items.firstIndex { $0.itemIdentifier == Self.languageServerItemIdentifier } ?? toolbar.items.count
+        errorNavigation?.isHidden = !visible
+        changeItem(Self.diagnosticErrorsItemIdentifier, in: toolbar, visible: visible, at: right)
         fitLabels()
     }
 

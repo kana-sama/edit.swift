@@ -549,9 +549,11 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
         }
         editor.onTextChange = { [weak self] in self?.textDidChange() }
         editor.markdownLink = { [weak self] offset, activate in self?.markdownLink(at: offset, activate: activate) ?? false }
+        editor.onDiagnosticsChange = { [weak self] in self?.titleBar.setDiagnostics($0) }
         editor.onNavigationSelectionChange = { [weak self] in
             guard let self else { return }
             titleBar.updateCaretPosition()
+            titleBar.errorNavigation?.selectionChanged()
             if resolvedSyntaxLanguage == .lean { leanInfoview.refresh() }
             recordEditorSelection()
         }
@@ -3089,11 +3091,11 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
         return .conflicts
     }
 
-    private func navigationPosition(in mode: JJNavigationMode) -> JJNavigationPosition {
+    private func navigationPosition(in mode: JJNavigationMode) -> HeaderNavigationPosition {
         let caret = editor.selectedRange().location
         switch mode {
-        case .conflicts: return JJNavigationPosition(conflictBlocks, range: \.range, caret: caret)
-        case .changes: return JJNavigationPosition(editor.jjInlineDiff?.hunks ?? [], range: \.currentRange, caret: caret)
+        case .conflicts: return HeaderNavigationPosition(conflictBlocks, range: \.range, caret: caret)
+        case .changes: return HeaderNavigationPosition(editor.jjInlineDiff?.hunks ?? [], range: \.currentRange, caret: caret)
         }
     }
 

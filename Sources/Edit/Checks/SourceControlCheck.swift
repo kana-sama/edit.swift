@@ -926,12 +926,15 @@ enum SourceControlCheck {
         try await waitFor("show Snapshot in a read-only revision") {
             !editor.isEditable && actionBars().isEmpty && document.displayedConflicts.first?.style == .snapshot
         }
-        document.window.setFrame(wideFrame, display: false)
-        document.titleBar.resize()
         try expect(try Data(contentsOf: file) == disk, "leave the working file untouched when switching a historical preview")
         guard let banner = document.sourceControlRevisionBanner, let conflictPanel = document.conflictPanel else {
             throw Failure("keep both status and navigation in a historical conflict header")
         }
+        // The working-copy frame fits the conflict controls. A historical file also shows its revision badge.
+        var historicalFrame = wideFrame
+        historicalFrame.size.width += banner.width(for: .full)
+        document.window.setFrame(historicalFrame, display: false)
+        document.titleBar.resize()
         try checkDocumentHeader([banner, conflictPanel], over: document.scrollView, in: document)
         try checkHeaderCompaction(banner, conflict: conflictPanel, in: document)
         try checkStatusWithDetachedToolbar([banner, conflictPanel], in: document)

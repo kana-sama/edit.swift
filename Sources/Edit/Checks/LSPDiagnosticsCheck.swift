@@ -110,6 +110,7 @@ enum LSPDiagnosticsCheck {
         try await wait("stop ZLS") { zls.state == .stopped }
         // No server publications can replace the synthetic second error while hover is pending.
         editor.languageInteractionEnabled = true
+        try checkErrorNavigation(in: document, first: first)
         editor.setDiagnostics([first])
         let singleWidth = editor.diagnosticMinimumWidth
         let detail = "Another error on this line. Its full explanation is only visible in the diagnostic card."
@@ -171,11 +172,12 @@ enum LSPDiagnosticsCheck {
             opening.cancel()
         }
         try await wait("hold the incoming text file") { pending }
-        try require(document.window.title == title && editor.string == zigText && !editor.diagnosticRanges.isEmpty,
+        try require(document.window.title == title && editor.string == zigText && !editor.diagnosticRanges.isEmpty
+                    && document.titleBar.errorNavigation != nil,
                     "keep the outgoing title, buffer, and diagnostics together")
         finishOpen.finish()
         try require(try await opening.value === document, "open the clean file")
-        try require(document.window.title.hasSuffix("Clean.txt") && editor.diagnosticRanges.isEmpty,
+        try require(document.window.title.hasSuffix("Clean.txt") && editor.diagnosticRanges.isEmpty && document.titleBar.errorNavigation == nil,
                     "clear outgoing diagnostics on the first presentation of the new file")
 
         try require(try await app.openFile(swift, in: document) === document, "open the Swift type-checking fixture")
@@ -223,6 +225,46 @@ enum LSPDiagnosticsCheck {
         }
         document.window.close()
         try await wait("stop the fixture servers") { features.serversStoppedForCheck }
+    }
+
+    private static func checkErrorNavigation(in document: DocumentWindow, first: LSPError) throws {
+        let editor = document.editor
+        let selection = editor.caretSelections
+        defer { editor.setCaretSelections(selection) }
+        let early = (editor.string as NSString).range(of: "label")
+        let marker = LSPError(range: early, lineEnd: first.lineEnd, message: "Earlier error")
+        let duplicate = LSPError(range: first.range, lineEnd: first.lineEnd, message: "Different error", displayRange: first.displayRange)
+        let warning = LSPError(range: early, lineEnd: first.lineEnd, message: "Warning", severity: .warning)
+        editor.setCaretSelections([.init(location: 0, length: 0)])
+        editor.setDiagnostics([first, duplicate, warning, marker])
+        guard let control = document.titleBar.toolbar.items.first(where: {
+            $0.itemIdentifier == DocumentTitleBar.diagnosticErrorsItemIdentifier
+        })?.view as? DiagnosticErrorNavigation,
+              let count = control.contents.subviews.compactMap({ $0 as? NSTextField }).first else {
+            throw Failure(detail: "install the error navigator in the document toolbar")
+        }
+        try require(count.stringValue == "3" && !control.previous.isEnabled && control.next.isEnabled,
+                    "count only the errors and disable the direction before the first one")
+        control.next.performClick(nil)
+        try require(editor.selectedRange() == early && count.stringValue == "1/3", "select the first error in source order")
+        control.next.performClick(nil)
+        try require(editor.selectedRange() == first.displayRange && count.stringValue == "2/3", "select the next underline")
+        control.next.performClick(nil)
+        try require(editor.selectedRange() == first.displayRange && count.stringValue == "3/3" && !control.next.isEnabled,
+                    "visit both errors at the same position and stop at the last error")
+        let commands = NSApp.mainMenu.map(ControlCommand.fromMenu) ?? []
+        guard let previous = commands.first(where: { $0.item.action == #selector(Edit.previousDiagnosticError(_:)) }),
+              let next = commands.first(where: { $0.item.action == #selector(Edit.nextDiagnosticError(_:)) }) else {
+            throw Failure(detail: "find both Go commands in Command Mode")
+        }
+        try require(previous.result.shortcut == "⇧F8" && next.result.shortcut == "F8" &&
+                    previous.isAvailable(in: document, focus: nil) && !next.isAvailable(in: document, focus: nil),
+                    "show each error shortcut and validate it for this document")
+        previous.run(in: document)
+        try require(count.stringValue == "2/3", "visit the preceding message with the same underline")
+        editor.setDiagnostics([warning])
+        try require(!document.titleBar.toolbar.items.contains { $0.itemIdentifier == DocumentTitleBar.diagnosticErrorsItemIdentifier },
+                    "remove navigation after a warning-only publication")
     }
 
     private static func checkQuickFix(in app: Edit, document: DocumentWindow, root: URL) async throws {
@@ -404,6 +446,8 @@ enum LSPDiagnosticsCheck {
         try await wait("show a red error triangle on the unloaded Sources folder in the second window") {
             marked("Sources") && cell("Clean.txt") != nil && !marked("Clean.txt") && cell("Fixture") == nil
         }
+        try require(observer.titleBar.errorNavigation == nil && source.titleBar.errorNavigation != nil,
+                    "each window navigates its displayed file even when Worktree shows errors from other files")
         guard let sources = item("Sources") else { throw Failure(detail: "find Sources in the Worktree") }
         tree.expandItem(sources)
         try await wait("move the triangle from Sources to the collapsed Fixture folder") {

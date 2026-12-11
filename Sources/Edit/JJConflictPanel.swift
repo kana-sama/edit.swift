@@ -168,7 +168,7 @@ final class JJConflictPanel: NSView {
     }
 
     func update(_ conflicts: [JJConflict], selected index: Int?, mode: JJNavigationMode, canSwitch: Bool,
-                position: JJNavigationPosition, available: Bool, conflictCurrent: Bool,
+                position: HeaderNavigationPosition, available: Bool, conflictCurrent: Bool,
                 hasDraft: Bool, pendingChanges: Bool, canShowPending: Bool) {
         let oldWidth = width(for: presentation)
         navigation.update(mode: mode, canSwitch: canSwitch, position: position, available: available)
