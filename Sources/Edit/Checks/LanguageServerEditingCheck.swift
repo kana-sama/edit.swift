@@ -131,9 +131,40 @@ enum LanguageServerEditingCheck {
             try await checkCompletionScrolling(in: document, session: session)
             try await checkFormatOnSave(in: document, file: file, fixture: fixture)
         } else if fixture.language == .odin {
+            try await checkOdinCompletionChoice(in: document, session: session)
             try await checkOdinCaretOnSave(in: document, file: file, app: app)
         }
         print("LSP editing passed for \(label) with \(session.server.name).")
+    }
+
+    private static func checkOdinCompletionChoice(in document: DocumentWindow, session: LanguageServerSession) async throws {
+        let editor = document.editor
+        let member = try range("pair.part_1", in: editor.string)
+        let start = member.location + "pair.".utf16.count
+        let part = "part_1"
+        let priority = "priority_queue"
+        editor.insertText("p", replacementRange: NSRange(start..<member.upperBound))
+        select(start + 1, in: editor)
+        editor.complete(nil)
+
+        func ready(_ expected: String) -> Bool {
+            guard let list = editor.completionListForCheck,
+                  list.selectedRow >= 0, list.delegate?.tableView?(list, shouldSelectRow: list.selectedRow) == true else { return false }
+            let labels = editor.completionLabelsForCheck
+            return labels.indices.contains(list.selectedRow) && labels[list.selectedRow] == expected
+        }
+        try await wait("select part_1 for p", session: session) { ready(part) }
+        try key(15, "r", in: document)
+        try await wait("promote priority_queue over part_1 for pr", session: session) { ready(priority) }
+        try require(editor.completionLabelsForCheck.first == priority, "rank the identifier prefix first")
+        try key(125, "\u{F701}", in: document)
+        try require(ready(part), "choose the subsequence match with Down")
+        try key(51, "\u{7F}", in: document)
+        try await wait("keep the manual choice when broadening pr to p", session: session) { ready(part) }
+        try key(15, "r", in: document)
+        try await wait("keep the manual choice when narrowing back to pr", session: session) { ready(part) }
+        try key(48, "\t", in: document)
+        try require((editor.string as NSString).substring(with: member) == "pair.part_1", "Tab accepts the manually chosen row")
     }
 
     private static func checkOdinCaretOnSave(in document: DocumentWindow, file: URL, app: Edit) async throws {
@@ -511,6 +542,13 @@ enum LanguageServerEditingCheck {
             }
             total :: proc() -> int {
                 return add_amounts(1,2) + combined_amount
+            }
+            Pair :: struct {
+                part_1: int,
+                priority_queue: int,
+            }
+            member_value :: proc(pair: Pair) -> int {
+                return pair.part_1
             }
             Action :: struct {
                 kind: enum {Imm, Mul, Div, Bksp, Oct, Swap},

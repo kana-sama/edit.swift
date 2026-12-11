@@ -23,9 +23,12 @@ final class EditorLanguageAssistance {
         let items: [Candidate]
         let isIncomplete: Bool
         var selected: Int
+        var manuallySelected = false
         let path: ImportPath?
         var supplemental: [String: [LSPCompletionItem]] = [:]
         var resolved: [Int: LSPCompletionItem] = [:]
+
+        var preferredRow: EditorCompletionChoices.Item? { manuallySelected ? items[selected].row : nil }
 
         var rows: [EditorCompletionChoices.Item] {
             return items.enumerated().map { index, candidate in
@@ -266,7 +269,7 @@ final class EditorLanguageAssistance {
             returnReadyAt = nil
             let direction = event.keyCode == 125 ? 1 : -1
             let selection = min(max(0, completion.selected + direction), completion.items.count - 1)
-            guard selection != completion.selected else { return true }
+            completion.manuallySelected = true
             completion.selected = selection
             self.completion = completion
             choices.select(completion.selected)
@@ -331,11 +334,12 @@ final class EditorLanguageAssistance {
             if matches.isEmpty {
                 clearCompletion()
             } else {
-                let selected = matches.firstIndex { $0.row == previousRow } ?? 0
+                let preferred = previous.preferredRow.flatMap { choice in matches.firstIndex { $0.row == choice } }
+                let selected = preferred ?? 0
                 let resolved = matches[selected].row == previousRow ? previous.resolved[previous.selected] : nil
                 completion = Completion(context: previous.context, caret: previous.caret, range: previous.range, items: matches,
-                                        isIncomplete: previous.isIncomplete, selected: selected, path: previous.path,
-                                        supplemental: previous.supplemental,
+                                        isIncomplete: previous.isIncomplete, selected: selected, manuallySelected: preferred != nil,
+                                        path: previous.path, supplemental: previous.supplemental,
                                         resolved: resolved.map { [selected: $0] } ?? [:])
                 if matches[selected].row != previousRow { updateCompletionDocumentation(resolve: false) }
                 if let completion { choices.update(completion.rows, selected: selected, pending: true, pathCompletion: path != nil) }
@@ -396,11 +400,14 @@ final class EditorLanguageAssistance {
                 }
                 return
             }
-            let selected = items.firstIndex { $0.row == previousRow } ?? 0
+            let preferredRow = completion?.preferredRow ?? previous?.preferredRow
+            let preferred = preferredRow.flatMap { choice in items.firstIndex { $0.row == choice } }
+            let selected = preferred ?? 0
             completionExpiry?.cancel()
             completionExpiry = nil
             let current = Completion(context: state, caret: caret, range: range, items: items,
-                                     isIncomplete: result?.isIncomplete == true, selected: selected, path: path)
+                                     isIncomplete: result?.isIncomplete == true, selected: selected,
+                                     manuallySelected: preferred != nil, path: path)
             completion = current
             choices.update(current.rows, selected: selected, pending: false, pathCompletion: path != nil)
             updateCompletionDocumentation()
@@ -940,7 +947,7 @@ final class EditorLanguageAssistance {
         let ranked = items.enumerated().compactMap { index, item -> (Int, String, Int, Candidate)? in
             let rank = matchRank(for: item.filterText, prefix: prefix)
             guard rank < 3 else { return nil }
-            return (rank, item.sortText ?? "", index, item)
+            return (rank, item.sortText ?? item.label, index, item)
         }
         return ranked.sorted { ($0.0, $0.1, $0.2) < ($1.0, $1.1, $1.2) }.map(\.3)
     }
