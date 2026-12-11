@@ -59,7 +59,6 @@ struct LSPCapabilities: Decodable, Sendable {
     let hover: Bool
     let documentHighlight: Bool
     let semanticTokens: LSPSemanticTokenOptions?
-    let inlayHints: Bool
     let documentSymbols: Bool
     let workspaceSymbols: Bool
     let rename: Bool
@@ -76,7 +75,7 @@ struct LSPCapabilities: Decodable, Sendable {
     private enum CodingKeys: String, CodingKey {
         case definitionProvider, referencesProvider, hoverProvider, textDocumentSync, positionEncoding
         case documentHighlightProvider, documentSymbolProvider, workspaceSymbolProvider, renameProvider, semanticTokensProvider
-        case codeActionProvider, completionProvider, signatureHelpProvider, documentFormattingProvider, inlayHintProvider
+        case codeActionProvider, completionProvider, signatureHelpProvider, documentFormattingProvider
     }
 
     private struct SyncOptions: Decodable {
@@ -100,7 +99,6 @@ struct LSPCapabilities: Decodable, Sendable {
         hover = supports(.hoverProvider)
         documentHighlight = supports(.documentHighlightProvider)
         semanticTokens = try? values.decode(LSPSemanticTokenOptions.self, forKey: .semanticTokensProvider)
-        inlayHints = supports(.inlayHintProvider)
         documentSymbols = supports(.documentSymbolProvider)
         workspaceSymbols = supports(.workspaceSymbolProvider)
         let actionKinds = (try? values.decode(CodeActionOptions.self, forKey: .codeActionProvider))?.codeActionKinds
@@ -162,7 +160,7 @@ final class LanguageServerConnection: @unchecked Sendable {
         case initialize, definition(Int), references(Int, Bool), hover(Int)
         case leanConnect(URL), leanGoal(LeanGoalMethod, offset: Int, session: String)
         case documentHighlight(Int), documentSymbols, workspaceSymbols(String)
-        case semanticTokensFull, semanticTokensDelta(String), semanticTokensRange(NSRange?), inlayHints
+        case semanticTokensFull, semanticTokensDelta(String), semanticTokensRange(NSRange?)
         case codeActions(LSPQuickFixContext)
         case prepareRename(Int), rename(Int, String)
         case completion(Int, String?, Bool), resolveCompletion(Data), signatureHelp(Int, LSPSignatureContext)
@@ -180,7 +178,6 @@ final class LanguageServerConnection: @unchecked Sendable {
             case .semanticTokensFull: "textDocument/semanticTokens/full"
             case .semanticTokensDelta: "textDocument/semanticTokens/full/delta"
             case .semanticTokensRange: "textDocument/semanticTokens/range"
-            case .inlayHints: "textDocument/inlayHint"
             case .documentSymbols: "textDocument/documentSymbol"
             case .workspaceSymbols: "workspace/symbol"
             case .codeActions: "textDocument/codeAction"
@@ -289,7 +286,6 @@ final class LanguageServerConnection: @unchecked Sendable {
     private let environment: [String: String]
     private let onFailure: @Sendable (String) -> Void
     private let onSemanticTokensRefresh: @Sendable () -> Void
-    private let onInlayHintsRefresh: @Sendable () -> Void
     let progress: AsyncStream<[LSPWorkDoneActivity]>
     private let progressUpdates: AsyncStream<[LSPWorkDoneActivity]>.Continuation
     let diagnostics: AsyncStream<LSPDiagnosticUpdate>
@@ -320,7 +316,6 @@ final class LanguageServerConnection: @unchecked Sendable {
 
     init(server: LanguageServer, executable: URL, arguments: [String], root: URL, environment: [String: String],
          onSemanticTokensRefresh: @escaping @Sendable () -> Void = {},
-         onInlayHintsRefresh: @escaping @Sendable () -> Void = {},
          onFailure: @escaping @Sendable (String) -> Void) {
         self.server = server
         self.executable = executable
@@ -329,7 +324,6 @@ final class LanguageServerConnection: @unchecked Sendable {
         self.environment = environment
         self.onFailure = onFailure
         self.onSemanticTokensRefresh = onSemanticTokensRefresh
-        self.onInlayHintsRefresh = onInlayHintsRefresh
         (progress, progressUpdates) = AsyncStream.makeStream(bufferingPolicy: .bufferingNewest(1))
         (diagnostics, diagnosticUpdates) = AsyncStream.makeStream()
         decoder.userInfo[LSPDocumentURI.serverKey] = server
@@ -497,17 +491,6 @@ final class LanguageServerConnection: @unchecked Sendable {
             guard let index = self.index, self.document?.revision == snapshot.revision else { throw CancellationError() }
             return ranges.compactMap { index.nsRange($0, clampingColumns: false) }
         }
-    }
-
-    @concurrent func inlayHints(in snapshot: LSPDocument) async throws -> [LSPInlayHint] {
-        let response = try await request(.inlayHints, document: snapshot)
-        try Task.checkCancellation()
-        let hints = try JSONDecoder().decode(Reply<[LSPInlayHintResponse]>.self, from: response).result ?? []
-        let index = try await onQueue {
-            guard let index = self.index, self.document?.revision == snapshot.revision else { throw CancellationError() }
-            return index
-        }
-        return hints.compactMap { $0.hint(in: index, language: snapshot.language) }.sorted { $0.offset < $1.offset }
     }
 
     func documentSymbols(in snapshot: LSPDocument) async throws -> [LSPSymbol] {
@@ -709,7 +692,6 @@ final class LanguageServerConnection: @unchecked Sendable {
                                "isPreferredSupport": true],
                 "hover": ["contentFormat": ["markdown", "plaintext"]],
                 "documentSymbol": ["hierarchicalDocumentSymbolSupport": true],
-                "inlayHint": ["dynamicRegistration": false],
                 "semanticTokens": [
                     "requests": ["full": ["delta": true], "range": true],
                     "tokenTypes": LSPSemanticTokens.tokenTypes,
@@ -743,7 +725,7 @@ final class LanguageServerConnection: @unchecked Sendable {
                 "general": ["positionEncodings": ["utf-16"]],
                 "window": ["workDoneProgress": true],
                 "workspace": ["workspaceFolders": true, "workspaceEdit": ["documentChanges": true],
-                              "semanticTokens": ["refreshSupport": true], "inlayHint": ["refreshSupport": true]],
+                              "semanticTokens": ["refreshSupport": true]],
                 "textDocument": textDocument
             ]
             if server == .lean { clientCapabilities["lean"] = ["silentDiagnosticSupport": true, "rpcWireFormat": "v1"] as [String: Any] }
@@ -753,15 +735,6 @@ final class LanguageServerConnection: @unchecked Sendable {
                 "capabilities": clientCapabilities
             ]
             if server == .sourceKit { params["initializationOptions"] = ["reportSyntacticHighlightInSemanticTokens": true] }
-            if server == .zigAnalyzer {
-                params["initializationOptions"] = ["inlay_hints": [
-                    "exclude_single_argument": false, "hide_redundant_param_names": false, "field_types": false,
-                ]]
-            }
-            if server == .zls {
-                params["initializationOptions"] = ["inlay_hints_exclude_single_argument": false,
-                                                   "inlay_hints_show_struct_literal_field_type": false]
-            }
             if server == .odin { params["initializationOptions"] = ["enable_semantic_tokens": true] }
             return params
         }
@@ -796,10 +769,6 @@ final class LanguageServerConnection: @unchecked Sendable {
         case .semanticTokensRange(let visible):
             guard let index else { throw LSPFailure.invalidPosition }
             params["range"] = (visible.map(index.semanticRequestRange) ?? index.fullRange).parameters
-            return params
-        case .inlayHints:
-            guard let index else { throw LSPFailure.invalidPosition }
-            params["range"] = index.fullRange.parameters
             return params
         case .definition(let value), .references(let value, _), .hover(let value), .documentHighlight(let value),
              .prepareRename(let value), .rename(let value, _), .completion(let value, _, _),
@@ -996,9 +965,6 @@ final class LanguageServerConnection: @unchecked Sendable {
             } else if method == "workspace/semanticTokens/refresh" {
                 try send(["id": id, "result": NSNull()])
                 if !stopping { onSemanticTokensRefresh() }
-            } else if method == "workspace/inlayHint/refresh" {
-                try send(["id": id, "result": NSNull()])
-                if !stopping { onInlayHintsRefresh() }
             } else if method == "window/workDoneProgress/create" {
                 if let request = try? decoder.decode(Parameters<ProgressToken>.self, from: data) {
                     if !stopping, !workDone.contains(where: { $0.token == request.params.token }) {

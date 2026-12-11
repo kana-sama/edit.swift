@@ -413,17 +413,6 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
         app.workspaceHighlighting.isEnabled(layer, in: folderURL)
     }
 
-    var areInlayHintsEnabled: Bool { app.workspaceInlayHints.isEnabled(in: folderURL) }
-
-    func toggleInlayHints() {
-        guard canChangeWorkspaceSettings else { return }
-        let folder = folderURL?.standardizedFileURL
-        app.workspaceInlayHints.toggle(in: folder)
-        for document in app.documents where document.folderURL?.standardizedFileURL == folder {
-            document.languageFeatures.updateInlayHints()
-        }
-    }
-
     func toggleHighlighting(_ layer: HighlightingLayer) {
         guard canChangeWorkspaceSettings else { return }
         let folder = folderURL?.standardizedFileURL
@@ -2924,7 +2913,6 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
         editor.preferredLineEnding = format.lineEnding
         editor.resetMultiCarets()
         syntaxHighlighting?.prepareForBufferReplacement()
-        languageFeatures.resetInlayHints(replacingBuffer: true)
         editor.testCodeLens?.reset()
         editor.bracketNavigation.reset()
         editor.occurrenceHighlighting.reset()

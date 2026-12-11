@@ -16,8 +16,6 @@ Edit ranks comparable [workspace symbol matches](features/lsp-symbol-navigation/
 
 Edit uses full [semantic token results](features/lsp-highlighting/spec.md) for scrolling and a concurrent visible-range preview for large Zig files with a range provider. It also supports range-only providers and deltas. Every server’s `variable` tokens use the parameter color.
 
-[Inlay hints](features/lsp-inlay-hints/spec.md) use the advertised provider and workspace refresh when available. Display inferred bindings and grouped call signatures beside source rows.
-
 Edit [underlines published errors and warnings and shows their messages after the affected lines](features/lsp-diagnostics/spec.md). While the server checks an edit, these marks briefly follow the surviving text.
 The [Worktree marks files and collapsed folders with published errors](features/lsp-worktree-diagnostics/spec.md).
 
@@ -34,8 +32,6 @@ The [Format on Save switch](features/format-on-save/spec.md) runs document forma
 | [`textDocument/semanticTokens/full`][lsp-semantictokens-fullrequest]         | ✅     | ✅            | ✅         | ✅     | ❌     | ✅      |
 | [`textDocument/semanticTokens/range`][lsp-semantictokens-rangerequest]       | ✅     | ✅            | ✅         |       | ❌     |        |
 | [`workspace/semanticTokens/refresh`][lsp-semantictokens-refreshrequest]      | ✅     | ✅            | ✅         | ❌     | ❌     | ✅      |
-| [`textDocument/inlayHint`][lsp-inlayhint]                                    | ✅     | ✅            | ✅         | ✅     | ✅     | ✅      |
-| [`workspace/inlayHint/refresh`][lsp-ws-inlayhint-refresh]                    | ✅     | ✅            | ❌         | ❌     | ✅     | ✅      |
 | [`textDocument/documentSymbol`][lsp-documentsymbol]                          | ✅     | ✅            | ✅         | ✅     | ✅     | ✅      |
 | [`workspace/symbol`][lsp-ws-symbol]                                          | ✅     | ✅            | ✅         | ✅     | ✅     | ✅      |
 | [`textDocument/hover`][lsp-hover]                                            | ✅     | ✅            | ✅         | ✅     | ✅     | ✅      |
@@ -62,6 +58,8 @@ The [Format on Save switch](features/format-on-save/spec.md) runs document forma
 | [`textDocument/prepareTypeHierarchy`][lsp-preparetypehierarchy]              | ❌     | ❌            |           | ❌     |       | ❌      |
 | [`typeHierarchy/supertypes`][lsp-typehierarchy-supertypes]                   | ❌     | ❌            |           | ❌     |       | ❌      |
 | [`typeHierarchy/subtypes`][lsp-typehierarchy-subtypes]                       | ❌     | ❌            |           | ❌     |       | ❌      |
+| [`textDocument/inlayHint`][lsp-inlayhint]                                    |       |              |           |       |       |        |
+| [`workspace/inlayHint/refresh`][lsp-ws-inlayhint-refresh]                    |       |              | ❌         | ❌     |       |        |
 | [`inlayHint/resolve`][lsp-inlayhint-resolve]                                 | ❌     | ❌            |           | ❌     | ❌     | ❌      |
 | [`textDocument/codeLens`][lsp-codelens]                                      | ❌     | ❌            |           | ❌     |       | ❌      |
 | [`textDocument/foldingRange`][lsp-foldingrange]                              |       |              |           | ❌     |       |        |
@@ -106,6 +104,8 @@ The [Format on Save switch](features/format-on-save/spec.md) runs document forma
 | [`textDocument/didRename`][lsp-didrename]                                    | ❌     | ❌            | ❌         | ❌     | ❌     | ❌      |
 | [`window/showMessageRequest`][lsp-win-showmessagerequest]                    | ❌     | ❌            | ❌         | ❌     | ❌     | ❌      |
 | [`window/showDocument`][lsp-win-showdocument]                                | ❌     | ❌            | ❌         | ❌     | ❌     | ❌      |
+
+The inlay hint rows record server capabilities for completeness. Edit intentionally omits these hints.
 
 SourceKit-LSP advertises `textDocument/declaration` for C-family languages. Its Swift handler reports that the method is unsupported. To enable Swift on-type formatting, opt in to `on-type-formatting`. [Swift declaration handler][swift-service] · [SourceKit-LSP configuration][swift-config]
 
@@ -158,7 +158,6 @@ Method names above use the audited toolchain’s spelling. Newer releases add th
 - [x] Expand OLS postfix completions for loops, switches and calls, including the caret position and indentation. [Edit specification](features/odin-lsp/spec.md)
 - [x] Discover Odin projects from ols.json and launch the OLS executable on PATH. [Edit specification](features/odin-lsp/spec.md)
 - [x] Display full-document semantic tokens when OLS enables them. [Edit specification](features/odin-lsp/spec.md)
-- [x] Show inlay hints from OLS when advertised. [Edit specification](features/lsp-inlay-hints/spec.md) · [OLS configuration][ols-config]
 - [x] Send `textDocument/didSave` with the saved text when requested and show Odin compiler diagnostics from OLS. [Edit specification](features/odin-lsp/spec.md)
 - [ ] Expose checker profiles. [OLS configuration][ols-config]
 

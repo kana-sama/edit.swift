@@ -102,7 +102,6 @@ extension EditorTextView {
             setSelectedRange(primary)
         }
         multiCaret.isApplying = false
-        inlayHints.selectionDidChange()
         occurrenceHighlighting.selectionChanged(occurrenceSession: occurrenceSession)
         requestLineRefresh()
     }

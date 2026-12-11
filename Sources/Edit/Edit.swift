@@ -111,7 +111,6 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
     lazy var fileIndentation = FileIndentationOverrides(defaults: isAgentCheck ? nil : .standard)
     lazy var workspaceLanguageServers = WorkspaceLanguageServers(defaults: isAgentCheck ? nil : .standard)
     lazy var workspaceHighlighting = WorkspaceHighlighting(defaults: isAgentCheck ? nil : .standard)
-    lazy var workspaceInlayHints = WorkspaceInlayHints(defaults: isAgentCheck ? nil : .standard)
     lazy var workspaceFormatOnSave = WorkspaceFormatOnSave(defaults: isAgentCheck ? nil : .standard)
     lazy var workspaceFindPreferences = WorkspaceFindPreferences(defaults: isAgentCheck ? nil : .standard)
     lazy var workspacePanelLayouts = WorkspacePanelLayouts(directory: storageFolder.appending(path: "WorkspacePanels", directoryHint: .isDirectory))
@@ -944,7 +943,6 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
     @objc func toggleWordWrap(_ sender: Any?) { activeDocument?.toggleWordWrap() }
     @objc func toggleFormatOnSave(_ sender: Any?) { activeDocument?.toggleFormatOnSave() }
     @objc func toggleLSPHighlight(_ sender: Any?) { activeDocument?.toggleHighlighting(.lsp) }
-    @objc func toggleInlayHints(_ sender: Any?) { activeDocument?.toggleInlayHints() }
     @objc func toggleTreeSitterHighlight(_ sender: Any?) { activeDocument?.toggleHighlighting(.treeSitter) }
 
     @objc func nextDiagnosticError(_ sender: Any?) { activeDocument?.titleBar.errorNavigation?.navigate(by: 1) }
@@ -1081,9 +1079,6 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
             return activeDocument?.canToggleWordWrap ?? false
         case #selector(toggleFormatOnSave(_:)):
             (item as? NSMenuItem)?.state = activeDocument?.isFormatOnSaveEnabled == true ? .on : .off
-            return activeDocument?.canChangeWorkspaceSettings ?? false
-        case #selector(toggleInlayHints(_:)):
-            (item as? NSMenuItem)?.state = activeDocument?.areInlayHintsEnabled == true ? .on : .off
             return activeDocument?.canChangeWorkspaceSettings ?? false
         case #selector(toggleLSPHighlight(_:)), #selector(toggleTreeSitterHighlight(_:)):
             let layer: HighlightingLayer = item.action == #selector(toggleLSPHighlight(_:)) ? .lsp : .treeSitter
@@ -2025,7 +2020,6 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
         view.addItem(.separator())
         view.addCommand("Toggle Word Wrap", #selector(toggleWordWrap(_:))).target = self
         view.addCommand("Toggle LSP Highlight", #selector(toggleLSPHighlight(_:))).target = self
-        view.addCommand("Toggle Inlay Hints", #selector(toggleInlayHints(_:))).target = self
         view.addCommand("Toggle Tree-sitter Highlight", #selector(toggleTreeSitterHighlight(_:))).target = self
         view.addCommand("Increase Text Size", #selector(EditorTextView.increaseTextSize(_:)), "=")
         view.addCommand("Decrease Text Size", #selector(EditorTextView.decreaseTextSize(_:)), "-")
@@ -2222,10 +2216,6 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
                 try self.checkWindow(window, screenshot: target(suffix))
             } captureControl: { view, suffix in
                 try self.captureCheckView(view, screenshot: target(suffix))
-            }
-        case "lsp-inlay":
-            try await LanguageServerCheck.checkInlayHints(in: self, document: document) { window in
-                try self.checkWindow(window, screenshot: screenshot)
             }
         case "lsp-swift":
             try await SourceKitLSPCheck.run(in: self, document: document) { view, suffix in
