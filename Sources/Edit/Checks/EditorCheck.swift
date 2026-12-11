@@ -301,8 +301,17 @@ enum EditorCheck {
         setBuffer("a\nb\nc", length: 3)
         edit { editor.insertTab(nil) }
         try expect(editor.string == "    a\n    b\nc", "Tab indents selected lines")
+        let indentedSelection = editor.selectedRange()
         edit { editor.insertBacktab(nil) }
-        try expect(editor.string == "a\nb\nc", "Shift-Tab restores selected lines")
+        let outdentedSelection = NSRange(location: 0, length: 3)
+        try expect(editor.string == "a\nb\nc" && editor.selectedRange() == outdentedSelection,
+                   "Shift-Tab restores selected lines and keeps them selected")
+        undo.undo()
+        try expect(editor.string == "    a\n    b\nc" && editor.selectedRange() == indentedSelection,
+                   "one Undo restores the indentation and selection across both lines")
+        undo.redo()
+        try expect(editor.string == "a\nb\nc" && editor.selectedRange() == outdentedSelection,
+                   "Redo removes both indents and keeps the selection")
         edit { editor.moveLinesDown(nil) }
         try expect(editor.string == "c\na\nb", "move block below final line without newline")
         try expect(editor.selectedRange() == NSRange(location: 2, length: 3), "move retains selection")

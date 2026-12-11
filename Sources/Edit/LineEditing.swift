@@ -36,41 +36,6 @@ enum LineEditing {
         let number: Int
     }
 
-    static func indent(_ text: NSString, selection: NSRange, outdent: Bool, settings: Indentation) -> Edit? {
-        guard let block = affectedLines(in: text, selection: selection) else { return nil }
-
-        var replacement = ""
-        var selectionStart = selection.location
-        var selectionEnd = NSMaxRange(selection)
-        var lineStart = block.start
-        var changed = false
-        let unit = outdent ? "" : settings.whitespace(to: settings.width)
-        let added = unit.utf16.count
-        repeat {
-            let line = line(at: lineStart, in: text)
-            let removed = outdent ? outdentLength(in: line, text: text, width: settings.width) : 0
-            replacement += unit
-            replacement += text.substring(with: NSRange(location: line.start + removed, length: line.range.length - removed))
-
-            if selection.location >= line.start {
-                selectionStart += added - min(removed, selection.location - line.start)
-            }
-            if NSMaxRange(selection) >= line.start {
-                selectionEnd += added - min(removed, NSMaxRange(selection) - line.start)
-            }
-
-            changed = changed || removed > 0 || added > 0
-            lineStart = line.end
-        } while lineStart < block.end
-
-        guard changed else { return nil }
-        return Edit(
-            range: block.range,
-            replacement: replacement,
-            selection: NSRange(location: selectionStart, length: selectionEnd - selectionStart)
-        )
-    }
-
     static func insertLine(_ text: NSString, selection: NSRange, above: Bool) -> Edit? {
         guard selection.location >= 0, selection.location <= text.length else { return nil }
 

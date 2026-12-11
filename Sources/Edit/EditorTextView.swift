@@ -432,7 +432,7 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
             let edit = LineEditing.tab(in: text, at: selection.location, settings: indentationSettings, language: syntaxLanguage)
             replace(edit.range, with: edit.text, coalesce: true)
         } else {
-            apply(LineEditing.indent(text, selection: selection, outdent: false, settings: indentationSettings))
+            changeLineIndentation(outdent: false)
         }
     }
 
@@ -470,9 +470,7 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
 
     @objc func indentLines(_ sender: Any?) {
         guard prepareProjectedLineCommand() else { return }
-        if editMultipleLines(.indent(outdent: false)) { return }
-        guard let text = textStorage?.mutableString else { return }
-        apply(LineEditing.indent(text, selection: selectedRange(), outdent: false, settings: indentationSettings))
+        changeLineIndentation(outdent: false)
     }
 
     @objc func toggleLineComments(_ sender: Any?) {
@@ -487,9 +485,17 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
 
     @objc func outdentLines(_ sender: Any?) {
         guard prepareProjectedLineCommand() else { return }
-        if editMultipleLines(.indent(outdent: true)) { return }
-        guard let text = textStorage?.mutableString else { return }
-        apply(LineEditing.indent(text, selection: selectedRange(), outdent: true, settings: indentationSettings))
+        changeLineIndentation(outdent: true)
+    }
+
+    private func changeLineIndentation(outdent: Bool) {
+        if editMultipleLines(.indent(outdent: outdent)) { return }
+        guard !hasMarkedText(), let text = textStorage?.mutableString else { return }
+        let selections = [selectedRange()]
+        let edits = MultiCaretEditing.indentation(in: text, for: selections, outdent: outdent, settings: indentationSettings)
+        if let edit = edits.first, edit.range.location == text.length,
+           insertInEmptyConflictSnapshot(edit.text, at: edit.range) { return }
+        applyMultiEdits(edits, selections: MultiCaretEditing.mapped(selections, after: edits))
     }
 
     @objc func moveLinesUp(_ sender: Any?) {

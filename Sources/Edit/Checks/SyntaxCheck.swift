@@ -209,12 +209,14 @@ enum SyntaxCheck {
             var nearbyToken: (spelling: String, color: SyntaxColor)? = nil
             var appendCode: String? = nil
             var bold = false
+            var outdent: String? = nil
         }
         var fixtures = [
             Fixture(filename: "Count.json", language: .json, prefix: "{\n  \"count\": ", initial: "42",
                     suffix: "\n}\n", typed: ["3"], color: .number, comment: nil),
-            Fixture(filename: "Function.c", language: .c, prefix: "int ", initial: "read",
-                    suffix: "(void) { return 42; }\n", typed: ["V", "2"], color: .function, comment: ("// ", 4)),
+            Fixture(filename: "Function.c", language: .c, prefix: "    int ", initial: "read",
+                    suffix: "(void) { return 42; }\n", typed: ["V", "2"], color: .function, comment: ("// ", 4),
+                    outdent: "    "),
             Fixture(filename: "Class.cpp", language: .cpp, prefix: "namespace shapes { class ", initial: "Circle",
                     suffix: " {}; }\n", typed: ["3", "D"], color: .type, comment: nil),
             Fixture(filename: "Keys.clj", language: .clojure, prefix: "{", initial: ":item",
@@ -285,13 +287,13 @@ enum SyntaxCheck {
                     suffix: "\n", typed: ["r", "i", "n", "t", "f"], color: .function, comment: ("# ", 0)),
             Fixture(filename: "heredoc.bash", language: .shell, prefix: "cat <<'EOF'\nfirst\n", initial: "café",
                     suffix: "\nlast\nEOF\n", typed: ["s"], color: .string, comment: nil),
-            Fixture(filename: "Example.swift", language: .swift, prefix: "// café\nfunc ", initial: "café",
-                    suffix: "() {}\n", typed: ["N", "o", "w"], color: .function, comment: ("// ", 5)),
+            Fixture(filename: "Example.swift", language: .swift, prefix: "// café\n    func ", initial: "café",
+                    suffix: "() {}\n", typed: ["N", "o", "w"], color: .function, comment: ("// ", 5), outdent: "    "),
             Fixture(filename: "Empty.rb", language: .ruby, prefix: "", initial: "",
                     suffix: "", typed: ["b", "r"], color: .function, comment: nil),
-            Fixture(filename: "Example.ODIN", language: .odin, prefix: "package example\n\n",
+            Fixture(filename: "Example.ODIN", language: .odin, prefix: "package example\n\n\t",
                     initial: "caféNow", suffix: " :: proc() {}\n", typed: ["_", "2"], color: .function,
-                    comment: ("// ", 0), typingOffset: 2),
+                    comment: ("// ", 0), typingOffset: 2, outdent: "\t"),
             Fixture(filename: "LocalName.odin", language: .odin, prefix: "package example\n\nmain :: proc() {\n    ",
                     initial: "child_loc", suffix: " := 213\n}\n", typed: ["_", "x"], color: .plain,
                     comment: nil, typingOffset: 4, nearbyToken: ("213", .number)),
@@ -378,8 +380,9 @@ enum SyntaxCheck {
             Fixture(filename: "String.zig", language: .zig, prefix: "const value = ", initial: "",
                     suffix: ";\nconst next = 1;\n", typed: ["\"", "h", "e", "l", "l", "o", "\""],
                     color: .string, comment: nil),
-            Fixture(filename: "Number.zig", language: .zig, prefix: "const value = ", initial: "123",
-                    suffix: ";\n", typed: ["4", "5"], color: .number, comment: ("// ", "const value = ".utf16.count)),
+            Fixture(filename: "Number.zig", language: .zig, prefix: "    const value = ", initial: "123",
+                    suffix: ";\n", typed: ["4", "5"], color: .number, comment: ("// ", "const value = ".utf16.count),
+                    outdent: "    "),
             Fixture(filename: "Comment.zig", language: .zig, prefix: "// ", initial: "café",
                     suffix: "\nconst value = 1;\n", typed: ["s"], color: .comment, comment: nil),
             Fixture(filename: "Multiline.zig", language: .zig, prefix: "const value =\n\\\\first\n\\\\", initial: "second",
@@ -481,6 +484,25 @@ enum SyntaxCheck {
 
             if token.length > 0 { try expect(fixture.color, "opening frame") }
             try captureEdit?(document.scrollView.contentView, "starting")
+            if expiresForegroundParse, let outdent = fixture.outdent {
+                try await checkEdit(fixture.color) {
+                    let original = source as NSString
+                    let indent = original.range(of: outdent, options: .backwards, range: NSRange(location: 0, length: start))
+                    guard indent.location != NSNotFound else { throw Failure("Missing the indent in \(fixture.filename).") }
+                    editor.setIndentation(.standard)
+                    window.makeFirstResponder(editor)
+                    editor.setCaretSelections([NSRange(location: caret, length: 0)], record: false)
+                    editor.insertBacktab(nil)
+                    caret -= indent.length
+                    token.location -= indent.length
+                    guard editor.string == original.replacingCharacters(in: indent, with: ""),
+                          editor.selectedRange() == NSRange(location: caret, length: 0) else {
+                        throw Failure("Shift-Tab in \(fixture.filename) left \(editor.string.debugDescription) " +
+                                      "with selection \(editor.selectedRange()), expected caret \(caret).")
+                    }
+                    try expect(fixture.color, "Shift-Tab first edited frame")
+                }
+            }
             func type(_ character: String) {
                 editor.setSelectedRange(NSRange(location: caret, length: 0))
                 editor.insertText(character, replacementRange: NSRange(location: NSNotFound, length: 0))
