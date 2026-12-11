@@ -93,7 +93,10 @@ enum PlaydateCheck {
         guard layout.preview.gameTitle == "build/Orbit.pdx" else { throw Failure("Show the selected project-relative path.") }
         layout.session.device.onLog?("Game started: Orbit")
         document.togglePanel(layout.panel.dock)
-        guard layout.preview.window == nil, layout.logs.window == nil, layout.shell.process.running else {
+        let editor = document.editorContentView
+        let exposed = editor.convert(editor.safeAreaRect, to: nil)
+        guard !document.isPanelVisible(.right), exposed.maxX >= document.window.contentLayoutRect.maxX - 2,
+              layout.shell.process.running, layout.shell.process.shellPid == pid else {
             throw Failure("Hide all three frames while keeping the shell alive.")
         }
         layout.session.device.onLog?("Display ready")
