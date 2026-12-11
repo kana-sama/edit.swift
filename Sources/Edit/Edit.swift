@@ -593,6 +593,15 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
         if !isAgentCheck { document.present() }
     }
 
+    @objc func revealDataLocation(_ sender: NSMenuItem) {
+        guard let url = sender.representedObject as? URL, !isAgentCheck else { return }
+        if FileManager.default.fileExists(atPath: url.path) {
+            NSWorkspace.shared.activateFileViewerSelecting([url])
+        } else {
+            NSWorkspace.shared.open(url.deletingLastPathComponent())
+        }
+    }
+
     @objc func showAbout(_ sender: Any?) {
         let panel = aboutPanel ?? AboutEditPanel()
         aboutPanel = panel
@@ -1097,7 +1106,7 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
             return activeDocument.map { $0.window.attachedSheet == nil } ?? false
         case #selector(showLanguageModes(_:)), #selector(showDocumentSymbols(_:)):
             return activeDocument.map { $0.hasTextDocument && $0.window.attachedSheet == nil } ?? false
-        case #selector(newWindow(_:)), #selector(showAbout(_:)): return true
+        case #selector(newWindow(_:)), #selector(showAbout(_:)), #selector(revealDataLocation(_:)): return true
         case #selector(hotSwapEdit(_:)), #selector(restartEdit(_:)): return canRunEditorActions
         case #selector(openDocument(_:)):
             return openFilePanel?.isOpening == true || activeDocument?.canReplaceBuffer == true
@@ -1918,6 +1927,22 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
         appMenu.delegate = self
         appMenu.autoenablesItems = false
         appMenu.addCommand("About Edit", #selector(showAbout(_:))).target = self
+        appMenu.addItem(.separator())
+        let locations = NSMenu(title: "Show Edit Data in Finder")
+        let preferencesFolder = isAgentCheck ? storageFolder : URL.libraryDirectory.appending(path: "Preferences")
+        let preferences = preferencesFolder.appending(path: "\(Bundle.main.bundleIdentifier!).plist")
+        for (id, title, url) in [
+            ("support", "Application Support", storageFolder),
+            ("preferences", "Preferences", preferences),
+            ("zig-tests", "Zig Test Cache", ZigTestCache.location(isolated: isAgentCheck))
+        ] {
+            let item = locations.addCommand(title, #selector(revealDataLocation(_:)))
+            item.identifier = .init("edit-data." + id)
+            item.target = self
+            item.representedObject = url
+            item.toolTip = url.path
+        }
+        appMenu.addItem(withTitle: locations.title, action: nil, keyEquivalent: "").submenu = locations
         appMenu.addItem(.separator())
         appMenu.addCommand("Hot Swap Edit", #selector(hotSwapEdit(_:))).target = self
         appMenu.addCommand("Restart Edit", #selector(restartEdit(_:))).target = self

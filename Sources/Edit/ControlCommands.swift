@@ -287,6 +287,9 @@ struct ControlCommand {
             if prefix == "Window",
                action != #selector(NSWindow.performMiniaturize(_:)),
                action != #selector(NSWindow.performZoom(_:)) { return [] }
+            if action == #selector(Edit.revealDataLocation(_:)), let id = item.identifier {
+                return [ControlCommand(id: id.rawValue, title: "Show \(item.title) in Finder", item: item)]
+            }
             let assistance = isLanguageAssistanceCommand(action)
             let title: String
             if action == #selector(Edit.toggleFormatOnSave(_:)) {

@@ -97,14 +97,21 @@ enum EditorCheck {
             throw Failure("find the application menu")
         }
         application.update()
-        try expect(application.items.map(\.title) == ["About Edit", "", "Hot Swap Edit", "Restart Edit", "Quit Edit"] &&
+        try expect(application.items.map(\.title) == ["About Edit", "", "Show Edit Data in Finder", "", "Hot Swap Edit", "Restart Edit", "Quit Edit"] &&
                    application.items[1].isSeparatorItem,
                    "keep system editing commands out of the application menu")
         let commands = ControlCommand.fromMenu(menu)
         try expect(commands.contains { $0.title == "Hot Swap Edit" && $0.item.action == #selector(Edit.hotSwapEdit(_:)) } &&
                    commands.contains { $0.title == "Restart Edit" && $0.item.action == #selector(Edit.restartEdit(_:)) },
                    "expose separate application actions in Command Mode")
-        let quit = application.items[4]
+        guard let locations = application.item(withTitle: "Show Edit Data in Finder")?.submenu, let quit = application.items.last,
+              let profile = ProcessInfo.processInfo.environment["TMPDIR"] else { throw Failure("find Edit's storage locations") }
+        let root = URL(filePath: profile, directoryHint: .isDirectory).standardizedFileURL
+        let targets = locations.items.compactMap { ($0.representedObject as? URL)?.standardizedFileURL }
+        try expect(targets == [root, root.appending(path: "\(Bundle.main.bundleIdentifier!).plist"), ZigTestCache.location(isolated: true).standardizedFileURL] &&
+                   locations.items.allSatisfy { $0.target === app && $0.action == #selector(Edit.revealDataLocation(_:)) } &&
+                   Set(commands.filter { $0.item.action == #selector(Edit.revealDataLocation(_:)) }.map(\.id)).count == 3,
+                   "offer the actual app data, preference file and test cache separately in Finder and Control")
         try expect(quit.isEnabled && quit.action == #selector(NSApplication.terminate(_:)) &&
                    quit.keyEquivalent == "q" && quit.keyEquivalentModifierMask == .command, "keep Command-Q active")
         application.performActionForItem(at: 0)
