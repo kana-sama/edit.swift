@@ -306,10 +306,25 @@ enum LSPDiagnosticsCheck {
         }
         try require(button.frame.minX > row.bounds.maxX && abs(button.frame.midY - row.bounds.midY) < 2,
                     "keep the quick fix outside the source on the same row")
+        var menu: NSMenu?
+        editor.quickFixLens.presentMenuForCheck = { menu = $0 }
+        defer { editor.quickFixLens.presentMenuForCheck = nil }
+        let originalSelections = editor.caretSelections
         button.performClick(nil)
-        try require(editor.string == fixed, "apply the ZLS replacement to the buffer")
+        guard let dismissed = menu, dismissed.items.map(\.title) == ["use 'const'"] else {
+            throw Failure(detail: "show the server title even for a single ZLS fix")
+        }
+        try require(editor.string == source, "opening the quick fix menu preserves the source")
+        menu = nil
         button.performClick(nil)
-        try require(editor.string == fixed, "ignore an obsolete quick fix after the document revision changes")
+        guard let reopened = menu, reopened !== dismissed else { throw Failure(detail: "reopen a dismissed quick fix menu") }
+        try require(editor.string == source && editor.caretSelections == originalSelections,
+                    "dismissing the menu preserves the source and selection")
+        reopened.performActionForItem(at: 0)
+        try require(editor.string == fixed, "apply the ZLS replacement after choosing its title")
+        dismissed.performActionForItem(at: 0)
+        button.performClick(nil)
+        try require(menu === reopened && editor.string == fixed, "ignore obsolete quick fix menus and lenses after editing")
         editor.undoManager?.undo()
         try require(editor.string == source, "restore the original source with one Undo")
         editor.undoManager?.redo()

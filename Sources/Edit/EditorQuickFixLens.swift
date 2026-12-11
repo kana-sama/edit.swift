@@ -9,9 +9,12 @@ final class EditorQuickFixLens: NSObject {
     private var ends: [Int] = []
     private var fixes: [Int: [LSPQuickFix]] = [:]
     private var buttons: [Int: NSButton] = [:]
-    private var widths: [Bool: CGFloat] = [:]
+    private var buttonWidth: CGFloat = 0
     private var request: Task<Void, Never>?
     private static let gap: CGFloat = 8
+#if EDIT_AGENT_CHECKS
+    var presentMenuForCheck: ((NSMenu) -> Void)?
+#endif
 
     init(editor: EditorTextView) { self.editor = editor }
 
@@ -87,15 +90,14 @@ final class EditorQuickFixLens: NSObject {
     }
 
     private func makeButton(at end: Int, choices: [LSPQuickFix]) -> NSButton {
-        let button = NSButton(title: choices.count > 1 ? "Quick Fix ▾" : "Quick Fix",
-                              target: self, action: #selector(activate(_:)))
+        let button = NSButton(title: "Quick Fix ▾", target: self, action: #selector(activate(_:)))
         button.identifier = .init("Edit.QuickFix")
         button.tag = end
         button.bezelStyle = .inline
         button.controlSize = .small
         button.refusesFirstResponder = true
         button.toolTip = choices.map(\.title).joined(separator: "\n")
-        widths[choices.count > 1] = ceil(button.fittingSize.width)
+        buttonWidth = ceil(button.fittingSize.width)
         editor.includeQuickFixWidth(at: end)
         editor.addSubview(button)
         buttons[end] = button
@@ -109,13 +111,12 @@ final class EditorQuickFixLens: NSObject {
 
     func extraWidth(at end: Int) -> CGFloat {
         guard let choices = fixes[end], !choices.isEmpty else { return 0 }
-        return Self.gap + (widths[choices.count > 1] ?? 0)
+        return Self.gap + buttonWidth
     }
 
     @objc private func activate(_ sender: NSButton) {
         let end = sender.tag
-        guard canApply, buttons[end] === sender, let choices = fixes[end], let first = choices.first else { return }
-        if choices.count == 1 { apply(first); return }
+        guard canApply, buttons[end] === sender, let choices = fixes[end], !choices.isEmpty else { return }
         let menu = NSMenu()
         let revision = report?.id
         // Menu tracking can deliver a new diagnostic publication or a document change.
@@ -124,6 +125,9 @@ final class EditorQuickFixLens: NSObject {
             item.target = self
             item.representedObject = MenuChoice(reportID: revision, fix: choice)
         }
+#if EDIT_AGENT_CHECKS
+        if let presentMenuForCheck { presentMenuForCheck(menu); return }
+#endif
         menu.popUp(positioning: nil, at: NSPoint(x: 0, y: sender.bounds.maxY), in: sender)
     }
 
