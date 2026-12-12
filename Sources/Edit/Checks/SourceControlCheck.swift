@@ -1859,6 +1859,35 @@ enum SourceControlCheck {
                    "expose full bookmarks and dates to accessibility without the plain-text tooltip")
     }
 
+    private static func checkHoverIdentity(in content: NSView, id: String) throws {
+        guard let identity: SourceControlRevisionIdentity = descendant(of: content, where: { _ in true }),
+              let icon: NSImageView = descendant(of: identity, where: { _ in true }),
+              let label: NSTextField = descendant(of: identity, where: { $0.stringValue == id && $0.isSelectable }) else {
+            throw Failure("find the working copy icon and selectable change ID")
+        }
+        // Use the same ascenders and descenders regardless of the fixture's random ID.
+        label.stringValue = "kpxz"
+        defer { label.stringValue = id }
+        identity.layoutSubtreeIfNeeded()
+        guard let image = identity.bitmapImageRepForCachingDisplay(in: identity.bounds) else {
+            throw Failure("render the change identity")
+        }
+        identity.cacheDisplay(in: identity.bounds, to: image)
+        let scale = CGFloat(image.pixelsHigh) / identity.bounds.height
+        func center(_ view: NSView) throws -> CGFloat {
+            let rect = view.convert(view.bounds, to: identity)
+            let rows = (0..<image.pixelsHigh).filter { y in
+                (Int(rect.minX * scale)..<Int(rect.maxX * scale)).contains { x in
+                    (image.colorAt(x: x, y: y)?.alphaComponent ?? 0) > 0.4
+                }
+            }
+            guard let first = rows.first, let last = rows.last else { throw Failure("measure hover identity pixels") }
+            return CGFloat(first + last) / (2 * scale)
+        }
+        let offset = try center(label) - center(icon)
+        try expect(abs(offset) <= 1, "center the change ID alongside @ in the hover (offset \(offset) pt)")
+    }
+
     private static func checkRevisionHover(_ revisions: [JJSourceControlRevision]) async throws {
         guard let working = revisions.firstIndex(where: \.isWorkingCopy),
               let historical = revisions.firstIndex(where: { $0.subject == "Historical change" }),
@@ -1910,6 +1939,7 @@ enum SourceControlCheck {
               let authorValue = text("Author", in: content) else { throw Failure("find the selectable revision text") }
         let bookmarks: NSTextField? = descendant(of: content) { $0.identifier?.rawValue == "JujutsuRevisionCardBookmarks" }
         let author = revisions[working]
+        try checkHoverIdentity(in: content, id: author.shortID)
         try expect(subject.string == workingSubject &&
                    authorValue.string == "\(author.author) \(author.authorEmail)" &&
                    bookmarks?.stringValue.contains("review/jj-sidebar-layout-with-a-long-bookmark") == true &&

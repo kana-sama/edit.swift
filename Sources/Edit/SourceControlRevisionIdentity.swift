@@ -65,11 +65,10 @@ final class SourceControlRevisionIdentity: NSView {
         for label in [changeID, author, bookmarks] {
             label.allowsExpansionToolTips = false
             label.maximumNumberOfLines = 1
-            label.cell?.usesSingleLineMode = true
+            // Keep the ID on one line without imposing the cell's fixed system-font baseline.
+            label.cell?.usesSingleLineMode = label !== changeID
             label.lineBreakMode = .byTruncatingTail
         }
-        // The cell's single-line drawing mode lowers Monaspace Neon inside the badge.
-        if showsBadge { changeID.cell?.usesSingleLineMode = false }
         symbols.orientation = .horizontal
         symbols.spacing = 4
         symbols.alignment = .centerY
@@ -88,7 +87,7 @@ final class SourceControlRevisionIdentity: NSView {
         NSLayoutConstraint.activate([
             symbols.leadingAnchor.constraint(equalTo: leadingAnchor, constant: horizontalInset),
             symbols.centerYAnchor.constraint(equalTo: centerYAnchor), symbolWidth,
-            statusGap, changeID.centerYAnchor.constraint(equalTo: centerYAnchor, constant: showsBadge ? -1 : 0),
+            statusGap, changeID.centerYAnchor.constraint(equalTo: centerYAnchor, constant: -1),
             changeID.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -horizontalInset),
             authorGap, author.leadingAnchor.constraint(greaterThanOrEqualTo: changeID.trailingAnchor),
             author.centerYAnchor.constraint(equalTo: centerYAnchor),
