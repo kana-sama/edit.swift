@@ -4,17 +4,23 @@ import AppKit
 enum ProcessMetricsCheck {
     private final class UnorderedPopover: NSPopover {
         private var presented = false
+        private let backing = NSWindow(contentRect: NSRect(x: -10_000, y: -10_000, width: 600, height: 200),
+                                       styleMask: .borderless, backing: .buffered, defer: true)
         private(set) var lastCloseWasAnimated: Bool?
         var onShow: (() -> Void)?
         override var isShown: Bool { presented }
         override func show(relativeTo rect: NSRect, of anchor: NSView, preferredEdge: NSRectEdge) {
             onShow?()
+            backing.alphaValue = 0
+            backing.ignoresMouseEvents = false
+            backing.contentView = contentViewController?.view
             presented = true
         }
         override func close() {
             delegate?.popoverWillClose?(Notification(name: NSPopover.willCloseNotification, object: self))
             lastCloseWasAnimated = animates
             presented = false
+            backing.contentView = nil
             delegate?.popoverDidClose?(Notification(name: NSPopover.didCloseNotification, object: self))
         }
     }
@@ -178,16 +184,40 @@ enum ProcessMetricsCheck {
         }
         let button = popover.button
         func clickStatusButton() { _ = button.sendAction(button.action, to: button.target) }
-        for dismissFromButton in [true, false] {
+        clickStatusButton()
+        guard native.isShown, popover.isObservingForCheck, monitor.history.isEmpty,
+              editCPU.stringValue == "—", !anchor.isVisible, let window = grid.window else {
+            throw Failure(message: "Open immediately while the first sample is pending")
+        }
+        let reducedMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        if !reducedMotion {
+            try await Task.sleep(for: .milliseconds(350))
             clickStatusButton()
-            guard native.isShown, popover.isObservingForCheck, monitor.history.isEmpty,
-                  editCPU.stringValue == "—", !anchor.isVisible else {
-                throw Failure(message: "Open immediately on every click while the first sample is pending")
+            guard native.isShown, window.ignoresMouseEvents else {
+                throw Failure(message: "Keep the popover present while its closing animation runs")
             }
-            if dismissFromButton { clickStatusButton() } else { native.close() }
-            guard !native.isShown, native.lastCloseWasAnimated == false, !popover.isObservingForCheck else {
-                throw Failure(message: "Finish dismissal before the next click can arrive")
+            clickStatusButton()
+            guard native.isShown, !window.ignoresMouseEvents else {
+                throw Failure(message: "Reverse dismissal on the first click during the closing animation")
             }
+            // Let the interrupted close completion run before trying another close.
+            try await Task.sleep(for: .milliseconds(230))
+            guard native.isShown, popover.isObservingForCheck else {
+                throw Failure(message: "An interrupted close cannot dismiss the reopened popover")
+            }
+        }
+        clickStatusButton()
+        if !reducedMotion { try await Task.sleep(for: .milliseconds(230)) }
+        guard !native.isShown, native.lastCloseWasAnimated == false, !popover.isObservingForCheck else {
+            throw Failure(message: "Finish dismissal and disconnect the readings")
+        }
+        clickStatusButton()
+        guard native.isShown, popover.isObservingForCheck else {
+            throw Failure(message: "Reopen immediately after dismissal completes")
+        }
+        native.close()
+        guard !native.isShown, !popover.isObservingForCheck else {
+            throw Failure(message: "Clear the readings observer when AppKit closes the popover")
         }
         // Exercise a localized byte count and a multi-core CPU value wider than ordinary readings.
         serverUsage.update([.init(uptimeNanoseconds: 1, usage: .init(memoryBytes: 1023, cpuPercent: 3200))], pid: serverPID)

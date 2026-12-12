@@ -28,6 +28,8 @@ final class LanguageServerStatusPopover: NSObject, NSPopoverDelegate {
     var button: NSButton { statusButton }
     var indicator: Indicator? { statusButton.indicator }
     private let popover: NSPopover
+    private var dismissal: UUID?
+    private var dismissalMonitor: Any?
     private let grid = ServerCardStack()
     private var fittedGridSize: NSSize?
     private let scroll = NSScrollView()
@@ -91,9 +93,15 @@ final class LanguageServerStatusPopover: NSObject, NSPopoverDelegate {
         let controller = NSViewController()
         controller.view = scroll
         popover.contentViewController = controller
-        popover.behavior = .transient
+        popover.behavior = .applicationDefined
         popover.delegate = self
         arrangeCards()
+        NotificationCenter.default.addObserver(self, selector: #selector(applicationDidResignActive),
+                                               name: NSApplication.didResignActiveNotification, object: NSApp)
+    }
+
+    isolated deinit {
+        if let dismissalMonitor { NSEvent.removeMonitor(dismissalMonitor) }
     }
 
     func update(_ statuses: [ServerStatus]) {
@@ -171,7 +179,13 @@ final class LanguageServerStatusPopover: NSObject, NSPopoverDelegate {
 
     @objc private func toggle(_ sender: NSButton) {
         if popover.isShown {
-            close()
+            if dismissal != nil, let window = scroll.window {
+                dismissal = nil
+                window.ignoresMouseEvents = false
+                animateOpacity(of: window, to: 1)
+            } else {
+                dismiss()
+            }
             return
         }
         guard sender.window != nil, !sender.isHiddenOrHasHiddenAncestor else { return }
@@ -183,20 +197,72 @@ final class LanguageServerStatusPopover: NSObject, NSPopoverDelegate {
         popover.show(relativeTo: sender.bounds, of: sender, preferredEdge: .minY)
         if popover.isShown {
             observation = monitor.observe { [weak self] in self?.displayReadings() }
+            dismissalMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown, .keyDown]) {
+                [weak self] event in
+                guard let self else { return event }
+                if event.type == .keyDown {
+                    guard event.keyCode == 53 else { return event }
+                    dismiss()
+                    return nil
+                }
+                if let window = scroll.window, event.window === window { return event }
+                if event.type == .leftMouseDown, let window = button.window, event.window === window,
+                   button.bounds.intersection(button.visibleRect).contains(button.convert(event.locationInWindow, from: nil)) { return event }
+                dismiss()
+                return event
+            }
+        }
+    }
+
+    @objc private func applicationDidResignActive() { dismiss() }
+
+    private func dismiss() {
+        guard popover.isShown, dismissal == nil else { return }
+        guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion, let window = scroll.window else {
+            close()
+            return
+        }
+        let id = UUID()
+        dismissal = id
+        window.ignoresMouseEvents = true
+        // Keep the native window attached during the fade so the button can reverse it.
+        animateOpacity(of: window, to: 0) { [weak self] in
+            guard let self, dismissal == id else { return }
+            close()
+        }
+    }
+
+    private func animateOpacity(of window: NSWindow, to opacity: CGFloat,
+                                completion: (@MainActor @Sendable () -> Void)? = nil) {
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = 0.16
+            window.animator().alphaValue = opacity
+        } completionHandler: {
+            Task { @MainActor in completion?() }
         }
     }
 
     func close() {
-        observation = nil
-        if popover.isShown { popover.close() }
+        if popover.isShown {
+            let window = scroll.window
+            popover.animates = false
+            popover.close()
+            window?.alphaValue = 1
+        }
     }
 
     func popoverWillClose(_ notification: Notification) {
-        // AppKit ignores show() while a closing animation still owns this popover.
-        popover.animates = false
+        if dismissal != nil {
+            scroll.window?.ignoresMouseEvents = false
+        }
+        dismissal = nil
     }
 
-    func popoverDidClose(_ notification: Notification) { observation = nil }
+    func popoverDidClose(_ notification: Notification) {
+        observation = nil
+        if let dismissalMonitor { NSEvent.removeMonitor(dismissalMonitor) }
+        dismissalMonitor = nil
+    }
 
     private func stopTerminalSessions() {
         if terminalStopEnabled() { stopTerminals() }
