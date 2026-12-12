@@ -85,6 +85,13 @@ public final class EditApplication: NSApplication {
 
     @MainActor
     public final class ClickCursorTracking {
+        // AppKit can move the toolbar views to a separate full-screen window.
+        private static let documentTitles = NSHashTable<NSView>.weakObjects()
+
+        public static func registerDocumentTitle(_ title: NSView) {
+            documentTitles.add(title)
+        }
+
         public private(set) weak var window: NSWindow?
         private var originalCursor: NSCursor?
         private var appliedCursor: NSCursor?
@@ -137,7 +144,8 @@ public final class EditApplication: NSApplication {
             }
             // Document views use native tracking callbacks too. Disabling their rectangles
             // makes AppKit show the default arrow during an internal cursor refresh.
-            if !(window is EditorDocumentWindow), window.areCursorRectsEnabled {
+            if !(window is EditorDocumentWindow), window.areCursorRectsEnabled,
+               !Self.documentTitles.allObjects.contains(where: { $0.window === window }) {
                 window.disableCursorRects()
                 restoresCursorRects = true
             }

@@ -945,16 +945,31 @@ enum TerminalCheck {
                 else { return nil }
                 return root.convert(layer.bounds, from: layer).minX
             }
+            var images: [NSCursor] = []
+            let tracking = EditApplication.ClickCursorTracking(currentCursor: { images.last ?? .arrow },
+                                                                setCursor: { images.append($0) })
+            defer { tracking.end() }
             for (pane, title, name) in [(sidebar, mode as NSView, "Left"), (inspector, spaces as NSView, "Right")] {
                 let toggle = try panelToggle("Edit.Panel.Toggle" + name, in: companion)
                 let pinned = windowPosition(of: toggle)
                 let openX = windowPosition(of: pane).minX
                 let titleX = windowPosition(of: title).minX
                 for _ in 0..<2 {
-                    try click(at: NSPoint(x: pinned.midX, y: pinned.midY), in: companion)
+                    let point = NSPoint(x: pinned.midX, y: pinned.midY)
+                    tracking.dispatch(.mouseMoved, in: companion, resolve: {
+                        EditApplication.clickCursor(in: companion, at: point)
+                    }) {}
+                    try expect(companion.areCursorRectsEnabled && images == [.pointingHand],
+                               "keep native cursor tracking over the detached toolbar button")
+                    try click(at: point, in: companion)
                     let end = ContinuousClock.now.advanced(by: .milliseconds(360))
                     var sawSlide = false
                     while ContinuousClock.now < end {
+                        tracking.dispatch(.cursorUpdate, in: companion, resolve: {
+                            EditApplication.clickCursor(in: companion, at: point)
+                        }) {}
+                        try expect(companion.areCursorRectsEnabled && images == [.pointingHand],
+                                   "keep the hand on the stationary detached toggle throughout the slide")
                         if let paneX = presentedX(pane), let actual = presentedX(title), let buttonX = presentedX(toggle) {
                             let offset = paneX - openX
                             if abs(offset) > 2 && abs(offset) < pane.bounds.width - 2 {

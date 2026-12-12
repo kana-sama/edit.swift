@@ -206,6 +206,7 @@ final class DocumentTitleBar: NSObject, NSToolbarDelegate {
             // AppKit may attach the title row after the window delegate callback.
             fullScreenTransitionDidFinish()
         }
+        EditApplication.ClickCursorTracking.registerDocumentTitle(title)
         fileTitle = title
         item.view = title
         installRevisionStatus(in: title)
@@ -401,7 +402,7 @@ final class DocumentTitleBar: NSObject, NSToolbarDelegate {
             host.addSubview(dividerContinuation, positioned: .below, relativeTo: nil)
         }
         if dividerContinuation.frame != host.bounds { dividerContinuation.frame = host.bounds }
-        dividerContinuation.update(strokes, leading: leadingMaterial, trailing: trailingMaterial, color: split.splitView.dividerColor)
+        dividerContinuation.update(strokes, leading: leadingMaterial, trailing: trailingMaterial)
     }
 
     private func fitLabels() {
@@ -924,7 +925,6 @@ class HeaderIconButton: NSButton {
 @MainActor
 final class TitleBarDividers: NSView {
     private(set) var strokes: [NSRect] = []
-    private var color = NSColor.separatorColor
     private let leadingMaterial = NSVisualEffectView()
     private let trailingMaterial = NSVisualEffectView()
 
@@ -941,21 +941,21 @@ final class TitleBarDividers: NSView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { nil }
 
-    func update(_ strokes: [NSRect], leading: NSRect?, trailing: NSRect?, color: NSColor) {
+    func update(_ strokes: [NSRect], leading: NSRect?, trailing: NSRect?) {
         for (surface, rect) in [(leadingMaterial, leading), (trailingMaterial, trailing)] {
             surface.isHidden = rect == nil
             if let rect, surface.frame != rect { surface.frame = rect }
         }
-        guard self.strokes != strokes || self.color != color else { return }
+        guard self.strokes != strokes else { return }
         self.strokes = strokes
-        self.color = color
         needsDisplay = true
     }
 
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
     override func draw(_ dirtyRect: NSRect) {
-        color.setFill()
+        // The detached toolbar composites this stroke over its own sidebar material.
+        PanelFrameBorder.restingDividerColor.setFill()
         for stroke in strokes where stroke.intersects(dirtyRect) {
             stroke.fill()
         }
