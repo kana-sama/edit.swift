@@ -400,7 +400,7 @@ enum WorktreeCheck {
 
     private static func checkInlineNames(in document: DocumentWindow, tree: NSOutlineView, directory: URL) async throws {
         let window = document.window
-        let toolbarItem = try require(window.toolbar?.items.compactMap { $0 as? SidebarMenuItem }.first?.options,
+        let toolbarItem = try require(window.documentHeader?.sidebarMenu?.options,
                                       "find the Worktree toolbar menu")
         toolbarItem.menu.update()
         toolbarItem.menu.performActionForItem(at: toolbarItem.menu.indexOfItem(withTitle: "New Folder…"))

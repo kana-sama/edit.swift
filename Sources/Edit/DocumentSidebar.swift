@@ -48,31 +48,27 @@ private final class SidebarHeaderView: NSView {
 }
 
 @MainActor
-final class SidebarMenuItem: NSToolbarItem {
+final class SidebarMenuItem: NSObject {
     static let titleLeadingPadding: CGFloat = 3
     private static let titleFont = NSFont.systemFont(ofSize: NSFont.systemFontSize, weight: .semibold)
 
     let menu: NSMenu
+    private(set) var view: NSView?
     private var pickerWidth: NSLayoutConstraint?
     private(set) weak var modePicker: NSPopUpButton?
     private(set) var options: SidebarMenuItem?
 
-    init(itemIdentifier identifier: NSToolbarItem.Identifier, showsTitle: Bool, mode: SidebarMode) {
+    init(showsTitle: Bool, mode: SidebarMode) {
         menu = NSMenu(title: showsTitle ? "Switch Sidebar" : "Sidebar Options")
-        super.init(itemIdentifier: identifier)
-        label = menu.title
-        isBordered = false
-        visibilityPriority = .high
-        isHidden = true
-        autovalidates = false
+        super.init()
         menu.autoenablesItems = false
 
         let button: NSButton = showsTitle ? NSPopUpButton(frame: .zero, pullsDown: false) : NSButton()
         button.controlSize = .small
         button.isBordered = false
         button.contentTintColor = .labelColor
-        button.toolTip = label
-        button.setAccessibilityLabel(label)
+        button.toolTip = menu.title
+        button.setAccessibilityLabel(menu.title)
         button.heightAnchor.constraint(equalToConstant: 26).isActive = true
         if let picker = button as? NSPopUpButton, let cell = picker.cell as? NSPopUpButtonCell {
             picker.menu = menu
@@ -93,7 +89,7 @@ final class SidebarMenuItem: NSToolbarItem {
                     let rect = NSRect(origin: NSPoint(x: bounds.minX + (isRightToLeft ? 0 : gap), y: bounds.minY),
                                       size: glyph.size)
                     glyph.draw(in: rect)
-                    NSColor.secondaryLabelColor.setFill()
+                    DocumentHeaderRow.secondaryTint.setFill()
                     rect.fill(using: .sourceIn)
                     return true
                 }
@@ -118,10 +114,6 @@ final class SidebarMenuItem: NSToolbarItem {
             view = button
         }
         updateTitle(for: mode)
-
-        let overflow = NSMenuItem(title: label, action: nil, keyEquivalent: "")
-        overflow.submenu = menu
-        menuFormRepresentation = overflow
     }
 
     func installOptions(_ options: SidebarMenuItem, trailingInset: CGFloat, maximumWidth: CGFloat) {
@@ -166,7 +158,6 @@ final class SidebarMenuItem: NSToolbarItem {
 
 @MainActor
 final class DocumentSidebar: NSObject, NSMenuDelegate {
-    private static let sidebarMenuItem = NSToolbarItem.Identifier("Edit.SidebarMenu")
     // Keep the pinned toggle, Worktree title and options visible beside the window controls.
     private static let minimumWidth: CGFloat = 208 + SidebarMenuItem.titleLeadingPadding + DocumentTitleBar.panelButtonSlotWidth
     private static let maximumWidth: CGFloat = 650
@@ -573,16 +564,14 @@ final class DocumentSidebar: NSObject, NSMenuDelegate {
     func markdownModeChanged() { search?.updateReplaceAvailability() }
 
     func makeSidebarHeader() -> SidebarMenuItem {
-        let item = SidebarMenuItem(itemIdentifier: DocumentTitleBar.leftPanelItemIdentifier, showsTitle: true, mode: mode)
-        let options = SidebarMenuItem(itemIdentifier: Self.sidebarMenuItem, showsTitle: false, mode: mode)
+        let item = SidebarMenuItem(showsTitle: true, mode: mode)
+        let options = SidebarMenuItem(showsTitle: false, mode: mode)
         item.menu.delegate = self
         options.menu.delegate = self
         updateSidebarMenuItems(item)
         updateSidebarMenuItems(options)
         item.installOptions(options, trailingInset: Self.headerInset, maximumWidth: Self.maximumWidth)
-        item.isHidden = false
-        options.isHidden = options.menu.items.isEmpty
-        options.view?.isHidden = options.isHidden
+        options.view?.isHidden = options.menu.items.isEmpty
         sidebarHeader = item
         return item
     }
@@ -734,7 +723,6 @@ final class DocumentSidebar: NSObject, NSMenuDelegate {
         guard let header = sidebarHeader, let options = header.options else { return }
         let optionsHidden = options.menu.items.isEmpty
         PanelLayout.withoutAnimation {
-            if options.isHidden != optionsHidden { options.isHidden = optionsHidden }
             if options.view?.isHidden != optionsHidden { options.view?.isHidden = optionsHidden }
         }
     }

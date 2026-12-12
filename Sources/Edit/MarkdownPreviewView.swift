@@ -67,6 +67,8 @@ final class MarkdownPreviewView: NSView, WKNavigationDelegate, NSSearchFieldDele
     private(set) var presentedReading: MarkdownViewState.Reading?
     private(set) var presentedFragment: (target: String, found: Bool)?
 
+    private(set) var isScrolled = false
+    var onScrollEdge: ((Bool) -> Void)?
     var onState: ((MarkdownViewState.Reading) -> Void)?
     var onLink: ((String) -> Void)?
     var onTask: ((Int, Bool) -> Void)?
@@ -98,7 +100,7 @@ final class MarkdownPreviewView: NSView, WKNavigationDelegate, NSSearchFieldDele
         addSubview(searchField)
 
         NSLayoutConstraint.activate([
-            // WebKit insets the page for the native titlebar while painting through the scroll edge.
+            // Let the page scroll beneath the header.
             webView.topAnchor.constraint(equalTo: topAnchor),
             webView.bottomAnchor.constraint(equalTo: safeAreaLayoutGuide.bottomAnchor),
             webView.leadingAnchor.constraint(equalTo: safeAreaLayoutGuide.leadingAnchor),
@@ -119,6 +121,13 @@ final class MarkdownPreviewView: NSView, WKNavigationDelegate, NSSearchFieldDele
     }
 
     required init?(coder: NSCoder) { nil }
+
+    override func layout() {
+        super.layout()
+        // WebKit cannot infer the overlap from a transparent window frame.
+        let top = safeAreaInsets.top
+        if webView.obscuredContentInsets.top != top { webView.obscuredContentInsets.top = top }
+    }
 
     @objc func increaseTextSize(_ sender: Any?) { zoom.setPercent(zoom.percent + 10) }
     @objc func decreaseTextSize(_ sender: Any?) { zoom.setPercent(zoom.percent - 10) }
@@ -306,6 +315,9 @@ final class MarkdownPreviewView: NSView, WKNavigationDelegate, NSSearchFieldDele
         guard message.frameInfo.isMainFrame, let values = message.body as? [String: Any],
               values["revision"] as? Int == revision, let kind = values["kind"] as? String else { return }
         switch kind {
+        case "edge":
+            isScrolled = values["scrolled"] as? Bool ?? false
+            onScrollEdge?(isScrolled)
         case "state":
             if let reading = decodeReading(values["state"]) { onState?(reading) }
         case "link":

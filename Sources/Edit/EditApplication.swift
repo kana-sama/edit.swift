@@ -9,24 +9,41 @@ typealias EditApplication = EditHost.EditApplication
 
 @MainActor
 extension EditApplication {
+    static func pointerMoved(in window: NSWindow, at location: NSPoint) -> NSCursor? {
+        // Hover and cursor must use the same window when the system frame detaches.
+        if let row = (window as? EditorDocumentWindow)?.headerView as? DocumentHeaderRow {
+            row.updateHover(at: location)
+        }
+        return clickCursor(in: window, at: location)
+    }
+
     static func clickCursor(in window: NSWindow, at location: NSPoint) -> NSCursor? {
         clickCursor(in: window, at: location, modifiers: NSApp.currentEvent?.modifierFlags ?? NSEvent.modifierFlags)
     }
 
     static func clickCursor(in window: NSWindow, at location: NSPoint, modifiers: NSEvent.ModifierFlags) -> NSCursor? {
-        guard let content = window.contentView, let root = content.superview,
-              root.bounds.contains(root.convert(location, from: nil)) else { return nil }
-        // Full-size content can draw behind the titlebar. That text does not own its cursor.
         let titlebar = window.styleMask.contains(.titled) && location.y >= window.contentLayoutRect.maxY
         let background: NSCursor? = titlebar ? .arrow : nil
-        let frameHit = root.hitTest(root.superview?.convert(location, from: nil) ?? location)
-        // A full-size content view can offer click targets at the window frame's edge.
-        let foregroundHit = frameHit === root && !titlebar ? content.hitTest(root.convert(location, from: nil)) : frameHit
+        let foregroundHit: NSView?
+        // Resolve the visible row in its own coordinate system before consulting
+        // the native frame, whose bounds can exclude part of the full-screen row.
+        if let row = (window as? EditorDocumentWindow)?.headerView as? DocumentHeaderRow,
+           row.bounds.contains(row.convert(location, from: nil)), let container = row.superview {
+            if location.x < row.controlsWidth { return .arrow }
+            foregroundHit = row.hitTest(container.convert(location, from: nil))
+        } else {
+            guard let content = window.contentView, let root = content.superview,
+                  root.bounds.contains(root.convert(location, from: nil)) else { return nil }
+            let frameHit = root.hitTest(root.superview?.convert(location, from: nil) ?? location)
+            foregroundHit = frameHit === root && !titlebar ? content.hitTest(root.convert(location, from: nil)) : frameHit
+        }
         var view = foregroundHit
         while let hit = view {
             switch hit {
             case let button as NSButton:
                 return button.isEnabled ? .pointingHand : .arrow
+            case is DocumentHeaderRow:
+                return .arrow
             case is PanelFrameHeader:
                 return .openHand
             case let selector as ModeSelector:

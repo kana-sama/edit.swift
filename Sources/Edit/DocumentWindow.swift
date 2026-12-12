@@ -117,7 +117,7 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
     var isReplayingNavigation = false
     private var navigationBufferID = UUID()
     private var restoringNavigationSelection = false
-    private(set) var symbolPreview: ControlSymbolPreview?
+    private(set) var symbolPreview: ControlSymbolPreview? { didSet { updateHeaderScroll() } }
 
     func withoutRecordingNavigation(_ change: () -> Void) {
         let previous = restoringNavigationSelection
@@ -156,9 +156,9 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
     private(set) var scratchFile: ScratchFile?
     private(set) var folderURL: URL?
     private var filePreview: OpenFilePreview?
-    private var filePreviewView: FilePreviewView?
+    private var filePreviewView: FilePreviewView? { didSet { updateHeaderScroll() } }
     private var markdownTableContext: (source: String, caret: Int, table: MarkdownTable?)?
-    private var markdownPreview: MarkdownPreviewView?
+    private var markdownPreview: MarkdownPreviewView? { didSet { updateHeaderScroll() } }
     private var markdownUpdateCover: NSView?
     private var markdownUpdateTask: Task<Void, Never>?
     private var markdownState = MarkdownViewState()
@@ -175,6 +175,7 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
     private var markdownFiles: [(url: URL, identity: FileIdentity, state: MarkdownViewState)] = []
     private var markdownRevisions: [String: (SourceControlFile, EditorPosition)] = [:]
     #if EDIT_AGENT_CHECKS
+    private(set) var requestedKeyWindowForCheck = false
     var beforePresentMarkdownForCheck: ((MarkdownPreviewView) async -> Void)?
     var beforeInstallFileForCheck: ((FileBuffer) async -> Void)?
     var beforePublishingBufferFindForCheck: (() async -> Void)?
@@ -183,7 +184,7 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
     var confirmWorkspaceReplaceForCheck: ((Int, Int) async -> Bool)?
     var beforeCloseWorkspaceForCheck: (() async -> Void)?
     #endif
-    private var emptyFolderView: EmptyFolderView?
+    private var emptyFolderView: EmptyFolderView? { didSet { updateHeaderScroll() } }
     private var sourceControlRevision: SourceControlRevisionPreview?
     struct SourceControlFile: Equatable {
         let file: JJSourceControlFile
@@ -342,6 +343,7 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
     private var fileUndoHistories: [FileUndoHistory] = []
     private var normalFrame: NSRect?
     private var pendingFullScreen = false
+    private weak var restoreBehind: NSWindow?
     private(set) var isChangingFullScreen = false
     private let activity = DocumentActivity()
     private lazy var autosave = DocumentAutosave(document: self)
@@ -536,6 +538,7 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
         appearanceObservation = window.observe(\.effectiveAppearance) { [weak self] _, _ in
             Task { @MainActor in
                 guard let self else { return }
+                self.titleBar.resize()
                 self.titleBar.update()
                 if self.isShowingMarkdownPreview { self.refreshMarkdown(immediate: true) }
             }
@@ -544,8 +547,17 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
         pinToEditorContent(scrollView)
         installDocumentSplit()
         window.toolbarStyle = .unifiedCompact
+        window.titlebarSeparatorStyle = .none
+        // Keep the standard compact traffic lights. The document controls live in the split container.
+        window.titlebarAppearsTransparent = true
         window.toolbar = titleBar.toolbar
-        window.trackTitlebarPointer()
+        titleBar.install(in: documentSplit)
+        window.headerView = titleBar.row
+        if window.styleMask.contains(.fullScreen) {
+            // A live update can reuse a window already in its full-screen Space.
+            titleBar.windowControls.finish(fullScreen: true)
+        }
+        updateHeaderScroll()
         window.initialFirstResponder = editor
         window.makeFirstResponder(editor)
         window.onResponderChanged = { [weak self] responder in
@@ -560,6 +572,7 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
             bufferFind?.bufferDidEdit(storage, edits: edits)
         }
         editor.onTextChange = { [weak self] in self?.textDidChange() }
+        editor.onClipViewChange = { [weak self] in self?.updateHeaderScroll() }
         editor.markdownLink = { [weak self] offset, activate in self?.markdownLink(at: offset, activate: activate) ?? false }
         editor.onDiagnosticsChange = { [weak self] in self?.titleBar.setDiagnostics($0) }
         editor.onNavigationSelectionChange = { [weak self] in
@@ -1186,11 +1199,22 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
 
     func present(behind frontWindow: NSWindow? = nil) {
         if pendingFullScreen {
+            restoreBehind = frontWindow
             app.scheduleFullScreenRestore(for: self)
-        } else if let frontWindow {
+        } else {
+            orderForPresentation(behind: frontWindow)
+        }
+    }
+
+    private func orderForPresentation(behind frontWindow: NSWindow?) {
+        if let frontWindow, frontWindow.isVisible {
             window.order(.below, relativeTo: frontWindow.windowNumber)
         } else {
             window.makeKeyAndOrderFront(nil)
+            #if EDIT_AGENT_CHECKS
+            // The prohibited test application cannot actually become key.
+            requestedKeyWindowForCheck = true
+            #endif
         }
     }
 
@@ -1200,7 +1224,10 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
         // Native fullscreen requires an ordered window. Do not expose its normal frame.
         window.alphaValue = 0
         window.ignoresMouseEvents = true
-        window.orderFront(nil)
+        // Establish the same key window as a normal launch before AppKit
+        // creates the full-screen frame and draws its standard buttons.
+        orderForPresentation(behind: restoreBehind)
+        restoreBehind = nil
         // AppKit can move the toolbar to its own window before the first display pass.
         window.layoutIfNeeded()
         window.displayIfNeeded()
@@ -1233,11 +1260,13 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
 
     func windowWillEnterFullScreen(_ notification: Notification) {
         isChangingFullScreen = true
+        titleBar.windowControls.beginEntry()
         if normalFrame == nil { normalFrame = window.frame }
     }
 
     func windowWillExitFullScreen(_ notification: Notification) {
         isChangingFullScreen = true
+        titleBar.windowControls.beginExit()
     }
 
     func window(_ window: NSWindow, willUseFullScreenPresentationOptions proposedOptions: NSApplication.PresentationOptions)
@@ -1245,28 +1274,40 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
         proposedOptions.subtracting(.autoHideToolbar)
     }
 
+    func windowDidUpdate(_ notification: Notification) {
+        guard window.headerView != nil else { return }
+        titleBar.windowControls.synchronizeFrame()
+    }
+
     func windowDidEnterFullScreen(_ notification: Notification) {
+        titleBar.windowControls.finish(fullScreen: true)
         isChangingFullScreen = false
         finishFullScreenEntry()
     }
 
     func windowDidFailToEnterFullScreen(_ window: NSWindow) {
+        titleBar.windowControls.finish(fullScreen: false)
         isChangingFullScreen = false
         normalFrame = nil
         finishFullScreenEntry()
     }
 
     func windowDidExitFullScreen(_ notification: Notification) {
+        titleBar.windowControls.finish(fullScreen: false)
         isChangingFullScreen = false
         normalFrame = nil
         titleBar.fullScreenTransitionDidFinish()
     }
 
     func windowDidFailToExitFullScreen(_ window: NSWindow) {
+        titleBar.windowControls.finish(fullScreen: true)
         isChangingFullScreen = false
+        titleBar.fullScreenTransitionDidFinish()
     }
 
     func windowDidResignKey(_ notification: Notification) {
+        titleBar.row.updateHover(at: nil)
+        titleBar.updateEmphasis()
         editorLostFocus()
     }
 
@@ -1275,6 +1316,7 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
     }
 
     func windowDidBecomeKey(_ notification: Notification) {
+        titleBar.updateEmphasis()
         reportAutosaveFailure()
         jjDocumentChanges?.recheck()
         app.jjChanges.refreshSoon(sourceControlFileSubscription)
@@ -1671,6 +1713,8 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
         view.translatesAutoresizingMaskIntoConstraints = false
         if let presentation {
             editorContentView.addSubview(view, positioned: .below, relativeTo: presentation)
+        } else if titleBar.row.glass.superview === editorContentView {
+            editorContentView.addSubview(view, positioned: .below, relativeTo: titleBar.row.glass)
         } else {
             editorContentView.addSubview(view)
         }
@@ -1680,6 +1724,15 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
             view.topAnchor.constraint(equalTo: editorContentView.topAnchor),
             view.bottomAnchor.constraint(equalTo: editorContentView.bottomAnchor),
         ])
+    }
+
+    private func updateHeaderScroll() {
+        let row = titleBar.row
+        if let symbolPreview { row.follow(symbolPreview.scroll) }
+        else if let markdownPreview {
+            row.follow(nil, isScrolled: markdownPreview.isScrolled)
+        } else if let filePreviewView { row.follow(filePreviewView.scrollView) }
+        else { row.follow(showsEmptyFolder ? nil : scrollView) }
     }
 
     private func updateDocumentHeader() {
@@ -2774,6 +2827,7 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
     }
 
     private func stopDocumentActivity() {
+        titleBar.windowControls.finish(fullScreen: false)
         removeMarkdownUpdateCover()
         fileRefresh.stop()
         leanInfoview.close()
@@ -3461,6 +3515,10 @@ extension DocumentWindow {
     }
 
     private func connectMarkdownPreview(_ view: MarkdownPreviewView) {
+        view.onScrollEdge = { [weak self, weak view] scrolled in
+            guard let self, let view, markdownPreview === view, symbolPreview == nil else { return }
+            titleBar.row.setScrolled(scrolled)
+        }
         view.onState = { [weak self, weak view] reading in
             guard let self, let view, markdownPreview === view else { return }
             markdownState.reading = reading

@@ -139,48 +139,27 @@ enum StartupRestoreCheck {
         frames.removeAll()
         await app.restoreStartupSession(from: app.readStartupSession(from: store))
         try await waitFor("another staged fullscreen restore") { frames.first?.window.window.isVisible == true }
-        try checkFullScreenHeader(frames[0].window)
+        let foreground = frames[0].window
+        try expect(foreground.requestedKeyWindowForCheck, "request key status before drawing the restored full-screen controls")
+        try checkFullScreenHeader(foreground)
+
+        let background = app.makeDocument(placement: fullscreen.placement)
+        background.present(behind: foreground.window)
+        try await waitFor("staged background full-screen window") { background.window.isVisible }
+        try expect(!background.requestedKeyWindowForCheck && !NSApp.isActive,
+                   "a second full-screen restore must preserve the foreground window")
+        background.windowDidFailToEnterFullScreen(background.window)
         print("Edit passed its native startup first-frame checks without activation.")
     }
 
     private static func checkFullScreenHeader(_ document: DocumentWindow) throws {
         let window = document.window
-        let toolbar = document.titleBar.toolbar
-        let host = NSWindow(contentRect: NSRect(x: -10000, y: -10000, width: 1200, height: 160),
-                            styleMask: [.titled], backing: .buffered, defer: false)
-        host.isReleasedWhenClosed = false
-        host.alphaValue = 0
-        host.ignoresMouseEvents = true
-        host.collectionBehavior = [.fullScreenAuxiliary]
-        host.toolbarStyle = window.toolbarStyle
-        document.windowWillEnterFullScreen(Notification(name: NSWindow.willEnterFullScreenNotification, object: window))
-        window.toolbar = nil
-        host.toolbar = toolbar
-        defer {
-            host.toolbar = nil
-            window.toolbar = toolbar
-            host.close()
-        }
-        host.orderBack(nil)
-        host.layoutIfNeeded()
-
-        let ids = [DocumentTitleBar.fileItemIdentifier, DocumentTitleBar.leftPanelItemIdentifier,
-                   DocumentTitleBar.rightPanelItemIdentifier]
-        let views = ids.compactMap { id in toolbar.items.first { $0.itemIdentifier == id }?.view }
-        try expect(!document.isSidebarVisible && views.count == ids.count && views.allSatisfy { $0.window === host },
-                   "move the title and both panel buttons to a separate host with the sidebar closed")
-        // Hold the native item's reveal at its transparent first frame during the handoff.
-        let reveal = CABasicAnimation(keyPath: #keyPath(CALayer.opacity))
-        reveal.fromValue = 0
-        reveal.toValue = 1
-        reveal.speed = 0
-        let layers = views.compactMap { $0.superview?.layer }
-        for layer in layers { layer.add(reveal, forKey: #keyPath(CALayer.opacity)) }
-        try expect(layers.count == ids.count && layers.allSatisfy { $0.animation(forKey: "opacity") != nil },
-                   "stage a pending reveal for each toolbar item")
-        document.windowDidEnterFullScreen(Notification(name: NSWindow.didEnterFullScreenNotification, object: window))
-        try expect(views.allSatisfy { view in
-            view.window === host && !view.isHiddenOrHasHiddenAncestor && view.visibleRect.intersects(view.bounds)
+        let header = document.titleBar
+        let views = [header.fileTitle, header.leftHeader, header.rightHeader].compactMap { $0 }
+        document.startFullScreenCheck()
+        defer { document.endFullScreenCheck() }
+        try expect(!document.isSidebarVisible && views.count == 3 && views.allSatisfy { view in
+            view.window === window && !view.isHiddenOrHasHiddenAncestor && view.visibleRect.intersects(view.bounds)
                 && view.superview?.layer?.animation(forKey: "opacity") == nil
         }, "show the title and panel buttons immediately on the first restored frame")
     }

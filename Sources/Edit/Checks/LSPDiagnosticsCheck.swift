@@ -238,9 +238,7 @@ enum LSPDiagnosticsCheck {
         editor.setCaretSelections([.init(location: 0, length: 0)])
         editor.setDiagnostics([first, duplicate, warning, marker])
         guard let control = document.titleBar.errorNavigation,
-              let item = document.titleBar.toolbar.items.first(where: {
-                  $0.itemIdentifier == DocumentTitleBar.diagnosticErrorsItemIdentifier
-              })?.view, control.isDescendant(of: item),
+              control.isDescendant(of: document.titleBar.row),
               let count = control.contents.subviews.compactMap({ $0 as? NSTextField }).first else {
             throw Failure(detail: "install the error navigator in the document toolbar")
         }
@@ -264,7 +262,7 @@ enum LSPDiagnosticsCheck {
         previous.run(in: document)
         try require(count.stringValue == "2/3", "visit the preceding message with the same underline")
         editor.setDiagnostics([warning])
-        try require(!document.titleBar.toolbar.items.contains { $0.itemIdentifier == DocumentTitleBar.diagnosticErrorsItemIdentifier },
+        try require(document.titleBar.errorNavigation == nil && control.window == nil,
                     "remove navigation after a warning-only publication")
     }
 

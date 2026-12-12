@@ -49,19 +49,32 @@ public final class EditApplication: NSApplication {
             return
         }
         let point = NSEvent.mouseLocation
-        guard let window = Self.cursorWindow(for: event, at: point, windowAt: { point in
+        let header = Self.fullScreenHeaderWindow(keyWindow, at: point)
+        guard let window = header ?? Self.cursorWindow(for: event, at: point, windowAt: { point in
             self.window(withWindowNumber: NSWindow.windowNumber(at: point, belowWindowWithWindowNumber: 0))
         }) else {
             clickCursorTracking.end(restoreImage: false)
             super.sendEvent(event)
             return
         }
-        clickCursorTracking.dispatch(event.type, in: window, resolve: {
+        clickCursorTracking.dispatch(event.type, in: window, refreshImage: header != nil, resolve: {
             guard self.isActive, window.isVisible else { return nil }
-            return self.resolveClickCursor?(window, window.mouseLocationOutsideOfEventStream)
+            return self.resolveClickCursor?(window, window.convertPoint(fromScreen: NSEvent.mouseLocation))
         }) {
             super.sendEvent(event)
         }
+    }
+
+    // Full-screen rollover events can belong to the detached system frame.
+    // Route only cursor resolution to the document. Clicks keep their original window.
+    public static func fullScreenHeaderWindow(_ key: NSWindow?, at screenPoint: NSPoint) -> EditorDocumentWindow? {
+        guard let window = key as? EditorDocumentWindow, window.isVisible,
+              window.styleMask.contains(.fullScreen) || !window.styleMask.contains(.titled),
+              let row = window.headerView, row.window === window,
+              row.bounds.contains(row.convert(window.convertPoint(fromScreen: screenPoint), from: nil)) else { return nil }
+        if let frame = window.standardWindowButton(.closeButton)?.window, frame !== window,
+           frame.isVisible, !frame.ignoresMouseEvents, frame.frame.contains(screenPoint) { return nil }
+        return window
     }
 
     @discardableResult
@@ -71,7 +84,7 @@ public final class EditApplication: NSApplication {
             clickCursorTracking.end(restoreImage: false)
             return false
         }
-        return clickCursorTracking.update(cursor, in: window)
+        return clickCursorTracking.update(cursor, in: window, refreshImage: Self.fullScreenHeaderWindow(keyWindow, at: NSEvent.mouseLocation) === window)
     }
 
     public static func cursorWindow(for event: NSEvent, at screenPoint: NSPoint,
@@ -85,13 +98,6 @@ public final class EditApplication: NSApplication {
 
     @MainActor
     public final class ClickCursorTracking {
-        // AppKit can move the toolbar views to a separate full-screen window.
-        private static let documentTitles = NSHashTable<NSView>.weakObjects()
-
-        public static func registerDocumentTitle(_ title: NSView) {
-            documentTitles.add(title)
-        }
-
         public private(set) weak var window: NSWindow?
         private var originalCursor: NSCursor?
         private var appliedCursor: NSCursor?
@@ -106,23 +112,24 @@ public final class EditApplication: NSApplication {
         }
 
         @discardableResult
-        public func update(_ cursor: NSCursor?, in window: NSWindow) -> Bool {
+        public func update(_ cursor: NSCursor?, in window: NSWindow, refreshImage: Bool = false) -> Bool {
             guard let cursor else {
                 end()
                 return false
             }
             prepare(cursor, in: window)
             appliedCursor = cursor
-            if currentCursor() !== cursor { setCursor(cursor) }
+            // The frame can replace the on-screen cursor without changing NSCursor.current.
+            if refreshImage || currentCursor() !== cursor { setCursor(cursor) }
             return true
         }
 
-        public func dispatch(_ type: NSEvent.EventType, in window: NSWindow,
+        public func dispatch(_ type: NSEvent.EventType, in window: NSWindow, refreshImage: Bool = false,
                       resolve: () -> NSCursor?, send: () -> Void) {
             let cursor = resolve()
             if type == .cursorUpdate {
                 if let cursor {
-                    update(cursor, in: window)
+                    update(cursor, in: window, refreshImage: refreshImage)
                 } else {
                     end(restoreImage: false)
                     send()
@@ -132,7 +139,7 @@ public final class EditApplication: NSApplication {
             // AppKit can show or move a control during dispatch. Resolve its cursor afterward.
             prepare(cursor, in: window)
             send()
-            update(resolve(), in: window)
+            update(resolve(), in: window, refreshImage: refreshImage)
         }
 
         private func prepare(_ cursor: NSCursor?, in window: NSWindow) {
@@ -144,8 +151,7 @@ public final class EditApplication: NSApplication {
             }
             // Document views use native tracking callbacks too. Disabling their rectangles
             // makes AppKit show the default arrow during an internal cursor refresh.
-            if !(window is EditorDocumentWindow), window.areCursorRectsEnabled,
-               !Self.documentTitles.allObjects.contains(where: { $0.window === window }) {
+            if !(window is EditorDocumentWindow), window.areCursorRectsEnabled {
                 window.disableCursorRects()
                 restoresCursorRects = true
             }

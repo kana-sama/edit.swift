@@ -101,9 +101,7 @@ enum LanguageServerCheck {
         let button = lsp.statusButton
         try expect(!button.isHidden && button.title.isEmpty && button.image != nil && lsp.statusIndicatorForCheck == .partial,
                    "show partial readiness as an icon without a title")
-        guard let panelButtons = document.window.toolbar?.items.first(where: {
-            $0.itemIdentifier == DocumentTitleBar.rightPanelItemIdentifier
-        })?.view else { throw Failure("find the panel controls beside Language Servers") }
+        guard let panelButtons = document.window.documentHeader?.rightHeader else { throw Failure("find the panel controls beside Language Servers") }
         try expect(button.window === document.window &&
                    button.convert(button.bounds, to: nil).maxX <= panelButtons.convert(panelButtons.bounds, to: nil).minX,
                    "anchor Language Servers in the document header before the panel controls")

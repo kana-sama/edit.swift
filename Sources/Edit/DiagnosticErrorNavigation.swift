@@ -2,6 +2,9 @@ import AppKit
 
 @MainActor
 final class DiagnosticErrorNavigation: HeaderNavigation {
+    private static let iconWidth: CGFloat = 14
+    static let minimumWidth = width(label: iconWidth, counter: counterWidth("1"))
+
     private unowned let document: DocumentWindow
     private let icon = NSImageView()
     private var errors: [LSPError] = []
@@ -19,12 +22,17 @@ final class DiagnosticErrorNavigation: HeaderNavigation {
         icon.image = NSImage(systemSymbolName: "xmark.octagon.fill", accessibilityDescription: "Errors")?
             .withSymbolConfiguration(.init(pointSize: 12, weight: .medium))
         icon.contentTintColor = .labelColor
-        labelWidth = 14
+        labelWidth = Self.iconWidth
         contents.addSubview(icon)
         onNavigate = { [weak self] in self?.navigate(by: $0) }
     }
 
     required init?(coder: NSCoder) { nil }
+
+    override func setHeaderEmphasis(_ active: Bool) {
+        super.setHeaderEmphasis(active)
+        icon.contentTintColor = active ? .labelColor : NSColor.white.withAlphaComponent(0.65)
+    }
 
     override func layout() {
         super.layout()

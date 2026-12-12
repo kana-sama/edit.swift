@@ -1,15 +1,8 @@
 import AppKit
 
 @MainActor
-final class DocumentTitleBar: NSObject, NSToolbarDelegate {
-    static let fileItemIdentifier = NSToolbarItem.Identifier("Edit.FileTitle")
-    static let languageServerItemIdentifier = NSToolbarItem.Identifier("Edit.LanguageServer")
-    static let leftPanelItemIdentifier = NSToolbarItem.Identifier("Edit.Panel.Left")
-    static let rightPanelItemIdentifier = NSToolbarItem.Identifier("Edit.Panel.Right")
-    static let conflictsItemIdentifier = NSToolbarItem.Identifier("Edit.Conflicts")
-    static let diagnosticErrorsItemIdentifier = NSToolbarItem.Identifier("Edit.DiagnosticErrors")
+final class DocumentTitleBar: NSObject {
     private static let toolbarItemSpacing: CGFloat = 8
-    private static let navigationSpacing: CGFloat = 6
     static let panelButtonSlotWidth = HeaderIconButton.buttonSize.width + toolbarItemSpacing
     private static let leadingInset: CGFloat = 8
     private static let itemSpacing: CGFloat = 7
@@ -23,7 +16,7 @@ final class DocumentTitleBar: NSObject, NSToolbarDelegate {
     private weak var fileLabel: TitleBarLabel?
     private weak var pathLabel: TitleBarLabel?
     private weak var caretLabel: TitleBarLabel?
-    private weak var fileTitle: NSStackView?
+    private(set) weak var fileTitle: NSStackView?
     private weak var languageIcon: TitleBarIcon?
     private weak var titleWidthLimit: NSLayoutConstraint?
     private weak var folderWidth: NSLayoutConstraint?
@@ -35,11 +28,13 @@ final class DocumentTitleBar: NSObject, NSToolbarDelegate {
     private weak var conflictControls: JJConflictPanel?
     private var sidebarHeaderVisible = false
     private var terminalDocked = false
-    private weak var leftHeader: PanelToolbarControls?
-    private weak var rightHeader: PanelToolbarControls?
+    private(set) weak var leftHeader: PanelToolbarControls?
+    private(set) weak var rightHeader: PanelToolbarControls?
     private var leftPanelButton: NSButton? { leftHeader?.toggle }
     private var rightPanelButton: NSButton? { rightHeader?.toggle }
-    private let dividerContinuation = TitleBarDividers(frame: .zero)
+    let row = DocumentHeaderRow()
+    private(set) lazy var windowControls = FullScreenWindowControls(
+        window: document.window, title: self, observeInput: !app.isAgentCheck)
     private var siblingRequest: Task<Void, Never>?
     private var fileSettingsPopover: FileSettingsPopover?
     private(set) var agentContextMenu: NSMenu?
@@ -53,9 +48,8 @@ final class DocumentTitleBar: NSObject, NSToolbarDelegate {
     deinit { siblingRequest?.cancel() }
 
     private func makeToolbar() -> NSToolbar {
-        // A right-docked terminal changes this window's items independently of other windows.
+        // Reserve the compact frame for the standard window buttons only.
         let toolbar = NSToolbar(identifier: .init("Edit.Document.\(UUID().uuidString)"))
-        toolbar.delegate = self
         toolbar.displayMode = .iconOnly
         toolbar.allowsDisplayModeCustomization = false
         toolbar.autosavesConfiguration = false
@@ -66,101 +60,58 @@ final class DocumentTitleBar: NSObject, NSToolbarDelegate {
         updatePanelButtons()
         guard sidebarHeaderVisible != visible else { return }
         sidebarHeaderVisible = visible
-        updateItems { leftHeader?.setExpanded(visible) }
+        leftHeader?.setExpanded(visible)
         fitLabels()
+        // Programmatic opens expose these actions immediately, including their hit regions.
+        row.layoutSubtreeIfNeeded()
     }
 
     func setTerminalDocked(_ docked: Bool) {
         guard terminalDocked != docked else { return }
         terminalDocked = docked
-        updateItems {
-            rightHeader?.setExpanded(docked)
-            fitLabels()
+        rightHeader?.setExpanded(docked)
+        fitLabels()
+        row.layoutSubtreeIfNeeded()
+    }
+
+    private(set) var sidebarMenu: SidebarMenuItem?
+
+    func install(in split: NSSplitViewController) {
+        let leftHeader = makePanelControls(left: true)
+        let rightHeader = makePanelControls(left: false)
+        self.leftHeader = leftHeader
+        self.rightHeader = rightHeader
+        updatePanelButtons()
+        let fileTitle = makeFileTitle()
+        row.install(in: split, left: leftHeader, right: rightHeader, file: fileTitle,
+                    status: document.languageFeatures.statusButton)
+        updateAccessories()
+        resize()
+    }
+
+    func updateEmphasis() {
+        // The native titlebar dims secondary metadata and the file icon in an inactive window.
+        let active = document.window.isKeyWindow || NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
+        languageIcon?.alphaValue = active ? 1 : 0.5
+        errorNavigation?.setHeaderEmphasis(active)
+        conflictControls?.navigation.setHeaderEmphasis(active)
+        for label in [pathLabel, caretLabel] {
+            label?.textColor = active ? .secondaryLabelColor : DocumentHeaderRow.inactiveMetadata
         }
     }
 
-    private func changeItem(_ identifier: NSToolbarItem.Identifier, visible: Bool) {
-        let item = toolbar.items.first { $0.itemIdentifier == identifier }
-        if visible, item == nil {
-            let order = toolbarDefaultItemIdentifiers(toolbar)
-            guard let position = order.firstIndex(of: identifier) else { return }
-            let following = order.suffix(from: position + 1)
-            let index = toolbar.items.firstIndex { following.contains($0.itemIdentifier) } ?? toolbar.items.count
-            toolbar.insertItem(withItemIdentifier: identifier, at: index)
-        } else if !visible, let item {
-            item.view?.isHidden = true
-            toolbar.removeItem(identifier: identifier)
-        }
+    private func updateAccessories() {
+        let errors = diagnosticNavigationHidden ? nil : errorNavigation
+        row.setAccessories([errors, conflictControls].compactMap { $0 })
+        updateEmphasis()
     }
 
-    // The title row can live in an AppKit companion window in full screen.
-    var toolbarWindow: NSWindow? { fileTitle?.window }
-
-    private func updateItems(_ update: () -> Void) {
-        PanelLayout.withoutAnimation {
-            update()
-            let window = document.window
-            window.layoutIfNeeded()
-            updateDividerContinuation()
-            if let host = toolbarWindow, host !== window { host.layoutIfNeeded() }
-        }
-    }
-
-    func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        let conflicts = conflictControls == nil ? [] : [Self.conflictsItemIdentifier]
-        let errors = errorNavigation == nil || diagnosticNavigationHidden ? [] : [Self.diagnosticErrorsItemIdentifier]
-        // Changing the tracking separators rebuilds AppKit's titlebar backgrounds.
-        return [Self.leftPanelItemIdentifier, .sidebarTrackingSeparator, Self.fileItemIdentifier, .flexibleSpace] + errors + conflicts +
-            [Self.languageServerItemIdentifier, .inspectorTrackingSeparator, Self.rightPanelItemIdentifier]
-    }
-
-    func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        [.sidebarTrackingSeparator, Self.fileItemIdentifier, .flexibleSpace, Self.diagnosticErrorsItemIdentifier, Self.conflictsItemIdentifier,
-         Self.languageServerItemIdentifier, Self.leftPanelItemIdentifier, .inspectorTrackingSeparator, Self.rightPanelItemIdentifier]
-    }
-
-    func toolbar(_ toolbar: NSToolbar, itemForItemIdentifier identifier: NSToolbarItem.Identifier,
-                 willBeInsertedIntoToolbar flag: Bool) -> NSToolbarItem? {
-        if identifier == Self.leftPanelItemIdentifier || identifier == Self.rightPanelItemIdentifier {
-            return makePanelButtonItem(identifier)
-        }
-        if identifier == Self.conflictsItemIdentifier || identifier == Self.diagnosticErrorsItemIdentifier {
-            let item = NSToolbarItem(itemIdentifier: identifier)
-            item.label = identifier == Self.conflictsItemIdentifier ? "Change Navigation" : "Error Navigation"
-            item.isBordered = false
-            item.autovalidates = false
-            item.visibilityPriority = .user
-            if identifier == Self.conflictsItemIdentifier {
-                item.view = conflictControls
-            } else if let errorNavigation {
-                let group = NSStackView(views: [errorNavigation])
-                group.edgeInsets.right = Self.navigationSpacing
-                item.view = group
-            }
-            return item
-        }
-        if identifier == Self.languageServerItemIdentifier {
-            let item = NSToolbarItem(itemIdentifier: identifier)
-            item.label = "Language Servers"
-            item.isBordered = false
-            item.autovalidates = false
-            item.visibilityPriority = .high
-            item.view = document.languageFeatures.statusButton
-            return item
-        }
-        guard identifier == Self.fileItemIdentifier else { return nil }
-        let item = NSToolbarItem(itemIdentifier: identifier)
-        item.label = "Document"
-        item.isBordered = false
-        item.autovalidates = false
-        // Keep the document identity and navigation together ahead of trailing items during overflow.
-        item.visibilityPriority = .user
-
+    private func makeFileTitle() -> NSStackView {
         let button = ProjectButton(title: "", target: self, action: #selector(showFolderMenu(_:)))
         button.isBordered = false
         button.controlSize = .small
         button.font = .systemFont(ofSize: Self.titleFontSize, weight: .light)
-        button.contentTintColor = .secondaryLabelColor
+        button.contentTintColor = DocumentHeaderRow.secondaryTint
         button.cell?.lineBreakMode = .byTruncatingMiddle
         button.setAccessibilityHelp("Show recent worktrees")
         folderWidth = constrainWidth(of: button)
@@ -181,7 +132,7 @@ final class DocumentTitleBar: NSObject, NSToolbarDelegate {
         fileLabel = label
         languageIcon = icon
 
-        let title = FileTitleView()
+        let title = NSStackView()
         title.addArrangedSubview(button)
         title.addArrangedSubview(path)
         title.addArrangedSubview(icon)
@@ -192,31 +143,21 @@ final class DocumentTitleBar: NSObject, NSToolbarDelegate {
         title.setCustomSpacing(Self.itemSpacing, after: button)
         title.setCustomSpacing(Self.iconSpacing, after: icon)
         title.setCustomSpacing(Self.itemSpacing, after: caret)
-        // Give AppKit a compressible slot while the stack keeps the project button at its fitted width.
+        // Let the stack yield space before truncating the project button.
         title.widthAnchor.constraint(greaterThanOrEqualToConstant: 1).isActive = true
         let widthLimit = title.widthAnchor.constraint(lessThanOrEqualToConstant: 1)
         widthLimit.isActive = true
         titleWidthLimit = widthLimit
         title.setClippingResistancePriority(.fittingSizeCompression, for: .horizontal)
         title.setVisibilityPriority(.detachOnlyIfNecessary, for: path)
-        title.onLayout = { [weak self] in self?.updateDividerContinuation() }
-        title.onWindowChange = { [weak self] in
-            guard let self, let host = toolbarWindow, host !== document.window,
-                  !document.isChangingFullScreen else { return }
-            // AppKit may attach the title row after the window delegate callback.
-            fullScreenTransitionDidFinish()
-        }
-        EditApplication.ClickCursorTracking.registerDocumentTitle(title)
         fileTitle = title
-        item.view = title
         installRevisionStatus(in: title)
 
         update()
-        return item
+        return title
     }
 
-    private func makePanelButtonItem(_ identifier: NSToolbarItem.Identifier) -> NSToolbarItem? {
-        let left = identifier == Self.leftPanelItemIdentifier
+    private func makePanelControls(left: Bool) -> PanelToolbarControls {
         let name = left ? "Left Sidebar" : "Right Panel"
         let button = HeaderIconButton(symbol: left ? "sidebar.left" : "sidebar.right")
         button.target = self
@@ -224,12 +165,11 @@ final class DocumentTitleBar: NSObject, NSToolbarDelegate {
         button.identifier = .init(left ? "Edit.Panel.ToggleLeft" : "Edit.Panel.ToggleRight")
         button.setButtonType(.pushOnPushOff)
         button.setAccessibilityLabel(name)
-        let item: NSToolbarItem
         let content: NSView
         if left {
             let menu = document.sidebar.makeSidebarHeader()
-            guard let view = menu.view else { return nil }
-            item = menu
+            guard let view = menu.view else { preconditionFailure("Missing sidebar controls") }
+            sidebarMenu = menu
             content = view
         } else {
             let spaces = NSButton(title: "All spaces", target: document, action: #selector(DocumentWindow.toggleInspectorOverview(_:)))
@@ -238,21 +178,13 @@ final class DocumentTitleBar: NSObject, NSToolbarDelegate {
             spaces.toolTip = "Toggle Right Panel Space Overview"
             spaces.identifier = .init("Edit.Inspector.Spaces")
             content = spaces
-            item = NSToolbarItem(itemIdentifier: identifier)
         }
         let header = PanelToolbarControls(toggle: button, content: content, leading: left) { [weak document] in
             guard let split = document?.window.contentViewController as? NSSplitViewController else { return nil }
             return split.splitViewItems.first { $0.behavior == (left ? .sidebar : .inspector) }?.viewController.view
         }
-        if left { leftHeader = header } else { rightHeader = header }
         header.setExpanded(left ? sidebarHeaderVisible : terminalDocked)
-        updatePanelButtons()
-        item.label = name
-        item.isBordered = false
-        item.autovalidates = false
-        item.visibilityPriority = .user
-        item.view = header
-        return item
+        return header
     }
 
     @objc private func toggleLeftSidebar() { document.sidebar.toggleFromToolbar() }
@@ -262,7 +194,7 @@ final class DocumentTitleBar: NSObject, NSToolbarDelegate {
         for (visible, button, name) in [(document.isSidebarVisible, leftPanelButton, "Left Sidebar"),
                                         (document.isTerminalDockedRight, rightPanelButton, "Right Panel")] {
             button?.state = visible ? .on : .off
-            button?.contentTintColor = visible ? .controlAccentColor : .secondaryLabelColor
+            button?.contentTintColor = visible ? .controlAccentColor : DocumentHeaderRow.secondaryTint
             button?.toolTip = (visible ? "Hide " : "Show ") + name
         }
     }
@@ -292,156 +224,83 @@ final class DocumentTitleBar: NSObject, NSToolbarDelegate {
     }
 
     func resize() {
+        row.updateWindowGeometry()
+        windowControls.measure()
+        leftHeader?.needsLayout = true
         fitLabels()
-        if let host = toolbarWindow, host !== document.window {
-            PanelLayout.withoutAnimation {
-                updateDividerContinuation()
-                host.layoutIfNeeded()
-            }
-        } else {
-            updateDividerContinuation()
-        }
     }
 
     func fullScreenTransitionDidFinish() {
-        // AppKit can leave reveal animations on the whole row or on individual
-        // item containers when moving the toolbar between windows.
-        func finishReveal(_ view: NSView?) {
-            view?.layer?.removeAnimation(forKey: #keyPath(CALayer.transform))
-            view?.layer?.removeAnimation(forKey: #keyPath(CALayer.opacity))
-            view?.needsDisplay = true
-        }
-
-        updateItems {
-            if !toolbar.isVisible { toolbar.isVisible = true }
-            fitLabels()
-        }
-        for item in toolbar.items where !item.isHidden {
-            finishReveal(item.view)
-            finishReveal(item.view?.superview)
-        }
-        if let rightPanelButton {
-            finishReveal(fileTitle?.ancestorShared(with: rightPanelButton))
-        }
-        toolbarWindow?.displayIfNeeded()
-    }
-
-    private func updateDividerContinuation() {
         let window = document.window
-        // Native tracking separators can only resolve splits in their own window.
-        let detached = fileTitle?.window.map { $0 !== window } ?? false
-        for item in toolbar.items where item.itemIdentifier == .sidebarTrackingSeparator || item.itemIdentifier == .inspectorTrackingSeparator {
-            if item.isHidden != detached { item.isHidden = detached }
+        // The system frame is shorter than our row in full screen. Keep it
+        // transparent even when AppKit rebuilds it for an inspector slide.
+        window.titlebarAppearsTransparent = true
+        if !window.styleMask.contains(.fullScreen), window.styleMask.contains(.titled) {
+            if window.toolbar !== toolbar { window.toolbar = toolbar }
+            if !toolbar.isVisible { toolbar.isVisible = true }
+            window.layoutIfNeeded()
         }
-        guard let fileTitle, let toolbarWindow = fileTitle.window,
-              detached || !window.styleMask.contains(.fullSizeContentView),
-              let split = window.contentViewController as? NSSplitViewController else {
-            leftHeader?.setDetachedWidth(nil)
-            rightHeader?.setDetachedWidth(nil)
-            dividerContinuation.removeFromSuperview()
-            return
-        }
-
-        // AppKit's tracking separators require the toolbar and split view in the same window.
-        // A detached toolbar can still continue the visible sidebar edges across its own material.
-        let host = toolbar.items.reduce(fileTitle as NSView) { commonAncestor, item in
-            guard item.itemIdentifier == Self.leftPanelItemIdentifier || item.itemIdentifier == Self.rightPanelItemIdentifier,
-                  let view = item.view, view.window === toolbarWindow, !item.isHidden else { return commonAncestor }
-            return commonAncestor.ancestorShared(with: view) ?? commonAncestor
-        }
-        guard host !== fileTitle else {
-            dividerContinuation.removeFromSuperview()
-            return
-        }
-        var leadingMaterial: NSRect?
-        var trailingMaterial: NSRect?
-        let strokes: [NSRect] = split.splitViewItems.compactMap { item in
-            let pane = item.viewController.view
-            guard pane.window === window, pane.bounds.width > 0 else { return nil }
-            guard item.behavior == .sidebar ? sidebarHeaderVisible : item.behavior == .inspector && terminalDocked else { return nil }
-            // The split allocates the visible section before it translates the full-width glass content.
-            guard let section = split.splitView.arrangedSubviews.first(where: { $0 === pane || pane.isDescendant(of: $0) }) else { return nil }
-            let bounds = section.convert(section.bounds, to: nil)
-            let edge: CGFloat
-            let pixelOffset: CGFloat
-            // Continue the visible glass edge on the sidebar's side of the gutter.
-            switch item.behavior {
-            case .sidebar: (edge, pixelOffset) = (bounds.maxX, -1)
-            case .inspector: (edge, pixelOffset) = (bounds.minX, 0)
-            default: return nil
-            }
-            // AppKit may place its toolbar window before the document reaches its full-screen origin.
-            // Preserve each section's inset from its own window edge throughout that handoff.
-            let edgeX = item.behavior == .sidebar ? edge : toolbarWindow.frame.width - (window.frame.width - edge)
-            let backingEdge = toolbarWindow.convertToBacking(NSRect(x: edgeX, y: 0, width: 0, height: 0)).minX.rounded()
-            let pixel = NSRect(x: backingEdge + pixelOffset, y: 0, width: 1, height: 1)
-            let toolbarFrame = host.convert(toolbarWindow.convertFromBacking(pixel), from: nil)
-            let stroke = NSRect(x: toolbarFrame.minX - host.bounds.minX, y: 0,
-                                width: toolbarFrame.width, height: host.bounds.height)
-            if toolbarWindow !== window, let header = item.behavior == .sidebar ? leftHeader : rightHeader {
-                // Tracking separators cannot connect two windows. Constrain the same header slot
-                // to the actual pane edge, in the toolbar window's coordinates, on each split resize.
-                let section = header.convert(header.bounds, to: nil)
-                let gap: CGFloat = 4
-                header.setDetachedWidth(item.behavior == .sidebar ? edgeX - gap - section.minX :
-                                            toolbarWindow.frame.width - edgeX - 2 * gap - split.splitView.dividerThickness)
-            }
-            if item.behavior == .sidebar {
-                leadingMaterial = NSRect(x: 0, y: 0, width: max(0, stroke.minX), height: stroke.height)
-            } else {
-                trailingMaterial = NSRect(x: stroke.maxX, y: 0, width: max(0, host.bounds.width - stroke.maxX), height: stroke.height)
-            }
-            return stroke
-        }
-        guard !strokes.isEmpty else {
-            dividerContinuation.removeFromSuperview()
-            return
-        }
-        if dividerContinuation.superview !== host {
-            dividerContinuation.removeFromSuperview()
-            host.addSubview(dividerContinuation, positioned: .below, relativeTo: nil)
-        }
-        if dividerContinuation.frame != host.bounds { dividerContinuation.frame = host.bounds }
-        dividerContinuation.update(strokes, leading: leadingMaterial, trailing: trailingMaterial)
+        resize()
+        document.window.layoutIfNeeded()
     }
 
-    private func fitLabels() {
+    func fitLabels() {
         let window = document.window
         let editor = document.editorContentView
         let exposed = editor.window === window ? editor.convert(editor.safeAreaRect, to: nil) : window.contentLayoutRect
-        let zoom = window.standardWindowButton(.zoomButton)
-        let controls = zoom.map { $0.convert($0.bounds, to: nil).maxX + 8 } ?? 84
+        let controls = row.controlsWidth
         let button = document.languageFeatures.statusButton
         // Each accessory button reserves one native toolbar item gap.
         let buttonSpacing = Self.toolbarItemSpacing
         let serverWidth = ceil(button.intrinsicContentSize.width) + buttonSpacing
         let buttonSlot = Self.panelButtonSlotWidth
         let buttonsWidth = (sidebarHeaderVisible ? 0 : buttonSlot) + (terminalDocked ? 0 : buttonSlot)
-        let iconSpacing = document.showsEmptyFolder ? 0 : Self.iconSpacing
+        let showsFile = !document.showsEmptyFolder || document.symbolPreview != nil
+        let iconSpacing = showsFile ? Self.iconSpacing : 0
         let width = max(0, floor(exposed.maxX - max(exposed.minX, controls) - 40 - iconSpacing - serverWidth - buttonsWidth))
-        let fileIdeal = document.showsEmptyFolder ? 0 : fileLabel?.intrinsicContentSize.width ?? 0
+        let fileIdeal = showsFile ? fileLabel?.intrinsicContentSize.width ?? 0 : 0
         let folderIdeal = document.folderURL == nil ? 0 : min(folderButton?.intrinsicContentSize.width ?? 0, 160)
 
+        // Reserve the names before selecting a presentation for the actions.
+        let file = min(fileIdeal, width)
+        let folderRoom = min(folderIdeal, width - file)
+        let folder = folderRoom >= min(32, folderIdeal) ? folderRoom : 0
+        let remaining = max(0, width - fileIdeal - folderIdeal)
         var format = JJConflictPanel.Presentation.segments
         var revision = SourceControlRevisionBanner.Presentation.full
+        var showRevision = revisionStatus != nil
+        var showChanges = conflictControls != nil
+        var showErrors = !diagnosticNavigationHidden && errorNavigation != nil
         func controlsWidth() -> CGFloat {
-            let conflict = conflictControls.map { $0.width(for: format) + 12 } ?? 0
-            let status = revisionStatus.map { $0.width(for: revision) + Self.itemSpacing } ?? 0
-            let errors = diagnosticNavigationHidden ? 0 : errorNavigation.map {
-                $0.intrinsicContentSize.width + Self.navigationSpacing + buttonSpacing
+            // The compact menu only needs the gap to the file icon.
+            let gap: CGFloat = format == .compactMenu ? 4 : 12
+            let conflict = !showChanges ? 0 : conflictControls.map { $0.width(for: format) + gap } ?? 0
+            let status = !showRevision ? 0 : revisionStatus.map { $0.width(for: revision) + Self.itemSpacing } ?? 0
+            let errors = !showErrors ? 0 : errorNavigation.map {
+                $0.intrinsicContentSize.width + buttonSpacing
             } ?? 0
             return ceil(conflict + errors + status)
         }
-        func titleWidth() -> CGFloat { width - controlsWidth() }
-        if conflictControls != nil, folderIdeal + fileIdeal > titleWidth() { format = .menu }
-        if revisionStatus != nil, folderIdeal + fileIdeal > titleWidth() { revision = .label }
-        if revisionStatus != nil, folderIdeal + fileIdeal > titleWidth() { revision = .icon }
-        if conflictControls != nil, titleWidth() < min(fileIdeal, 20) { format = .compactMenu }
-        let room = max(0, titleWidth())
-        let truncatedFolder = min(folderIdeal, max(0, room - fileIdeal))
-        let folder = truncatedFolder >= min(32, folderIdeal) ? truncatedFolder : 0
-        let file = min(fileIdeal, room - folder)
-        let metadataRoom = room - folder - file
+        // Pick a stable conflict format before the first diagnostic arrives.
+        // The path may still use this space while the error count is absent.
+        var formatRoom = remaining
+        if let conflictControls, !showErrors, !diagnosticNavigationHidden, !showRevision {
+            let reserve = DiagnosticErrorNavigation.minimumWidth + buttonSpacing
+            if conflictControls.width(for: .compactMenu) + 4 + reserve <= remaining { formatRoom -= reserve }
+        }
+        if showChanges, controlsWidth() > formatRoom { format = .menu }
+        if showRevision, controlsWidth() > formatRoom { revision = .label }
+        if showRevision, controlsWidth() > formatRoom { revision = .icon }
+        if showChanges, controlsWidth() > formatRoom { format = .compactMenu }
+        if controlsWidth() > remaining { showErrors = false }
+        if controlsWidth() > remaining { showChanges = false }
+        if controlsWidth() > remaining { showRevision = false }
+        if let revisionStatus, revisionStatus.isHidden == showRevision { revisionStatus.isHidden = !showRevision }
+        if let errorNavigation, errorNavigation.isHidden == showErrors { errorNavigation.isHidden = !showErrors }
+        if let conflictControls, conflictControls.isHidden == showChanges { conflictControls.isHidden = !showChanges }
+        let missingAction = (!showChanges && conflictControls != nil) || (!showRevision && revisionStatus != nil)
+            || (!showErrors && !diagnosticNavigationHidden && errorNavigation != nil)
+        let metadataRoom = missingAction ? 0 : remaining - controlsWidth()
         let caretIdeal = caretLabel.flatMap { $0.stringValue.isEmpty ? nil : ceil($0.intrinsicContentSize.width) } ?? 0
         let showCaret = caretIdeal > 0 && caretIdeal <= metadataRoom
         let pathIdeal = pathLabel.flatMap { $0.stringValue.isEmpty ? nil : ceil($0.intrinsicContentSize.width) } ?? 0
@@ -455,10 +314,10 @@ final class DocumentTitleBar: NSObject, NSToolbarDelegate {
         // Align the project bezel with the sidebar title when the sidebar collapses.
         let inset: CGFloat = hideFolder ? Self.leadingInset : 6
         if let fileTitle, fileTitle.edgeInsets.left != inset { fileTitle.edgeInsets.left = inset }
-        let iconWidth = document.showsEmptyFolder ? 0 : Self.iconWidth + iconSpacing
-        let gap = hideFolder || document.showsEmptyFolder ? 0 : Self.itemSpacing
-        let revisionWidth = revisionStatus.map { $0.width(for: revision) + Self.itemSpacing } ?? 0
-        // AppKit centers the view in a whole-point toolbar slot. Round up to keep its leading edge fixed.
+        let iconWidth = showsFile ? Self.iconWidth + iconSpacing : 0
+        let gap = hideFolder || !showsFile ? 0 : Self.itemSpacing
+        let revisionWidth = !showRevision ? 0 : revisionStatus.map { $0.width(for: revision) + Self.itemSpacing } ?? 0
+        // Match the whole-point slot of the compact toolbar.
         let titleWidth = ceil(inset + folder + gap + path + iconWidth + file + (showCaret ? caretIdeal : 0) + revisionWidth)
         if titleWidthLimit?.constant != titleWidth { titleWidthLimit?.constant = titleWidth }
         if folderWidth?.constant != folder { folderWidth?.constant = folder }
@@ -485,10 +344,8 @@ final class DocumentTitleBar: NSObject, NSToolbarDelegate {
             conflictControls = conflict
             conflict?.isHidden = false
             conflict?.onPreferredSizeChange = { [weak self] in self?.fitLabels() }
-            changeItem(Self.conflictsItemIdentifier, visible: conflict != nil)
-            if let conflict, let item = toolbar.items.first(where: { $0.itemIdentifier == Self.conflictsItemIdentifier }),
-               item.view !== conflict { item.view = conflict }
         }
+        updateAccessories()
         fitLabels()
     }
 
@@ -512,9 +369,7 @@ final class DocumentTitleBar: NSObject, NSToolbarDelegate {
     }
 
     private func updateErrorItem() {
-        let visible = errorNavigation != nil && !diagnosticNavigationHidden
-        errorNavigation?.isHidden = !visible
-        changeItem(Self.diagnosticErrorsItemIdentifier, visible: visible)
+        updateAccessories()
         fitLabels()
     }
 
@@ -776,6 +631,7 @@ final class DocumentTitleBar: NSObject, NSToolbarDelegate {
 
 @MainActor
 private final class ProjectButton: NSButton {
+    override var allowsVibrancy: Bool { false }
     override var intrinsicContentSize: NSSize {
         NSSize(width: ceil(super.intrinsicContentSize.width) + 16, height: ModeSelector.height)
     }
@@ -789,33 +645,6 @@ private final class ProjectButton: NSButton {
 }
 
 @MainActor
-private final class FileTitleView: NSStackView {
-    var onLayout: (() -> Void)?
-    var onWindowChange: (() -> Void)?
-
-    override func viewDidMoveToWindow() {
-        super.viewDidMoveToWindow()
-        guard let window else { return }
-        Task { @MainActor [weak self, weak window] in
-            guard let self, let window, self.window === window else { return }
-            onLayout?()
-            onWindowChange?()
-        }
-    }
-
-    override func viewDidChangeBackingProperties() {
-        super.viewDidChangeBackingProperties()
-        onLayout?()
-    }
-
-    override func layout() {
-        super.layout()
-        onLayout?()
-    }
-}
-
-/// The pinned toggle sets the minimum width of each tracking toolbar section.
-@MainActor
 final class PanelToolbarControls: NSView {
     let toggle: NSButton
     let content: NSView
@@ -825,9 +654,6 @@ final class PanelToolbarControls: NSView {
     private static let buttonInset: CGFloat = 5
     private let pane: () -> NSView?
     private lazy var collapsedWidth = widthAnchor.constraint(equalToConstant: HeaderIconButton.buttonSize.width + 2 * Self.buttonInset)
-    private lazy var detachedWidth = leading ? widthAnchor.constraint(equalToConstant: 0)
-                                             : widthAnchor.constraint(lessThanOrEqualToConstant: 0)
-    private lazy var actionWidth = widthAnchor.constraint(greaterThanOrEqualToConstant: 0)
 
     init(toggle: NSButton, content: NSView, leading: Bool, pane: @escaping () -> NSView?) {
         self.toggle = toggle
@@ -850,29 +676,9 @@ final class PanelToolbarControls: NSView {
     func setExpanded(_ expanded: Bool) {
         clip.isHidden = !expanded
         content.setAccessibilityHidden(!expanded)
-        if !expanded { setDetachedWidth(nil) }
         collapsedWidth.isActive = !expanded
         invalidateIntrinsicContentSize()
         needsLayout = true
-    }
-
-    func setDetachedWidth(_ width: CGFloat?) {
-        let width = width.map { max(collapsedWidth.constant, $0.rounded()) }
-        if let width, !clip.isHidden {
-            guard !detachedWidth.isActive || detachedWidth.constant != width else { return }
-            // Let AppKit compress the gap before the toggle instead of overflowing both actions.
-            if !leading {
-                actionWidth.constant = min(width, content.fittingSize.width + collapsedWidth.constant)
-                actionWidth.isActive = true
-            }
-            detachedWidth.constant = width
-            detachedWidth.isActive = true
-        } else {
-            guard detachedWidth.isActive else { return }
-            detachedWidth.isActive = false
-            actionWidth.isActive = false
-        }
-        invalidateIntrinsicContentSize()
     }
 
     override func layout() {
@@ -885,8 +691,10 @@ final class PanelToolbarControls: NSView {
         clip.frame = NSRect(x: start, y: 0, width: max(0, end - start), height: bounds.height)
         guard !clip.isHidden else { return }
         if leading, let pane = pane(), window != nil {
-            let left = clip.convert(clip.bounds, to: nil).minX
-            let width = max(clip.bounds.width - Self.buttonInset, pane.bounds.width - left - Self.buttonInset - 4)
+            // Use only the part actually sliding offscreen. During a divider
+            // drag the old pane width can outlive a collapse and re-expansion.
+            let offset = min(0, pane.convert(pane.bounds, to: nil).minX)
+            let width = max(0, clip.bounds.width - Self.buttonInset - offset)
             content.frame = NSRect(x: clip.bounds.maxX - width, y: clip.bounds.midY - 13, width: width, height: 26)
         } else {
             let size = content.fittingSize
@@ -897,6 +705,7 @@ final class PanelToolbarControls: NSView {
 
 @MainActor
 class HeaderIconButton: NSButton {
+    override var allowsVibrancy: Bool { false }
     static let buttonSize = NSSize(width: 26, height: 24)
 
     init(symbol: String) {
@@ -906,7 +715,7 @@ class HeaderIconButton: NSButton {
         imagePosition = .imageOnly
         bezelStyle = .accessoryBarAction
         isBordered = false
-        contentTintColor = .secondaryLabelColor
+        contentTintColor = DocumentHeaderRow.secondaryTint
     }
 
     @available(*, unavailable)
@@ -923,47 +732,8 @@ class HeaderIconButton: NSButton {
 }
 
 @MainActor
-final class TitleBarDividers: NSView {
-    private(set) var strokes: [NSRect] = []
-    private let leadingMaterial = NSVisualEffectView()
-    private let trailingMaterial = NSVisualEffectView()
-
-    override init(frame frameRect: NSRect) {
-        super.init(frame: frameRect)
-        identifier = .init("Edit.TitleBar.Dividers")
-        for surface in [leadingMaterial, trailingMaterial] {
-            surface.material = .sidebar
-            surface.blendingMode = .behindWindow
-            addSubview(surface)
-        }
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { nil }
-
-    func update(_ strokes: [NSRect], leading: NSRect?, trailing: NSRect?) {
-        for (surface, rect) in [(leadingMaterial, leading), (trailingMaterial, trailing)] {
-            surface.isHidden = rect == nil
-            if let rect, surface.frame != rect { surface.frame = rect }
-        }
-        guard self.strokes != strokes else { return }
-        self.strokes = strokes
-        needsDisplay = true
-    }
-
-    override func hitTest(_ point: NSPoint) -> NSView? { nil }
-
-    override func draw(_ dirtyRect: NSRect) {
-        // The detached toolbar composites this stroke over its own sidebar material.
-        PanelFrameBorder.restingDividerColor.setFill()
-        for stroke in strokes where stroke.intersects(dirtyRect) {
-            stroke.fill()
-        }
-    }
-}
-
-@MainActor
 final class TitleBarLabel: NSTextField {
+    override var allowsVibrancy: Bool { false }
     var press: (() -> Bool)?
     override var intrinsicContentSize: NSSize {
         let size = super.intrinsicContentSize
@@ -976,6 +746,7 @@ final class TitleBarLabel: NSTextField {
 
 @MainActor
 final class TitleBarIcon: NSImageView {
+    override var allowsVibrancy: Bool { false }
     var press: (() -> Bool)?
     override var mouseDownCanMoveWindow: Bool { press == nil }
     override func accessibilityPerformPress() -> Bool { press?() ?? super.accessibilityPerformPress() }

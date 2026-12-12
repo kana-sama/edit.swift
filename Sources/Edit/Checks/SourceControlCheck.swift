@@ -75,7 +75,7 @@ enum SourceControlCheck {
         try expect(app.routeWindowEvent(shortcut) != nil && viewMenu.performKeyEquivalent(with: shortcut), "dispatch Shift-Command-G through the View menu")
         guard let panel = document.sourceControlSidebar else { throw Failure("open Jujutsu from the shortcut, current mode \(document.sidebarMode.title)") }
         document.window.layoutIfNeeded()
-        guard let sidebarMenu = document.window.toolbar?.items.compactMap({ $0 as? SidebarMenuItem }).first(where: { $0.modePicker != nil }) else {
+        guard let sidebarMenu = document.window.documentHeader?.sidebarMenu else {
             throw Failure("install the Jujutsu sidebar switcher")
         }
         try expect(document.sidebarMode.title == "Jujutsu" && sidebarMenu.modePicker?.selectedItem?.title == "Jujutsu",
@@ -471,13 +471,21 @@ enum SourceControlCheck {
         try checkDimPadding()
         try expect(format.isHidden == false && menu.isHidden && menu.itemTitles == ["Diff", "Snapshot"],
                    "show the wide segments and keep only the two format choices in the compact menu")
-        var narrowFrame = wideFrame
-        narrowFrame.size.width = 580
-        document.window.setFrame(narrowFrame, display: false)
-        document.titleBar.resize()
-        guard let inspector = document.window.toolbar?.items.first(where: {
-            $0.itemIdentifier == DocumentTitleBar.rightPanelItemIdentifier
-        })?.view as? PanelToolbarControls else { throw Failure("find the right panel toggle") }
+        // The project and filename now keep their space before navigation.
+        // Find the compact range with the actual fixture names and sidebar width.
+        func compactHeader(_ controls: JJConflictPanel) throws {
+            for width in stride(from: wideFrame.width, through: 500, by: -12) {
+                var frame = wideFrame
+                frame.size.width = width
+                document.window.setFrame(frame, display: false)
+                document.titleBar.resize()
+                document.window.layoutIfNeeded()
+                if controls.presentation == .compactMenu && !controls.isHiddenOrHasHiddenAncestor { return }
+            }
+            throw Failure("fit the compact format control beside the full filename and project")
+        }
+        try compactHeader(panel)
+        guard let inspector = document.window.documentHeader?.rightHeader else { throw Failure("find the right panel toggle") }
         try checkDocumentHeader([panel, document.languageFeatures.statusButton, inspector.toggle], over: scroll, in: document)
         try expect(format.isHidden && !menu.isHidden && menu.titleOfSelectedItem == "Diff" &&
                    next.isEnabled && !next.isHiddenOrHasHiddenAncestor,
@@ -823,7 +831,7 @@ enum SourceControlCheck {
             let previous = showing ? JJConflict.Style.snapshot : .diff
             try expect(format.isEnabled && format.selectedSegment == style.rawValue &&
                        format.hasLocalSlideForCheck(from: previous.rawValue, to: style.rawValue),
-                       "slide the selection within the control as the conflict text updates")
+                       "slide the selection within the control as the conflict text updates (\(style), enabled \(format.isEnabled), selected \(format.selectedSegment), hidden \(format.isHiddenOrHasHiddenAncestor), animating \(format.selectionIsAnimatingForCheck), clipped \(format.layer?.masksToBounds == true))")
             try expect(pending.isEnabled == showing, "disable Dim as soon as Snapshot appears")
             if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
                 guard let clip = pending.superview, let layer = pending.layer,
@@ -915,13 +923,9 @@ enum SourceControlCheck {
         try expect(await document.openSourceControlFile(path, in: historical, workspace: workspace, operationID: history.operationID) { true },
                    "open the historical conflict as a read-only file")
         let disk = try Data(contentsOf: file)
-        var compactHistoryFrame = wideFrame
-        compactHistoryFrame.size.width = 580
-        document.window.setFrame(compactHistoryFrame, display: false)
-        document.titleBar.resize()
-        document.window.layoutIfNeeded()
-        guard let historyControls = document.conflictPanel,
-              let historyMenu: NSPopUpButton = descendant(of: historyControls, where: { $0.identifier?.rawValue == "JujutsuConflictFormatMenu" }),
+        guard let historyControls = document.conflictPanel else { throw Failure("find historical navigation") }
+        try compactHeader(historyControls)
+        guard let historyMenu: NSPopUpButton = descendant(of: historyControls, where: { $0.identifier?.rawValue == "JujutsuConflictFormatMenu" }),
               let action = historyMenu.action, !historyMenu.isHidden, historyMenu.isEnabled else {
             throw Failure("offer the format menu for a narrow historical conflict")
         }
@@ -941,7 +945,7 @@ enum SourceControlCheck {
         document.titleBar.resize()
         try checkDocumentHeader([banner, conflictPanel], over: document.scrollView, in: document)
         try checkHeaderCompaction(banner, conflict: conflictPanel, in: document)
-        try checkStatusWithDetachedToolbar([banner, conflictPanel], in: document)
+        try checkFullScreenStatus([banner, conflictPanel], in: document)
         guard let historicalFormat: ModeSelector = descendant(of: conflictPanel, where: { $0.identifier?.rawValue == "JujutsuConflictFormat" }) else {
             throw Failure("find the historical format selector")
         }
@@ -2203,28 +2207,24 @@ enum SourceControlCheck {
     private static func checkDocumentHeader(_ controls: [NSView], over body: NSView, in document: DocumentWindow) throws {
         document.window.layoutIfNeeded()
         let content = document.editorContentView
-        let toolbar = document.titleBar.toolbar
-        guard let title = toolbar.items.first(where: { $0.itemIdentifier == DocumentTitleBar.fileItemIdentifier })?.view,
+        let toolbar = document.titleBar
+        guard let title = toolbar.fileTitle,
               let scroll = body as? NSScrollView ?? descendant(of: body, where: { (_: NSScrollView) in true }) else {
             throw Failure("find the revision scroll surface")
         }
         let scrollFrame = content.convert(scroll.bounds, from: scroll)
         for control in controls {
-            let item = toolbar.visibleItems?.first { item in
-                guard let view = item.view else { return false }
-                return view === control || control.isDescendant(of: view)
-            }
             let frame = control.convert(control.bounds, to: nil)
             let titleFrame = title.convert(title.bounds, to: nil)
-            try expect(item != nil && control.window === document.titleBar.toolbarWindow && !control.isHiddenOrHasHiddenAncestor &&
+            try expect(control.isDescendant(of: toolbar.row) && control.window === document.window && !control.isHiddenOrHasHiddenAncestor &&
                        abs(frame.midY - titleFrame.midY) < 2 && control.visibleRect.width + 0.5 >= control.bounds.width,
-                       "place \(control.identifier?.rawValue ?? "document controls") within the visible native header row (\(frame), title \(titleFrame))")
+                       "place \(control.identifier?.rawValue ?? "document controls") within the visible header row (\(frame), title \(titleFrame))")
         }
         try expect(scroll.automaticallyAdjustsContentInsets && abs(scrollFrame.maxY - content.bounds.maxY) < 1,
-                   "keep the scroll surface extending behind the native toolbar")
+                   "keep the scroll surface extending behind the header")
         try expect(body.additionalSafeAreaInsets.top == 0 &&
                    abs(scrollFrame.maxY - scroll.contentInsets.top - content.safeAreaRect.maxY) < 1,
-                   "use only the native toolbar inset for the scrolling document")
+                   "use only the header inset for the scrolling document")
     }
 
     private static func checkHeaderCompaction(_ status: SourceControlRevisionBanner, conflict: JJConflictPanel,
@@ -2236,7 +2236,7 @@ enum SourceControlCheck {
             document.titleBar.resize()
             window.layoutIfNeeded()
         }
-        guard let title = window.toolbar?.items.first(where: { $0.itemIdentifier == DocumentTitleBar.fileItemIdentifier })?.view,
+        guard let title = window.documentHeader?.fileTitle,
               let file: NSTextField = descendant(of: title, where: { $0.stringValue == document.displayName }),
               let project = HeaderCheck.folderButton(in: window) else {
             throw Failure("find the document names for header compaction")
@@ -2253,7 +2253,10 @@ enum SourceControlCheck {
             let compactStatus = status.presentation != .full
             let compactFormat = conflict.presentation != .segments
             if fileCompacted { try expect(project.isHidden, "hide the project before truncating the filename") }
-            if projectCompacted { try expect(status.presentation == .icon, "compact Read-only before shortening the project") }
+            if projectCompacted {
+                try expect(conflict.isHiddenOrHasHiddenAncestor && status.isHiddenOrHasHiddenAncestor,
+                           "keep the filename and project ahead of revision and change controls")
+            }
             if compactStatus { try expect(compactFormat, "use the format menu before compacting Read-only") }
             observed.append([compactFormat, compactStatus, projectCompacted, fileCompacted].filter { $0 }.count)
         }
@@ -2261,38 +2264,15 @@ enum SourceControlCheck {
                    "exercise the full, format menu, read-only, and project presentations (\(Set(observed)))")
     }
 
-    private static func checkStatusWithDetachedToolbar(_ controls: [NSView], in document: DocumentWindow) throws {
+    private static func checkFullScreenStatus(_ controls: [NSView], in document: DocumentWindow) throws {
         let window = document.window
-        guard let toolbar = window.toolbar else { throw Failure("find the native editor toolbar") }
-        let frame = NSRect(x: -10_000, y: -10_000, width: window.frame.width, height: 180)
-        let companion = NSWindow(contentRect: frame, styleMask: [.titled], backing: .buffered, defer: false)
-        companion.isReleasedWhenClosed = false
-        companion.alphaValue = 0
-        companion.ignoresMouseEvents = true
-        companion.collectionBehavior = [.fullScreenAuxiliary]
-        companion.titleVisibility = window.titleVisibility
-        companion.toolbarStyle = window.toolbarStyle
-        defer {
-            companion.toolbar = nil
-            window.toolbar = toolbar
-            window.layoutIfNeeded()
-            document.titleBar.fullScreenTransitionDidFinish()
-            companion.close()
-        }
-        window.toolbar = nil
-        companion.toolbar = toolbar
-        companion.orderBack(nil)
-        companion.setFrame(frame, display: false)
-        companion.layoutIfNeeded()
-        document.titleBar.fullScreenTransitionDidFinish()
-        try expect(document.titleBar.toolbarWindow === companion && !NSApp.isActive,
-                   "test the header with the toolbar in an inactive full-screen companion")
-        // The titlebar may reach its destination before the document. Keep its panel actions and revision controls reachable.
-        guard let sidebar = toolbar.items.compactMap({ $0 as? SidebarMenuItem }).first?.modePicker else {
+        document.startFullScreenCheck()
+        defer { document.endFullScreenCheck() }
+        guard let sidebar = document.titleBar.sidebarMenu?.modePicker else {
             throw Failure("find the sidebar title beside the revision controls")
         }
-        try expect(sidebar.window === companion && sidebar.visibleRect.contains(sidebar.bounds),
-                   "keep the visible sidebar title in the detached toolbar before the windows align")
+        try expect(sidebar.window === window && sidebar.visibleRect.contains(sidebar.bounds) && !NSApp.isActive,
+                   "keep the visible sidebar title in the document during full screen")
         try checkDocumentHeader(controls, over: document.scrollView, in: document)
     }
 

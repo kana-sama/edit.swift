@@ -137,7 +137,7 @@ enum TerminalCheck {
         try await checkFrozenShell(in: app)
         try await checkFrameTitlesAndContextActions(in: app)
         try await checkImmediateTerminalToggles(in: app)
-        try await checkDetachedInspectorDivider(in: app)
+        try await checkFullScreenInspector(in: app)
         try expect(!NSApp.isActive && !window.isVisible, "keep the entire terminal check in the background")
     }
 
@@ -685,12 +685,12 @@ enum TerminalCheck {
     }
 
     private static func spacesButton(in window: NSWindow) -> NSButton? {
-        guard let controls = window.toolbar?.items.first(where: { $0.itemIdentifier == DocumentTitleBar.rightPanelItemIdentifier })?.view as? PanelToolbarControls,
+        guard let controls = window.documentHeader?.rightHeader,
               !controls.content.isHiddenOrHasHiddenAncestor else { return nil }
         return controls.content as? NSButton
     }
 
-    private static func click(at point: NSPoint, in host: NSWindow, directlyOn hit: NSView? = nil) throws {
+    static func click(at point: NSPoint, in host: NSWindow, directlyOn hit: NSView? = nil) throws {
         func event(_ type: NSEvent.EventType) throws -> NSEvent {
             try require(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
                 timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: host.windowNumber, context: nil,
@@ -709,7 +709,10 @@ enum TerminalCheck {
         try expect(spaces.title == "All spaces" && spaces.image == nil, "label the overview with plain All spaces text")
         let spacesFrame = windowPosition(of: spaces)
         for open in [true, false] {
-            try click(at: NSPoint(x: spacesFrame.midX, y: spacesFrame.midY), in: host)
+            let point = NSPoint(x: spacesFrame.midX, y: spacesFrame.midY)
+            let hit = host.contentView?.superview?.hitTest(point)
+            try expect(hit === spaces, "hit All spaces at \(point) with \(spacesFrame) (hit \(String(describing: hit)), titled \(host.styleMask.contains(.titled)))")
+            try click(at: point, in: host)
             try expect((panel.overviewForCheck != nil) == open, "open and close the overview through All spaces")
         }
 
@@ -871,13 +874,10 @@ enum TerminalCheck {
         let inspector = try require((window.contentViewController as? NSSplitViewController)?.splitViewItems.last?.viewController.view, "find the right panel")
         let button = try panelToggle("Edit.Panel.ToggleRight", in: window)
         let freeHeader = NSPoint(x: windowPosition(of: inspector).midX, y: windowPosition(of: button).midY)
-        try expect(freeHeader.y > window.contentLayoutRect.maxY, "sample uncovered titlebar above the terminal")
-        let outer = try require(window.contentView?.superview, "find the titlebar tracking host")
-        try expect(outer.trackingAreas.contains { area in
-            area.owner === window && area.options.contains(.cursorUpdate) &&
-                area.rect.contains(outer.convert(freeHeader, from: nil)) &&
-                !area.rect.contains(outer.convert(NSPoint(x: freeHeader.x, y: window.contentLayoutRect.midY), from: nil))
-        }, "use native tracking over the titlebar and leave ordinary terminal text to AppKit")
+        let row = try require(window.documentHeader?.row, "find the title row")
+        try expect(windowPosition(of: row).contains(freeHeader) && row.trackingAreas.contains { area in
+            area.owner === window && area.options.contains([.cursorUpdate, .inVisibleRect])
+        }, "track the whole row independently of the system window controls")
         for type in [NSEvent.EventType.mouseMoved, .cursorUpdate, .mouseMoved] {
             tracking.dispatch(type, in: window, resolve: {
                 EditApplication.clickCursor(in: window, at: freeHeader)
@@ -886,142 +886,21 @@ enum TerminalCheck {
         try expect(cursorImages == [.pointingHand, .arrow], "switch from a titlebar button to a steady arrow on empty chrome")
     }
 
-    private static func checkDetachedInspectorDivider(in app: Edit) async throws {
+    private static func checkFullScreenInspector(in app: Edit) async throws {
         let document = app.makeDocument()
         let window = document.window
         defer { window.close() }
         window.setFrame(NSRect(x: -10_000, y: -10_600, width: 1024, height: 600), display: false)
-        window.orderBack(nil)
         document.togglePanel(.right)
         document.performFind(.toggleSidebar)
+        document.startFullScreenCheck()
+        defer { document.endFullScreenCheck() }
+        window.orderBack(nil)
+        defer { window.orderOut(nil) }
         let split = try require(window.contentViewController as? NSSplitViewController, "find both sidebar edges")
-        let sidebar = try require(split.splitViewItems.first?.viewController.view, "find the leading sidebar")
         let inspector = try require(split.splitViewItems.last?.viewController.view, "find the trailing sidebar")
-        let toolbar = try require(window.toolbar, "find the document toolbar")
-        // Keep the real item in a separate window, as AppKit can do in full screen.
-        let frame = NSRect(x: -10_000, y: -10_000, width: 1024, height: 180)
-        let companion = NSWindow(contentRect: frame, styleMask: [.titled], backing: .buffered, defer: false)
-        companion.isReleasedWhenClosed = false
-        companion.alphaValue = 0
-        companion.ignoresMouseEvents = true
-        companion.collectionBehavior = [.fullScreenAuxiliary]
-        companion.titleVisibility = window.titleVisibility
-        companion.toolbarStyle = window.toolbarStyle
-        window.toolbar = nil
-        companion.toolbar = toolbar
-        defer {
-            if companion.toolbar != nil {
-                companion.toolbar = nil
-                window.toolbar = toolbar
-            }
-            companion.close()
-        }
-        companion.orderBack(nil)
-        companion.setFrame(frame, display: false)
-        // WindowServer can constrain an ordered window's X even while it is transparent.
-        // The real full-screen companion is horizontally aligned with the document.
-        window.setFrameOrigin(NSPoint(x: companion.frame.minX, y: window.frame.minY))
-        document.titleBar.fullScreenTransitionDidFinish()
-        companion.layoutIfNeeded()
-        try expect(companion.isVisible && !NSApp.isActive && document.titleBar.toolbarWindow === companion,
-                   "host the toolbar in a transparent, inactive companion window")
-        let right = try panelToggle("Edit.Panel.ToggleRight", in: companion)
-        let spaces = try require(spacesButton(in: companion), "find All spaces after detaching")
-        // During the handoff the toolbar can still be narrower than the document.
-        for width in [frame.width, 540, frame.width] {
-            companion.setFrame(NSRect(origin: frame.origin, size: NSSize(width: width, height: frame.height)), display: false)
-            document.titleBar.fullScreenTransitionDidFinish()
-            let inset = companion.frame.width - windowPosition(of: right).maxX
-            try expect(toolbar.visibleItems?.contains { $0.itemIdentifier == DocumentTitleBar.rightPanelItemIdentifier } == true &&
-                       (0...22).contains(inset) && [right, spaces].allSatisfy {
-                           $0.window === companion && !$0.isHiddenOrHasHiddenAncestor && $0.visibleRect.contains($0.bounds)
-                       }, "keep both inspector actions outside overflow at \(width) pt (inset \(inset), spaces \(spaces.visibleRect), toggle \(right.visibleRect))")
-        }
-        if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
-            let mode = try require(toolbar.items.compactMap { $0 as? SidebarMenuItem }.first?.modePicker, "find the detached sidebar title")
-            let spaces = try require(spacesButton(in: companion), "find the detached inspector title")
-            func presentedX(_ view: NSView) -> CGFloat? {
-                guard let layer = view.layer?.presentation(), let root = view.window?.contentView?.superview?.layer?.presentation()
-                else { return nil }
-                return root.convert(layer.bounds, from: layer).minX
-            }
-            var images: [NSCursor] = []
-            let tracking = EditApplication.ClickCursorTracking(currentCursor: { images.last ?? .arrow },
-                                                                setCursor: { images.append($0) })
-            defer { tracking.end() }
-            for (pane, title, name) in [(sidebar, mode as NSView, "Left"), (inspector, spaces as NSView, "Right")] {
-                let toggle = try panelToggle("Edit.Panel.Toggle" + name, in: companion)
-                let pinned = windowPosition(of: toggle)
-                let openX = windowPosition(of: pane).minX
-                let titleX = windowPosition(of: title).minX
-                for _ in 0..<2 {
-                    let point = NSPoint(x: pinned.midX, y: pinned.midY)
-                    tracking.dispatch(.mouseMoved, in: companion, resolve: {
-                        EditApplication.clickCursor(in: companion, at: point)
-                    }) {}
-                    try expect(companion.areCursorRectsEnabled && images == [.pointingHand],
-                               "keep native cursor tracking over the detached toolbar button")
-                    try click(at: point, in: companion)
-                    let end = ContinuousClock.now.advanced(by: .milliseconds(360))
-                    var sawSlide = false
-                    while ContinuousClock.now < end {
-                        tracking.dispatch(.cursorUpdate, in: companion, resolve: {
-                            EditApplication.clickCursor(in: companion, at: point)
-                        }) {}
-                        try expect(companion.areCursorRectsEnabled && images == [.pointingHand],
-                                   "keep the hand on the stationary detached toggle throughout the slide")
-                        if let paneX = presentedX(pane), let actual = presentedX(title), let buttonX = presentedX(toggle) {
-                            let offset = paneX - openX
-                            if abs(offset) > 2 && abs(offset) < pane.bounds.width - 2 {
-                                sawSlide = true
-                                try expect(abs(buttonX - pinned.minX) <= 2, "keep the detached toggle pinned during the slide")
-                                let expected = titleX + offset
-                                if pane === sidebar ? expected + title.bounds.width > pinned.maxX + 3 : expected < pinned.minX - 5 {
-                                    try expect(abs(actual - expected) <= 2, "move the detached title with the visible pane (\(actual), expected \(expected))")
-                                }
-                            }
-                        }
-                        try await Task.sleep(for: .milliseconds(8))
-                    }
-                    try expect(sawSlide, "sample the detached header while its pane moves")
-                }
-            }
-        }
-        try await checkInspectorToolbar(in: companion, document: document, panel: panelController(in: inspector))
-        document.titleBar.fullScreenTransitionDidFinish()
-        let continuation = try require(view("Edit.TitleBar.Dividers", in: companion.contentView?.superview) as? TitleBarDividers,
-                                       "continue the sidebar edges in a detached toolbar")
-        func backingEdge(_ x: CGFloat) -> CGFloat {
-            let screen = window.convertToScreen(NSRect(x: x, y: 0, width: 0, height: 0))
-            return companion.convertToBacking(companion.convertFromScreen(screen)).minX.rounded()
-        }
-        let strokes = continuation.strokes.map {
-            companion.convertToBacking(continuation.convert($0, to: nil))
-        }.sorted { $0.minX < $1.minX }
-        let leading = backingEdge(windowPosition(of: sidebar).maxX) - 1
-        let trailing = backingEdge(windowPosition(of: inspector).minX)
-        try expect(strokes.map(\.minX) == [leading, trailing] && strokes.allSatisfy { $0.width == 1 } &&
-                   continuation.strokes.allSatisfy { continuation.visibleRect.contains($0) },
-                   "continue both sidebar edges at the same one-pixel screen positions in the detached toolbar (strokes \(continuation.strokes), visible \(continuation.visibleRect), windows \(window.frame) and \(companion.frame))")
-        let backdrops = continuation.subviews.compactMap { $0 as? NSVisualEffectView }.filter { !$0.isHidden }.sorted { $0.frame.minX < $1.frame.minX }
-        let edges = continuation.strokes.sorted { $0.minX < $1.minX }
-        try expect(backdrops.count == 2 && backdrops.allSatisfy {
-            $0.material == .sidebar && $0.blendingMode == .behindWindow && $0.frame.height == continuation.bounds.height
-        } && backdrops[0].frame.maxX == edges[0].minX && backdrops[1].frame.minX == edges[1].maxX,
-                   "extend each panel's translucent material across the full detached header to its divider")
-        // Closing the left sidebar leaves the trailing separator as the only sidebar edge.
-        document.performFind(.toggleSidebar)
-        companion.layoutIfNeeded()
-        document.titleBar.fullScreenTransitionDidFinish()
-        let single = continuation.strokes.map { companion.convertToBacking(continuation.convert($0, to: nil)) }
-        try expect(single.count == 1 && single[0].minX == trailing &&
-                   continuation.visibleRect.contains(continuation.strokes[0]),
-                   "continue the detached inspector edge with the left sidebar closed")
-        companion.toolbar = nil
-        window.toolbar = toolbar
-        window.layoutIfNeeded()
-        document.titleBar.fullScreenTransitionDidFinish()
-        try expect(continuation.superview == nil, "return to native tracking separators when the toolbar rejoins the window")
+        try checkTitleButtonHover(in: window)
+        try await checkInspectorToolbar(in: window, document: document, panel: panelController(in: inspector))
     }
 
     private static func checkFocusedHeaders(in document: DocumentWindow,
@@ -1138,8 +1017,8 @@ enum TerminalCheck {
     }
 
     private static func checkLeftHeader(in window: NSWindow, sidebar: NSView) throws {
-        let toolbar = try require(window.toolbar, "find the toolbar with both sidebars")
-        let title = try require(toolbar.items.compactMap { $0 as? SidebarMenuItem }.first,
+        let toolbar = try require(window.documentHeader, "find the title row with both sidebars")
+        let title = try require(toolbar.sidebarMenu,
                                 "find the left sidebar title item")
         let picker = try require(title.modePicker, "find the left sidebar picker")
         let options = try require(title.options?.view, "find the left sidebar options")
@@ -1154,28 +1033,21 @@ enum TerminalCheck {
         let optionsInset = sidebarFrame.maxX - windowPosition(of: options).maxX
         try expect(abs(optionsInset - 10) <= 0.5,
                    "pin the left sidebar options to the divider inset (got \(optionsInset) pt)")
-        let visible = Set(toolbar.visibleItems?.map(\.itemIdentifier) ?? [])
-        let expected = toolbar.items.filter { !$0.isHidden && $0.view != nil }.map(\.itemIdentifier)
-        try expect(expected.allSatisfy { visible.contains($0) }, "fit the toolbar without an overflow button in a roomy window")
+        let views = [toolbar.fileTitle, toolbar.leftHeader, toolbar.rightHeader].compactMap { $0 }
+        try expect(views.count == 3 && views.allSatisfy {
+            $0.window === window && !$0.isHiddenOrHasHiddenAncestor && $0.visibleRect.contains($0.bounds)
+        }, "fit the header controls in a roomy window")
     }
 
     private static func checkLeftHeaderAfterFullScreen(in document: DocumentWindow, sidebar: NSView) throws {
         let window = document.window
-        let toolbar = try require(window.toolbar, "find the toolbar during the full-screen transition")
-        let item = try require(toolbar.items.compactMap { $0 as? SidebarMenuItem }.first,
-                               "find the leading toolbar item")
+        let item = try require(document.titleBar.sidebarMenu, "find the sidebar")
         let picker = try require(item.modePicker, "find the leading mode picker")
         let initialLeading = windowPosition(of: picker).minX
-
-        // Change the leading reservation without moving the user's window to a different Space.
-        toolbar.insertItem(withItemIdentifier: .space, at: 0)
-        window.layoutIfNeeded()
-        try expect(toolbar.items.first?.itemIdentifier == .space && windowPosition(of: picker).minX > initialLeading,
-                   "move the picker right when the native toolbar reserves space at the leading edge")
+        document.startFullScreenCheck()
+        try expect(windowPosition(of: picker).minX < initialLeading, "release space for the window controls")
         try checkLeftHeader(in: window, sidebar: sidebar)
-
-        toolbar.removeItem(at: 0)
-        document.windowDidExitFullScreen(Notification(name: NSWindow.didExitFullScreenNotification, object: window))
+        document.endFullScreenCheck()
         try expect(abs(windowPosition(of: picker).minX - initialLeading) <= 0.5,
                    "return the picker to its original position after removing the leading reservation")
         try checkLeftHeader(in: window, sidebar: sidebar)
@@ -1195,15 +1067,12 @@ enum TerminalCheck {
         try expect(abs(sidebar.minY - frame.minY) < 2 && abs(sidebar.maxY - frame.maxY) < 2 &&
                    sidebar.maxY > window.contentLayoutRect.maxY,
                    "extend the right terminal from the window bottom into the titlebar")
-        let items = window.toolbar?.items ?? []
-        let divider = try require(items.firstIndex { $0.itemIdentifier == .inspectorTrackingSeparator },
-                                  "continue the inspector divider through the toolbar")
-        let tracking = try require(items[divider] as? NSTrackingSeparatorToolbarItem, "use a native inspector separator")
+        let glass = windowPosition(of: document.titleBar.row.glass)
+        try expect(abs(glass.maxX - sidebar.minX) < 1, "continue the inspector divider through the title row")
         let spaces = try require(spacesButton(in: window), "find All spaces in the inspector toolbar")
         let right = windowPosition(of: try panelToggle("Edit.Panel.ToggleRight", in: window))
         let overview = windowPosition(of: spaces)
-        try expect(tracking.splitView === split.splitView && tracking.dividerIndex == split.splitViewItems.count - 2 &&
-                   overview.minX >= sidebar.minX - 1 &&
+        try expect(overview.minX >= sidebar.minX - 1 &&
                    overview.maxX <= right.minX && right.maxX <= sidebar.maxX + 1,
                    "keep All Spaces and the right toggle inside the inspector")
         try expect(window.titlebarAccessoryViewControllers.isEmpty, "keep the right sidebar in the same title bar layout as the editor")
@@ -1702,8 +1571,8 @@ enum TerminalCheck {
         // Deliver the layout and callback without switching the user's macOS Spaces.
         let proposed: NSApplication.PresentationOptions = [.fullScreen, .autoHideMenuBar, .autoHideToolbar]
         let presentation = document.window(window, willUseFullScreenPresentationOptions: proposed)
-        try expect(presentation.contains(.fullScreen) && !presentation.contains(.autoHideToolbar),
-                   "keep the document title bar available in full screen")
+        try expect(presentation.contains(.fullScreen) && presentation.contains(.autoHideMenuBar) && !presentation.contains(.autoHideToolbar),
+                   "keep the menu bar independent of the document controls")
         var expanded = window.frame
         expanded.size.width += 400
         expanded.size.height += 180
@@ -1943,7 +1812,7 @@ enum TerminalCheck {
     }
 
     private static func panelToggle(_ id: String, in window: NSWindow) throws -> NSButton {
-        let buttons = window.toolbar?.items.compactMap { view(id, in: $0.view) as? NSButton } ?? []
+        let buttons = window.documentHeader?.row.subviews.compactMap { view(id, in: $0) as? NSButton } ?? []
         try expect(buttons.count == 1, "show exactly one document header toggle " + id)
         return try require(buttons.first, "find the document header toggle " + id)
     }

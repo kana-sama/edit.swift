@@ -7,7 +7,7 @@ enum HeaderCheck {
     }
 
     private static func fileTitle(in window: NSWindow) -> NSStackView? {
-        window.toolbar?.items.first { $0.itemIdentifier == DocumentTitleBar.fileItemIdentifier }?.view as? NSStackView
+        window.documentHeader?.fileTitle
     }
 
     static func folderButton(in window: NSWindow) -> NSButton? {
@@ -16,9 +16,7 @@ enum HeaderCheck {
 
     static func panelControlWidth(in window: NSWindow) throws -> CGFloat {
         window.layoutIfNeeded()
-        let items = window.toolbar?.items ?? []
-        guard let left = items.first(where: { $0.itemIdentifier == DocumentTitleBar.leftPanelItemIdentifier })?.view as? PanelToolbarControls,
-              let right = items.first(where: { $0.itemIdentifier == DocumentTitleBar.rightPanelItemIdentifier })?.view as? PanelToolbarControls,
+        guard let left = window.documentHeader?.leftHeader, let right = window.documentHeader?.rightHeader,
               left.window === window, right.window === window else { throw Failure("measure the two pinned panel controls") }
         // An open sidebar or inspector provides its own toolbar space for its pinned control.
         let sidebarOpen = !left.content.isHiddenOrHasHiddenAncestor
@@ -136,7 +134,7 @@ enum HeaderCheck {
                    "all sibling files show icons on macOS 27")
 
         try await checkHeaderFileMenu(in: document, name: fileTitle)
-        try await checkDetachedToolbar(in: document)
+        try await checkFullScreenHeader(in: document)
 
         let count = app.documents.count
         siblings.performActionForItem(at: 1)
@@ -467,13 +465,13 @@ enum HeaderCheck {
         } else {
             if document.isSidebarVisible { document.performFind(.toggleSidebar) }
             try await waitFor("the Zig project shows Language Servers beside its title") {
-                window.toolbar?.items.contains { $0.itemIdentifier == DocumentTitleBar.languageServerItemIdentifier } == true
+                document.languageFeatures.statusButton.window === window
             }
         }
         window.layoutIfNeeded()
         guard window.alphaValue == 0, window.ignoresMouseEvents, !NSApp.isActive,
-              let toolbar = window.toolbar,
-              let file = toolbar.items.first(where: { $0.itemIdentifier == DocumentTitleBar.fileItemIdentifier }),
+              let toolbar = window.documentHeader,
+              let file = toolbar.fileTitle,
               let button = folderButton(in: window), let path = fileField("Path", in: window) else {
             throw Failure("prepare an isolated project window for live toolbar layout")
         }
@@ -502,7 +500,7 @@ enum HeaderCheck {
             frame.size.width = CGFloat(width)
             window.setFrame(frame, display: true)
             // Capture the first layout before AppKit can restore the width on the next frame.
-            try expect(file.isVisible && button.window === window && !button.isHiddenOrHasHiddenAncestor,
+            try expect(!file.isHiddenOrHasHiddenAncestor && button.window === window && !button.isHiddenOrHasHiddenAncestor,
                        "keep the project button visible on the first layout at \(width) pt")
             let shouldFit = !sidebarOpen || titleAreaWidth >= 510
             if !sidebarOpen {
@@ -597,7 +595,7 @@ enum HeaderCheck {
         try FileManager.default.createDirectory(at: nestedFolder, withIntermediateDirectories: true)
         let nestedFile = nestedFolder.appending(path: "Brewfile")
         try Data("Sample\n".utf8).write(to: nestedFile)
-        guard let right = (window.toolbar?.items.first(where: { $0.itemIdentifier == DocumentTitleBar.rightPanelItemIdentifier })?.view as? PanelToolbarControls)?.toggle,
+        guard let right = window.documentHeader?.rightHeader?.toggle,
               right.window === window, right.visibleRect.contains(right.bounds) else {
             throw Failure("keep the right panel control visible alongside the file title")
         }
@@ -645,29 +643,14 @@ enum HeaderCheck {
         document.performFind(.toggleSidebar)
     }
 
-    private static func checkDetachedToolbar(in document: DocumentWindow) async throws {
-        let window = document.window
-        guard let toolbar = window.toolbar else { throw Failure("the document has a toolbar to reveal in fullscreen") }
-        // Host the real toolbar in another window without switching the user's Space.
-        let host = NSWindow(contentRect: NSRect(x: -1000, y: -1000, width: 640, height: 180),
-                            styleMask: [.titled], backing: .buffered, defer: false)
-        host.isReleasedWhenClosed = false
-        host.collectionBehavior = [.fullScreenAuxiliary]
-        host.toolbarStyle = window.toolbarStyle
-        window.toolbar = nil
-        host.toolbar = toolbar
-        defer {
-            host.toolbar = nil
-            window.toolbar = toolbar
-            window.layoutIfNeeded()
-            host.close()
-        }
-
-        host.layoutIfNeeded()
+    private static func checkFullScreenHeader(in document: DocumentWindow) async throws {
+        let host = document.window
+        document.startFullScreenCheck()
+        defer { document.endFullScreenCheck() }
         guard let folder = folderButton(in: host), let file = fileLabel(in: host),
               let icon = fileTitle(in: host)?.arrangedSubviews.compactMap({ $0 as? NSImageView }).first,
               [folder, file, icon].allSatisfy({ $0.window === host }) else {
-            throw Failure("the detached toolbar hosts the real folder, file, and language icon")
+            throw Failure("the full-screen header hosts the real folder, file, and language icon")
         }
 
         for controlClick in [false, true] {
@@ -675,22 +658,22 @@ enum HeaderCheck {
             try titleClick(folder, in: host, controlClick: controlClick)
             let recent = document.titleBar.agentContextMenu
             try expect(recent !== previous && recent?.title == "Recent Worktrees",
-                       "opening recent worktrees from the detached toolbar")
+                       "opening recent worktrees from the full-screen header")
             for target in [file, icon] as [NSView] {
                 try titleClick(target, in: host, controlClick: controlClick)
                 guard let menu = document.titleBar.agentContextMenu, menu !== recent,
                       menu.item(withTitle: "Rename…")?.isEnabled == true,
                       menu.item(withTitle: "Copy Relative Path") != nil else {
-                    throw Failure("open the Worktree file context menu from the detached toolbar")
+                    throw Failure("open the Worktree file context menu from the full-screen header")
                 }
             }
         }
         try titleClick(file, in: host, type: .leftMouseDown)
-        try await waitFor("a plain click opens sibling files from the detached toolbar") {
+        try await waitFor("a plain click opens sibling files from the full-screen header") {
             document.titleBar.agentContextMenu?.items.map(\.title) == ["Main.swift", "Notes.txt"]
         }
         try titleClick(icon, in: host, type: .leftMouseDown)
-        try expect(document.titleBar.fileSettingsPopoverForCheck != nil, "open file settings from the detached toolbar")
+        try expect(document.titleBar.fileSettingsPopoverForCheck != nil, "open file settings from the full-screen header")
     }
 
     private static func titleClick(_ view: NSView, in window: NSWindow, type: NSEvent.EventType = .rightMouseDown,

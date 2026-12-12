@@ -24,7 +24,7 @@ enum ReferencesCheck {
             document.window.layoutIfNeeded()
         }
         show()
-        guard let header = document.window.toolbar?.items.compactMap({ $0 as? SidebarMenuItem }).first,
+        guard let header = document.window.documentHeader?.sidebarMenu,
               let options = header.options,
               let table = descendant(in: document.window.contentView, of: SidebarActionResultTable.self),
               let sidebar = table.enclosingScrollView?.superview else {

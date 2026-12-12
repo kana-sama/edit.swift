@@ -10,6 +10,6 @@ Open the sidebar and choose Search from the title menu. Verify that Search is ch
 
 Switch between Search and Worktree in a window and in full screen. Verify that the menu opens with the checked row over the title for each mode, that press-drag-release switches modes, and that the ellipsis opens below its button and lists the current panel's actions. Drag the divider from a wide sidebar to its minimum width and back in each mode. Both controls stay visible. The title and its chevron stay in place, and the ellipsis follows the divider.
 
-In full screen, move the pointer to the top edge to show the window buttons, then away to hide them. The sidebar switcher moves with the window buttons and the ellipsis stays at the right edge of the sidebar throughout. Both controls remain usable throughout the transition without opening toolbar overflow.
+In full screen, move the pointer to the top edge to show the window buttons, then away to hide them. Keep the sidebar switcher and the ellipsis in place as the system frame slides over the header. Moving the pointer back to the sidebar reveals the same controls at the same positions.
 
 Quit with Worktree visible and relaunch Edit. Verify that the ellipsis is at the sidebar’s trailing edge as soon as the restored header appears.

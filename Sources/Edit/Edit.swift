@@ -201,7 +201,7 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
         if OpenFilePanelHelper.runIfRequested() { return }
         let app = EditApplication.shared
         app.delegate = self
-        (app as? EditApplication)?.resolveClickCursor = EditApplication.clickCursor
+        (app as? EditApplication)?.resolveClickCursor = EditApplication.pointerMoved
         app.setActivationPolicy(isAgentCheck ? .prohibited : .regular)
         app.run()
     }
@@ -259,6 +259,7 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
                     try await FolderCheck.checkCloseWorkspace(in: self) { _, _ in }
                     try await ExternalOpenCheck.run(in: self)
                     try await HeaderCheck.run(in: self)
+                    try await SidePanelsCheck.checkHeaderLayout(in: self)
                     try await WorktreeCheck.run(in: self)
                     try await checkJJ()
                     try await FilesCheck.checkFilePreview(in: self)
@@ -301,7 +302,7 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
     private func connectApplication(_ app: NSApplication) {
         app.delegate = self
         processUsage.start()
-        (app as? EditApplication)?.resolveClickCursor = EditApplication.clickCursor
+        (app as? EditApplication)?.resolveClickCursor = EditApplication.pointerMoved
         installMenus(in: app)
         windowEventMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .leftMouseDown, .rightMouseDown]) { [weak self] event in
             guard let self else { return event }
@@ -2155,6 +2156,9 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
             }
         case "side-panels":
             try await SidePanelsCheck.run(in: self)
+            try await SidePanelsCheck.checkHeaderLayout(in: self) { window, phase in
+                if let screenshot { try checkWindow(window, screenshot: screenshot + "-" + phase + ".png") }
+            }
         case "panel-motion":
             try await PanelMotionCheck.run(in: self)
         case "terminal":

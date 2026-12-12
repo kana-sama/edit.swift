@@ -75,7 +75,15 @@
             };
         }
 
+        let scrolled = false;
+        function reportEdge() {
+            if (restoring || scrolled === (scrollY > 0)) return;
+            scrolled = scrollY > 0;
+            post('edge', {scrolled});
+        }
+
         function reportState() {
+            reportEdge();
             if (reporting && !restoring) post('state', {state: reading()});
         }
 
@@ -225,6 +233,7 @@
         });
         article.addEventListener('toggle', reportState, true);
         window.addEventListener('scroll', () => {
+            reportEdge();
             clearTimeout(timer);
             timer = setTimeout(reportState, 50);
         }, {passive: true});

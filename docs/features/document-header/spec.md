@@ -1,6 +1,6 @@
 # Document header
 
-The [native glass header](../../design.md#document-header) presents the open project as a rounded toolbar button. It shows a pointing hand and opens Recent Worktrees on click. Beside it, show the directory with its trailing slash, the file icon, and `filename:line:column` on one line. Set the filename in bold primary text and the directory and coordinates in light-weight secondary text, all at the system title size.
+The [glass header](../../design.md#document-header) presents the open project as a rounded toolbar button. It shows a pointing hand and opens Recent Worktrees on click. Beside it, show the directory with its trailing slash, the file icon, and `filename:line:column` on one line. Set the filename in bold primary text and the directory and coordinates in light-weight secondary text, all at the system title size.
 
 In a folder window, show the parent directory relative to the open folder and omit it for files at the root. For standalone files and files outside the open folder, use the absolute directory, abbreviated with `~` under the home directory. The filename and path tooltips show the full file path. Omit the directory for untitled documents and scratches.
 
@@ -10,11 +10,27 @@ Keep the filename readable as the window or its sidebars resize. Show the entire
 
 Click the file icon in the editable source view to open the settings for the current file or untitled buffer. Choose [indent style and tab width](../smart-typing/spec.md#file-indentation) in separate segmented controls. The [Language mode](../syntax-highlighting/spec.md) button shows the current language and opens the searchable language picker. The [Word wrap](../word-wrap/spec.md) and [Clean up on save](../save-cleanup/spec.md) rows have their labels on the left and switches on the right. Changes apply immediately. Click a filename to choose another file from its directory. Right-click or Control-click the filename or icon for the same commands as its Worktree row. The header targets only the displayed file, even when multiple rows are selected in Worktree. Opening the menu keeps the sidebar in place. Choosing Rename reveals the row and selects its basename. Standalone files offer Open With, Show in Finder, Copy and Copy Absolute Path.
 
-Keep the native glass above the document at the same opacity as the sidebars open and close. The first frame of a sidebar slide retains the same glass above the editor. When the full-screen toolbar is temporarily narrower than the document, compress the gap between All spaces and the right panel toggle to keep both actions visible outside the overflow menu. Restore their alignment with the inspector divider and window edge when the toolbar reaches its final width.
+## Glass and window controls
+
+Keep a single 40-point row in the window content. The compact window frame holds the standard macOS buttons. Preserve the row, its glass and the native window transition on entry to full screen. Release the leading space as the buttons leave the window. Keep them hidden until requested and restore their original positions on exit.
+
+In full screen, reaching the top edge above the window reveals standard AppKit buttons inside the same row. Slide the leading controls with them and keep the trailing toggle fixed. Use an arrow over the window buttons. Keep the buttons still while the green button’s menu is open. Close and Exit Full Screen target the document window. Minimize stays disabled. Show the edited state on Close. Leave hover symbols to AppKit. Honor Reduce Motion, keyboard navigation and VoiceOver.
+
+Only suppress a detached compact frame that contains all three original buttons. If AppKit presents an unfamiliar frame, leave it under system control and omit the inline group.
+
+At the top of the document the center is clear. Fade in the backdrop and its subtle one-pixel bottom edge together over 160 ms when the visible surface scrolls down or the pointer enters the center. Fade out when both conditions clear. Honor Reduce Motion and Reduce Transparency. Track the visible surface after opening or closing an inline diff, switching previews, or restoring a reading position.
+
+Apply the native background blur directly above the live document in the same parent view. Text, the current line, selection and diff colors must move together under the tint. Keep the controls sharp. Fit the backdrop to the exposed editor on every frame of a panel slide. The sidebar material and dividers continue through their headers.
 
 ## Acceptance
 
-- Open a nested file in a folder window, a file at its root, and a file outside it. Check the directory beside each filename and the full path on hover. With Worktree open and closed, resize the window in both directions through the points where the path truncates and disappears. The project button must keep its fitted width on every frame, including the first layout at each window size.
+- At zero scroll move from text onto each header control from below. Check the pointing hand, the fade over the center and the clear background on exit. Scroll a selection, the current line and added and removed lines beneath the glass. Toggle a gutter diff, scroll to the top and repeat. Check rendered Markdown and file previews.
+- In a window and in full screen, click both panel toggles in either order. Keep the toggles pinned, move the titles behind them and keep All spaces in the inspector. Collapse and reopen the sidebar in one divider drag. Verify the whole title. Repeat with the window controls visible.
+- Enter full screen with the pointer away from the top. Watch for a flash of the frame or buttons. Reveal the buttons above the window with the sidebar open and closed. Move from text onto the buttons, hold green and enter its menu. Check the cursor, menu position and dismissal. Exit and check the window controls again.
+- Relaunch directly into full screen. On the first reveal in the active window, Close and Exit Full Screen should have their active colors without an extra click. Restoring another window behind it must preserve focus.
+- Narrow the editor with both panels open. Keep Language Servers, the full filename and the project ahead of Changes. Restore the path and position last. Keep every control within its pane.
+
+- Open a nested file in a folder window, a file at its root, and a file outside it. Check the directory beside each filename and the full path on hover. With Worktree open and closed, resize the window in both directions through the points where the path truncates and disappears. Keep the project at its fitted width whenever it fits beside Language Servers and the filename, including the first layout at each window size.
 - Scroll source text under the header. Open the left sidebar, then open the inspector and inspect the first frames of the slide. Compare the glass above the source with both panels open, either panel open, and both closed. Repeat with the opposite order.
 - Move the primary caret through multiple lines, select backward across characters, and add a second caret. Check a line with a tab and composed characters, the empty line after a final newline, and the position after an insertion. Toggle Markdown Preview and check the position on return to the source.
 - Hold a switch between two documents with different paths and positions. Verify that the outgoing path, filename, and position match the visible buffer while the destination is pending and that the destination metadata matches its restored position on the first frame.

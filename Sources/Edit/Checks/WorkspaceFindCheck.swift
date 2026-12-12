@@ -166,7 +166,7 @@ enum WorkspaceFindCheck {
         }
         try capture(window, "workspace")
 
-        let toolbar = window.toolbar?.items.compactMap { $0 as? SidebarMenuItem }.first?.options?.menu
+        let toolbar = window.documentHeader?.sidebarMenu?.options?.menu
         let menuOptions = try require(toolbar, "Search shares the sidebar options menu")
         menuOptions.performActionForItem(at: menuOptions.indexOfItem(withTitle: "Tree Mode"))
         window.layoutIfNeeded()
@@ -361,7 +361,7 @@ enum WorkspaceFindCheck {
                    table.rect(ofRow: 3) == selectedRow && window.title.contains("Entry10.txt"),
                    "publish the refreshed list with its selection and file title intact")
 
-        let options = try require(window.toolbar?.items.compactMap { $0 as? SidebarMenuItem }.first?.options?.menu,
+        let options = try require(window.documentHeader?.sidebarMenu?.options?.menu,
                                   "find the streaming tree toggle")
         options.performActionForItem(at: options.indexOfItem(withTitle: "Tree Mode"))
         let (firstTreeFile, finishFirstTreeFile) = AsyncStream<Void>.makeStream()
@@ -455,7 +455,7 @@ enum WorkspaceFindCheck {
                                              workspace: WorkspaceFindTable, capture: (NSWindow, String) throws -> Void) async throws {
         let window = document.window
         document.performFind(.findInSidebar)
-        let menu = try require(window.toolbar?.items.compactMap { $0 as? SidebarMenuItem }.first?.options?.menu,
+        let menu = try require(window.documentHeader?.sidebarMenu?.options?.menu,
                                "find the Search options menu")
         menu.performActionForItem(at: menu.indexOfItem(withTitle: "Tree Mode"))
         defer { menu.performActionForItem(at: menu.indexOfItem(withTitle: "Tree Mode")) }

@@ -75,6 +75,7 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
     var focusEditsAllowed = false
     var onFocusScopeChange: (() -> Void)?
     var onTextChange: (() -> Void)?
+    var onClipViewChange: (() -> Void)?
     var onNavigationSelectionChange: (() -> Void)?
     let lineIndex = LineEditing.LineIndex()
     var onJJCompositionChange: (() -> Void)?
@@ -1987,6 +1988,7 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
         clip.documentView = self
         scroll.contentView = clip
         scroll.scrollToVisibleContentOrigin(origin)
+        onClipViewChange?()
     }
 
     func setJJLineMarks(_ marks: [JJLineMark], lineStarts: [Int] = [], hunks: [JJDiffHunk] = [], normalizeCRLF: Bool = false) {

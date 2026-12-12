@@ -111,7 +111,12 @@ enum MarkdownCheck {
             """) as? Bool == true else {
             throw Failure("The Markdown heading cannot scroll through the top edge.")
         }
+        let glass = document.titleBar.row.glass
+        try await wait("live header over scrolled Markdown") {
+            glass.superview === preview.superview && glass.alphaValue == 1
+        }
         _ = try await preview.evaluateForCheck("window.scrollTo(0, 0)")
+        try await wait("clear header at the start of Markdown") { glass.alphaValue == 0 }
         guard try await preview.evaluateForCheck("document.querySelectorAll('a[data-footnote-ref]').length === 2 && !!document.querySelector('[data-load-image]') && !!document.querySelector('.syntax-function')") as? Bool == true else {
             throw Failure("The preview is missing footnotes, the image control, or code colors.")
         }

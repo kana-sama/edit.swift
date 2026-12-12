@@ -43,7 +43,8 @@ class HeaderNavigation: NSBox {
     let contents = NSView()
     private var countWidth: CGFloat = 0
     var labelWidth: CGFloat = 0
-    var arrowWidth: CGFloat = 22
+    static let defaultArrowWidth: CGFloat = 22
+    var arrowWidth = HeaderNavigation.defaultArrowWidth
 
     init() {
         super.init(frame: .zero)
@@ -73,6 +74,10 @@ class HeaderNavigation: NSBox {
 
     required init?(coder: NSCoder) { nil }
 
+    func setHeaderEmphasis(_ active: Bool) {
+        count.textColor = active ? .secondaryLabelColor : DocumentHeaderRow.inactiveMetadata
+    }
+
     func nameControls(prefix: String, noun: String) {
         count.identifier = .init(prefix + noun + "Count")
         for button in [previous, next] {
@@ -86,7 +91,17 @@ class HeaderNavigation: NSBox {
 
     override var intrinsicContentSize: NSSize { NSSize(width: width(arrow: arrowWidth), height: ModeSelector.height) }
 
-    func width(arrow: CGFloat) -> CGFloat { 7 + labelWidth + 5 + countWidth + 4 + 2 * arrow + 3 }
+    func width(arrow: CGFloat) -> CGFloat {
+        Self.width(label: labelWidth, counter: countWidth, arrow: arrow)
+    }
+
+    static func width(label: CGFloat, counter: CGFloat, arrow: CGFloat = defaultArrowWidth) -> CGFloat {
+        7 + label + 5 + counter + 4 + 2 * arrow + 3
+    }
+
+    static func counterWidth(_ total: String) -> CGFloat {
+        ceil(((total + "/" + total) as NSString).size(withAttributes: [.font: MonospaceFont.semibold.at(11)]).width) + 2
+    }
 
     override func layout() {
         super.layout()
@@ -100,7 +115,7 @@ class HeaderNavigation: NSBox {
     func update(position: HeaderNavigationPosition, available: Bool) {
         let total = String(position.count)
         // Reserve both halves so the arrows stay in place as the caret leaves a change.
-        let newWidth = ceil(((total + "/" + total) as NSString).size(withAttributes: [.font: count.font!]).width) + 2
+        let newWidth = Self.counterWidth(total)
         if countWidth != newWidth {
             countWidth = newWidth
             invalidateIntrinsicContentSize()

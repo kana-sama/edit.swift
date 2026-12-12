@@ -154,11 +154,9 @@ enum JJIndicatorCheck {
         editor.setDiagnostics([.init(range: word, lineEnd: word.upperBound - 1, message: "Misspelled identifier")])
         func checkBothNavigators() throws {
             document.window.layoutIfNeeded()
-            let items = document.titleBar.toolbar.visibleItems ?? []
-            guard let index = items.firstIndex(where: { $0.itemIdentifier == DocumentTitleBar.conflictsItemIdentifier }),
-                  index > 0, items[index - 1].itemIdentifier == DocumentTitleBar.diagnosticErrorsItemIdentifier,
-                  let item = items[index - 1].view, let errors = document.titleBar.errorNavigation,
-                  errors.isDescendant(of: item), let host = panel.window, host === errors.window else {
+            guard let errors = document.titleBar.errorNavigation, let stack = errors.superview as? NSStackView,
+                  stack.arrangedSubviews == [errors, panel], !errors.isHiddenOrHasHiddenAncestor,
+                  !panel.isHiddenOrHasHiddenAncestor, let host = panel.window, host === errors.window else {
                 throw Failure("place the error navigator just before the change navigator in the visible toolbar")
             }
             let changes = panel.navigation.convert(panel.navigation.bounds, to: nil)

@@ -984,7 +984,7 @@ enum FindCheck {
         let titlebarInset = scroll.contentInsets.top
         let initialFrame = scroll.convert(scroll.bounds, to: nil)
         try expect(window.styleMask.contains(.fullSizeContentView) && window.toolbar?.isVisible == true &&
-                   !window.titlebarAppearsTransparent && scroll.automaticallyAdjustsContentInsets &&
+                   window.titlebarAppearsTransparent && document.titleBar.row.window === window && scroll.automaticallyAdjustsContentInsets &&
                    initialFrame.maxY > titlebarBottom && titlebarInset > 0,
                    "the native titlebar overlaps the editor's scroll view before Search opens")
         func firstLineFrame() -> NSRect {
@@ -1073,17 +1073,17 @@ enum FindCheck {
         query.insertText("checksum", replacementRange: NSRange(location: 0, length: query.string.utf16.count))
         let sidebarToolbar = try require(window.toolbar, "sidebar toolbar")
         try expect(sidebarToolbar.displayMode == .iconOnly && !sidebarToolbar.allowsDisplayModeCustomization &&
-                   !sidebarToolbar.items.contains { $0.itemIdentifier.rawValue == "Search.Refresh" },
+                   sidebarToolbar.items.isEmpty,
                    "the sidebar toolbar uses fixed icons without a separate Refresh button")
         let picker = try sidebarMenu(in: window, showsTitle: true)
         let options = try sidebarMenu(in: window)
         let items = picker.menu.items
-        try expect(!picker.isHidden && items.map(\.title) == ["Worktree", "Jujutsu", "Search"] &&
+        try expect(picker.view?.isHiddenOrHasHiddenAncestor == false && items.map(\.title) == ["Worktree", "Jujutsu", "Search"] &&
                    items[0].isEnabled && !items[0].isHidden && !items[1].isEnabled &&
                    !items[1].isHidden && items[2].isEnabled && items[2].state == .on,
                    "the sidebar title is a mode switcher with unavailable modes listed")
         let menuButton = try require(options.view as? NSButton, "native ellipsis button")
-        try expect(!options.isHidden && !menuButton.isBordered && options.menu.items.filter { !$0.isSeparatorItem }.map(\.title) == ["Refresh Search", "Tree Mode"] &&
+        try expect(!menuButton.isHiddenOrHasHiddenAncestor && !menuButton.isBordered && options.menu.items.filter { !$0.isSeparatorItem }.map(\.title) == ["Refresh Search", "Tree Mode"] &&
                    menuButton.target === options && menuButton.action != nil,
                    "the borderless ellipsis opens Search actions only")
         let menuOrigin = options.popupOrigin(in: menuButton)
@@ -1221,7 +1221,7 @@ enum FindCheck {
         document.performFind(.toggleSidebar)
         await Task.yield()
         try expect(picker.modePicker?.isHiddenOrHasHiddenAncestor == true && menuButton.isHiddenOrHasHiddenAncestor &&
-                   (picker.view as? PanelToolbarControls)?.content.isAccessibilityHidden() == true,
+                   picker.view?.isAccessibilityHidden() == true,
                    "the collapsed sidebar hides its mode picker and options")
         clip.scroll(to: NSPoint(x: 140, y: 40))
         document.scrollView.reflectScrolledClipView(clip)
@@ -1232,7 +1232,7 @@ enum FindCheck {
                    "reopening the sidebar preserves a nonzero horizontal scroll offset")
         let reopened = try sidebarMenu(in: window, showsTitle: true)
         let button = try require(reopened.modePicker, "the reopened sidebar has a native mode picker")
-        try expect(window.toolbar?.visibleItems?.contains(reopened) == true && button.window === window &&
+        try expect(window.documentHeader?.sidebarMenu === reopened && button.window === window &&
                    button.isEnabled && !button.isHiddenOrHasHiddenAncestor && !button.bounds.isEmpty &&
                    button.visibleRect.contains(button.bounds) && button.menu === reopened.menu,
                    "reopening the narrow sidebar keeps the mode picker visible and usable (width \(sidebar.frame.width))")
@@ -1325,7 +1325,7 @@ enum FindCheck {
         try expect(window.isVisible && window.alphaValue == 0 && !NSApp.isActive,
                    "exercise sidebar visibility in a transparent ordered window")
         let toolbar = try require(window.toolbar, "find the toolbar before installing any sidebar")
-        let fileTitle = toolbar.items.first { $0.itemIdentifier == DocumentTitleBar.fileItemIdentifier }
+        let fileTitle = document.titleBar.fileTitle
 
         let folder = FileManager.default.temporaryDirectory.appending(path: "Sidebar toggle \(UUID())")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -1343,7 +1343,7 @@ enum FindCheck {
                        abs(sidebar.viewController.view.frame.width - width) < 1 && window.frame == frame,
                        "show the sidebar at its remembered width in the same call")
             try expect(window.toolbar === toolbar && fileTitle != nil &&
-                       toolbar.items.first { $0.itemIdentifier == DocumentTitleBar.fileItemIdentifier } === fileTitle,
+                       document.titleBar.fileTitle === fileTitle,
                        "open the sidebar without rebuilding the toolbar or re-creating the file title")
             try expect(title.view?.window === window && title.view?.isHiddenOrHasHiddenAncestor == false &&
                        title.view?.superview?.layer?.animation(forKey: #keyPath(CALayer.transform)) == nil &&
@@ -1430,7 +1430,7 @@ enum FindCheck {
             let titleFrame = titleButton.convert(titleButton.bounds, to: nil)
             let ellipsisFrame = ellipsisButton.convert(ellipsisButton.bounds, to: nil)
             let sidebarFrame = sidebar.convert(sidebar.bounds, to: nil)
-            try expect(!ellipsis.isHidden && !title.isHidden && titleButton.window === window && ellipsisButton.window === window &&
+            try expect(titleButton.window === window && ellipsisButton.window === window &&
                        !titleButton.isHiddenOrHasHiddenAncestor && !ellipsisButton.isHiddenOrHasHiddenAncestor &&
                        titleButton.visibleRect.contains(titleButton.bounds) && ellipsisButton.visibleRect.contains(ellipsisButton.bounds) &&
                        titleButton.menu === title.menu && !titleButton.pullsDown &&
@@ -1566,7 +1566,7 @@ enum FindCheck {
         let restoredButton = try require(restoredOptions.view, "restoring Worktree attaches its options button")
         let restoredInset = restoredSidebar.convert(restoredSidebar.bounds, to: nil).maxX
             - restoredButton.convert(restoredButton.bounds, to: nil).maxX
-        try expect(restored.sidebarMode == .worktree && restored.isSidebarVisible && !restoredOptions.isHidden &&
+        try expect(restored.sidebarMode == .worktree && restored.isSidebarVisible && restoredOptions.view?.isHiddenOrHasHiddenAncestor == false &&
                    restoredButton.window === restored.window && abs(restoredInset - 10) < 0.5,
                    "restoring an open Worktree places its menu at the trailing edge (\(restoredInset) pt)")
         try expect(descendant(of: restoredSidebar, type: SidebarActionResultTable.self) == nil,
@@ -1601,7 +1601,7 @@ enum FindCheck {
     }
 
     private static func sidebarMenu(in window: NSWindow, showsTitle: Bool = false) throws -> SidebarMenuItem {
-        let header = window.toolbar?.items.compactMap { $0 as? SidebarMenuItem }.first
+        let header = window.documentHeader?.sidebarMenu
         return try require(showsTitle ? header : header?.options, "the sidebar header contains a native menu")
     }
 

@@ -5,7 +5,7 @@ final class FilePreviewView: NSView {
     private let url: URL
     private let mediaBacking: FilePreviewMediaBacking?
     private let allowsReveal: Bool
-    private let scrollView = NSScrollView()
+    let scrollView = NSScrollView()
     private let document = PreviewScrollDocument()
     private let content = NSStackView()
     private let summary = NSTextField(wrappingLabelWithString: "")

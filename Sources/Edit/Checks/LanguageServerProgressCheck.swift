@@ -58,7 +58,7 @@ enum LanguageServerProgressCheck {
         let window = document.window
         window.layoutIfNeeded()
         let button = document.languageFeatures.statusButton
-        guard let panels = window.toolbar?.items.first(where: { $0.itemIdentifier == DocumentTitleBar.rightPanelItemIdentifier })?.view as? PanelToolbarControls,
+        guard let panels = window.documentHeader?.rightHeader,
               let frameView = window.contentView?.superview, button.bounds.size == panels.toggle.bounds.size,
               button.visibleRect.contains(button.bounds) else {
             throw Failure(detail: "keep the full panel-toggle click area for the process icon and spinner")

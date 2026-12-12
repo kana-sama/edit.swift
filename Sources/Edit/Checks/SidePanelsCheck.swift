@@ -2,7 +2,7 @@ import AppKit
 
 @MainActor
 enum SidePanelsCheck {
-    private struct Failure: LocalizedError {
+    struct Failure: LocalizedError {
         let errorDescription: String?
         init(_ message: String) { errorDescription = "Side panels: " + message }
     }
@@ -18,11 +18,6 @@ enum SidePanelsCheck {
         func check(_ condition: Bool, _ message: String) throws {
             guard condition else { throw Failure(message) }
         }
-        func button(_ id: NSToolbarItem.Identifier) throws -> NSButton {
-            guard let controls = window.toolbar?.items.first(where: { $0.itemIdentifier == id })?.view as? PanelToolbarControls
-            else { throw Failure("Find the pinned sidebar button.") }
-            return controls.toggle
-        }
         func click(_ button: NSButton) throws {
             try check(button.sendAction(button.action, to: button.target), "Dispatch the toolbar click.")
         }
@@ -31,8 +26,8 @@ enum SidePanelsCheck {
             guard let layer = view.layer?.presentation(), let root = window.contentView?.superview?.layer?.presentation() else { return nil }
             return root.convert(layer.bounds, from: layer).minX
         }
-        let left = try button(DocumentTitleBar.leftPanelItemIdentifier)
-        let right = try button(DocumentTitleBar.rightPanelItemIdentifier)
+        guard let left = document.titleBar.leftHeader?.toggle, let right = document.titleBar.rightHeader?.toggle
+        else { throw Failure("Find the pinned sidebar buttons.") }
         let leftX = origin(left)
         let rightX = origin(right)
         let reduced = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
@@ -46,10 +41,11 @@ enum SidePanelsCheck {
         }
         for (toggle, behavior) in [(left, NSSplitViewItem.Behavior.sidebar), (right, .inspector)] {
             let leading = behavior == .sidebar
-            guard let toolbar = window.toolbar, let header = toolbar.items.compactMap({ $0 as? SidebarMenuItem }).first,
-                  let leftControls = header.view as? PanelToolbarControls,
-                  let mode = header.modePicker, let file = toolbar.items.first(where: { $0.itemIdentifier == DocumentTitleBar.fileItemIdentifier })?.view,
-                  let rightControls = toolbar.items.first(where: { $0.itemIdentifier == DocumentTitleBar.rightPanelItemIdentifier })?.view as? PanelToolbarControls
+            let toolbar = document.titleBar
+            guard let header = toolbar.sidebarMenu,
+                  let leftControls = toolbar.leftHeader,
+                  let mode = header.modePicker, let file = toolbar.fileTitle,
+                  let rightControls = toolbar.rightHeader
             else { throw Failure("Find the toolbar controls to sample during the slide.") }
             let title = leading ? mode as NSView : rightControls.content
             let content = leading ? leftControls.content : rightControls.content
@@ -216,21 +212,54 @@ enum SidePanelsCheck {
         let editor = document.editor
         editor.string = String(repeating: row, count: 100)
         window.layoutIfNeeded()
+        let header = document.titleBar.row
+        let point = header.convert(NSPoint(x: header.bounds.midX, y: header.bounds.midY), to: nil)
+        func checkFade(to target: Float) async throws {
+            let end = ContinuousClock.now + .milliseconds(260)
+            var intermediate = false
+            while ContinuousClock.now < end {
+                try await Task.sleep(for: .milliseconds(12))
+                if let opacity = header.glass.layer?.presentation()?.opacity, opacity > 0, opacity < 1 {
+                    intermediate = true
+                }
+            }
+            guard header.glass.layer?.presentation()?.opacity == target,
+                  intermediate || NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else {
+                throw Failure("Fade the document backdrop to \(target) through intermediate frames.")
+            }
+        }
+        try await Task.sleep(for: .milliseconds(60))
+        header.updateHover(at: point)
+        try await checkFade(to: 1)
+        header.updateHover(at: nil)
+        try await checkFade(to: 0)
         document.scrollView.scrollToVisibleContentOrigin(NSPoint(x: 0, y: 140))
-        func click(_ id: NSToolbarItem.Identifier) throws {
-            guard let controls = window.toolbar?.items.first(where: { $0.itemIdentifier == id })?.view as? PanelToolbarControls,
-                  controls.toggle.sendAction(controls.toggle.action, to: controls.toggle.target) else {
+        try await checkFade(to: 1)
+        header.updateHover(at: point)
+        header.updateHover(at: nil)
+        guard header.glass.alphaValue == 1 else { throw Failure("Keep the scroll edge after the pointer exits.") }
+        for expanded in [true, false] {
+            editor.setInlineDiffScrolling(expanded)
+            document.scrollView.scrollToVisibleContentOrigin(.zero)
+            try await checkFade(to: 0)
+            document.scrollView.scrollToVisibleContentOrigin(NSPoint(x: 0, y: 140))
+            try await checkFade(to: 1)
+        }
+        func click(_ controls: PanelToolbarControls) throws {
+            guard controls.toggle.sendAction(controls.toggle.action, to: controls.toggle.target) else {
                 throw Failure("Click the pinned panel control.")
             }
         }
         func backdrop() throws -> (view: NSView, alpha: CGFloat) {
             guard let root = window.contentView?.superview else { throw Failure("Find the document window frame.") }
             let point = NSPoint(x: root.bounds.midX, y: (root.bounds.maxY + window.contentLayoutRect.maxY) / 2)
-            // The window is transparent for isolation. Sample AppKit's own titlebar backing
-            // separately from window opacity and the document behind it.
+            // Sample the scroll-edge tint independently of the invisible test window.
+            guard window.titlebarAppearsTransparent else {
+                throw Failure("Do not composite the shorter system titlebar over the scroll edge.")
+            }
             func backgrounds(in view: NSView) -> [NSView] {
                 guard !view.isHiddenOrHasHiddenAncestor, view.convert(view.bounds, to: nil).contains(point) else { return [] }
-                if NSStringFromClass(type(of: view)) == "NSTitlebarBackgroundView" { return [view] }
+                if view.identifier?.rawValue == "Edit.Document.Glass" { return [view] }
                 return view.subviews.flatMap { backgrounds(in: $0) }
             }
             let matches = backgrounds(in: root)
@@ -248,17 +277,22 @@ enum SidePanelsCheck {
             }
             return (view, pixel.alphaComponent)
         }
-        let left = DocumentTitleBar.leftPanelItemIdentifier
-        let right = DocumentTitleBar.rightPanelItemIdentifier
+        guard let left = document.titleBar.leftHeader, let right = document.titleBar.rightHeader
+        else { throw Failure("Find both panel controls.") }
         try click(left)
         try await Task.sleep(for: .milliseconds(370))
         let reference = try backdrop()
+        let reduced = NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency
+        guard reference.view === header.glass, abs(reference.alpha - (reduced ? 1 : 0.8)) < 0.02 else {
+            throw Failure("Keep the tint translucent over the live document unless transparency is reduced.")
+        }
         var maximumDelta: CGFloat = 0
 
         func checkGlass(_ step: String) throws {
             let current = try backdrop()
             maximumDelta = max(maximumDelta, abs(current.alpha - reference.alpha))
-            guard maximumDelta <= 0.04, current.view === reference.view else {
+            guard maximumDelta <= 0.04, current.view === reference.view,
+                  reduced || header.glass.backgroundFilters.map(\.name) == ["CIGaussianBlur"] else {
                 throw Failure("Keep the same material above the editor \(step) (opacity \(reference.alpha) → \(current.alpha)).")
             }
         }

@@ -42,7 +42,7 @@ enum ScratchTreeCheck {
             row(named: regular.lastPathComponent, in: files) != nil && row(named: dotFile.name, in: destTree) != nil &&
                 members.allSatisfy { row(named: $0.name, in: tree) != nil }
         }
-        let options = try require(window.window.toolbar?.items.compactMap { $0 as? SidebarMenuItem }.first?.options,
+        let options = try require(window.window.documentHeader?.sidebarMenu?.options,
                                   "the Worktree toolbar menu is available")
         try expect(options.menu.item(withTitle: "Reconnect Project Scratches…") != nil, "Worktree offers project recovery")
         try checkSections(in: window, panel: panel, menu: options.menu, app: app)

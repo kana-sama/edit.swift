@@ -2,10 +2,19 @@ import AppKit
 
 @MainActor
 public final class EditorDocumentWindow: NSWindow {
-    private weak var titlebarTrackingView: NSView?
-    private var titlebarTrackingArea: NSTrackingArea?
-    private var titlebarLayoutObservation: NSKeyValueObservation?
     private var slidingPanelCount = 0
+    public weak var headerView: NSView?
+    public var headerButtons: [NSButton] = []
+
+    private func visibleButton(_ index: Int) -> NSButton? {
+        guard headerButtons.indices.contains(index), !headerButtons[index].isHiddenOrHasHiddenAncestor else { return nil }
+        return headerButtons[index]
+    }
+
+    public override func accessibilityCloseButton() -> Any? { visibleButton(0) ?? super.accessibilityCloseButton() }
+    public override func accessibilityMinimizeButton() -> Any? { visibleButton(1) ?? super.accessibilityMinimizeButton() }
+    public override func accessibilityFullScreenButton() -> Any? { visibleButton(2) ?? super.accessibilityFullScreenButton() }
+
     public weak var focusedPanelView: NSView?
     public var showPanelControlFocusForCheck = false
     public var onResponderChanged: ((NSResponder?) -> Void)?
@@ -36,14 +45,7 @@ public final class EditorDocumentWindow: NSWindow {
         super.disableCursorRects()
     }
 
-    public func trackTitlebarPointer() {
-        titlebarLayoutObservation = observe(\.contentLayoutRect, options: [.initial]) { window, _ in
-            MainActor.assumeIsolated { window.updateTitlebarTrackingArea() }
-        }
-    }
-
     public override func becomeKey() {
-        updateTitlebarTrackingArea()
         super.becomeKey()
         onKeyStatusChange?(true)
     }
@@ -66,21 +68,6 @@ public final class EditorDocumentWindow: NSWindow {
     public override func cursorUpdate(with event: NSEvent) {
         if (NSApp as? EditApplication)?.updatePointerCursor(in: self) == true { return }
         super.cursorUpdate(with: event)
-    }
-
-    private func updateTitlebarTrackingArea() {
-        guard let view = contentView?.superview else { return }
-        let top = contentLayoutRect.maxY
-        let titlebar = NSRect(x: 0, y: top, width: frame.width, height: max(0, frame.height - top))
-        let rect = view.convert(titlebar, from: nil).intersection(view.bounds)
-        if titlebarTrackingView === view, titlebarTrackingArea?.rect == rect { return }
-        if let area = titlebarTrackingArea { titlebarTrackingView?.removeTrackingArea(area) }
-        titlebarTrackingView = view
-        titlebarTrackingArea = nil
-        guard !rect.isEmpty else { return }
-        let area = NSTrackingArea(rect: rect, options: [.cursorUpdate, .activeInActiveApp], owner: self, userInfo: nil)
-        view.addTrackingArea(area)
-        titlebarTrackingArea = area
     }
 
     public override func sendEvent(_ event: NSEvent) {
