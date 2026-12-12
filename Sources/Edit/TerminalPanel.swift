@@ -401,12 +401,14 @@ final class TerminalPanel: NSObject {
             self?.zoomPixels(for: id, in: gallery, allowCapture: allowCapture)
         }
         canvas.emphasizeLiveFrame = { [weak self] in
-            guard let frame = self?.selectedSpace?.last else { return nil }
-            frame.header.previewFocus = true
-            return { [weak frame] in frame?.header.previewFocus = nil }
+            self?.selectedSpace?.last.header.holdFocusAppearance()
         }
         canvas.makeSwipeDestination = { [weak self] direction in self?.swipeDestination(direction) }
-        canvas.onSwipePresentationChange = { [weak self] in self?.updatePresentedFrames() }
+        canvas.onSwipePresentationChange = { [weak self] in
+            guard let self else { return }
+            updateSwipeFocus(view.window?.firstResponder)
+            updatePresentedFrames()
+        }
         NSLayoutConstraint.activate([
             canvas.topAnchor.constraint(equalTo: view.topAnchor),
             canvas.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor),
@@ -522,6 +524,11 @@ final class TerminalPanel: NSObject {
         if !closed { onLayoutChange?() }
     }
 
+    func updateSwipeFocus(_ responder: NSResponder?) {
+        guard canvas.stagedSwipeID != nil else { return }
+        canvas.updateSwipeFocus(panelHasFocus: containsFrameResponder(responder))
+    }
+
     private func swipeDestination(_ direction: PanelSpaceDirection) -> PanelSpaceCanvas.SwipeDestination? {
         guard visible, frameDrag == nil, let source = selectedSpace,
               let index = spaces.firstIndex(where: { $0 === source }) else { return nil }
@@ -529,7 +536,7 @@ final class TerminalPanel: NSObject {
         guard spaces.indices.contains(next) else { return nil }
         let space = spaces[next]
         guard space.root.superview == nil else { return nil }
-        return .init(id: space.id, layout: space.root, spaceCount: spaces.count) { [weak self, weak source, weak space] in
+        return .init(id: space.id, layout: space.root, spaceCount: spaces.count, focusHeader: space.last.header) { [weak self, weak source, weak space] in
             guard let self, let space, selectedSpace === source, spaces.contains(where: { $0 === space }) else { return }
             let hadFocus = containsFrameResponder(view.window?.firstResponder)
             select(space)

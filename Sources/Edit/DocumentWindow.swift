@@ -104,6 +104,7 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
     private var workspacePanelSave: Task<Void, Never>?
     private var restoringPanelLayout = false
     private var inspectorTransition = 0
+    private var clearCollapsingFrameFocus: (() -> Void)?
     private var terminalSidebar: NSSplitViewItem?
     private var terminalSidebarPanelConstraints: [NSLayoutConstraint] = []
     private var terminalSidebarWidth = TerminalDockSizes().rightWidth
@@ -548,7 +549,9 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
         window.initialFirstResponder = editor
         window.makeFirstResponder(editor)
         window.onResponderChanged = { [weak self] responder in
-            guard let self, bufferFind != nil, sidebar.searchContains(responder) else { return }
+            guard let self else { return }
+            terminalPanel?.updateSwipeFocus(responder)
+            guard bufferFind != nil, sidebar.searchContains(responder) else { return }
             endBufferFind()
         }
         editor.onBufferEdit = { [weak self] storage, edits in
@@ -971,15 +974,26 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
         return width
     }
 
-    private func setInspectorCollapsed(_ collapsed: Bool, item: NSSplitViewItem, animated: Bool) {
+    private func setInspectorCollapsed(_ collapsed: Bool, item: NSSplitViewItem, animated: Bool, restoringContentFocus: Bool = false) {
         inspectorTransition += 1
         let transition = inspectorTransition
+        let sliding = animated && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        clearCollapsingFrameFocus?()
+        clearCollapsingFrameFocus = nil
+        if collapsed {
+            if sliding, let frame = window.focusedPanelFrame, frame.panel === terminalPanel {
+                clearCollapsingFrameFocus = frame.header.holdFocusAppearance()
+            }
+            if restoringContentFocus && terminalPanel?.containsFrameResponder(window.firstResponder) == true { focusContent() }
+        }
         @MainActor func didFinish() {
             guard collapsed, transition == inspectorTransition, terminalSidebar === item else { return }
             terminalPanel?.setVisible(false)
             titleBar.setTerminalDocked(false)
+            clearCollapsingFrameFocus?()
+            clearCollapsingFrameFocus = nil
         }
-        if animated && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+        if sliding {
             window.slidePanel(item, collapsed: collapsed, completion: didFinish)
         } else {
             preserveEditorViewport {
@@ -1002,6 +1016,8 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
 
     private func detachRightPanel() {
         guard let terminalSidebar else { return }
+        clearCollapsingFrameFocus?()
+        clearCollapsingFrameFocus = nil
         let width = currentTerminalSidebarWidth
         if width > 0 { terminalSidebarWidth = width }
         titleBar.setTerminalDocked(false)
@@ -1014,10 +1030,9 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
     }
 
     private func hidePanel(animated: Bool = false, restoringContentFocus: Bool = true) {
-        guard isTerminalDockedRight, let panel = terminalPanel, let item = terminalSidebar else { return }
-        if restoringContentFocus && panel.containsFrameResponder(window.firstResponder) { focusContent() }
+        guard isTerminalDockedRight, let item = terminalSidebar else { return }
         terminalSidebarWidth = currentTerminalSidebarWidth
-        setInspectorCollapsed(true, item: item, animated: animated)
+        setInspectorCollapsed(true, item: item, animated: animated, restoringContentFocus: restoringContentFocus)
         scheduleWorkspacePanelSave()
     }
 

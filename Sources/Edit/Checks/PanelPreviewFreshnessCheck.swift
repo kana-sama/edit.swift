@@ -350,7 +350,7 @@ enum PanelPreviewFreshnessCheck {
                 let point = NSPoint(x: tile.midX, y: tile.midY)
                 canvas.magnify(state: .began, amount: 0, at: point)
                 canvas.magnify(state: .changed, amount: 0.15, at: point)
-                guard testsHeader.previewFocus == true, !testsHeader.isFocused else {
+                guard testsHeader.showsFocus, !testsHeader.isFocused else {
                     throw Failure(description: "Emphasize the same frame during the expansion before giving it keyboard focus.")
                 }
                 canvas.magnify(state: .cancelled, amount: 0.15, at: point)

@@ -82,6 +82,7 @@ final class PanelSpaceCanvas: NSView {
         let id: UUID
         let layout: NSView
         let spaceCount: Int
+        let focusHeader: PanelFrameHeader
         let select: () -> Void
     }
 
@@ -122,6 +123,7 @@ final class PanelSpaceCanvas: NSView {
     private final class Slide {
         var direction: PanelSpaceDirection?
         var destination: SwipeDestination?
+        var clearFrameEmphasis: (() -> Void)?
         var destinationOffset: CGFloat = 0
         var distance: CGFloat = 0
         var offset: CGFloat = 0
@@ -710,7 +712,19 @@ final class PanelSpaceCanvas: NSView {
         if needsPreparation { prepareOverviewWhenIdle() }
     }
 
+    func updateSwipeFocus(panelHasFocus: Bool) {
+        guard let swipe else { return }
+        if panelHasFocus {
+            if swipe.clearFrameEmphasis == nil { swipe.clearFrameEmphasis = swipe.destination?.focusHeader.holdFocusAppearance() }
+        } else {
+            swipe.clearFrameEmphasis?()
+            swipe.clearFrameEmphasis = nil
+        }
+    }
+
     private func unstageSwipeDestination(_ swipe: Slide) {
+        swipe.clearFrameEmphasis?()
+        swipe.clearFrameEmphasis = nil
         if let layout = swipe.destination?.layout, layout.superview === swipeHost { layout.removeFromSuperview() }
         swipeHost.removeFromSuperview()
         swipeSeparator.removeFromSuperlayer()

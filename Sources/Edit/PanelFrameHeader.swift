@@ -29,16 +29,20 @@ enum PanelFrameAction: Int, CaseIterable {
 @MainActor
 final class PanelFrameHeader: NSView, PanelFocusRingHost, NSDraggingSource, NSMenuDelegate {
     weak var owner: PanelFrameView?
-    var isFocused = false {
-        didSet { updateFocusAppearance(previous: previewFocus ?? oldValue) }
-    }
-    var previewFocus: Bool? {
-        didSet { updateFocusAppearance(previous: oldValue ?? isFocused) }
-    }
-    private var showsFocus: Bool { previewFocus ?? isFocused }
+    var isFocused = false { didSet { updateFocusAppearance() } }
+    var previewFocus: Bool? { didSet { updateFocusAppearance() } }
+    private var focusHolds = 0 { didSet { updateFocusAppearance() } }
+    private(set) var showsFocus = false
 
-    private func updateFocusAppearance(previous: Bool) {
-        guard previous != showsFocus else { return }
+    func holdFocusAppearance() -> () -> Void {
+        focusHolds += 1
+        return { [weak self] in self?.focusHolds -= 1 }
+    }
+
+    private func updateFocusAppearance() {
+        let focused = previewFocus ?? (isFocused || focusHolds > 0)
+        guard focused != showsFocus else { return }
+        showsFocus = focused
         let color: NSColor = showsFocus ? .labelColor : .secondaryLabelColor
         icon.contentTintColor = color
         title.textColor = color

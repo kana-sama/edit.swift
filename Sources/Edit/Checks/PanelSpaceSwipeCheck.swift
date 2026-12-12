@@ -146,11 +146,17 @@ enum PanelSpaceSwipeCheck {
             throw Failure("Slide the native Tests layout in with its header while the first space stays selected.")
         }
         if !reduceMotion {
+            guard tests.header.showsFocus, !tests.header.isFocused, header.showsFocus else {
+                throw Failure("Show the landing frame on the first incoming frame while the terminal keeps focus.")
+            }
+            document.focusContent()
+            guard !tests.header.showsFocus, !header.showsFocus else { throw Failure("Follow focus leaving during a held swipe.") }
+            guard window.makeFirstResponder(terminal), tests.header.showsFocus else { throw Failure("Restore the swipe preview with terminal focus.") }
             firstSwipeGap = try checkSwipeEdges(in: canvas, toward: .next, color: dividerColor)
         }
         try wheel(phase: .cancelled)
         try await settle()
-        guard tests.window == nil, window.focusedPanelFrame === firstFrame else {
+        guard tests.window == nil, !tests.header.showsFocus, window.focusedPanelFrame === firstFrame else {
             throw Failure("Return to the original layout and focus after cancellation.")
         }
 
@@ -167,7 +173,7 @@ enum PanelSpaceSwipeCheck {
         try wheel(momentum: .end)
         try await settle()
         guard panel.snapshot().selectedSpace == ids[1], peer.snapshot().selectedSpace == peerIDs[1],
-              window.focusedPanelFrame === tests, tests.window === window, firstFrame.window == nil else {
+              window.focusedPanelFrame === tests, tests.header.showsFocus, !header.showsFocus, tests.window === window, firstFrame.window == nil else {
             throw Failure("Land on the same Tests layout and focus it, exactly one space away.")
         }
 
@@ -240,6 +246,7 @@ enum PanelSpaceSwipeCheck {
         document.focusContent()
         try wheel(150, phase: .began)
         if !reduceMotion {
+            guard !tests.header.showsFocus, !tests.header.isFocused else { throw Failure("Keep the incoming frame inactive while the editor has focus.") }
             try checkSwipeEdges(in: canvas, toward: .previous, color: dividerColor)
         }
         try wheel(phase: .ended)

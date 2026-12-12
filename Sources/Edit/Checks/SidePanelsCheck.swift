@@ -159,6 +159,21 @@ enum SidePanelsCheck {
             try await Task.sleep(for: .milliseconds(360))
             try check(item?.isCollapsed == true && toggle.state == .off, "Finish closing after reversing direction.")
         }
+        for initiallyFocused in [true, false] {
+            document.togglePanel(.right)
+            guard let frame = window.focusedPanelFrame else { throw Failure("Find the opened inspector frame.") }
+            if !initiallyFocused { document.focusContent() }
+            try check(frame.header.showsFocus == initiallyFocused, "Match actual focus before collapsing.")
+            try click(right)
+            try check(!frame.header.isFocused, "Return keyboard focus when the inspector starts closing.")
+            if !reduced {
+                try check(frame.header.showsFocus == initiallyFocused, "Preserve the initial appearance on the first closing frame.")
+                try await Task.sleep(for: .milliseconds(100))
+                try check(frame.header.showsFocus == initiallyFocused, "Preserve the initial appearance mid-slide.")
+            }
+            try await Task.sleep(for: .milliseconds(360))
+            try check(!frame.header.showsFocus, "Release the visual focus when the inspector has closed.")
+        }
         document.performFind(.toggleSidebar)
         try check(document.isSidebarVisible, "Open the sidebar immediately from the keyboard.")
         document.performFind(.toggleSidebar)
