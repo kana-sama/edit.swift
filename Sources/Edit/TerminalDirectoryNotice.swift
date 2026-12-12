@@ -32,7 +32,7 @@ final class TerminalDirectoryNotice: NSView {
 
     override func draw(_ dirtyRect: NSRect) {
         NSColor.systemOrange.withAlphaComponent(0.15).setFill()
-        dirtyRect.fill()
+        bounds.fill()
     }
 
     override func layout() {

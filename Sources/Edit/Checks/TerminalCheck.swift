@@ -492,8 +492,22 @@ enum TerminalCheck {
             }
             terminal.send(txt: "cd Child\r")
             try await waitFor("treat a project subdirectory as inside") { atPrompt(project.appending(path: "Child")) && notice.isHidden }
+            func backgroundSamples() throws -> [NSColor] {
+                document.window.layoutIfNeeded()
+                let image = try require(pane.bitmapImageRepForCachingDisplay(in: pane.bounds), "capture the terminal and directory notice")
+                pane.cacheDisplay(in: pane.bounds, to: image)
+                let scale = CGFloat(image.pixelsHigh) / pane.bounds.height
+                // The clear left margin contains neither shell text nor notice controls.
+                return try [2, TerminalDirectoryNotice.height + 2, pane.bounds.height / 2].map { fromTop in
+                    try require(image.colorAt(x: 2, y: Int(fromTop * scale))?.usingColorSpace(.sRGB), "sample the terminal's left margin")
+                }
+            }
+            let insideColors = try backgroundSamples()
             terminal.send(txt: "cd '../../Project Two'\r")
             try await waitFor("show the directory warning only after the outside prompt") { atPrompt(outside) && !notice.isHidden }
+            let outsideColors = try backgroundSamples()
+            try expect(outsideColors[0] != insideColors[0] && outsideColors.dropFirst() == insideColors.dropFirst(),
+                       "tint only the warning strip when the shell leaves the project")
             notice.frame = NSRect(x: 0, y: 0, width: 68, height: TerminalDirectoryNotice.height)
             notice.layoutSubtreeIfNeeded()
             try expect(notice.bounds.contains(notice.go.frame) && notice.bounds.contains(notice.close.frame) &&

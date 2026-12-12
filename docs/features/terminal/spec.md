@@ -24,6 +24,8 @@ Command and prompt reports come from the interactive login shell. Edit supplies 
 
 ## Project directory warning
 
+Confine the amber background to the 24-point notice. The terminal viewport and its margins keep their normal material.
+
 When the login shell reaches a prompt outside the window's project tree, show a compact amber notice above that terminal with **Go to Project** and a dismiss button. A canonical subdirectory or symlink into the project counts as inside. A shell without a project, a remote session, an executing command and a Tests frame show the regular viewport. **Go to Project** changes the interactive shell's directory and preserves the unfinished command line. In a narrow frame keep both actions visible using their icons. Dismissing the notice lasts throughout the excursion, including visits to other outside directories. A prompt back inside the project arms the notice for the next departure.
 
 ## Shell and display
