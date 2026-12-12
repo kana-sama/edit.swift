@@ -10,7 +10,7 @@ Keep the filename readable as the window or its sidebars resize. Show the entire
 
 Click the file icon in the editable source view to open the settings for the current file or untitled buffer. Choose [indent style and tab width](../smart-typing/spec.md#file-indentation) in separate segmented controls. The [Language mode](../syntax-highlighting/spec.md) button shows the current language and opens the searchable language picker. The [Word wrap](../word-wrap/spec.md) and [Clean up on save](../save-cleanup/spec.md) rows have their labels on the left and switches on the right. Changes apply immediately. Click a filename to choose another file from its directory. Right-click or Control-click the filename or icon for the same commands as its Worktree row. The header targets only the displayed file, even when multiple rows are selected in Worktree. Opening the menu keeps the sidebar in place. Choosing Rename reveals the row and selects its basename. Standalone files offer Open With, Show in Finder, Copy and Copy Absolute Path.
 
-Keep the native glass above the document at the same opacity as the sidebars open and close. The first frame of a sidebar slide retains the same glass above the editor.
+Keep the native glass above the document at the same opacity as the sidebars open and close. The first frame of a sidebar slide retains the same glass above the editor. When the full-screen toolbar is temporarily narrower than the document, compress the gap between All spaces and the right panel toggle to keep both actions visible outside the overflow menu. Restore their alignment with the inspector divider and window edge when the toolbar reaches its final width.
 
 ## Acceptance
 

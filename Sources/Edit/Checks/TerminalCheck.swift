@@ -925,6 +925,18 @@ enum TerminalCheck {
         companion.layoutIfNeeded()
         try expect(companion.isVisible && !NSApp.isActive && document.titleBar.toolbarWindow === companion,
                    "host the toolbar in a transparent, inactive companion window")
+        let right = try panelToggle("Edit.Panel.ToggleRight", in: companion)
+        let spaces = try require(spacesButton(in: companion), "find All spaces after detaching")
+        // During the handoff the toolbar can still be narrower than the document.
+        for width in [frame.width, 540, frame.width] {
+            companion.setFrame(NSRect(origin: frame.origin, size: NSSize(width: width, height: frame.height)), display: false)
+            document.titleBar.fullScreenTransitionDidFinish()
+            let inset = companion.frame.width - windowPosition(of: right).maxX
+            try expect(toolbar.visibleItems?.contains { $0.itemIdentifier == DocumentTitleBar.rightPanelItemIdentifier } == true &&
+                       (0...22).contains(inset) && [right, spaces].allSatisfy {
+                           $0.window === companion && !$0.isHiddenOrHasHiddenAncestor && $0.visibleRect.contains($0.bounds)
+                       }, "keep both inspector actions outside overflow at \(width) pt (inset \(inset), spaces \(spaces.visibleRect), toggle \(right.visibleRect))")
+        }
         if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
             let mode = try require(toolbar.items.compactMap { $0 as? SidebarMenuItem }.first?.modePicker, "find the detached sidebar title")
             let spaces = try require(spacesButton(in: companion), "find the detached inspector title")

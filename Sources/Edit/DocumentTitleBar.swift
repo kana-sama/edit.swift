@@ -383,7 +383,7 @@ final class DocumentTitleBar: NSObject, NSToolbarDelegate {
                 let section = header.convert(header.bounds, to: nil)
                 let gap: CGFloat = 4
                 header.setDetachedWidth(item.behavior == .sidebar ? edgeX - gap - section.minX :
-                                            section.maxX - edgeX - gap - split.splitView.dividerThickness)
+                                            toolbarWindow.frame.width - edgeX - 2 * gap - split.splitView.dividerThickness)
             }
             if item.behavior == .sidebar {
                 leadingMaterial = NSRect(x: 0, y: 0, width: max(0, stroke.minX), height: stroke.height)
@@ -824,7 +824,9 @@ final class PanelToolbarControls: NSView {
     private static let buttonInset: CGFloat = 5
     private let pane: () -> NSView?
     private lazy var collapsedWidth = widthAnchor.constraint(equalToConstant: HeaderIconButton.buttonSize.width + 2 * Self.buttonInset)
-    private lazy var detachedWidth = widthAnchor.constraint(equalToConstant: 0)
+    private lazy var detachedWidth = leading ? widthAnchor.constraint(equalToConstant: 0)
+                                             : widthAnchor.constraint(lessThanOrEqualToConstant: 0)
+    private lazy var actionWidth = widthAnchor.constraint(greaterThanOrEqualToConstant: 0)
 
     init(toggle: NSButton, content: NSView, leading: Bool, pane: @escaping () -> NSView?) {
         self.toggle = toggle
@@ -847,7 +849,7 @@ final class PanelToolbarControls: NSView {
     func setExpanded(_ expanded: Bool) {
         clip.isHidden = !expanded
         content.setAccessibilityHidden(!expanded)
-        if !expanded { detachedWidth.isActive = false }
+        if !expanded { setDetachedWidth(nil) }
         collapsedWidth.isActive = !expanded
         invalidateIntrinsicContentSize()
         needsLayout = true
@@ -857,11 +859,17 @@ final class PanelToolbarControls: NSView {
         let width = width.map { max(collapsedWidth.constant, $0.rounded()) }
         if let width, !clip.isHidden {
             guard !detachedWidth.isActive || detachedWidth.constant != width else { return }
+            // Let AppKit compress the gap before the toggle instead of overflowing both actions.
+            if !leading {
+                actionWidth.constant = min(width, content.fittingSize.width + collapsedWidth.constant)
+                actionWidth.isActive = true
+            }
             detachedWidth.constant = width
             detachedWidth.isActive = true
         } else {
             guard detachedWidth.isActive else { return }
             detachedWidth.isActive = false
+            actionWidth.isActive = false
         }
         invalidateIntrinsicContentSize()
     }
