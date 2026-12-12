@@ -35,6 +35,14 @@ enum SidePanelsCheck {
         let leftX = origin(left)
         let rightX = origin(right)
         let reduced = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        // This transparent, inactive window exercises the application's local NSCursor.
+        // Leave the physical pointer over the owner's window.
+        let cursor = EditApplication.ClickCursorTracking()
+        let originalCursor = NSCursor.current
+        defer { cursor.end(restoreImage: false); originalCursor.set() }
+        func movePointer(to point: NSPoint) {
+            cursor.dispatch(.mouseMoved, in: window, resolve: { EditApplication.clickCursor(in: window, at: point) }) {}
+        }
         for (toggle, behavior) in [(left, NSSplitViewItem.Behavior.sidebar), (right, .inspector)] {
             let leading = behavior == .sidebar
             guard let toolbar = window.toolbar, let header = toolbar.items.compactMap({ $0 as? SidebarMenuItem }).first,
@@ -56,6 +64,7 @@ enum SidePanelsCheck {
                     overviewPanel?.showAllSpacesFromKeyboard()
                     try check(overviewPanel?.overviewForCheck != nil, "Open the space overview before hiding the inspector.")
                 }
+                movePointer(to: pointer)
                 try click(toggle)
                 guard let split = window.contentViewController as? NSSplitViewController,
                       let item = split.splitViewItems.first(where: { $0.behavior == behavior })
@@ -84,8 +93,15 @@ enum SidePanelsCheck {
                                 let offset = leading ? rect.minX : rect.maxX - root.bounds.maxX
                                 samples.append((offset, titleX, neighborX))
                             }
-                            try check(EditApplication.clickCursor(in: window, at: pointer) === NSCursor.pointingHand,
-                                      "Retain the pointing hand above the fixed toggle throughout its slide.")
+                            try check(window.areCursorRectsEnabled && NSCursor.current === NSCursor.pointingHand,
+                                      "Keep the installed hand and native pointer tracking throughout the split animation.")
+                            if widths.count == 3 {
+                                let emptyHeader = NSPoint(x: window.frame.width / 2, y: pointer.y)
+                                movePointer(to: emptyHeader)
+                                try check(NSCursor.current === NSCursor.arrow, "Release the hand after leaving the toggle mid-slide.")
+                                movePointer(to: pointer)
+                                try check(NSCursor.current === NSCursor.pointingHand, "Restore the hand on re-entry mid-slide.")
+                            }
                             if let overviewPanel {
                                 try check(overviewPanel.overviewForCheck != nil, "Keep the overview on screen while it slides out.")
                             }

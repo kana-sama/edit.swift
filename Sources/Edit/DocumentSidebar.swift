@@ -731,13 +731,13 @@ final class DocumentSidebar: NSObject, NSMenuDelegate {
         if animateToolbarToggle && collapsed {
             let transition = UUID()
             pendingToolbarHide = transition
-            PanelLayout.slide(item, collapsed: true) { [weak self] in
+            document.window.slidePanel(item, collapsed: true) { [weak self] in
                 guard let self, pendingToolbarHide == transition else { return }
                 pendingToolbarHide = nil
                 updateSidebarToolbarVisibility()
             }
         } else if animateToolbarToggle {
-            PanelLayout.slide(item, collapsed: false)
+            document.window.slidePanel(item, collapsed: false)
         } else {
             PanelLayout.withoutAnimation {
                 item.isCollapsed = collapsed

@@ -4,18 +4,6 @@ import UniformTypeIdentifiers
 
 @MainActor
 enum PanelLayout {
-    // Finder’s sidebar action changes the split item in a 300 ms implicit AppKit animation group.
-    static func slide(_ item: NSSplitViewItem, collapsed: Bool, completion: (@MainActor @Sendable () -> Void)? = nil) {
-        NSAnimationContext.runAnimationGroup { context in
-            context.duration = 0.3
-            context.allowsImplicitAnimation = true
-            item.isCollapsed = collapsed
-            item.viewController.view.window?.layoutIfNeeded()
-        } completionHandler: {
-            if let completion { Task { @MainActor in completion() } }
-        }
-    }
-
     static func withoutAnimation(_ update: () -> Void) {
         NSAnimationContext.runAnimationGroup { context in
             context.duration = 0
@@ -992,7 +980,7 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
             titleBar.setTerminalDocked(false)
         }
         if animated && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
-            PanelLayout.slide(item, collapsed: collapsed, completion: didFinish)
+            window.slidePanel(item, collapsed: collapsed, completion: didFinish)
         } else {
             preserveEditorViewport {
                 item.isCollapsed = collapsed

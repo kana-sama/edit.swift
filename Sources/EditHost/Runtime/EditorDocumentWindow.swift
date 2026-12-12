@@ -5,12 +5,36 @@ public final class EditorDocumentWindow: NSWindow {
     private weak var titlebarTrackingView: NSView?
     private var titlebarTrackingArea: NSTrackingArea?
     private var titlebarLayoutObservation: NSKeyValueObservation?
+    private var slidingPanelCount = 0
     public weak var focusedPanelView: NSView?
     public var showPanelControlFocusForCheck = false
     public var onResponderChanged: ((NSResponder?) -> Void)?
     public var responderWillChange: ((NSResponder?) -> (() -> Void))?
     public var onKeyStatusChange: ((Bool) -> Void)?
     public var onScrollWheel: ((NSEvent, NSPoint) -> Bool)?
+
+    public func slidePanel(_ item: NSSplitViewItem, collapsed: Bool, completion: (@MainActor @Sendable () -> Void)? = nil) {
+        slidingPanelCount += 1
+        // Finder's sidebar action uses a 300 ms implicit split-item transition.
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = 0.3
+            context.allowsImplicitAnimation = true
+            item.isCollapsed = collapsed
+            item.viewController.view.window?.layoutIfNeeded()
+        } completionHandler: { [weak self] in
+            Task { @MainActor in
+                self?.slidingPanelCount -= 1
+                completion?()
+            }
+        }
+    }
+
+    public override func disableCursorRects() {
+        // The split and its nested splits request a window-wide live-resize cursor
+        // even for a programmatic slide. The toolbar still accepts normal pointer input.
+        if slidingPanelCount > 0 && !inLiveResize && NSEvent.pressedMouseButtons == 0 { return }
+        super.disableCursorRects()
+    }
 
     public func trackTitlebarPointer() {
         titlebarLayoutObservation = observe(\.contentLayoutRect, options: [.initial]) { window, _ in
