@@ -1,5 +1,5 @@
 import Carbon
-import Foundation
+import AppKit
 
 @MainActor
 struct ControlKeyboardLayouts {
@@ -7,6 +7,20 @@ struct ControlKeyboardLayouts {
     private var keyboardType: UInt32 = 0
     private var firstCharacters: [Character: Character] = [:]
     private var secondCharacters: [Character: Character] = [:]
+
+    mutating func commandKey(for event: NSEvent) -> String {
+        let unmodified = event.charactersIgnoringModifiers?.lowercased() ?? ""
+        guard event.modifierFlags.contains(.command) else { return unmodified }
+        // Some input sources supply the Latin equivalent only while Command is held.
+        for value in [event.characters?.lowercased(), unmodified] {
+            if let value, value.count == 1, let letter = value.first, letter.isASCII && letter.isLetter { return value }
+        }
+        guard unmodified.first?.isLetter == true,
+              let layout = TISCopyCurrentASCIICapableKeyboardLayoutInputSource()?.takeRetainedValue() else { return unmodified }
+        let code = Int(event.keyCode)
+        let characters = Self.keyCharacters(in: layout, keyboardType: UInt32(LMGetKbdType()), keyCodes: code...code)
+        return characters.first.flatMap { $0 }?.lowercased() ?? unmodified
+    }
 
     mutating func alternatives(for query: String) -> [Character: Character] {
         let filter = [kTISPropertyInputSourceType: kTISTypeKeyboardLayout] as CFDictionary
@@ -44,7 +58,8 @@ struct ControlKeyboardLayouts {
         return characters
     }
 
-    private static func keyCharacters(in source: TISInputSource, keyboardType: UInt32) -> [Character?] {
+    private static func keyCharacters(in source: TISInputSource, keyboardType: UInt32,
+                                      keyCodes: ClosedRange<Int> = 0...127) -> [Character?] {
         guard let property = TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData) else { return [] }
         let data = Unmanaged<CFData>.fromOpaque(property).takeUnretainedValue()
         guard let bytes = CFDataGetBytePtr(data) else { return [] }
@@ -52,7 +67,7 @@ struct ControlKeyboardLayouts {
         return withExtendedLifetime(data) {
             var buffer = [UniChar](repeating: 0, count: 16)
             return [0, UInt32(shiftKey >> 8)].flatMap { modifiers in
-                (0..<128).map { code -> Character? in
+                keyCodes.map { code -> Character? in
                     var deadKeyState: UInt32 = 0
                     var length = 0
                     let status = UCKeyTranslate(layout, UInt16(code), UInt16(kUCKeyActionDown), modifiers,

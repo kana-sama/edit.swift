@@ -1014,10 +1014,8 @@ final class ControlPanel: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSTab
             return nil
         }
         let modifiers = event.modifierFlags.intersection([.command, .control, .option, .shift])
-        let key = event.charactersIgnoringModifiers?.lowercased() ?? ""
-        // Some layouts produce a Latin shortcut character only with Command held.
-        if modifiers == .command || modifiers == [.command, .shift],
-           key == "p" || event.characters?.lowercased() == "p" {
+        let key = keyboardLayouts.commandKey(for: event)
+        if key == "p", modifiers == .command || modifiers == [.command, .shift] {
             toggle(in: document, mode: modifiers.contains(.shift) ? .commands : .files)
             return nil
         }
@@ -2366,13 +2364,16 @@ final class ControlPanel: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSTab
         let typed = intercept(key("x", 7))
         undo.endUndoGrouping()
         guard typed == nil, query.string == "x",
-              intercept(key("a", 0, .command)) == nil,
+              intercept(key("a", 0, .command, ignoringModifiers: "ф")) == nil,
               query.selectedRange() == NSRange(location: 0, length: 1),
-              intercept(key("z", 6, .command)) == nil, query.string.isEmpty,
-              intercept(key("Z", 6, [.command, .shift])) == nil, query.string == "x",
+              intercept(key("z", 6, .command, ignoringModifiers: "я")) == nil, query.string.isEmpty,
+              intercept(key("Z", 6, [.command, .shift], ignoringModifiers: "Я")) == nil, query.string == "x",
               probe.editor.string == text else { throw CheckFailure.invalidSearchField }
         undo.groupsByEvent = true
 
+        query.setSelectedRange(NSRange(location: 1, length: 0))
+        guard intercept(key("ф", 0, .command)) == nil, query.selectedRange() == NSRange(location: 0, length: 1),
+              probe.editor.string == text else { throw CheckFailure.invalidSearchField }
         query.setSelectedRange(NSRange(location: 1, length: 0))
         guard intercept(key("\u{F702}", 123, .command)) == nil,
               query.selectedRange() == NSRange(location: 0, length: 0) else {

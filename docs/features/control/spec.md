@@ -8,7 +8,7 @@ Swift Edit uses [autosave](../autosave/spec.md) when Control takes focus and whe
 
 Type `$` at the start of the search field to see **Recent Worktrees**, newest first. Filter by project name or parent path. Return and row clicks switch the current window to the selected worktree and restore its remembered file. Option-Return always opens another window. Backspace in the empty worktree search returns to file search.
 
-Control supports [search in both keyboard layouts](../control-keyboard-layouts/spec.md).
+Control supports [search in both keyboard layouts](../control-keyboard-layouts/spec.md). Command shortcuts for editing the query and changing modes follow the keyboard's shortcut layout. In Russian, ⌘A selects the query, ⌘Z undoes its edit and ⇧⌘Z redoes it. Ordinary typing continues in the active input language.
 
 For nonempty queries, give results within the search folder a small relevance bonus, greatest at the root and decreasing with depth. The root of an explicit directory query is that directory. Prefer a closer result when text matches are comparable, before considering recency; a clearly better text match can still win. Apply the same ranking to indexed and recent files. Opening a recent alias must not hide a better-ranked path for the same file.
 
