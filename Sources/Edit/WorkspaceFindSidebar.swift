@@ -333,6 +333,13 @@ final class WorkspaceFindSidebar: NSObject, NSTableViewDataSource, NSTableViewDe
             settle = Task { [weak self] in
                 try? await Task.sleep(for: .milliseconds(170))
                 guard let self, !Task.isCancelled, search != nil else { return }
+                settle = nil
+                if !pendingFiles.isEmpty {
+                    installFirstResults()
+                    applyPendingNavigation()
+                    refreshDecorations()
+                    return
+                }
                 scroll.isHidden = true
                 updateStatus("Searching…")
                 availabilityChanged()
@@ -355,7 +362,7 @@ final class WorkspaceFindSidebar: NSObject, NSTableViewDataSource, NSTableViewDe
             let outcome = await withTaskCancellationHandler { await worker.value } onCancel: { worker.cancel() }
             guard let self, !Task.isCancelled else { return }
             #if EDIT_AGENT_CHECKS
-            if !valid { await document.beforePublishingWorkspaceFindForCheck?() }
+            if !valid && pendingFiles.isEmpty { await document.beforePublishingWorkspaceFindForCheck?() }
             guard !Task.isCancelled else { return }
             #endif
             finishSearch(outcome)
@@ -372,27 +379,34 @@ final class WorkspaceFindSidebar: NSObject, NSTableViewDataSource, NSTableViewDe
 
     private func receive(_ file: WorkspaceFindSearch.File) async {
         guard !Task.isCancelled else { return }
-        if !valid {
+        if valid {
+            enqueue(file)
+        } else {
             #if EDIT_AGENT_CHECKS
-            await document.beforePublishingWorkspaceFindForCheck?()
+            if pendingFiles.isEmpty { await document.beforePublishingWorkspaceFindForCheck?() }
             guard !Task.isCancelled else { return }
             #endif
-            settle?.cancel()
-            settle = nil
-            files = [file]
-            filesByPath = [file.url.path: file]
-            limited = false
-            valid = true
-            scroll.isHidden = false
-            rebuildRows()
-            applyPendingNavigation()
-            refreshDecorations()
-        } else {
-            enqueue(file)
+            // Keep the previous list intact until this scan finishes or its grace period expires.
+            pendingFiles.append(file)
+            if settle == nil {
+                installFirstResults()
+                applyPendingNavigation()
+                refreshDecorations()
+            }
         }
         #if EDIT_AGENT_CHECKS
         await document.afterFindingWorkspaceFileForCheck?(file.url)
         #endif
+    }
+
+    private func installFirstResults(limited: Bool = false) {
+        files = pendingFiles
+        pendingFiles = []
+        filesByPath = Dictionary(uniqueKeysWithValues: files.map { ($0.url.path, $0) })
+        self.limited = limited
+        valid = true
+        scroll.isHidden = false
+        rebuildRows()
     }
 
     private func enqueue(_ file: WorkspaceFindSearch.File) {
@@ -425,18 +439,15 @@ final class WorkspaceFindSidebar: NSObject, NSTableViewDataSource, NSTableViewDe
         publication = nil
         switch outcome {
         case .complete(let limited):
-            self.limited = limited
             if valid {
+                self.limited = limited
                 publishPendingFiles()
                 table.reloadData(forRowIndexes: IndexSet(integersIn: rows.indices), columnIndexes: IndexSet(integer: 0))
                 table.refreshHover()
                 updateResultStatus()
                 availabilityChanged()
             } else {
-                files = []
-                filesByPath = [:]
-                valid = true
-                rebuildRows()
+                installFirstResults(limited: limited)
             }
         case .invalid(let message):
             files = []

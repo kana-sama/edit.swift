@@ -340,20 +340,26 @@ enum WorkspaceFindCheck {
         try await waitFor("open a match in the second result group") {
             document.fileURL?.lastPathComponent == "Entry10.txt" && !document.isBusy
         }
+        let originalHeadings = headings()
+        let selectedRow = table.rect(ofRow: 3)
         let (refreshGate, finishRefresh) = AsyncStream<Void>.makeStream()
         defer { finishRefresh.finish() }
+        var receivedFirstFile = false
         document.afterFindingWorkspaceFileForCheck = { file in
             guard file.lastPathComponent == "Entry2.txt" else { return }
+            receivedFirstFile = true
             for await _ in refreshGate { break }
         }
         document.editor.insertText("unsaved\n", replacementRange: NSRange(location: document.editor.string.utf16.count, length: 0))
-        try await waitFor("hold the results refreshed after editing the open buffer") {
-            headings() == ["Entry2.txt"] && table.selectedRow == -1
-        }
+        try await waitFor("hold the refresh after the first file") { receivedFirstFile }
+        try expect(!table.isHiddenOrHasHiddenAncestor && headings() == originalHeadings && table.selectedRow == 3 &&
+                   table.rect(ofRow: 3) == selectedRow && window.title.contains("Entry10.txt") && !document.canPerformFind(.replaceAll),
+                   "retain the complete list and selection without allowing stale replacements")
         finishRefresh.finish()
-        try await waitFor("restore the selected result when its refreshed file is appended") {
-            headings() == ["Entry2.txt", "Entry10.txt", "Other.txt", "00.txt"] && table.selectedRow == 3
-        }
+        try await waitFor("finish refreshing the unchanged matches") { document.canPerformFind(.replaceAll) }
+        try expect(!table.isHiddenOrHasHiddenAncestor && headings() == originalHeadings && table.selectedRow == 3 &&
+                   table.rect(ofRow: 3) == selectedRow && window.title.contains("Entry10.txt"),
+                   "publish the refreshed list with its selection and file title intact")
 
         let options = try require(window.toolbar?.items.compactMap { $0 as? SidebarMenuItem }.first?.options?.menu,
                                   "find the streaming tree toggle")
