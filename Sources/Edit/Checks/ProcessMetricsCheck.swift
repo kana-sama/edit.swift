@@ -27,8 +27,7 @@ enum ProcessMetricsCheck {
             trap 'kill "$worker" 2>/dev/null; wait "$worker" 2>/dev/null || true' EXIT
             trap 'exit 0' HUP TERM
             printf '%s\n' "$worker" > "$0.$$.ready"
-            printf '%s\n' "$worker"
-            printf 'MetricsShellHistory\n'
+            printf '%s\nMetricsShellHistory\n' "$worker"
             read -r stop
             """#.write(to: fixture, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: fixture.path)
@@ -45,13 +44,10 @@ enum ProcessMetricsCheck {
             try? stdin.fileHandleForWriting.close()
             server.waitUntilExit()
         }
-        let workerPID = try await Task.detached {
-            // The shell prints its worker PID before entering the wait for EOF.
-            let bytes = stdout.fileHandleForReading.availableData
-            let text = String(decoding: bytes, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-            guard let pid = pid_t(text), pid > 0 else { throw Failure(message: "Load the process metrics fixture") }
-            return pid
-        }.value
+        var lines = stdout.fileHandleForReading.bytes.lines.makeAsyncIterator()
+        guard let line = try await lines.next(), let workerPID = pid_t(line), workerPID > 0 else {
+            throw Failure(message: "Load the process metrics fixture")
+        }
         let peerServer = Process()
         peerServer.executableURL = URL(filePath: "/bin/sleep")
         peerServer.arguments = ["30"]
