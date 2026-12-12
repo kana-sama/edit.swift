@@ -20,6 +20,10 @@ enum FullRestartCheck {
               !NSApp.isActive, let screen = NSScreen.main?.visibleFrame else {
             throw Failure("Expected the hidden full restart fixture and a display")
         }
+        TerminalPanel.shellForCheck = "/bin/zsh"
+        TerminalPanel.environmentForCheck = ["HOME": root.path, "ZDOTDIR": root.path, "PATH": "/usr/bin:/bin"]
+        let directory = root.appending(path: "Command directory")
+        let runs = directory.appending(path: "runs")
         let pidFile = root.appending(path: "original-pid")
         let file = FileBuffer.canonicalURL(root).appending(path: "Notes.txt")
         let first = CGRect(x: screen.minX + 20, y: screen.minY + 40, width: 630, height: 400)
@@ -30,13 +34,19 @@ enum FullRestartCheck {
             initial.window.close()
             await app.restoreStartupSession(from: app.readStartupSession(from: store))
             let windows = app.documents
+            let commandRestarted = try await waitForShell {
+                guard let text = try? String(contentsOf: runs, encoding: .utf8) else { return false }
+                let pids = text.split(separator: "\n").compactMap { pid_t($0) }
+                return pids.count == 2 && pids[0] != pids[1] && windows.last?.terminalProcessIDs == [pids[1]]
+            }
             let restored = originalPID != String(getpid()) && windows.map(\.window.frame) == [first, second]
                 && windows.first?.fileURL == file && windows.first?.editor.string == "Saved on restart\n"
                 && windows.first?.editor.selectedRange() == selection
                 && windows.last?.editor.string == "Untitled draft" && windows.last?.window.isDocumentEdited == true
                 && !NSApp.isActive && windows.allSatisfy { !$0.window.isVisible }
-            let report = restored ? "Restarted in a new process with both windows, selection and draft.\n"
-                : "Full restart did not restore the new process, both windows, selection and draft.\n"
+            let report = restored && commandRestarted
+                ? "Restarted in a new process with both windows, selection, draft and the running terminal command.\n"
+                : "Full restart failed. Restored windows: \(restored). Ran the command in the new shell: \(commandRestarted).\n"
             try report.write(to: root.appending(path: "full-restart-result"), atomically: true, encoding: .utf8)
             return
         }
@@ -89,10 +99,42 @@ enum FullRestartCheck {
             throw Failure("Offer Restart Edit and keep both editors usable after Cancel")
         }
 
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        draft.showTerminal()
+        guard let terminal = draft.window.firstResponder as? TerminalSessionView,
+              let pane = PanelFrameView.containing(terminal)?.body as? TerminalPane,
+              try await waitForShell({ terminal.promptDirectory != nil }) else {
+            throw Failure("Open a terminal at its first shell prompt")
+        }
+        let option = pane.resumeCommandMenuItem()
+        guard let toggle = option.action, NSApp.sendAction(toggle, to: option.target, from: option) else {
+            throw Failure("Enable command restart in the draft's terminal frame")
+        }
+        terminal.send(txt: #"cd "$HOME/Command directory""# + "\r")
+        guard try await waitForShell({ terminal.promptDirectory.map(WorktreeFileOperations.path) == WorktreeFileOperations.path(directory) }) else {
+            throw Failure("Enter the command's starting directory before restarting Edit")
+        }
+        // A relative path proves replay starts where the user submitted the entire command.
+        let command = #"echo "$$" >> runs; cd ..; /bin/sleep 45"#
+        terminal.send(txt: command + "\r")
+        guard try await waitForShell({ pane.snapshot(includingHistory: false).commandToResume?.line == command &&
+                  (try? String(contentsOf: runs, encoding: .utf8)) == "\(terminal.process.shellPid)\n" }) else {
+            throw Failure("Record one active compound command before quitting the original process")
+        }
+
         app.confirmRestartForCheck = { _ in .alertFirstButtonReturn }
         await app.replaceEditorRuntime()
         try await Task.sleep(for: .seconds(8))
         throw Failure("Restart Edit in the hot swap alert did not launch the replacement")
+    }
+
+    private static func waitForShell(_ condition: () -> Bool) async throws -> Bool {
+        let deadline = ContinuousClock.now + .seconds(5)
+        while !condition() {
+            guard ContinuousClock.now < deadline else { return false }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        return true
     }
 
     private static func swap(_ first: URL, with second: URL) throws {

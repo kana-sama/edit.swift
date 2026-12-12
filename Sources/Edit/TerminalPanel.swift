@@ -18,6 +18,7 @@ enum TerminalZoom {
 enum TerminalSnapshotContents {
     case layout
     case session
+    case leavingFolder
     case liveTransfer
 }
 
@@ -25,6 +26,7 @@ enum TerminalSnapshotContents {
 final class TerminalPanel: NSObject {
 #if EDIT_AGENT_CHECKS
     static var shellForCheck: String?
+    static var environmentForCheck: [String: String]?
     var confirmForCheck: ((NSAlert) -> NSApplication.ModalResponse)?
 #endif
 
@@ -36,6 +38,7 @@ final class TerminalPanel: NSObject {
     private let content = TerminalSlot()
     private let canvas = PanelSpaceCanvas()
     private let directory: () -> URL
+    private let project: URL?
     private let onFileLink: (FileReference) -> Void
     private let playdateSession: () -> PlaydatePanelSession
     private let leanInfoview: LeanInfoviewModel
@@ -51,12 +54,13 @@ final class TerminalPanel: NSObject {
     private var visible = false
     private var closed = false
 
-    init(dock: TerminalDock, directory: @escaping () -> URL, onFileLink: @escaping (FileReference) -> Void,
+    init(dock: TerminalDock, directory: @escaping () -> URL, project: URL? = nil, onFileLink: @escaping (FileReference) -> Void,
          shell: String?, restoredState: TerminalPanelState? = nil, liveTerminals: [UUID: TerminalSessionView] = [:],
          leanInfoview: LeanInfoviewModel,
          playdateSession: @escaping () -> PlaydatePanelSession) {
         self.dock = dock
         self.directory = directory
+        self.project = project
         self.onFileLink = onFileLink
         self.shell = shell
         self.liveTerminals = liveTerminals
@@ -463,7 +467,7 @@ final class TerminalPanel: NSObject {
 
     private func installTerminal(in frame: PanelFrame, state: TerminalPaneState? = nil, isTestOutput: Bool = false) {
         let pane = TerminalPane(id: frame.id, directory: state?.workingDirectory ?? frame.startDirectory ?? directory(),
-                                shell: shell, restoredState: state, isTestOutput: isTestOutput,
+                                shell: shell, restoredState: state, project: project, isTestOutput: isTestOutput,
                                 liveTerminal: liveTerminals.removeValue(forKey: frame.id))
         pane.terminal.onFileLink = { [onFileLink, weak pane] point, request in
             guard let pane, let link = pane.fileLink(at: point, request: request) else { return false }
@@ -905,6 +909,10 @@ final class TerminalPanel: NSObject {
         } else if !visible.contains(.splitDown) {
             menu.addItem(frameAction(.splitDown))
         }
+        if let pane = frame.terminalPane, !pane.isTestOutput {
+            menu.addItem(pane.resumeCommandMenuItem())
+            menu.addItem(.separator())
+        }
         if let preview = frame.body as? PlaydatePreviewView {
             if !frame.header.showsGameButton {
                 let choose = item("Choose Game…", #selector(PlaydatePreviewView.chooseGame), symbol: "folder")
@@ -1162,8 +1170,9 @@ private final class PanelFrame: PanelFrameView {
     var leanView: LeanInfoviewView? { body as? LeanInfoviewView }
     var deviceView: PlaydateDevicePanelView? { body as? PlaydateDevicePanelView }
     func snapshot(_ contents: TerminalSnapshotContents) -> TerminalLayoutState {
-        if contents != .layout, let terminalPane {
-            return .pane(terminalPane.snapshot(includingHistory: contents == .session))
+        if let terminalPane, contents != .layout || terminalPane.restartsRunningCommand {
+            return .pane(terminalPane.snapshot(includingHistory: contents == .session || contents == .leavingFolder,
+                                               includingCommand: contents == .session))
         }
         return .frame(id: id, content: kind, directory: startDirectory)
     }
@@ -1533,6 +1542,11 @@ final class TerminalPane: NSView, LocalProcessTerminalViewDelegate {
 
     private let shell: String?
     private let scrollView = TerminalScrollView()
+    private let project: URL?
+    private let directoryNotice = TerminalDirectoryNotice(frame: .zero)
+    private var directoryWarningDismissed: Bool
+    private(set) var restartsRunningCommand: Bool
+    private var pendingCommand: TerminalSavedCommand?
     private lazy var restartButton: NSButton = {
         let button = NSButton(title: "Restart", target: self, action: #selector(restartShell(_:)))
         button.identifier = .init("Edit.Terminal.RestartShell")
@@ -1546,13 +1560,17 @@ final class TerminalPane: NSView, LocalProcessTerminalViewDelegate {
     private var closed = false
     private var pendingTranscript: TerminalTranscript?
     private var pendingScrollbackOffset: Int?
-    init(id: UUID, directory: URL, shell: String?, restoredState: TerminalPaneState?, isTestOutput: Bool = false,
+    init(id: UUID, directory: URL, shell: String?, restoredState: TerminalPaneState?, project: URL? = nil, isTestOutput: Bool = false,
          liveTerminal: TerminalSessionView? = nil) {
         self.id = id
         terminal = liveTerminal ?? TerminalSessionView(frame: .zero)
         workingDirectory = directory
         foregroundCommand = restoredState?.foregroundCommand
         self.shell = shell
+        self.project = project?.resolvingSymlinksInPath()
+        directoryWarningDismissed = restoredState?.directoryWarningDismissed == true
+        restartsRunningCommand = restoredState?.restartsRunningCommand == true
+        pendingCommand = liveTerminal == nil && restartsRunningCommand ? restoredState?.commandToResume : nil
         self.isTestOutput = restoredState?.isTestOutput ?? isTestOutput
         if let restoredState, !restoredState.wrapsLines {
             fixedColumns = min(Self.maximumFixedColumns, max(1, restoredState.fixedColumns ?? Self.defaultFixedColumns))
@@ -1578,6 +1596,7 @@ final class TerminalPane: NSView, LocalProcessTerminalViewDelegate {
         terminal.onShellEnvironment = { [weak self] shell, values in
             self?.startShell(shell, environment: values)
         }
+        terminal.onShellActivity = { [weak self] in self?.updateDirectoryNotice() }
         if liveTerminal == nil, restoredState?.isShellFrozen == true { terminal.freezeShell() }
         if liveTerminal == nil {
             terminal.scrollerStyle = .overlay
@@ -1590,6 +1609,13 @@ final class TerminalPane: NSView, LocalProcessTerminalViewDelegate {
         scrollView.documentView = terminal
         addSubview(scrollView)
         addSubview(restartButton)
+        directoryNotice.go.target = self
+        directoryNotice.go.action = #selector(goToProject(_:))
+        directoryNotice.close.target = self
+        directoryNotice.close.action = #selector(dismissDirectoryNotice(_:))
+        directoryNotice.isHidden = true
+        addSubview(directoryNotice)
+        updateDirectoryNotice()
         layoutTerminal()
     }
 
@@ -1647,6 +1673,11 @@ final class TerminalPane: NSView, LocalProcessTerminalViewDelegate {
         let lineHeight = ceil(font.ascender - font.descender + font.leading)
         let verticalInset = min(5, max(0, floor((bounds.height - lineHeight) / 2)))
         var viewport = bounds.insetBy(dx: horizontalInset, dy: verticalInset)
+        if !directoryNotice.isHidden {
+            let height = min(bounds.height, TerminalDirectoryNotice.height)
+            directoryNotice.frame = NSRect(x: 0, y: bounds.maxY - height, width: bounds.width, height: height)
+            viewport.size.height = max(0, viewport.height - height)
+        }
         restartButton.isHidden = !terminal.isShellFrozen
         restartButton.isEnabled = !terminal.isStoppingShell && shell != nil
         if terminal.isShellFrozen {
@@ -1689,7 +1720,7 @@ final class TerminalPane: NSView, LocalProcessTerminalViewDelegate {
         return terminal.visibleRowsText(0..<rows).lazy.filter { !$0.isEmpty }.suffix(4).map { String($0.prefix(60)) }
     }
 
-    func snapshot(includingHistory: Bool = true) -> TerminalPaneState {
+    func snapshot(includingHistory: Bool = true, includingCommand: Bool = true) -> TerminalPaneState {
         let history = includingHistory
             ? pendingTranscript.map { (transcript: $0, scrollbackOffset: 0) } ?? currentHistory()
             : (transcript: TerminalTranscript(text: ""), scrollbackOffset: 0)
@@ -1703,7 +1734,77 @@ final class TerminalPane: NSView, LocalProcessTerminalViewDelegate {
                                  horizontalOffset: fixedColumns.map { _ in
                                      pendingHorizontalOffset ?? scrollView.contentView.bounds.minX
                                  }, isTestOutput: isTestOutput ? true : nil,
-                                 isShellFrozen: terminal.isShellFrozen || terminal.isStoppingShell ? true : nil)
+                                 isShellFrozen: terminal.isShellFrozen || terminal.isStoppingShell ? true : nil,
+                                 restartsRunningCommand: restartsRunningCommand ? true : nil,
+                                 commandToResume: includingCommand ? resumableCommand : nil,
+                                 directoryWarningDismissed: directoryWarningDismissed ? true : nil)
+    }
+
+    private var resumableCommand: TerminalSavedCommand? {
+        guard restartsRunningCommand, !isTestOutput, !terminal.isShellFrozen, !terminal.isStoppingShell else { return nil }
+        if let pendingCommand { return pendingCommand }
+        if let replay = terminal.pendingReplay, let shell {
+            return TerminalSavedCommand(line: replay.line, directory: replay.directory, shell: shell)
+        }
+        guard terminal.process.running, let line = terminal.runningCommand, !line.isEmpty,
+              let directory = terminal.commandDirectory, let shell else { return nil }
+        return TerminalSavedCommand(line: line, directory: directory, shell: shell)
+    }
+
+    func resumeCommandMenuItem() -> NSMenuItem {
+        let item = NSMenuItem(title: "Restart Running Command on Reopen", action: #selector(toggleCommandRestoration(_:)),
+                              keyEquivalent: "")
+        item.target = self
+        item.state = restartsRunningCommand ? .on : .off
+        item.isEnabled = restartsRunningCommand || terminal.shellIntegrationActive
+        if !item.isEnabled { item.toolTip = "Requires prompt and command reports from the login shell" }
+        return item
+    }
+
+    @objc private func toggleCommandRestoration(_ sender: NSMenuItem) {
+        guard supportsShellIntegration else { return }
+        restartsRunningCommand.toggle()
+        if !restartsRunningCommand { pendingCommand = nil }
+        onShellStateChange?()
+    }
+
+    private var supportsShellIntegration: Bool {
+        shell.map { ["zsh", "bash", "fish"].contains(URL(fileURLWithPath: $0).lastPathComponent) } == true
+    }
+
+    private func updateDirectoryNotice() {
+        var visible = false
+        if !isTestOutput, !terminal.isShellFrozen, !terminal.isStoppingShell, !terminal.hasRemoteDirectory,
+           let directory = terminal.promptDirectory {
+            workingDirectory = directory
+            if let project {
+                if WorktreeFileOperations.contains(directory.resolvingSymlinksInPath(), in: project) {
+                    directoryWarningDismissed = false
+                } else {
+                    visible = !directoryWarningDismissed && foregroundCommand == nil
+                    directoryNotice.toolTip = directory.path
+                    directoryNotice.go.toolTip = "Go to " + project.path
+                }
+            }
+        }
+        if directoryNotice.isHidden == visible {
+            directoryNotice.isHidden = !visible
+            needsLayout = true
+        }
+    }
+
+    @objc private func dismissDirectoryNotice(_ sender: NSButton) {
+        directoryWarningDismissed = true
+        updateDirectoryNotice()
+    }
+
+    @objc private func goToProject(_ sender: NSButton) {
+        guard !directoryNotice.isHidden, terminal.promptDirectory != nil, !terminal.hasRemoteDirectory,
+              let info = TerminalForegroundProcess.inspect(shellPID: terminal.process.shellPid, shellName: shellName),
+              info.command == nil else { return }
+        // A line-editor binding changes directory while keeping any unfinished input.
+        terminal.send(txt: "\u{18}\u{1D}")
+        focus()
     }
 
     private func currentHistory() -> (transcript: TerminalTranscript, scrollbackOffset: Int) {
@@ -1761,7 +1862,10 @@ final class TerminalPane: NSView, LocalProcessTerminalViewDelegate {
     func updateForegroundProcess(_ result: TerminalForegroundProcess) {
         guard !closed else { return }
         if let directory = result.workingDirectory { workingDirectory = directory }
-        foregroundCommand = result.command
+        if foregroundCommand != result.command {
+            foregroundCommand = result.command
+            updateDirectoryNotice()
+        }
     }
 
     func makeContextMenu() -> NSMenu {
@@ -1790,9 +1894,11 @@ final class TerminalPane: NSView, LocalProcessTerminalViewDelegate {
         kill.target = self
         kill.isEnabled = !terminal.isShellFrozen && !terminal.isStoppingShell
         let split = PanelFrameAction.splitRow(right: splitRight, down: splitDown)
-        for item in [copy, paste, .separator(), split, .separator(), wrap, clear, .separator(), kill] {
+        for item in [copy, paste, .separator(), split, .separator(), wrap] {
             menu.addItem(item)
         }
+        if !isTestOutput { menu.addItem(resumeCommandMenuItem()) }
+        for item in [clear, .separator(), kill] { menu.addItem(item) }
         return menu
     }
 
@@ -1869,6 +1975,12 @@ final class TerminalPane: NSView, LocalProcessTerminalViewDelegate {
             scrollView.layoutViewport(terminal.getOptimalFrameSize(), minimumColumns: fixedColumns)
         }
         restoreTranscript()
+#if EDIT_AGENT_CHECKS
+        if let environment = TerminalPanel.environmentForCheck {
+            startShell(shell, environment: environment)
+            return
+        }
+#endif
         let environment = ShellEnvironment.shared
         if let setting = UserDefaults.standard.object(forKey: "terminal.integrated.inheritEnv") as? NSNumber,
            !setting.boolValue {
@@ -1889,10 +2001,16 @@ final class TerminalPane: NSView, LocalProcessTerminalViewDelegate {
         }
         foregroundCommand = nil
         var isDirectory: ObjCBool = false
+        if let command = pendingCommand, command.shell == shell,
+           fileManager.fileExists(atPath: command.directory.path, isDirectory: &isDirectory), isDirectory.boolValue {
+            workingDirectory = command.directory
+        } else {
+            pendingCommand = nil
+        }
         if !fileManager.fileExists(atPath: workingDirectory.path, isDirectory: &isDirectory) || !isDirectory.boolValue {
             workingDirectory = fileManager.homeDirectoryForCurrentUser
         }
-        let environment = inheritedEnvironment.merging([
+        var environment = inheritedEnvironment.merging([
             "TERM": "xterm-256color",
             "COLORTERM": "truecolor",
             "TERM_PROGRAM": "Edit",
@@ -1900,7 +2018,26 @@ final class TerminalPane: NSView, LocalProcessTerminalViewDelegate {
             "PWD": workingDirectory.path,
             "LANG": inheritedEnvironment["LANG"] ?? "en_US.UTF-8",
         ]) { _, value in value }
-        terminal.startTerminalProcess(executable: shell, environment: environment.map { "\($0.key)=\($0.value)" },
+        var args: [String] = []
+        if supportsShellIntegration, let resources = Bundle.main.resourceURL?.appending(path: "shell") {
+            let token = UUID().uuidString
+            environment["EDIT_SHELL_TOKEN"] = token
+            environment["EDIT_SHELL_PROJECT"] = project?.path
+            environment["EDIT_SHELL_RESOURCES"] = resources.path
+            terminal.prepareIntegration(token: token, resuming: pendingCommand?.line, in: workingDirectory)
+            switch shellName {
+            case "zsh":
+                environment["EDIT_ORIGINAL_ZDOTDIR"] = environment["ZDOTDIR"]
+                environment["ZDOTDIR"] = resources.appending(path: "zsh").path
+            case "bash":
+                let existing = environment["PROMPT_COMMAND"].flatMap { $0.isEmpty ? nil : $0 + "\n" } ?? ""
+                environment["PROMPT_COMMAND"] = existing + #"source "$EDIT_SHELL_RESOURCES/bash.sh""#
+            case "fish": args = ["-C", #"source "$EDIT_SHELL_RESOURCES/fish.fish""#]
+            default: break
+            }
+        }
+        pendingCommand = nil
+        terminal.startTerminalProcess(executable: shell, args: args, environment: environment.map { "\($0.key)=\($0.value)" },
                                       execName: shellName.map { "-" + $0 }, currentDirectory: workingDirectory.path)
         terminal.sendPendingInput()
     }
@@ -1908,11 +2045,13 @@ final class TerminalPane: NSView, LocalProcessTerminalViewDelegate {
     func stopShell() {
         guard !closed, !terminal.isShellFrozen, !terminal.isStoppingShell else { return }
         terminal.stopShell()
+        updateDirectoryNotice()
         if !terminal.isStoppingShell { showFrozenShell() }
     }
 
     private func showFrozenShell() {
         terminal.freezeShell()
+        updateDirectoryNotice()
         foregroundCommand = nil
         // Move a stopped full-screen app's last screen into regular scrollback.
         if let screen = terminal.terminalContentSnapshot(region: .viewport, buffer: .alt),
@@ -1981,6 +2120,7 @@ final class TerminalPane: NSView, LocalProcessTerminalViewDelegate {
     func hostCurrentDirectoryUpdate(source: TerminalView, directory: String?) {
         let host = directory.flatMap { URLComponents(string: $0)?.host } ?? ""
         terminal.hasRemoteDirectory = !TerminalFileLink.isLocalHost(host)
+        if terminal.hasRemoteDirectory { updateDirectoryNotice() }
         guard let directory else { return }
         if directory.hasPrefix("/") {
             workingDirectory = URL(fileURLWithPath: directory, isDirectory: true)

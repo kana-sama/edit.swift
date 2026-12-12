@@ -73,7 +73,8 @@ build_fingerprint() (
             Sources/EditSyntax/Highlight.m Sources/EditSyntaxABI/* Sources/EditTerminalLauncher/main.c \
             resources/syntax/sources.tar.gz resources/syntax/patches/*.patch \
             resources/syntax/queries/*.scm resources/syntax/licenses/* resources/syntax/README.md \
-            resources/fonts/* resources/lean/* resources/markdown/assets.tar.gz resources/markdown/preview.html
+            resources/fonts/* resources/lean/* resources/shell/*.sh resources/shell/*.fish resources/shell/zsh/.zshenv \
+            resources/markdown/assets.tar.gz resources/markdown/preview.html
     } | /usr/bin/shasum -a 256
 )
 
@@ -176,6 +177,7 @@ cp resources/Info.plist "$app/Contents/Info.plist"
 cp resources/Edit.icns "$app/Contents/Resources/"
 cp -R resources/fonts "$app/Contents/Resources/"
 cp -R resources/lean "$app/Contents/Resources/"
+cp -R resources/shell "$app/Contents/Resources/"
 cp -R Sources/Edit/Resources/Seti "$app/Contents/Resources/"
 cp -R Sources/Edit/Resources/LanguageServerLogos "$app/Contents/Resources/"
 if [[ "$bundle_name" == 'Edit Agent' ]]; then

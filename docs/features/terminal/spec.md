@@ -18,6 +18,14 @@ Leave the trailing input prompt out of saved history when its single line is ide
 
 Quitting ends the shell processes. Reopening Edit starts fresh login shells in the window’s current context, including a hidden inspector and unselected spaces. Start shells for inactive contexts when those contexts open again in the same window. Restore frozen terminals with their history and the Restart button. Replay the saved output before the shell starts. Use the saved directory when available and the home directory if it no longer exists. Closing an individual window closes all its terminal spaces. If a file is missing at startup, keep its window available when it has terminal history to restore.
 
+Each shell frame offers **Restart Running Command on Reopen** in its frame options and terminal context menu. The option starts off. On session restore, a fresh shell executes the command that was still running at quit, from the directory where the user submitted it. Compound commands, pipelines and quoted arguments stay together. A completed command, frozen shell, changed shell executable or missing launch directory has no command to resume. Hiding or moving a frame and hot swapping retain the existing process. Folder changes save terminal history and start fresh shells in the destination context.
+
+Command and prompt reports come from the interactive login shell. Edit supplies hooks for zsh, Bash and fish, keeps the user's startup files, and authenticates reports per PTY. Bash reports commands recorded by its history and leaves an existing DEBUG trap in place. If a shell configuration replaces the hooks or omits a command from history, Edit skips the unavailable command.
+
+## Project directory warning
+
+When the login shell reaches a prompt outside the window's project tree, show a compact amber notice above that terminal with **Go to Project** and a dismiss button. A canonical subdirectory or symlink into the project counts as inside. A shell without a project, a remote session, an executing command and a Tests frame show the regular viewport. **Go to Project** changes the interactive shell's directory and preserves the unfinished command line. In a narrow frame keep both actions visible using their icons. Dismissing the notice lasts throughout the excursion, including visits to other outside directories. A prompt back inside the project arms the notice for the next departure.
+
 ## Shell and display
 
 SwiftTerm renders the terminal and runs the user's login shell in a local PTY with Edit's [shell environment](../shell-environment/spec.md). Start in the window's folder, the current file's containing directory, or the user's home directory, in that order. A split starts in the source terminal's working directory when the shell has reported it. [SwiftTerm 1.99.3 local terminal view](https://github.com/migueldeicaza/SwiftTerm/blob/282c3c3a932b55c129628876b70f37d993af1615/Sources/SwiftTerm/Mac/MacLocalTerminalView.swift)
@@ -41,6 +49,9 @@ With a terminal focused, Option-Z expands it to fit the longest recent wrapped l
 With a terminal focused, Command-Plus or Command-Equal increases its text size, Command-Minus decreases it, and Command-0 restores the default. Size changes apply only to that terminal. Start at 12 points and change by one point within the editor's 6 to 72 point range.
 
 ## Acceptance
+
+- Submit a compound command that changes directory and waits. Enable restart in its frame, quit and reopen. Verify that it runs again once from the original directory. Interrupt it and save again. The next session contains the preference and an idle shell. The `--only full-restart` check exercises restoration in another application process.
+- At a prompt, enter a project child, then a sibling directory. Dismiss the outside warning, move to a second outside directory, return inside and leave again. Check both narrow-frame buttons. With partial input on the line, choose **Go to Project**, then submit the pending command. While a foreground program or compound command is running, its output cannot show the prompt warning or provide a command to restore.
 
 - Open a shell with Control and the physical key above Tab. Click the buffer or sidebar and use the shortcut again. Repeat from Control. Verify focus, hiding and restoring the same terminal.
 - Switch from light to dark appearance and back with a shell and a Tests frame open. Verify that existing output and the cursor stay readable and the shell keeps running.

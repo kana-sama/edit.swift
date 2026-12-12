@@ -880,7 +880,7 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
         if let width = saved?.sizes.rightWidth, width.isFinite && width > 0 { terminalSidebarWidth = width }
         else { terminalSidebarWidth = TerminalDockSizes().rightWidth }
         let panel = TerminalPanel(dock: .right, directory: { [unowned self] in relativeFileDirectory },
-                                  onFileLink: { [weak self] link in
+                                  project: folderURL, onFileLink: { [weak self] link in
                                       guard let self else { return }
                                       app.openTerminalLink(link, relativeTo: relativeFileDirectory, in: self)
                                   }, shell: TerminalPanel.loginShell(forAgentCheck: app.isAgentCheck),
@@ -2631,7 +2631,7 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
         guard folderURL?.path != folder?.path else { install(); return }
         finishWorkspacePanelSave()
         let terminalHadFocus = panelHasFocus(window.firstResponder)
-        if let state = terminalSessionState() {
+        if let state = terminalSessionState(.leavingFolder) {
             inactiveTerminals[folderURL?.path] = state
             pendingPanelFocus = nil
             restoringPanelLayout = true

@@ -15,6 +15,17 @@ public final class TerminalSessionView: LocalProcessTerminalView {
     public var onFileLink: ((NSPoint?, TerminalLinkRequest?) -> Bool)?
     public var makeContextMenu: (() -> NSMenu?)?
     public var onShellEnvironment: ((String, [String: String]) -> Void)?
+    public var onShellActivity: (() -> Void)?
+    public private(set) var shellIntegrationActive = false
+    public private(set) var promptDirectory: URL?
+    public private(set) var runningCommand: String?
+    public private(set) var commandDirectory: URL?
+    private var integrationToken: String?
+    private var commandToResume: (line: String, directory: URL)?
+    private var replay: (invocation: String, original: String, directory: URL)?
+    public var pendingReplay: (line: String, directory: URL)? {
+        commandToResume ?? replay.map { ($0.original, $0.directory) }
+    }
     public var hasRemoteDirectory = false
     public var startedShell = false
     public var shellName: String?
@@ -43,7 +54,10 @@ public final class TerminalSessionView: LocalProcessTerminalView {
         let reference = WeakReference(self)
         promptObservation = observeOscEvents { event in
             guard event.code == 133 else { return }
-            DispatchQueue.main.async { reference.view?.prompt.observe(event) }
+            DispatchQueue.main.async {
+                if event.payload.starts(with: "Edit;".utf8) { reference.view?.observeShellActivity(event) }
+                else { reference.view?.prompt.observe(event) }
+            }
         }
     }
 
@@ -95,6 +109,7 @@ public final class TerminalSessionView: LocalProcessTerminalView {
         onFileLink = nil
         makeContextMenu = nil
         onShellEnvironment = nil
+        onShellActivity = nil
         detach?()
     }
 
@@ -148,6 +163,54 @@ public final class TerminalSessionView: LocalProcessTerminalView {
         startupPrompt = nil
     }
 
+    public func prepareIntegration(token: String, resuming: String?, in directory: URL) {
+        integrationToken = token
+        shellIntegrationActive = false
+        promptDirectory = nil
+        runningCommand = nil
+        commandDirectory = nil
+        commandToResume = inputAwaitingShell?.isEmpty == false ? nil : resuming.map { ($0, directory) }
+        replay = nil
+    }
+
+    private func observeShellActivity(_ event: TerminalOscEvent) {
+        guard !isPermanentlyClosed, !isShellFrozen, !isStoppingShell, let integrationToken,
+              let payload = String(bytes: event.payload, encoding: .utf8) else { return }
+        let fields = payload.split(separator: ";", maxSplits: 4, omittingEmptySubsequences: false)
+        guard fields.count >= 4, fields[0] == "Edit", fields[1] == integrationToken,
+              let path = String(fields[3]).removingPercentEncoding, path.hasPrefix("/") else { return }
+        let directory = URL(fileURLWithPath: path, isDirectory: true)
+        switch fields[2] {
+        case "P":
+            shellIntegrationActive = true
+            promptDirectory = directory
+            runningCommand = nil
+            commandDirectory = nil
+            replay = nil
+            hasRemoteDirectory = false
+            if let command = commandToResume {
+                commandToResume = nil
+                // Replay ordinary lines as entered so the prompt and shell history show the command.
+                // Encode multiline input and terminal control characters as one inert argument.
+                let inOriginalDirectory = command.directory.resolvingSymlinksInPath().standardizedFileURL.path ==
+                    directory.resolvingSymlinksInPath().standardizedFileURL.path
+                let invocation = inOriginalDirectory && command.line.rangeOfCharacter(from: .controlCharacters) == nil
+                    ? command.line : "__edit_replay " + Data(command.directory.path.utf8).base64EncodedString() +
+                        " " + Data(command.line.utf8).base64EncodedString()
+                replay = (invocation, command.line, command.directory)
+                send(txt: invocation + "\r")
+            }
+        case "C":
+            guard fields.count == 5 else { return }
+            promptDirectory = nil
+            let line = String(fields[4]).removingPercentEncoding
+            runningCommand = line == replay?.invocation ? replay?.original : line
+            commandDirectory = line == replay?.invocation ? replay?.directory : directory
+        default: return
+        }
+        onShellActivity?()
+    }
+
     public func resolveShellEnvironment(_ shell: String,
                                         resolve: @escaping @Sendable () async -> [String: String]) {
         inputAwaitingShell = []
@@ -167,6 +230,12 @@ public final class TerminalSessionView: LocalProcessTerminalView {
 
     public override func send(source: TerminalView, data: ArraySlice<UInt8>) {
         guard !isShellFrozen, !isStoppingShell else { return }
+        // Input typed during startup takes precedence over inserting a replay into that line.
+        if commandToResume != nil, let first = data.first, first != 0x1B { commandToResume = nil }
+        if promptDirectory != nil, data.contains(13) || data.contains(10) {
+            promptDirectory = nil
+            onShellActivity?()
+        }
         if inputAwaitingShell != nil {
             inputAwaitingShell?.append(contentsOf: data)
         } else {

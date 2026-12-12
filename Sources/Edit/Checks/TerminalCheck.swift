@@ -1,11 +1,13 @@
 import AppKit
 import Darwin
+import EditHost
 import SwiftTerm
 
 @MainActor
 enum TerminalCheck {
     static func run(in app: Edit, captureOverview: (NSWindow) throws -> Void = { _ in },
                     capture: (NSWindow) throws -> Void = { _ in }) async throws {
+        try await checkShellProjectFlow(in: app)
         try await checkAppearance(in: app)
         try await checkShellDescriptorInheritance(in: app)
         try await checkLiveSessionAdoption(in: app)
@@ -437,6 +439,120 @@ enum TerminalCheck {
         try expect(TerminalFileLink.reference(for: "https://example.com") == nil &&
                    TerminalFileLink.reference(for: "file://example.com/tmp/file", isExplicit: true) == nil,
                    "delegate web links and remote file URLs to SwiftTerm")
+    }
+
+    static func checkShellProjectFlow(in app: Edit) async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: "Shell flow \(UUID())")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let previousShell = TerminalPanel.shellForCheck
+        let previousEnvironment = TerminalPanel.environmentForCheck
+        defer {
+            TerminalPanel.shellForCheck = previousShell
+            TerminalPanel.environmentForCheck = previousEnvironment
+        }
+        let fish = ProcessInfo.processInfo.environment["EDIT_CHECK_FISH"] ?? "/opt/homebrew/bin/fish"
+        for shell in ["/bin/zsh", "/bin/bash", fish] where FileManager.default.isExecutableFile(atPath: shell) {
+            let home = root.appending(path: URL(fileURLWithPath: shell).lastPathComponent)
+            let project = home.appending(path: "Project")
+            let outside = home.appending(path: "Project Two")
+            let other = outside.appending(path: "Child")
+            for folder in [project.appending(path: "Child"), other] {
+                try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            }
+            try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+            TerminalPanel.environmentForCheck = ["HOME": home.path, "ZDOTDIR": home.path, "PATH": "/usr/bin:/bin",
+                                                "BASH_SILENCE_DEPRECATION_WARNING": "1", "XDG_CONFIG_HOME": home.path]
+            for profile in [".zshrc", ".bash_profile"] {
+                let config = #"export EDIT_FIXTURE_RC=loaded; if [ -f "$HOME/change-on-start" ]; then cd "$HOME"; fi"#
+                try config.write(to: home.appending(path: profile), atomically: true, encoding: .utf8)
+            }
+            TerminalPanel.shellForCheck = shell
+            let document = app.makeDocument()
+            defer { if app.documents.contains(where: { $0 === document }) { document.window.close() } }
+            document.setFolder(project)
+            document.showTerminal()
+            let terminal = try require(document.window.firstResponder as? TerminalSessionView, "start \(shell) in its terminal")
+            let pane = try require(PanelFrameView.containing(terminal)?.body as? TerminalPane, "find the shell frame")
+            let notice = try require(pane.subviews.compactMap { $0 as? TerminalDirectoryNotice }.first, "find its directory notice")
+            func atPrompt(_ expected: URL) -> Bool {
+                terminal.promptDirectory.map { WorktreeFileOperations.path($0) == WorktreeFileOperations.path(expected) } ?? false
+            }
+            do {
+                try await waitFor("receive the first authenticated \(shell) prompt") { atPrompt(project) }
+            } catch {
+                let rows = terminal.terminalStateSnapshot().visibleRows.map(\.text).joined(separator: "\n")
+                throw Failure("receive \(shell) prompt in \(project.path) (reported \(terminal.promptDirectory?.path ?? "none"), output \(rows))")
+            }
+            try expect(notice.isHidden && pane.resumeCommandMenuItem().state == .off, "start without a warning or automatic restart")
+            if !shell.hasSuffix("/fish") {
+                terminal.send(txt: "printf '%s' \"$EDIT_FIXTURE_RC\" > \"$HOME/profile-result\"\r")
+                try await waitFor("preserve the user's login startup file") {
+                    (try? String(contentsOf: home.appending(path: "profile-result"), encoding: .utf8)) == "loaded"
+                }
+            }
+            terminal.send(txt: "cd Child\r")
+            try await waitFor("treat a project subdirectory as inside") { atPrompt(project.appending(path: "Child")) && notice.isHidden }
+            terminal.send(txt: "cd '../../Project Two'\r")
+            try await waitFor("show the directory warning only after the outside prompt") { atPrompt(outside) && !notice.isHidden }
+            notice.frame = NSRect(x: 0, y: 0, width: 68, height: TerminalDirectoryNotice.height)
+            notice.layoutSubtreeIfNeeded()
+            try expect(notice.bounds.contains(notice.go.frame) && notice.bounds.contains(notice.close.frame) &&
+                       notice.go.frame.width >= 16 && notice.close.frame.width >= 16,
+                       "keep both directory actions accessible in a narrow frame")
+            try activate(notice.close)
+            terminal.send(txt: "cd Child\r")
+            try await waitFor("keep dismissal through another outside prompt") { atPrompt(other) && notice.isHidden }
+            terminal.send(txt: "cd ../../Project\r")
+            try await waitFor("observe a return to the project") { atPrompt(project) && notice.isHidden }
+            terminal.send(txt: "cd '../Project Two'\r")
+            try await waitFor("warn again on the next outside excursion") { atPrompt(outside) && !notice.isHidden }
+            terminal.send(txt: "printf kept > \"$HOME/pending-input\"")
+            try activate(notice.go)
+            try await waitFor("return to the project using the line editor") { atPrompt(project) && notice.isHidden }
+            terminal.send(txt: "\r")
+            try await waitFor("keep pending shell input intact during the directory change") {
+                (try? String(contentsOf: home.appending(path: "pending-input"), encoding: .utf8)) == "kept"
+            }
+
+            let option = "Restart Running Command on Reopen"
+            try expect(menuAction(option, in: pane.makeContextMenu()), "enable restart only for the selected terminal")
+            let command = "pwd >> \"$HOME/dirs\"; cd '../Project Two'; echo ran >> \"$HOME/runs\"; /bin/sleep 12"
+            terminal.send(txt: command + "\r")
+            try await waitFor("capture the compound foreground command in its starting directory") {
+                pane.snapshot(includingHistory: false).commandToResume?.line == command &&
+                    pane.snapshot(includingHistory: false).commandToResume.map { WorktreeFileOperations.path($0.directory) == WorktreeFileOperations.path(project) } == true
+            }
+            try expect(notice.isHidden && terminal.promptDirectory == nil, "keep the warning out of a running compound command")
+            let panel = try panelController(in: try require(view("Edit.Terminal.Panel", in: document.window.contentView), "find the shell panel"))
+            for contents in [TerminalSnapshotContents.leavingFolder, .liveTransfer, .layout] {
+                guard case .pane(let saved) = panel.snapshot(contents).spaces.first?.layout else { throw Failure("keep the frame's preference") }
+                try expect(saved.restartsRunningCommand == true && saved.commandToResume == nil,
+                           "folder changes, shared layouts and live transfers never queue a replay")
+            }
+            terminal.feed(text: "\u{1b}]133;Edit;incorrect;P;/tmp\u{7}")
+            try await Task.sleep(for: .milliseconds(50))
+            try expect(notice.isHidden && terminal.runningCommand == command, "ordinary program output cannot arm a shell action")
+
+            let record = try JSONDecoder().decode(SessionDocument.self, from: JSONEncoder().encode(document.sessionDocument()))
+            document.window.close()
+            try Data().write(to: home.appending(path: "change-on-start"))
+            let replacement = app.makeDocument()
+            defer { replacement.window.close() }
+            await app.restore(.init(documents: [record], activeIndex: 0, lastWindow: nil), reusing: replacement)
+            let restored = try require(replacement.window.firstResponder as? TerminalSessionView, "restore the per-frame terminal")
+            let restoredPane = try require(PanelFrameView.containing(restored)?.body as? TerminalPane, "restore the terminal frame")
+            try await waitFor("restart the saved shell command exactly once") {
+                (try? String(contentsOf: home.appending(path: "runs"), encoding: .utf8)) == "ran\nran\n" &&
+                    restored.runningCommand == command
+            }
+            let starts = try String(contentsOf: home.appending(path: "dirs"), encoding: .utf8).split(separator: "\n")
+            try expect(starts.count == 2 && starts.allSatisfy { WorktreeFileOperations.path(URL(fileURLWithPath: String($0))) ==
+                WorktreeFileOperations.path(project) }, "restart in the saved directory even when the login profile changes directory")
+            restored.send(txt: "\u{3}")
+            try await waitFor("drop completed commands from the next session") {
+                restored.promptDirectory != nil && restoredPane.snapshot(includingHistory: false).commandToResume == nil
+            }
+        }
     }
 
     private static func checkFrameTitlesAndContextActions(in app: Edit) async throws {

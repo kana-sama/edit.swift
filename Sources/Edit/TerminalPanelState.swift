@@ -58,4 +58,13 @@ struct TerminalPaneState: Codable, Sendable, Equatable {
     let horizontalOffset: CGFloat?
     let isTestOutput: Bool?
     var isShellFrozen: Bool? = nil
+    var restartsRunningCommand: Bool? = nil
+    var commandToResume: TerminalSavedCommand? = nil
+    var directoryWarningDismissed: Bool? = nil
+}
+
+struct TerminalSavedCommand: Codable, Sendable, Equatable {
+    let line: String
+    let directory: URL
+    let shell: String
 }
