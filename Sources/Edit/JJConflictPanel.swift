@@ -5,6 +5,9 @@ final class JJConflictPanel: NSView {
     enum Presentation {
         case segments, menu, compactMenu
 
+        var spacing: CGFloat { self == .compactMenu ? 2 : 4 }
+        var arrowWidth: CGFloat { self == .compactMenu ? 18 : 22 }
+
         var dimTitle: String {
             switch self {
             case .segments: "Dim resolved"
@@ -15,7 +18,6 @@ final class JJConflictPanel: NSView {
     }
 
     private static let height = ModeSelector.height
-    private static let spacing: CGFloat = 4
     private static let controlFont = NSFont.systemFont(ofSize: 11, weight: .medium)
     private static let dimSlideDuration: TimeInterval = 0.160
     private static let dimSlideKey = "dimSlide"
@@ -90,7 +92,7 @@ final class JJConflictPanel: NSView {
     }
 
     func width(for presentation: Presentation) -> CGFloat {
-        navigationWidth(for: presentation) + (hasConflicts ? Self.spacing + formatWidth(for: presentation) : 0)
+        navigationWidth(for: presentation) + (hasConflicts ? presentation.spacing + formatWidth(for: presentation) : 0)
             + (showsDim || closingDim ? dimTravel(for: presentation) : 0)
     }
 
@@ -98,22 +100,18 @@ final class JJConflictPanel: NSView {
         super.layout()
         let y = (bounds.height - Self.height) / 2
         let navWidth = navigationWidth(for: presentation)
-        navigation.arrowWidth = arrowWidth(for: presentation)
+        navigation.arrowWidth = presentation.arrowWidth
         let dimSpace = showsDim || closingDim ? dimTravel(for: presentation) : 0
         navigation.frame = NSRect(x: closingDim ? dimSpace : 0, y: y, width: navWidth, height: Self.height)
-        let x = navWidth + Self.spacing
+        let x = navWidth + presentation.spacing
         dimClip.frame = NSRect(x: x, y: y, width: dimSpace, height: Self.height)
         pending.frame = NSRect(x: showsDim ? 0 : dimSpace, y: 0, width: dimWidth(for: presentation), height: Self.height)
         let formatControl: NSControl = presentation == .segments ? format : formatMenu
         formatControl.frame = NSRect(x: x + dimSpace, y: y, width: formatWidth(for: presentation), height: Self.height)
     }
 
-    private func arrowWidth(for presentation: Presentation) -> CGFloat {
-        presentation == .compactMenu ? 19 : 22
-    }
-
     private func navigationWidth(for presentation: Presentation) -> CGFloat {
-        navigation.width(arrow: arrowWidth(for: presentation))
+        navigation.width(arrow: presentation.arrowWidth)
     }
 
     private func dimWidth(for presentation: Presentation) -> CGFloat {
@@ -121,7 +119,7 @@ final class JJConflictPanel: NSView {
     }
 
     private func dimTravel(for presentation: Presentation) -> CGFloat {
-        dimWidth(for: presentation) + Self.spacing
+        dimWidth(for: presentation) + presentation.spacing
     }
 
     private func formatWidth(for presentation: Presentation) -> CGFloat {

@@ -475,7 +475,10 @@ enum SourceControlCheck {
         narrowFrame.size.width = 580
         document.window.setFrame(narrowFrame, display: false)
         document.titleBar.resize()
-        try checkDocumentHeader([panel], over: scroll, in: document)
+        guard let inspector = document.window.toolbar?.items.first(where: {
+            $0.itemIdentifier == DocumentTitleBar.rightPanelItemIdentifier
+        })?.view as? PanelToolbarControls else { throw Failure("find the right panel toggle") }
+        try checkDocumentHeader([panel, document.languageFeatures.statusButton, inspector.toggle], over: scroll, in: document)
         try expect(format.isHidden && !menu.isHidden && menu.titleOfSelectedItem == "Diff" &&
                    next.isEnabled && !next.isHiddenOrHasHiddenAncestor,
                    "keep navigation inline beside the selected format in a narrow header")
