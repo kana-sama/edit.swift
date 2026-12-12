@@ -24,11 +24,10 @@ final class SourceControlRevisionCard: NSView, NSTextViewDelegate {
         let (metadata, textWidth) = makeMetadata(revision, trailers: description.trailers)
         let subject = textView(RevisionCardMessage.subject(revision.subject), id: "Subject", width: textWidth)
 
-        let identity = SourceControlRevisionIdentity()
+        let identity = SourceControlRevisionBadge(selectable: true)
         identity.identifier = NSUserInterfaceItemIdentifier("JujutsuRevisionCardID")
-        identity.update(revision, showsAuthor: false, showsAllStatuses: true)
-        identity.isChangeIDSelectable = true
-        identity.toolTip = nil
+        identity.update(revision)
+        identity.setContentHuggingPriority(.required, for: .horizontal)
         commitButton.identifier = NSUserInterfaceItemIdentifier("JujutsuRevisionCardOpenCommit")
         commitButton.target = self
         commitButton.action = #selector(openCommit)

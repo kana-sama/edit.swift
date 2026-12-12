@@ -92,7 +92,7 @@ enum SourceControlCheck {
         try expect(panel.graphView.revisions.contains { $0.subject == "Historical change" }, "show multiple revisions in the graph")
         try expect(panel.graphView.revisions.filter(\.isWorkingCopy).count == 1, "mark exactly one working-copy graph node")
         try checkLayout(in: document, panel: panel)
-        try await checkRevisionHover(panel.graphView.revisions)
+        try await checkRevisionHover(panel.graphView.revisions, in: document, app: app)
         try await checkRevsets(in: document, panel: panel, workspace: workspace, app: app)
 
         let tree = panel.fileTree.outline
@@ -1732,7 +1732,7 @@ enum SourceControlCheck {
         }
     }
 
-    private static func changeBadge(in panel: SourceControlSidebar) -> SourceControlRevisionIdentity? {
+    private static func changeBadge(in panel: SourceControlSidebar) -> SourceControlRevisionBadge? {
         descendant(of: panel.view, where: { $0.identifier?.rawValue == "JujutsuSelectedChangeID" })
     }
 
@@ -1859,36 +1859,20 @@ enum SourceControlCheck {
                    "expose full bookmarks and dates to accessibility without the plain-text tooltip")
     }
 
-    private static func checkHoverIdentity(in content: NSView, id: String) throws {
-        guard let identity: SourceControlRevisionIdentity = descendant(of: content, where: { _ in true }),
-              let icon: NSImageView = descendant(of: identity, where: { _ in true }),
-              let label: NSTextField = descendant(of: identity, where: { $0.stringValue == id && $0.isSelectable }) else {
-            throw Failure("find the working copy icon and selectable change ID")
+    private static func checkHoverBadge(in content: NSView, revision: JJSourceControlRevision) throws {
+        guard let badge: SourceControlRevisionBadge = descendant(of: content, where: { $0.identifier?.rawValue == "JujutsuRevisionCardID" }),
+              let id: NSTextField = descendant(of: badge, where: { $0.stringValue == revision.shortID }) else {
+            throw Failure("show the Change badge in the revision card")
         }
-        // Use the same ascenders and descenders regardless of the fixture's random ID.
-        label.stringValue = "kpxz"
-        defer { label.stringValue = id }
-        identity.layoutSubtreeIfNeeded()
-        guard let image = identity.bitmapImageRepForCachingDisplay(in: identity.bounds) else {
-            throw Failure("render the change identity")
-        }
-        identity.cacheDisplay(in: identity.bounds, to: image)
-        let scale = CGFloat(image.pixelsHigh) / identity.bounds.height
-        func center(_ view: NSView) throws -> CGFloat {
-            let rect = view.convert(view.bounds, to: identity)
-            let rows = (0..<image.pixelsHigh).filter { y in
-                (Int(rect.minX * scale)..<Int(rect.maxX * scale)).contains { x in
-                    (image.colorAt(x: x, y: y)?.alphaComponent ?? 0) > 0.4
-                }
-            }
-            guard let first = rows.first, let last = rows.last else { throw Failure("measure hover identity pixels") }
-            return CGFloat(first + last) / (2 * scale)
-        }
-        let offset = try center(label) - center(icon)
-        try expect(abs(offset) <= 1, "center the change ID alongside @ in the hover (offset \(offset) pt)")
+        let fill = revision.isWorkingCopy ? NSColor.systemBlue.withAlphaComponent(0.20) : NSColor.labelColor.withAlphaComponent(0.10)
+        let symbol: NSImageView? = descendant(of: badge, where: { _ in true })
+        try expect(badge.badgeFillColor == fill && symbol == nil && id.isSelectable && badge.toolTip == nil &&
+                   abs(badge.frame.width - badge.intrinsicContentSize.width) < 1 &&
+                   !badge.trackingAreas.contains { $0.owner === badge },
+                   "use the compact, selectable badge without @ or a nested hover for \(revision.shortID)")
     }
 
-    private static func checkRevisionHover(_ revisions: [JJSourceControlRevision]) async throws {
+    private static func checkRevisionHover(_ revisions: [JJSourceControlRevision], in document: DocumentWindow, app: Edit) async throws {
         guard let working = revisions.firstIndex(where: \.isWorkingCopy),
               let historical = revisions.firstIndex(where: { $0.subject == "Historical change" }),
               let branch = revisions.first(where: { $0.subject == "Side branch" }) else {
@@ -1939,7 +1923,7 @@ enum SourceControlCheck {
               let authorValue = text("Author", in: content) else { throw Failure("find the selectable revision text") }
         let bookmarks: NSTextField? = descendant(of: content) { $0.identifier?.rawValue == "JujutsuRevisionCardBookmarks" }
         let author = revisions[working]
-        try checkHoverIdentity(in: content, id: author.shortID)
+        try checkHoverBadge(in: content, revision: author)
         try expect(subject.string == workingSubject &&
                    authorValue.string == "\(author.author) \(author.authorEmail)" &&
                    bookmarks?.stringValue.contains("review/jj-sidebar-layout-with-a-long-bookmark") == true &&
@@ -2119,6 +2103,7 @@ enum SourceControlCheck {
         }
         guard let historicalCard = card()?.contentView else { throw Failure("find the historical revision card") }
         let historicalRevision = revisions[historical]
+        try checkHoverBadge(in: historicalCard, revision: historicalRevision)
         let referenceDate = Date.now
         let relative = RelativeDateTimeFormatter()
         let absolute = Date.FormatStyle.dateTime.year().month(.abbreviated).day().hour().minute().second()
@@ -2150,12 +2135,12 @@ enum SourceControlCheck {
         host.addSubview(status)
         status.frame = NSRect(origin: NSPoint(x: 24, y: 48), size: status.intrinsicContentSize)
         window.layoutIfNeeded()
-        guard let enter = NSEvent.mouseEvent(with: .mouseMoved,
-            location: status.convert(NSPoint(x: status.bounds.midX, y: status.bounds.midY), to: nil), modifierFlags: [], timestamp: 0,
-            windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 0, pressure: 0) else {
-            throw Failure("create the read-only badge hover event")
+        func enter(_ view: NSView) throws {
+            window.layoutIfNeeded()
+            let center = NSPoint(x: view.bounds.midX, y: view.bounds.midY)
+            view.mouseEntered(with: try pointer(inWindowAt: view.convert(center, to: nil)))
         }
-        status.mouseEntered(with: enter)
+        try enter(status)
         try await waitFor("show the same full revision card on the passive read-only badge") {
             guard let content = card()?.contentView else { return false }
             return text("Subject", in: content)?.string == author.subject && text("Author", in: content)?.string == authorValue.string &&
@@ -2163,6 +2148,49 @@ enum SourceControlCheck {
         }
         status.presentation = .icon
         try expect(card() == nil, "dismiss an anchored revision card when its badge is compacted")
+
+        let sidebar = SourceControlSidebar(document: document, app: app)
+        window.setContentSize(NSSize(width: 290, height: 460))
+        window.contentView = sidebar.view
+        sidebar.update(folder: document.folderURL)
+        sidebar.setActive(true)
+        defer { sidebar.setActive(false) }
+        try await waitFor("load the Change header in an isolated sidebar") {
+            sidebar.selection?.isWorkingCopy == true && sidebar.detail != nil
+        }
+        guard let change = changeBadge(in: sidebar), let toggle = button(in: sidebar.view, where: { $0.title == "Change" }),
+              let next = sidebar.graphView.revisions.firstIndex(where: { $0.id == historicalRevision.id }) else {
+            throw Failure("find the Change badge and a second revision")
+        }
+        toggle.performClick(nil)
+        window.makeFirstResponder(sidebar.graphView.table)
+        try enter(change)
+        try await waitFor("hover the collapsed Change header to see the working-copy metadata") {
+            guard let content = card()?.contentView else { return false }
+            return text("Subject", in: content)?.string == author.subject &&
+                text("Author", in: content)?.string == authorValue.string &&
+                text("Description", in: content)?.string == description.string
+        }
+        try expect(!toggle.isAccessibilityExpanded() && window.firstResponder === sidebar.graphView.table &&
+                   sidebar.selection?.id == author.id && change.toolTip == nil,
+                   "keep the collapsed Change section, selection and keyboard focus untouched")
+        sidebar.detailReadDelayForCheck = .milliseconds(250)
+        sidebar.graphView.table.selectRowIndexes(IndexSet(integer: next), byExtendingSelection: false)
+        try expect(sidebar.selection?.id == historicalRevision.id && sidebar.detail == nil &&
+                   change.accessibilityLabel()?.contains(author.shortID) == true &&
+                   card()?.contentView.flatMap { text("Subject", in: $0)?.string } == author.subject,
+                   "keep the card tied to the displayed ID during a pending detail read")
+        try await waitFor("swap the Change header and retire its previous hover") { sidebar.detail != nil }
+        try expect(card() == nil && change.accessibilityLabel() == historicalRevision.shortID,
+                   "dismiss the outdated card when the historical badge appears")
+        toggle.performClick(nil)
+        try enter(change)
+        try await waitFor("hover the expanded Change header for the selected historical revision") {
+            guard let content = card()?.contentView else { return false }
+            return text("Subject", in: content)?.string == historicalRevision.subject && text("Modified", in: content) != nil
+        }
+        sidebar.setActive(false)
+        try expect(card() == nil, "close the badge hover with the sidebar")
     }
 
     private static func checkReadOnlyStatus(in document: DocumentWindow, over body: NSView) throws {

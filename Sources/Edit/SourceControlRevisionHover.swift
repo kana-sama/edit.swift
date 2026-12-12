@@ -1,6 +1,57 @@
 import AppKit
 
 @MainActor
+class SourceControlRevisionIndicator: NSView {
+    private weak var ownerWindow: NSWindow?
+    private var hover: SourceControlRevisionHover?
+    private var revision: JJSourceControlRevision?
+    private var linkContext: SourceControlRevisionHover.LinkContext?
+
+    func setHover(_ revision: JJSourceControlRevision, linkContext: SourceControlRevisionHover.LinkContext?,
+                  owner: NSWindow? = nil) {
+        if hover == nil {
+            hover = SourceControlRevisionHover()
+            addTrackingArea(NSTrackingArea(rect: .zero, options: [.activeAlways, .inVisibleRect, .mouseEnteredAndExited, .mouseMoved],
+                                           owner: self))
+        }
+        if self.revision != revision || ownerWindow !== owner {
+            dismissHover()
+        } else if self.linkContext != linkContext {
+            hover?.updateLinkContext(linkContext)
+        }
+        self.revision = revision
+        self.linkContext = linkContext
+        ownerWindow = owner
+    }
+
+    func dismissHover() { hover?.dismiss() }
+
+    override func viewDidHide() {
+        super.viewDidHide()
+        dismissHover()
+    }
+
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        if newWindow !== window { dismissHover() }
+        super.viewWillMove(toWindow: newWindow)
+    }
+
+    override func mouseEntered(with event: NSEvent) { trackHover(with: event) }
+    override func mouseMoved(with event: NSEvent) { trackHover(with: event) }
+
+    override func mouseExited(with event: NSEvent) {
+        if let window { hover?.pointerLeft(at: window.convertPoint(toScreen: event.locationInWindow)) }
+    }
+
+    private func trackHover(with event: NSEvent) {
+        guard let revision, let window, event.window === window, !isHiddenOrHasHiddenAncestor,
+              visibleRect.contains(convert(event.locationInWindow, from: nil)) else { return }
+        let point = window.convertPoint(toScreen: event.locationInWindow)
+        hover?.track(revision, at: point, in: self, owner: ownerWindow ?? window, linkContext: linkContext)
+    }
+}
+
+@MainActor
 final class SourceControlRevisionHover: NSObject {
     struct LinkContext: Equatable {
         let workspace: JJWorkspace

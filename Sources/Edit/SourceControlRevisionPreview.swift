@@ -65,7 +65,7 @@ struct SourceControlRevisionPreview: Sendable {
 }
 
 @MainActor
-final class SourceControlRevisionBanner: NSView {
+final class SourceControlRevisionBanner: SourceControlRevisionIndicator {
     enum Presentation {
         case full, label, icon
     }
@@ -73,13 +73,8 @@ final class SourceControlRevisionBanner: NSView {
     private static let gap: CGFloat = 5
     private static let inset: CGFloat = 6
     private static let iconWidth: CGFloat = 12
-    private let preview: SourceControlRevisionPreview
-    private let linkContext: SourceControlRevisionHover.LinkContext?
-    private weak var ownerWindow: NSWindow?
-    private let hover = SourceControlRevisionHover()
     private let label: NSTextField
     private let change: NSTextField
-    private var hoverTrackingArea: NSTrackingArea?
 
     var presentation: Presentation = .full {
         didSet {
@@ -93,13 +88,11 @@ final class SourceControlRevisionBanner: NSView {
 
     init(_ preview: SourceControlRevisionPreview, linkContext: SourceControlRevisionHover.LinkContext? = nil,
          ownerWindow: NSWindow? = nil) {
-        self.preview = preview
-        self.linkContext = linkContext
-        self.ownerWindow = ownerWindow
         let status = preview.isDeleted ? "Deleted File · Read-only" : "Read-only"
         label = NSTextField(labelWithString: status)
         change = NSTextField(labelWithString: preview.changeID)
         super.init(frame: .zero)
+        setHover(preview.revision, linkContext: linkContext, owner: ownerWindow)
         identifier = .init("JujutsuReadOnlyStatus")
         translatesAutoresizingMaskIntoConstraints = false
         setAccessibilityElement(true)
@@ -154,35 +147,5 @@ final class SourceControlRevisionBanner: NSView {
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
         needsDisplay = true
-    }
-
-    override func viewWillMove(toWindow newWindow: NSWindow?) {
-        if newWindow !== window { dismissHover() }
-        super.viewWillMove(toWindow: newWindow)
-    }
-
-    override func updateTrackingAreas() {
-        super.updateTrackingAreas()
-        if let hoverTrackingArea { removeTrackingArea(hoverTrackingArea) }
-        let area = NSTrackingArea(rect: .zero, options: [.activeAlways, .inVisibleRect, .mouseEnteredAndExited, .mouseMoved], owner: self)
-        addTrackingArea(area)
-        hoverTrackingArea = area
-    }
-
-    override func mouseEntered(with event: NSEvent) { trackHover(with: event) }
-
-    override func mouseMoved(with event: NSEvent) { trackHover(with: event) }
-
-    override func mouseExited(with event: NSEvent) {
-        if let window { hover.pointerLeft(at: window.convertPoint(toScreen: event.locationInWindow)) }
-    }
-
-    func dismissHover() { hover.dismiss() }
-
-    private func trackHover(with event: NSEvent) {
-        guard let window, event.window === window, !isHiddenOrHasHiddenAncestor,
-              visibleRect.contains(convert(event.locationInWindow, from: nil)) else { return }
-        let point = window.convertPoint(toScreen: event.locationInWindow)
-        hover.track(preview.revision, at: point, in: self, owner: ownerWindow ?? window, linkContext: linkContext)
     }
 }

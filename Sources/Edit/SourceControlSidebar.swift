@@ -29,7 +29,7 @@ final class SourceControlSidebar: NSObject {
     private let actionsButton = SourceControlDetailButton()
     private let graphMessage = NSTextField(wrappingLabelWithString: "")
     private let detailTitle = SourceControlDetailButton()
-    private let detailMetadata = SourceControlRevisionIdentity(showsBadge: true)
+    private let detailMetadata = SourceControlRevisionBadge()
     private let fileMessage = NSTextField(wrappingLabelWithString: "")
     private lazy var descriptionPopover = SourceControlDescriptionPopover(anchor: detailTitle, agentCheck: app.isAgentCheck) { [weak self] in self?.saveDescription($0) }
     private lazy var revsetPicker = SourceControlRevsetPicker(
@@ -164,6 +164,7 @@ final class SourceControlSidebar: NSObject {
 
     private func stopObserving() {
         graphView.dismissRevisionCard()
+        detailMetadata.dismissHover()
         discovery?.cancel()
         discovery = nil
         graphRequest?.cancel()
@@ -368,7 +369,11 @@ final class SourceControlSidebar: NSObject {
             detailTitle.toolTip = revision.flatMap {
                 $0.isRoot ? nil : ($0.isImmutable ? "View change description" : "Edit change description")
             }
-            if let revision { detailMetadata.update(revision, showsAuthor: false, showsAllStatuses: true) }
+            if let target = presentation?.target {
+                let context = workspace.map { SourceControlRevisionHover.LinkContext(workspace: $0, operationID: target.operationID) }
+                detailMetadata.update(target.revision)
+                detailMetadata.setHover(target.revision, linkContext: context)
+            }
             detailMetadata.isHidden = revision == nil
             renderFiles()
         }
