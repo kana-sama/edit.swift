@@ -1836,9 +1836,13 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
         if hasDiagnosticDecorations {
             // A single textDidChange can commit several storage edits. Draw once with the new revision.
             let firstEdit = min(editedDiagnostics?.firstEdit ?? NSNotFound, keyChanges.first?.range.location ?? 0)
-            let errors = (editedDiagnostics?.errors ?? diagnostics).compactMap {
-                $0.remapped(after: keyChanges, in: storage.mutableString)
+            var movedFixRows: [Int: Int] = [:]
+            let errors = (editedDiagnostics?.errors ?? diagnostics).compactMap { error -> LSPError? in
+                let mapped = error.remapped(after: keyChanges, in: storage.mutableString)
+                if let mapped, quickFixLens.hasIndicator(at: error.lineEnd) { movedFixRows[error.lineEnd] = mapped.lineEnd }
+                return mapped
             }
+            quickFixLens.moveIndicators(to: movedFixRows)
             let outputs = (editedDiagnostics?.outputs ?? leanInlineOutputs).compactMap {
                 $0.remapped(after: keyChanges, in: storage.mutableString)
             }
@@ -2269,13 +2273,37 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
     }
     private var editedDiagnostics: (errors: [LSPError], outputs: [LeanInlineOutput], firstEdit: Int)?
     private var diagnosticExpiry: Task<Void, Never>?
-    var diagnosticsArePending: Bool { diagnosticExpiry != nil }
+    private var deferredDiagnosticReport: (errors: [LSPError], outputs: [LeanInlineOutput])?
+    private var diagnosticRemoval: Task<Void, Never>?
+    var diagnosticsArePending: Bool { diagnosticExpiry != nil || diagnosticRemoval != nil }
     var diagnosticMessagesByLineEnd: [Int: DiagnosticMessage] = [:]
     var diagnosticMinimumWidth: CGFloat = 0
-    var diagnosticWidthsBeforeFix: [Int: CGFloat] = [:]
     private var textForeground: EditorTextForeground?
 
+    func setPublishedDiagnostics(_ errors: [LSPError], leanOutputs: [LeanInlineOutput]) {
+        // A publication may briefly clear one actionable row while keeping errors on other rows.
+        if errors != diagnostics, quickFixLens.losesIndicator(in: errors) {
+            diagnosticExpiry?.cancel()
+            diagnosticExpiry = nil
+            deferredDiagnosticReport = (errors, leanOutputs)
+            if diagnosticRemoval == nil {
+                languageInteraction.diagnosticsDidChange()
+                diagnosticRemoval = Task { [weak self] in
+                    do { try await Task.sleep(for: EditorQuickFixLens.removalDelay) } catch { return }
+                    guard let self, let report = self.deferredDiagnosticReport else { return }
+                    self.setDiagnostics(report.errors, leanOutputs: report.outputs)
+                    self.requestLineRefresh()
+                }
+            }
+            return
+        }
+        setDiagnostics(errors, leanOutputs: leanOutputs)
+    }
+
     func setDiagnostics(_ errors: [LSPError], leanOutputs: [LeanInlineOutput] = []) {
+        diagnosticRemoval?.cancel()
+        diagnosticRemoval = nil
+        deferredDiagnosticReport = nil
         diagnosticExpiry?.cancel()
         diagnosticExpiry = nil
         editedDiagnostics = nil
@@ -2285,6 +2313,9 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
     func finishDiagnosticEdit(revisionChanged: Bool) {
         defer { editedDiagnostics = nil }
         guard revisionChanged, hasDiagnosticDecorations else { return }
+        diagnosticRemoval?.cancel()
+        diagnosticRemoval = nil
+        deferredDiagnosticReport = nil
         guard let editedDiagnostics, !editedDiagnostics.errors.isEmpty || !editedDiagnostics.outputs.isEmpty else {
             setDiagnostics([])
             return
@@ -2311,6 +2342,7 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
         leanInlineOutputs = leanOutputs
         if errorsChanged { onDiagnosticsChange?(errors) }
         rebuildDiagnosticMessages()
+        if quickFixLens.hasVisibleIndicator { requestLineRefresh() }
         languageInteraction.diagnosticsDidChange()
         refreshTextForeground(redraw: true)
         setNeedsDisplay(visibleRect)

@@ -8,12 +8,16 @@ final class EditorQuickFixLens: NSObject {
     private var generation = 0
     private var ends: [Int] = []
     private var fixes: [Int: [LSPQuickFix]] = [:]
-    private var buttons: [Int: NSButton] = [:]
-    private var buttonWidth: CGFloat = 0
+    private final class Indicator: NSButton {
+        var removal: Task<Void, Never>?
+    }
+
+    private var buttons: [Int: Indicator] = [:]
     private var request: Task<Void, Never>?
-    private static let gap: CGFloat = 8
+    static let removalDelay: Duration = .milliseconds(250)
 #if EDIT_AGENT_CHECKS
     var presentMenuForCheck: ((NSMenu) -> Void)?
+    var beforeInstallingChoicesForCheck: (() async -> Void)?
 #endif
 
     init(editor: EditorTextView) { self.editor = editor }
@@ -21,21 +25,51 @@ final class EditorQuickFixLens: NSObject {
     func update(from provider: LanguageServerSession?) {
         let incoming = provider?.quickFixReport
         guard session !== provider || generation != (provider?.generation ?? 0) || report?.id != incoming?.id else { return }
-        let changed = session !== provider || generation != (provider?.generation ?? 0) ||
-            report?.revision != incoming?.revision || report?.quickFixes != incoming?.quickFixes
+        let newSession = session !== provider || generation != (provider?.generation ?? 0)
+        let changed = newSession || report?.revision != incoming?.revision || report?.quickFixes != incoming?.quickFixes
         session = provider
         generation = provider?.generation ?? 0
         report = incoming
         guard changed else { return }
         request?.cancel()
         request = nil
-        let hadButtons = !buttons.isEmpty || fixes.values.contains { !$0.isEmpty }
-        for button in buttons.values { button.removeFromSuperview() }
-        buttons.removeAll()
         fixes.removeAll()
         ends = incoming?.quickFixes.keys.sorted() ?? []
-        if hadButtons { editor.updateDiagnosticWidth() }
+        for button in buttons.values {
+            if newSession {
+                remove(button)
+            } else {
+                button.isEnabled = false
+                button.toolTip = nil
+            }
+        }
         editor.requestLineRefresh()
+    }
+
+    var hasVisibleIndicator: Bool { !buttons.isEmpty }
+    func hasIndicator(at end: Int) -> Bool { buttons[end] != nil }
+
+    func losesIndicator(in errors: [LSPError]) -> Bool {
+        guard !buttons.isEmpty else { return false }
+        let rows = Set(errors.lazy.filter { $0.message.contains { !$0.isWhitespace } }.map(\.lineEnd))
+        return buttons.keys.contains { !rows.contains($0) }
+    }
+
+    func moveIndicators(to rowEnds: [Int: Int]) {
+        guard !buttons.isEmpty else { return }
+        let previous = buttons
+        buttons.removeAll(keepingCapacity: true)
+        for (end, button) in previous {
+            guard let next = rowEnds[end], buttons[next] == nil else {
+                button.removal?.cancel()
+                button.removeFromSuperview()
+                continue
+            }
+            button.tag = next
+            button.isEnabled = false
+            button.toolTip = nil
+            buttons[next] = button
+        }
     }
 
     private var canApply: Bool {
@@ -46,72 +80,96 @@ final class EditorQuickFixLens: NSObject {
     }
 
     func layout() {
-        guard !ends.isEmpty else { return }
-        let visible = canApply ? editor.diagnosticViewport : nil
-        var displayed: Set<Int> = []
+        guard !buttons.isEmpty || !ends.isEmpty else { return }
+        let acceptsFixes = editor.isEditable && editor.focusRanges == nil && editor.conflictEdits.isEmpty
+        let viewport = acceptsFixes ? editor.diagnosticViewport : nil
         var pending: Int?
-        if let visible {
+        // Resolve only visible rows; inactive indicators follow the same diagnostic geometry.
+        let available = canApply
+        var visibleEnds = Set(buttons.keys)
+        if available, let viewport {
             var lo = 0, hi = ends.count
             while lo < hi {
                 let mid = lo + (hi - lo) / 2
-                if ends[mid] < visible.location { lo = mid + 1 } else { hi = mid }
+                if ends[mid] < viewport.location { lo = mid + 1 } else { hi = mid }
             }
             for end in ends[lo...] {
-                guard end <= visible.upperBound else { break }
-                guard editor.diagnosticMessagesByLineEnd[end] != nil, let row = editor.diagnosticRowMetrics(at: end),
-                      row.bounds.maxY >= editor.visibleRect.minY, row.bounds.minY <= editor.visibleRect.maxY else { continue }
-                guard let choices = fixes[end] else {
-                    if pending == nil { pending = end }
-                    continue
-                }
-                guard !choices.isEmpty else { continue }
-                let button = buttons[end] ?? makeButton(at: end, choices: choices)
-                let x = max(row.bounds.maxX, editor.testCodeLens?.trailingEdge(on: row.bounds) ?? 0) + Self.gap
-                let size = button.fittingSize
-                button.frame = NSRect(x: ceil(x), y: floor(row.bounds.midY - size.height / 2),
-                                      width: ceil(size.width), height: size.height)
-                button.isHidden = editor.wrapsWords && button.frame.maxX > editor.bounds.maxX
-                displayed.insert(end)
+                guard end <= viewport.upperBound else { break }
+                visibleEnds.insert(end)
             }
         }
-        for end in buttons.keys where !displayed.contains(end) { buttons.removeValue(forKey: end)?.removeFromSuperview() }
+        for end in visibleEnds.sorted() {
+            guard let viewport, end >= viewport.location, end <= viewport.upperBound,
+                  let message = editor.diagnosticMessageFrame(at: end),
+                  message.maxY >= editor.visibleRect.minY, message.minY <= editor.visibleRect.maxY else {
+                if let button = buttons[end] { remove(button) }
+                continue
+            }
+            let choices = available ? fixes[end] : nil
+            let hasContext = report?.quickFixes[end] != nil
+            if available, hasContext, choices == nil, pending == nil { pending = end }
+            let button: Indicator
+            if let existing = buttons[end] {
+                button = existing
+            } else if choices?.isEmpty == false {
+                button = makeButton(at: end)
+            } else { continue }
+            let width = min(16, editor.diagnosticGap)
+            button.frame = NSRect(x: floor(message.minX - width), y: message.minY, width: width, height: message.height)
+            button.isEnabled = choices?.isEmpty == false
+            if button.toolTip == nil, let choices, !choices.isEmpty {
+                button.toolTip = choices.map(\.title).joined(separator: "\n")
+            }
+            if choices?.isEmpty == true || (report != nil && !hasContext) {
+                if button.removal == nil {
+                    button.removal = Task { [weak self, weak button] in
+                        do { try await Task.sleep(for: Self.removalDelay) } catch { return }
+                        guard let self, let button, self.buttons[button.tag] === button else { return }
+                        self.remove(button)
+                    }
+                }
+            } else {
+                button.removal?.cancel()
+                button.removal = nil
+            }
+        }
         guard request == nil, let end = pending, let context = report?.quickFixes[end], let session else { return }
         request = Task { [weak self, weak session] in
             guard let session else { return }
             let result = try? await session.quickFixes(for: context)
+#if EDIT_AGENT_CHECKS
+            await self?.beforeInstallingChoicesForCheck?()
+#endif
             guard !Task.isCancelled, let self else { return }
             self.request = nil
             self.fixes[end] = result ?? []
             self.layout()
-            if result?.isEmpty == false {
-                self.editor.refreshTextForeground(redraw: true)
-            }
         }
     }
 
-    private func makeButton(at end: Int, choices: [LSPQuickFix]) -> NSButton {
-        let button = NSButton(title: "Quick Fix ▾", target: self, action: #selector(activate(_:)))
+    private func makeButton(at end: Int) -> Indicator {
+        let button = Indicator(frame: .zero)
         button.identifier = .init("Edit.QuickFix")
+        button.setAccessibilityLabel("Quick Fix")
+        button.target = self
+        button.action = #selector(activate(_:))
         button.tag = end
-        button.bezelStyle = .inline
-        button.controlSize = .small
+        button.isBordered = false
         button.refusesFirstResponder = true
-        button.toolTip = choices.map(\.title).joined(separator: "\n")
-        buttonWidth = ceil(button.fittingSize.width)
-        editor.includeQuickFixWidth(at: end)
+        button.imagePosition = .imageOnly
+        button.image = NSImage(systemSymbolName: "chevron.down", accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(pointSize: 9, weight: .medium))
+        button.contentTintColor = .secondaryLabelColor
+        (button.cell as? NSButtonCell)?.imageDimsWhenDisabled = false
         editor.addSubview(button)
         buttons[end] = button
         return button
     }
 
-    func trailingEdge(at end: Int) -> CGFloat {
-        guard let button = buttons[end], !button.isHidden else { return 0 }
-        return button.frame.maxX
-    }
-
-    func extraWidth(at end: Int) -> CGFloat {
-        guard let choices = fixes[end], !choices.isEmpty else { return 0 }
-        return Self.gap + buttonWidth
+    private func remove(_ button: Indicator) {
+        button.removal?.cancel()
+        button.removeFromSuperview()
+        buttons.removeValue(forKey: button.tag)
     }
 
     @objc private func activate(_ sender: NSButton) {

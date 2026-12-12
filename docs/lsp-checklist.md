@@ -19,7 +19,7 @@ Edit uses full [semantic token results](features/lsp-highlighting/spec.md) for s
 Edit [underlines published errors and warnings and shows their messages after the affected lines](features/lsp-diagnostics/spec.md). While the server checks an edit, these marks briefly follow the surviving text.
 The [Worktree marks files and collapsed folders with published errors](features/lsp-worktree-diagnostics/spec.md).
 
-[Quick Fix](features/lsp-quick-fixes/spec.md) applies server-provided edits from a button beside a diagnosed row. The native check exercises ZLS.
+[Quick Fix](features/lsp-quick-fixes/spec.md) offers server-provided edits from a chevron beside an inline error or warning. The native check exercises ZLS.
 
 [Completion, signature help, and formatting](features/lsp-editing/spec.md) use shared commands gated by each server’s capabilities.
 The [Format on Save switch](features/format-on-save/spec.md) runs document formatting on an explicit Save.

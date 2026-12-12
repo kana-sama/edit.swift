@@ -12,7 +12,7 @@ The [Worktree error indicators](../lsp-worktree-diagnostics/spec.md) reflect err
 
 Apply versioned reports only when their URI and version match the active synchronized document. For servers that omit the version, associate the report with the synchronized revision at receipt. Discard queued updates if the buffer changes before display.
 
-While the server checks an edit, keep existing underlines, row tints, and messages attached to the surviving text. Move them with line edits and follow typing and backspacing within a diagnosed word. Remove an error as soon as its entire target is replaced or deleted. Dismiss diagnostic hover cards on edit and enable them again with the current report. Install the new report in one update, including an empty report. Pending marks expire 750 ms after the first unconfirmed edit, even if typing continues.
+While the server checks an edit, keep existing underlines, row tints, and messages attached to the surviving text. Move them with line edits and follow typing and backspacing within a diagnosed word. Remove an error as soon as its entire target is replaced or deleted. Dismiss diagnostic hover cards on edit and enable them again with the current report. Install the new report in one update. When a publication removes a row with a visible quick-fix chevron, confirm its removal for 250 ms. During this interval preserve the last complete presentation and collect the most recent replacement, including an empty report. Pending marks expire 750 ms after the first unconfirmed edit, even if typing continues.
 
 While another file is opening, keep the outgoing marks with its text and title. Clear them when the new context is installed or when the server stops, restarts, or fails.
 

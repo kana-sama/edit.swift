@@ -293,7 +293,6 @@ enum LSPDiagnosticsCheck {
         try require(try !supported(edits, extra: ["command": ["command": "extra", "title": "extra"]]),
                     "reject a fix that requires a follow-up command before making any edits")
         try require(try !supported(edits, extra: ["disabled": ["reason": "unavailable"]]), "reject disabled actions")
-        let fixed = source.replacingOccurrences(of: "var value", with: "const value")
         try source.write(to: file, atomically: true, encoding: .utf8)
         try require(try await app.openFile(file, in: document) === document, "open quick fix fixture")
         let editor = document.editor
@@ -304,8 +303,12 @@ enum LSPDiagnosticsCheck {
         guard let button = lens(), let row = editor.diagnosticRowMetrics(at: button.tag) else {
             throw Failure(detail: "find the laid-out quick fix")
         }
-        try require(button.frame.minX > row.bounds.maxX && abs(button.frame.midY - row.bounds.midY) < 2,
-                    "keep the quick fix outside the source on the same row")
+        guard let message = editor.diagnosticMessageFrame(at: button.tag) else { throw Failure(detail: "find the inline message") }
+        try require(button.frame.minX > row.bounds.maxX && abs(button.frame.midY - row.bounds.midY) < 2
+                    && abs(button.frame.maxX - message.minX) < 1
+                    && abs(message.minX - row.bounds.maxX - editor.diagnosticGap) < 1
+                    && !button.isBordered && button.imagePosition == .imageOnly && button.image != nil,
+                    "place the image-only fix in the existing space just before the message")
         var menu: NSMenu?
         editor.quickFixLens.presentMenuForCheck = { menu = $0 }
         defer { editor.quickFixLens.presentMenuForCheck = nil }
@@ -315,10 +318,52 @@ enum LSPDiagnosticsCheck {
             throw Failure(detail: "show the server title even for a single ZLS fix")
         }
         try require(editor.string == source, "opening the quick fix menu preserves the source")
+        let oldEnd = button.tag
+        let indent = (source as NSString).range(of: "    var").location
+        guard let provider = document.languageFeatures.session(for: .zls) else { throw Failure(detail: "find the fix provider") }
+        let (reports, resumeReports) = AsyncStream<Void>.makeStream()
+        let (actions, resumeActions) = AsyncStream<Void>.makeStream()
+        var receivedReport = false
+        var receivedActions = false
+        provider.beforeApplyDiagnosticsForCheck = {
+            receivedReport = true
+            for await _ in reports { break }
+        }
+        editor.quickFixLens.beforeInstallingChoicesForCheck = {
+            receivedActions = true
+            for await _ in actions { break }
+        }
+        defer {
+            provider.beforeApplyDiagnosticsForCheck = nil
+            editor.quickFixLens.beforeInstallingChoicesForCheck = nil
+            resumeReports.finish()
+            resumeActions.finish()
+        }
         menu = nil
+        editor.insertText(" ", replacementRange: NSRange(location: indent, length: 0))
+        let indented = editor.string
+        let fixed = indented.replacingOccurrences(of: "var value", with: "const value")
+        try await wait("hold a replacement diagnostics publication") { receivedReport }
+        try require(lens() === button && !button.isEnabled && button.tag == oldEnd + 1,
+                    "keep the same inert chevron beside the rebased diagnostic while typing")
+        dismissed.performActionForItem(at: 0)
+        button.performClick(nil)
+        try require(menu == nil && editor.string == indented, "an old fix cannot run while a publication is pending")
+        editor.setPublishedDiagnostics([], leanOutputs: [])
+        try require(!editor.diagnostics.isEmpty && lens() === button,
+                    "a transient empty report preserves the message and its chevron")
+        resumeReports.finish()
+        try await wait("hold the new code actions separately from their diagnostics") { receivedActions }
+        try require(lens() === button && !button.isEnabled && !editor.diagnosticsArePending,
+                    "keep the chevron through the first confirmed diagnostic frame while actions are pending")
+        resumeActions.finish()
+        try await wait("enable current actions on the existing chevron") { lens() === button && button.isEnabled }
+        provider.beforeApplyDiagnosticsForCheck = nil
+        editor.quickFixLens.beforeInstallingChoicesForCheck = nil
+        editor.setCaretSelections(originalSelections)
         button.performClick(nil)
         guard let reopened = menu, reopened !== dismissed else { throw Failure(detail: "reopen a dismissed quick fix menu") }
-        try require(editor.string == source && editor.caretSelections == originalSelections,
+        try require(editor.string == indented && editor.caretSelections == originalSelections,
                     "dismissing the menu preserves the source and selection")
         reopened.performActionForItem(at: 0)
         try require(editor.string == fixed, "apply the ZLS replacement after choosing its title")
@@ -326,11 +371,23 @@ enum LSPDiagnosticsCheck {
         button.performClick(nil)
         try require(menu === reopened && editor.string == fixed, "ignore obsolete quick fix menus and lenses after editing")
         editor.undoManager?.undo()
-        try require(editor.string == source, "restore the original source with one Undo")
+        try require(editor.string == indented, "restore the source before choosing the fix with one Undo")
         editor.undoManager?.redo()
         try require(editor.string == fixed, "redo the complete quick fix")
         try await wait("clear fixed diagnostics and their quick fix") {
             editor.diagnostics.isEmpty && lens() == nil
+        }
+
+        editor.undoManager?.undo()
+        try await wait("restore the fix to check a partial clearing report") { lens()?.isEnabled == true }
+        let other = LSPError(range: NSRange(location: 0, length: 3),
+                             lineEnd: LineEditing.line(at: 0, in: editor.string as NSString).contentEnd,
+                             message: "Another diagnostic", severity: .warning)
+        editor.setPublishedDiagnostics([], leanOutputs: [])
+        editor.setPublishedDiagnostics([other], leanOutputs: [])
+        try require(editor.diagnosticsArePending && lens() != nil, "retain the old presentation during removal confirmation")
+        try await wait("install the latest partial report and retire the missing row") {
+            editor.diagnostics == [other] && !editor.diagnosticsArePending && lens() == nil
         }
     }
 
@@ -358,7 +415,7 @@ enum LSPDiagnosticsCheck {
                 throw Failure(detail: "keep '\(message)' on the line containing \(token) (pending \(pending))")
             }
             let gap = ("0000" as NSString).size(withAttributes: [.font: editor.font ?? EditorTextView.defaultFont]).width
-            let messageX = max(row.maxX, editor.quickFixLens.trailingEdge(at: line.contentEnd)) + gap
+            let messageX = row.maxX + gap
             let area = NSRect(x: messageX, y: row.minY, width: 84, height: row.height)
             let underline = NSRect(x: tokenRect.minX, y: tokenRect.maxY - 3, width: tokenRect.width, height: 3)
             let tint = NSRect(x: row.maxX + 2, y: row.minY + 2, width: 4, height: 1)

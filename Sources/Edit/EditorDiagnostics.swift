@@ -14,7 +14,7 @@ struct EditorDiagnosticHover: Equatable {
 extension EditorTextView {
     private static let diagnosticTrailingSpace: CGFloat = 8
 
-    private var diagnosticGap: CGFloat {
+    var diagnosticGap: CGFloat {
         ("0000" as NSString).size(withAttributes: [.font: font ?? Self.defaultFont]).width
     }
 
@@ -48,7 +48,6 @@ extension EditorTextView {
 
     func updateDiagnosticWidth() {
         var width: CGFloat = 0
-        diagnosticWidthsBeforeFix.removeAll(keepingCapacity: true)
         if !wrapsWords, !diagnosticMessagesByLineEnd.isEmpty, let source = textStorage?.mutableString {
             let attributes: [NSAttributedString.Key: Any] = [
                 .font: font ?? Self.defaultFont, .paragraphStyle: defaultParagraphStyle ?? .default
@@ -61,16 +60,10 @@ extension EditorTextView {
                 let textEnd = textContainerOrigin.x + (textContainer?.lineFragmentPadding ?? 0)
                     + code.size(withAttributes: attributes).width
                 let base = textEnd + (buttonWidths[end] ?? 0) + gap + messageWidth(message) + Self.diagnosticTrailingSpace
-                diagnosticWidthsBeforeFix[end] = base
-                width = max(width, base + quickFixLens.extraWidth(at: end))
+                width = max(width, base)
             }
         }
         setDiagnosticMinimumWidth(width)
-    }
-
-    func includeQuickFixWidth(at end: Int) {
-        guard let base = diagnosticWidthsBeforeFix[end] else { return }
-        setDiagnosticMinimumWidth(max(diagnosticMinimumWidth, base + quickFixLens.extraWidth(at: end)))
     }
 
     private func setDiagnosticMinimumWidth(_ width: CGFloat) {
@@ -124,7 +117,6 @@ extension EditorTextView {
     }
 
     private struct DiagnosticRow {
-        let end: Int
         let bounds: NSRect
         let baseline: CGFloat
         let message: DiagnosticMessage
@@ -134,7 +126,7 @@ extension EditorTextView {
         diagnosticMessagesByLineEnd.compactMap { end, message in
             guard end >= visible.location, end <= visible.upperBound,
                   let row = diagnosticRowMetrics(at: end) else { return nil }
-            return DiagnosticRow(end: end, bounds: row.bounds, baseline: row.baseline, message: message)
+            return DiagnosticRow(bounds: row.bounds, baseline: row.baseline, message: message)
         }
     }
 
@@ -150,13 +142,19 @@ extension EditorTextView {
 
     private func messageFrame(for row: DiagnosticRow) -> NSRect {
         let gap = diagnosticGap
-        let x = max(row.bounds.maxX, testCodeLens?.trailingEdge(on: row.bounds) ?? 0, quickFixLens.trailingEdge(at: row.end)) + gap
+        let x = max(row.bounds.maxX, testCodeLens?.trailingEdge(on: row.bounds) ?? 0) + gap
         let naturalWidth = messageWidth(row.message)
         // In wrap mode the text view already tracks the unobscured editor width.
         let width = wrapsWords ? min(naturalWidth, bounds.maxX - Self.diagnosticTrailingSpace - x) : naturalWidth
         let tokenWidth = ceil(CTLineGetTypographicBounds(row.message.truncation, nil, nil, nil))
         guard width > 0, width == naturalWidth || width >= max(gap, tokenWidth) else { return .zero }
         return NSRect(x: x, y: row.bounds.minY, width: width, height: row.bounds.height)
+    }
+
+    func diagnosticMessageFrame(at end: Int) -> NSRect? {
+        guard let message = diagnosticMessagesByLineEnd[end], let row = diagnosticRowMetrics(at: end) else { return nil }
+        let frame = messageFrame(for: DiagnosticRow(bounds: row.bounds, baseline: row.baseline, message: message))
+        return frame.isEmpty ? nil : frame
     }
 
     func diagnosticHover(at point: NSPoint) -> EditorDiagnosticHover? {
