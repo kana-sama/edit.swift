@@ -1702,42 +1702,79 @@ private final class SidebarFileTreeOutline: NSOutlineView, NSMenuItemValidation 
 private final class SidebarFileTreeRow: NSTableRowView {
     static let reuseIdentifier = NSUserInterfaceItemIdentifier("SidebarFileTreeRow")
     static let selectionInset: CGFloat = 6
-    private static let normalChevron = chevron(color: .secondaryLabelColor)
-    private static let selectedChevron = chevron(color: .alternateSelectedControlTextColor)
-    private let glyph = NSImageView()
-    private lazy var glyphSlot: DisclosureSlot = {
-        let side = SidebarFileTreeCell.iconSize
-        let slot = DisclosureSlot(frame: NSRect(x: 0, y: 0, width: side, height: side))
-        slot.translatesAutoresizingMaskIntoConstraints = false
-        slot.setAccessibilityElement(false)
-        // AppKit changes the frame origin when rotating a view around its center.
-        // Constrain the stationary slot so a layout pass cannot reset the rotating image's origin.
-        glyph.frame = slot.bounds
-        glyph.imageScaling = .scaleNone
-        glyph.setAccessibilityElement(false)
-        glyph.wantsLayer = true
-        slot.addSubview(glyph)
-        NSLayoutConstraint.activate([slot.widthAnchor.constraint(equalToConstant: side), slot.heightAnchor.constraint(equalToConstant: side)])
-        return slot
-    }()
+    private lazy var glyphSlot = DisclosureSlot()
     private var expanded = false
 
     private final class DisclosureSlot: NSView {
+        private let stroke = CAShapeLayer()
+        var color = NSColor.secondaryLabelColor { didSet { updateColor() } }
+
+        init() {
+            let side = SidebarFileTreeCell.iconSize
+            super.init(frame: NSRect(x: 0, y: 0, width: side, height: side))
+            translatesAutoresizingMaskIntoConstraints = false
+            NSLayoutConstraint.activate([widthAnchor.constraint(equalToConstant: side), heightAnchor.constraint(equalToConstant: side)])
+            setAccessibilityElement(false)
+            wantsLayer = true
+            let path = CGMutablePath()
+            path.move(to: CGPoint(x: -2, y: -3.5))
+            path.addLine(to: CGPoint(x: 2, y: 0))
+            path.addLine(to: CGPoint(x: -2, y: 3.5))
+            stroke.path = path
+            stroke.bounds = bounds.offsetBy(dx: -side / 2, dy: -side / 2)
+            stroke.position = CGPoint(x: bounds.midX, y: bounds.midY)
+            stroke.lineWidth = 1.5
+            stroke.lineJoin = .round
+            stroke.lineCap = .round
+            stroke.fillColor = nil
+            stroke.actions = ["transform": NSNull(), "strokeColor": NSNull(), "hidden": NSNull()]
+            layer?.addSublayer(stroke)
+            updateColor()
+        }
+
+        required init?(coder: NSCoder) { nil }
         override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        override func viewDidChangeEffectiveAppearance() {
+            super.viewDidChangeEffectiveAppearance()
+            updateColor()
+        }
+
+        private func updateColor() {
+            effectiveAppearance.performAsCurrentDrawingAppearance { stroke.strokeColor = color.cgColor }
+        }
+
+        func rotate(to angle: CGFloat, animated: Bool) {
+            let rotation = CGAffineTransform(rotationAngle: angle)
+            let key = "transform.rotation.z"
+            if !animated {
+                stroke.removeAnimation(forKey: key)
+            } else if stroke.affineTransform() != rotation {
+                let current = (stroke.presentation() ?? stroke).affineTransform()
+                let turn = CABasicAnimation(keyPath: key)
+                let delta = atan2(current.b, current.a) - angle
+                turn.fromValue = angle + atan2(sin(delta), cos(delta))
+                turn.toValue = angle
+                turn.duration = 0.18
+                turn.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                stroke.add(turn, forKey: key)
+            }
+            stroke.setAffineTransform(rotation)
+        }
     }
 
     private(set) weak var disclosureButton: NSButton?
 
     override var isSelected: Bool {
         didSet {
-            updateDisclosureImages()
+            updateDisclosureColor()
             updateJJTextColor()
         }
     }
 
     override var isEmphasized: Bool {
         didSet {
-            updateDisclosureImages()
+            updateDisclosureColor()
             updateJJTextColor()
         }
     }
@@ -1791,7 +1828,7 @@ private final class SidebarFileTreeRow: NSTableRowView {
         NSLayoutConstraint.activate([
             glyphSlot.centerXAnchor.constraint(equalTo: button.centerXAnchor), glyphSlot.centerYAnchor.constraint(equalTo: button.centerYAnchor)
         ])
-        updateDisclosureImages()
+        updateDisclosureColor()
         setDisclosure(expanded, animated: false)
     }
 
@@ -1806,45 +1843,17 @@ private final class SidebarFileTreeRow: NSTableRowView {
     func setDisclosure(_ expanded: Bool, animated: Bool) {
         self.expanded = expanded
         guard disclosureButton != nil else { return }
-        let down: CGFloat = -90 // The glyph rotates inside its unflipped slot.
-        let angle: CGFloat = expanded ? down : (userInterfaceLayoutDirection == .rightToLeft ? 2 * down : 0)
-        if animated && window?.isVisible == true && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
-            guard glyph.frameCenterRotation != angle else { return }
-            NSAnimationContext.runAnimationGroup { context in
-                context.duration = 0.18
-                glyph.animator().frameCenterRotation = angle
-            }
-        } else {
-            glyph.layer?.removeAnimation(forKey: "transform")
-            glyph.layer?.removeAnimation(forKey: "position")
-            glyph.frameCenterRotation = angle
-        }
+        let angle: CGFloat = expanded ? -.pi / 2 : (userInterfaceLayoutDirection == .rightToLeft ? -.pi : 0)
+        glyphSlot.rotate(to: angle, animated: animated && window?.isVisible == true && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
     }
 
-    private func updateDisclosureImages() {
+    private func updateDisclosureColor() {
         guard disclosureButton != nil else { return }
-        glyph.image = isSelected && isEmphasized ? Self.selectedChevron : Self.normalChevron
+        glyphSlot.color = isSelected && isEmphasized ? .alternateSelectedControlTextColor : .secondaryLabelColor
     }
 
     private func updateJJTextColor() {
         for case let cell as SidebarFileTreeCell in subviews { cell.updateJJTextColor() }
-    }
-
-    private static func chevron(color: NSColor) -> NSImage {
-        let side = SidebarFileTreeCell.iconSize
-        return NSImage(size: NSSize(width: side, height: side), flipped: false) { rect in
-            // Same ink dimensions as the small system chevron, centered on its rotation axis.
-            let stroke = NSBezierPath()
-            stroke.move(to: NSPoint(x: rect.midX - 2, y: rect.midY - 3.5))
-            stroke.line(to: NSPoint(x: rect.midX + 2, y: rect.midY))
-            stroke.line(to: NSPoint(x: rect.midX - 2, y: rect.midY + 3.5))
-            stroke.lineWidth = 1.5
-            stroke.lineCapStyle = .round
-            stroke.lineJoinStyle = .round
-            color.setStroke()
-            stroke.stroke()
-            return true
-        }
     }
 }
 

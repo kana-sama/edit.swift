@@ -1022,11 +1022,16 @@ enum WorktreeCheck {
                                    : "mouse collapse slides the children and sibling together"
             var siblingFrames = 0, intermediateFrames = 0, pairedFrames = 0
             var closestGap: CGFloat?
+            var pivotOffset: CGFloat = 0
             do {
                 try await waitForFrame(detail, action: {
                     if expanding { try click(0, in: tree) } else { try clickChevron() }
                 }) { outline in
                     sampleDisclosureCursor()
+                    if let stroke = glyph.presentation(), let slot = glyph.superlayer?.presentation() {
+                        let pivot = slot.convert(CGPoint(x: stroke.bounds.midX, y: stroke.bounds.midY), from: stroke)
+                        pivotOffset = max(pivotOffset, hypot(pivot.x - slot.bounds.midX, pivot.y - slot.bounds.midY))
+                    }
                     guard tree.isItemExpanded(item) == expanding, let sibling = presentedFrame(of: siblingRow(), in: outline)
                     else { return false }
                     siblingFrames += 1
@@ -1034,7 +1039,7 @@ enum WorktreeCheck {
                     intermediateFrames += 1
                     guard let child = presentedFrame(of: lastChild(), in: outline) else { return false }
                     pairedFrames += 1
-                    guard let angle = glyph.layer?.presentation()?.transform.m11, angle > 0.01, angle < 0.99 else { return false }
+                    guard let angle = glyph.presentation()?.transform.m11, angle > 0.01, angle < 0.99 else { return false }
                     let gap = abs(sibling.minY - child.maxY)
                     closestGap = min(closestGap ?? gap, gap)
                     return gap < 0.5
@@ -1042,6 +1047,7 @@ enum WorktreeCheck {
             } catch {
                 throw Failure("\(detail) (expanded \(tree.isItemExpanded(item)), sibling frames \(siblingFrames), intermediate \(intermediateFrames), paired \(pairedFrames), closest gap \(closestGap.map { String(describing: $0) } ?? "unobserved"))")
             }
+            try expect(pivotOffset < 0.25, "the rotating disclosure holds its pivot (offset \(pivotOffset))")
         }
         func waitForExpandedViewport(width: CGFloat) async throws {
             try await waitForFrame("present the expanded rows at the resized sidebar width") { outline in
@@ -1064,7 +1070,7 @@ enum WorktreeCheck {
             let settledY = expanded ? expandedY : collapsedY
             let row = try require(siblingRow(), "sibling row after keyboard expansion")
             try expect(tree.isItemExpanded(item) == expanded && abs(row.frame.minY - settledY) < 0.5 &&
-                       row.layer?.animationKeys()?.isEmpty != false && glyph.layer?.animation(forKey: "transform") == nil &&
+                       row.layer?.animationKeys()?.isEmpty != false && glyph.animation(forKey: "transform.rotation.z") == nil &&
                        document.window.firstResponder === tree,
                        "keyboard expansion or collapse updates row geometry immediately")
         }
@@ -1079,9 +1085,7 @@ enum WorktreeCheck {
         try checkViewportWidth()
         try await waitForFrame("the expanded rows settle") { outline in
             sampleDisclosureCursor()
-            let origin = glyph.convert(.zero as NSPoint, to: tree)
-            let tip = glyph.convert(NSPoint(x: glyph.bounds.width, y: 0), to: tree)
-            return (tree.isFlipped ? tip.y > origin.y : tip.y < origin.y) &&
+            return glyph.affineTransform().b < -0.99 &&
                 abs((presentedFrame(of: siblingRow(), in: outline)?.minY ?? -1) - expandedY) < 0.5 &&
                 siblingRow()?.layer?.animationKeys()?.isEmpty != false
         }
@@ -1230,9 +1234,9 @@ enum WorktreeCheck {
         try checkName("when the new text and title first appear")
     }
 
-    private static func disclosureGlyph(in button: NSButton) throws -> NSImageView {
-        let contents = button.subviews + button.subviews.flatMap(\.subviews)
-        return try require(contents.compactMap { $0 as? NSImageView }.first, "the disclosure glyph")
+    private static func disclosureGlyph(in button: NSButton) throws -> CAShapeLayer {
+        let layers = button.subviews.flatMap { $0.layer?.sublayers ?? [] }
+        return try require(layers.compactMap { $0 as? CAShapeLayer }.first, "the disclosure glyph")
     }
 
     private static func checkDisclosurePlacement(at row: Int, in tree: NSOutlineView, expanded: Bool) throws {
@@ -1277,7 +1281,7 @@ enum WorktreeCheck {
 
     private static func checkDisclosureStyle(_ button: NSButton) throws {
         let glyph = try disclosureGlyph(in: button)
-        try expect(glyph.image?.isTemplate == false, "disclosure keeps its assigned color through contextual menus")
+        try expect(glyph.strokeColor != nil && glyph.fillColor == nil, "disclosure keeps its assigned color through contextual menus")
     }
 
     private static func checkDisclosureContrast(_ button: NSButton, in window: NSWindow) throws {
