@@ -18,20 +18,37 @@ enum SidePanelsCheck {
             guard condition else { throw Failure(message) }
         }
         func button(_ id: NSToolbarItem.Identifier) throws -> NSButton {
-            guard let button = window.toolbar?.items.first(where: { $0.itemIdentifier == id })?.view as? NSButton
+            guard let controls = window.toolbar?.items.first(where: { $0.itemIdentifier == id })?.view as? PanelToolbarControls
             else { throw Failure("Find the pinned sidebar button.") }
-            return button
+            return controls.toggle
         }
         func click(_ button: NSButton) throws {
             try check(button.sendAction(button.action, to: button.target), "Dispatch the toolbar click.")
         }
-        func origin(_ button: NSButton) -> CGFloat { button.convert(button.bounds, to: nil).minX }
+        func origin(_ view: NSView) -> CGFloat { view.convert(view.bounds, to: nil).minX }
+        func presentedX(_ view: NSView) -> CGFloat? {
+            guard let layer = view.layer?.presentation(), let root = window.contentView?.superview?.layer?.presentation() else { return nil }
+            return root.convert(layer.bounds, from: layer).minX
+        }
         let left = try button(DocumentTitleBar.leftPanelItemIdentifier)
         let right = try button(DocumentTitleBar.rightPanelItemIdentifier)
         let leftX = origin(left)
         let rightX = origin(right)
         let reduced = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         for (toggle, behavior) in [(left, NSSplitViewItem.Behavior.sidebar), (right, .inspector)] {
+            let leading = behavior == .sidebar
+            guard let toolbar = window.toolbar, let header = toolbar.items.compactMap({ $0 as? SidebarMenuItem }).first,
+                  let leftControls = header.view as? PanelToolbarControls,
+                  let mode = header.modePicker, let file = toolbar.items.first(where: { $0.itemIdentifier == DocumentTitleBar.fileItemIdentifier })?.view,
+                  let rightControls = toolbar.items.first(where: { $0.itemIdentifier == DocumentTitleBar.rightPanelItemIdentifier })?.view as? PanelToolbarControls
+            else { throw Failure("Find the toolbar controls to sample during the slide.") }
+            let title = leading ? mode as NSView : rightControls.content
+            let content = leading ? leftControls.content : rightControls.content
+            let neighbor = leading ? file : document.languageFeatures.statusButton
+            let closedX = origin(neighbor)
+            let buttonRect = toggle.convert(toggle.bounds, to: nil)
+            let pointer = NSPoint(x: buttonRect.midX, y: buttonRect.midY)
+            var openTitle: CGFloat = 0, openNeighbor: CGFloat = 0
             var overviewPanel: TerminalPanel?
             for opening in [true, false] {
                 if behavior == .inspector && !opening {
@@ -46,6 +63,7 @@ enum SidePanelsCheck {
                 let pane = item.viewController.view
                 var seenSliding = false
                 var widths: [CGFloat] = []
+                var samples: [(offset: CGFloat, title: CGFloat, neighbor: CGFloat)] = []
                 var exposure = Set<Int>()
                 var editorWidths = Set<Int>()
                 let started = ContinuousClock.now
@@ -62,6 +80,12 @@ enum SidePanelsCheck {
                         if !exposed.isNull && exposed.width > 2 && exposed.width < rect.width - 2 {
                             seenSliding = true
                             widths.append(rect.width)
+                            if let titleX = presentedX(title), let neighborX = presentedX(neighbor) {
+                                let offset = leading ? rect.minX : rect.maxX - root.bounds.maxX
+                                samples.append((offset, titleX, neighborX))
+                            }
+                            try check(EditApplication.clickCursor(in: window, at: pointer) === NSCursor.pointingHand,
+                                      "Retain the pointing hand above the fixed toggle throughout its slide.")
                             if let overviewPanel {
                                 try check(overviewPanel.overviewForCheck != nil, "Keep the overview on screen while it slides out.")
                             }
@@ -71,11 +95,35 @@ enum SidePanelsCheck {
                     } else if !opening && (seenSliding || reduced) { break }
                     try await Task.sleep(for: .milliseconds(6))
                 }
+                if opening {
+                    openTitle = origin(title)
+                    openNeighbor = origin(neighbor)
+                }
                 if !reduced {
+                    var visibleTitles = 0
+                    for sample in samples {
+                        let expectedTitle = openTitle + sample.offset
+                        let expectedNeighbor = leading ? max(closedX, openNeighbor + sample.offset) : min(closedX, openNeighbor + sample.offset)
+                        try check(abs(sample.neighbor - expectedNeighbor) <= 2,
+                                  "Move the adjacent control with the divider from the first frame (\(sample.neighbor), expected \(expectedNeighbor)).")
+                        if leading ? expectedTitle + title.bounds.width > buttonRect.maxX + 3 : expectedTitle < buttonRect.minX - 3 {
+                            try check(abs(sample.title - expectedTitle) <= 2,
+                                      "Move the visible title with the panel (\(sample.title), expected \(expectedTitle)).")
+                            visibleTitles += 1
+                        }
+                    }
+                    try check(visibleTitles > 1, "Observe the moving header on successive frames.")
                     try check(seenSliding, "Observe the \(behavior) pane sliding on \(opening ? "open" : "close") (collapsed \(item.isCollapsed), exposed \(exposure.sorted()), editor \(editorWidths.sorted())).")
                     try check((widths.max() ?? 0) - (widths.min() ?? 0) <= 2, "Keep sliding contents at their laid-out width.")
                 }
-                try check(item.isCollapsed != opening, "Reach the requested visibility.")
+                try check(item.isCollapsed != opening && content.isAccessibilityHidden() != opening,
+                          "Expose panel header actions to accessibility only while the panel is open.")
+                if !opening, let root = window.contentView?.superview {
+                    let point = NSPoint(x: openTitle + title.bounds.width / 2, y: pointer.y)
+                    let hit = root.hitTest(root.convert(point, from: nil))
+                    try check(hit !== title && hit?.isDescendant(of: content) != true,
+                              "Release the old title's click target after closing the panel.")
+                }
                 try check(abs(origin(left) - leftX) <= 2 && abs(origin(right) - rightX) <= 2,
                           "Keep each button fixed against its window edge.")
             }

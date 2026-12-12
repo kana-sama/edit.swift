@@ -68,8 +68,8 @@ enum PanelSessionCheck {
                 throw Failure("Return to the same shell synchronously with Return or Space.")
             }
             if activationKey == kVK_Return {
-                guard let toolbar = window.toolbar?.items.first(where: { $0.itemIdentifier == DocumentTitleBar.inspectorSpacesItemIdentifier }),
-                      let allSpaces = toolbar.view as? NSButton else { throw Failure("Find the inspector's All spaces button.") }
+                guard let header = window.toolbar?.items.first(where: { $0.itemIdentifier == DocumentTitleBar.rightPanelItemIdentifier })?.view as? PanelToolbarControls,
+                      let allSpaces = header.content as? NSButton else { throw Failure("Find the inspector's All spaces button.") }
                 try activate(allSpaces)
                 guard let pointerCard = window.firstResponder as? NSButton, !showsOverviewFocus(pointerCard),
                       canvas.isTransitioning != NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else {

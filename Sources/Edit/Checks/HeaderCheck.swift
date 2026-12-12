@@ -17,14 +17,14 @@ enum HeaderCheck {
     static func panelControlWidth(in window: NSWindow) throws -> CGFloat {
         window.layoutIfNeeded()
         let items = window.toolbar?.items ?? []
-        guard let left = items.first(where: { $0.itemIdentifier == DocumentTitleBar.leftPanelItemIdentifier })?.view,
-              let right = items.first(where: { $0.itemIdentifier == DocumentTitleBar.rightPanelItemIdentifier })?.view,
+        guard let left = items.first(where: { $0.itemIdentifier == DocumentTitleBar.leftPanelItemIdentifier })?.view as? PanelToolbarControls,
+              let right = items.first(where: { $0.itemIdentifier == DocumentTitleBar.rightPanelItemIdentifier })?.view as? PanelToolbarControls,
               left.window === window, right.window === window else { throw Failure("measure the two pinned panel controls") }
         // An open sidebar or inspector provides its own toolbar space for its pinned control.
-        let sidebarOpen = items.contains { $0.itemIdentifier == DocumentTitleBar.sidebarItemIdentifier }
+        let sidebarOpen = !left.content.isHiddenOrHasHiddenAncestor
         let inspectorOpen = items.contains { $0.itemIdentifier == .inspectorTrackingSeparator }
-        let leftSlot = sidebarOpen ? 0 : left.bounds.width + 8
-        return ceil(leftSlot + (inspectorOpen ? 0 : right.bounds.width))
+        let leftSlot = sidebarOpen ? 0 : left.toggle.bounds.width + 8
+        return ceil(leftSlot + (inspectorOpen ? 0 : right.toggle.bounds.width))
     }
 
     private static func fileLabel(in window: NSWindow) -> NSTextField? {
@@ -597,7 +597,7 @@ enum HeaderCheck {
         try FileManager.default.createDirectory(at: nestedFolder, withIntermediateDirectories: true)
         let nestedFile = nestedFolder.appending(path: "Brewfile")
         try Data("Sample\n".utf8).write(to: nestedFile)
-        guard let right = window.toolbar?.items.first(where: { $0.itemIdentifier == DocumentTitleBar.rightPanelItemIdentifier })?.view,
+        guard let right = (window.toolbar?.items.first(where: { $0.itemIdentifier == DocumentTitleBar.rightPanelItemIdentifier })?.view as? PanelToolbarControls)?.toggle,
               right.window === window, right.visibleRect.contains(right.bounds) else {
             throw Failure("keep the right panel control visible alongside the file title")
         }

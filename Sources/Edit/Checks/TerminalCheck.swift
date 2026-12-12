@@ -671,7 +671,9 @@ enum TerminalCheck {
     }
 
     private static func spacesButton(in window: NSWindow) -> NSButton? {
-        window.toolbar?.items.first { $0.itemIdentifier == DocumentTitleBar.inspectorSpacesItemIdentifier }?.view as? NSButton
+        guard let controls = window.toolbar?.items.first(where: { $0.itemIdentifier == DocumentTitleBar.rightPanelItemIdentifier })?.view as? PanelToolbarControls,
+              !controls.content.isHiddenOrHasHiddenAncestor else { return nil }
+        return controls.content as? NSButton
     }
 
     private static func click(at point: NSPoint, in host: NSWindow, directlyOn hit: NSView? = nil) throws {
@@ -888,6 +890,7 @@ enum TerminalCheck {
         companion.alphaValue = 0
         companion.ignoresMouseEvents = true
         companion.collectionBehavior = [.fullScreenAuxiliary]
+        companion.titleVisibility = window.titleVisibility
         companion.toolbarStyle = window.toolbarStyle
         window.toolbar = nil
         companion.toolbar = toolbar
@@ -903,6 +906,7 @@ enum TerminalCheck {
         // WindowServer can constrain an ordered window's X even while it is transparent.
         // The real full-screen companion is horizontally aligned with the document.
         window.setFrameOrigin(NSPoint(x: companion.frame.minX, y: window.frame.minY))
+        document.titleBar.fullScreenTransitionDidFinish()
         companion.layoutIfNeeded()
         try expect(companion.isVisible && !NSApp.isActive && document.titleBar.toolbarWindow === companion,
                    "host the toolbar in a transparent, inactive companion window")
@@ -922,6 +926,12 @@ enum TerminalCheck {
         try expect(strokes.map(\.minX) == [leading, trailing] && strokes.allSatisfy { $0.width == 1 } &&
                    continuation.strokes.allSatisfy { continuation.visibleRect.contains($0) },
                    "continue both sidebar edges at the same one-pixel screen positions in the detached toolbar (strokes \(continuation.strokes), visible \(continuation.visibleRect), windows \(window.frame) and \(companion.frame))")
+        let backdrops = continuation.subviews.compactMap { $0 as? NSVisualEffectView }.filter { !$0.isHidden }.sorted { $0.frame.minX < $1.frame.minX }
+        let edges = continuation.strokes.sorted { $0.minX < $1.minX }
+        try expect(backdrops.count == 2 && backdrops.allSatisfy {
+            $0.material == .sidebar && $0.blendingMode == .behindWindow && $0.frame.height == continuation.bounds.height
+        } && backdrops[0].frame.maxX == edges[0].minX && backdrops[1].frame.minX == edges[1].maxX,
+                   "extend each panel's translucent material across the full detached header to its divider")
         // Closing the left sidebar leaves the trailing separator as the only sidebar edge.
         document.performFind(.toggleSidebar)
         companion.layoutIfNeeded()
@@ -1052,7 +1062,7 @@ enum TerminalCheck {
 
     private static func checkLeftHeader(in window: NSWindow, sidebar: NSView) throws {
         let toolbar = try require(window.toolbar, "find the toolbar with both sidebars")
-        let title = try require(toolbar.items.first { $0.itemIdentifier.rawValue == "Edit.SidebarTitle" } as? SidebarMenuItem,
+        let title = try require(toolbar.items.compactMap { $0 as? SidebarMenuItem }.first,
                                 "find the left sidebar title item")
         let picker = try require(title.modePicker, "find the left sidebar picker")
         let options = try require(title.options?.view, "find the left sidebar options")

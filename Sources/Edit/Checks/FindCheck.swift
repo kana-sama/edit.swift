@@ -1214,8 +1214,9 @@ enum FindCheck {
 
         document.performFind(.toggleSidebar)
         await Task.yield()
-        try expect(window.toolbar?.items.contains { $0 is SidebarMenuItem } == false,
-                   "the collapsed sidebar has no toolbar menu")
+        try expect(picker.modePicker?.isHiddenOrHasHiddenAncestor == true && menuButton.isHiddenOrHasHiddenAncestor &&
+                   (picker.view as? PanelToolbarControls)?.content.isAccessibilityHidden() == true,
+                   "the collapsed sidebar hides its mode picker and options")
         clip.scroll(to: NSPoint(x: 140, y: 40))
         document.scrollView.reflectScrolledClipView(clip)
         let scrolled = scroll.visibleContentOrigin
@@ -1347,8 +1348,9 @@ enum FindCheck {
         func closeSidebar() throws {
             document.performFind(.toggleSidebar)
             let split = try require(window.contentViewController as? NSSplitViewController, "find the sidebar split")
+            let header = try sidebarMenu(in: window, showsTitle: true)
             try expect(!document.isSidebarVisible && split.splitViewItems.first?.isCollapsed == true &&
-                       window.toolbar?.items.contains(where: { $0 is SidebarMenuItem }) == false &&
+                       header.modePicker?.isHiddenOrHasHiddenAncestor == true &&
                        window.firstResponder === document.editor && window.frame == frame,
                        "hide the sidebar and return to the editor in the same call")
         }
@@ -1512,8 +1514,8 @@ enum FindCheck {
 
         app.toggleSidebar(nil)
         try expect(!document.isSidebarVisible && document.sidebarMode == .worktree &&
-                   window.toolbar?.items.contains { $0 is SidebarMenuItem } == false,
-                   "Command-B removes the collapsed tree header and remembers its mode")
+                   titleButton.isHiddenOrHasHiddenAncestor,
+                   "Command-B hides the tree header and remembers its mode")
         window.layoutIfNeeded()
         let folderButton = try require(HeaderCheck.folderButton(in: window), "the project button")
         let folderLeading = folderButton.convert(folderButton.bounds, to: nil).minX
