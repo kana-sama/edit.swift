@@ -8,10 +8,9 @@ final class DocumentTitleBar: NSObject, NSToolbarDelegate {
     static let rightPanelItemIdentifier = NSToolbarItem.Identifier("Edit.Panel.Right")
     static let conflictsItemIdentifier = NSToolbarItem.Identifier("Edit.Conflicts")
     static let diagnosticErrorsItemIdentifier = NSToolbarItem.Identifier("Edit.DiagnosticErrors")
-    private static let panelButtonWidth: CGFloat = 26
     private static let toolbarItemSpacing: CGFloat = 8
     private static let navigationSpacing: CGFloat = 6
-    static let panelButtonSlotWidth = panelButtonWidth + toolbarItemSpacing
+    static let panelButtonSlotWidth = HeaderIconButton.buttonSize.width + toolbarItemSpacing
     private static let leadingInset: CGFloat = 8
     private static let itemSpacing: CGFloat = 7
     private static let iconWidth: CGFloat = 17
@@ -232,16 +231,12 @@ final class DocumentTitleBar: NSObject, NSToolbarDelegate {
     private func makePanelButtonItem(_ identifier: NSToolbarItem.Identifier) -> NSToolbarItem? {
         let left = identifier == Self.leftPanelItemIdentifier
         let name = left ? "Left Sidebar" : "Right Panel"
-        let button = PanelToggleButton(title: "", target: self, action: left ? #selector(toggleLeftSidebar) : #selector(toggleRightPanel))
+        let button = HeaderIconButton(symbol: left ? "sidebar.left" : "sidebar.right")
+        button.target = self
+        button.action = left ? #selector(toggleLeftSidebar) : #selector(toggleRightPanel)
         button.identifier = .init(left ? "Edit.Panel.ToggleLeft" : "Edit.Panel.ToggleRight")
-        button.image = NSImage(systemSymbolName: left ? "sidebar.left" : "sidebar.right", accessibilityDescription: nil)
-        button.imagePosition = .imageOnly
-        button.bezelStyle = .accessoryBarAction
-        button.isBordered = false
         button.setButtonType(.pushOnPushOff)
         button.setAccessibilityLabel(name)
-        NSLayoutConstraint.activate([button.widthAnchor.constraint(equalToConstant: Self.panelButtonWidth),
-                                     button.heightAnchor.constraint(equalToConstant: 24)])
         let item: NSToolbarItem
         let content: NSView
         if left {
@@ -258,7 +253,7 @@ final class DocumentTitleBar: NSObject, NSToolbarDelegate {
             content = spaces
             item = NSToolbarItem(itemIdentifier: identifier)
         }
-        let header = PanelToolbarControls(toggle: button, content: content, leading: left, buttonWidth: Self.panelButtonWidth) { [weak document] in
+        let header = PanelToolbarControls(toggle: button, content: content, leading: left) { [weak document] in
             guard let split = document?.window.contentViewController as? NSSplitViewController else { return nil }
             return split.splitViewItems.first { $0.behavior == (left ? .sidebar : .inspector) }?.viewController.view
         }
@@ -839,25 +834,23 @@ final class PanelToolbarControls: NSView {
     let content: NSView
     private let clip = NSView()
     private let leading: Bool
-    private let buttonWidth: CGFloat
     // Native toolbar slots leave five points on either side of an icon button.
     private static let buttonInset: CGFloat = 5
     private let pane: () -> NSView?
-    private lazy var collapsedWidth = widthAnchor.constraint(equalToConstant: buttonWidth + 2 * Self.buttonInset)
+    private lazy var collapsedWidth = widthAnchor.constraint(equalToConstant: HeaderIconButton.buttonSize.width + 2 * Self.buttonInset)
     private lazy var detachedWidth = widthAnchor.constraint(equalToConstant: 0)
 
-    init(toggle: NSButton, content: NSView, leading: Bool, buttonWidth: CGFloat, pane: @escaping () -> NSView?) {
+    init(toggle: NSButton, content: NSView, leading: Bool, pane: @escaping () -> NSView?) {
         self.toggle = toggle
         self.content = content
         self.leading = leading
-        self.buttonWidth = buttonWidth
         self.pane = pane
         super.init(frame: .zero)
         clip.clipsToBounds = true
         addSubview(clip)
         clip.addSubview(content)
         addSubview(toggle)
-        let collapsedWidth = buttonWidth + 2 * Self.buttonInset
+        let collapsedWidth = HeaderIconButton.buttonSize.width + 2 * Self.buttonInset
         NSLayoutConstraint.activate([widthAnchor.constraint(greaterThanOrEqualToConstant: collapsedWidth),
                                      heightAnchor.constraint(equalToConstant: 28)])
     }
@@ -889,8 +882,9 @@ final class PanelToolbarControls: NSView {
 
     override func layout() {
         super.layout()
-        let buttonX = leading ? bounds.minX + Self.buttonInset : bounds.maxX - buttonWidth - Self.buttonInset
-        toggle.frame = NSRect(x: buttonX, y: bounds.midY - 12, width: buttonWidth, height: 24)
+        let size = HeaderIconButton.buttonSize
+        let buttonX = leading ? bounds.minX + Self.buttonInset : bounds.maxX - size.width - Self.buttonInset
+        toggle.frame = NSRect(origin: NSPoint(x: buttonX, y: bounds.midY - size.height / 2), size: size)
         let start = leading ? toggle.frame.maxX : bounds.minX
         let end = leading ? bounds.maxX : toggle.frame.minX - Self.buttonInset
         clip.frame = NSRect(x: start, y: 0, width: max(0, end - start), height: bounds.height)
@@ -907,7 +901,26 @@ final class PanelToolbarControls: NSView {
 }
 
 @MainActor
-private final class PanelToggleButton: NSButton {
+class HeaderIconButton: NSButton {
+    static let buttonSize = NSSize(width: 26, height: 24)
+
+    init(symbol: String) {
+        super.init(frame: .zero)
+        title = ""
+        image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
+        imagePosition = .imageOnly
+        bezelStyle = .accessoryBarAction
+        isBordered = false
+        contentTintColor = .secondaryLabelColor
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { nil }
+
+    override var intrinsicContentSize: NSSize { Self.buttonSize }
+    // The borderless icons use their entire hit area as the toolbar alignment rect.
+    override var alignmentRectInsets: NSEdgeInsets { .init(top: 0, left: 0, bottom: 0, right: 0) }
+
     override func resetCursorRects() {
         super.resetCursorRects()
         addCursorRect(visibleRect, cursor: .pointingHand)

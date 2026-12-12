@@ -26,6 +26,7 @@ enum LanguageServerProgressCheck {
         app.workspaceLanguageServers.setStopped(true, for: .zigAnalyzer, in: root)
         document.setFolder(FileBuffer.canonicalURL(root))
         try await wait("show initialization in the header") { lsp.statusIndicatorForCheck == .busy }
+        try checkHeaderButton(in: document)
         try captureActivity("Initializing", in: lsp, suffix: "servers-initializing", capture: capture)
         try await wait("finish initializing before opening a Zig file") { lsp.statusIndicatorForCheck == .partial }
 
@@ -49,6 +50,22 @@ enum LanguageServerProgressCheck {
         try loading?.get()
         try await wait("restore the ready dot after the build runner finishes") {
             zls.progress.isEmpty && lsp.statusIndicatorForCheck == .partial && lsp.statusButton.image != nil
+        }
+        try checkHeaderButton(in: document)
+    }
+
+    private static func checkHeaderButton(in document: DocumentWindow) throws {
+        let window = document.window
+        window.layoutIfNeeded()
+        let button = document.languageFeatures.statusButton
+        guard let panels = window.toolbar?.items.first(where: { $0.itemIdentifier == DocumentTitleBar.rightPanelItemIdentifier })?.view as? PanelToolbarControls,
+              let frameView = window.contentView?.superview, button.bounds.size == panels.toggle.bounds.size,
+              button.visibleRect.contains(button.bounds) else {
+            throw Failure(detail: "keep the full panel-toggle click area for the process icon and spinner")
+        }
+        let center = NSPoint(x: button.bounds.midX, y: button.bounds.midY)
+        guard frameView.hitTest(button.convert(center, to: frameView.superview)) === button else {
+            throw Failure(detail: "route a click through the status icon or spinner to the process button")
         }
     }
 

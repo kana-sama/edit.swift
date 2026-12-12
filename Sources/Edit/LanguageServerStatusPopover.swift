@@ -24,7 +24,7 @@ final class LanguageServerStatusPopover: NSObject, NSPopoverDelegate {
         }
     }
 
-    private let statusButton = StatusButton()
+    private let statusButton = StatusButton(symbol: "server.rack")
     var button: NSButton { statusButton }
     var indicator: Indicator? { statusButton.indicator }
     private let popover: NSPopover
@@ -74,11 +74,6 @@ final class LanguageServerStatusPopover: NSObject, NSPopoverDelegate {
         super.init()
 
         button.identifier = .init("Edit.LanguageServer.Status")
-        button.bezelStyle = .accessoryBarAction
-        button.controlSize = .small
-        button.title = ""
-        button.image = NSImage(systemSymbolName: "server.rack", accessibilityDescription: nil)
-        button.imagePosition = .imageOnly
         button.target = self
         button.action = #selector(toggle(_:))
         button.setAccessibilityLabel("Process Usage and Language Servers")
@@ -532,7 +527,7 @@ private final class CardActionButton: NSButton {
 }
 
 @MainActor
-private final class StatusButton: NSButton {
+private final class StatusButton: HeaderIconButton {
     var indicator: LanguageServerStatusPopover.Indicator? {
         didSet {
             guard indicator != oldValue else { return }
@@ -567,11 +562,6 @@ private final class StatusButton: NSButton {
         ])
         return spinner
     }()
-
-    override var intrinsicContentSize: NSSize {
-        let size = super.intrinsicContentSize
-        return NSSize(width: max(29, size.width), height: max(21, size.height))
-    }
 
     override func draw(_ dirtyRect: NSRect) {
         super.draw(dirtyRect)
