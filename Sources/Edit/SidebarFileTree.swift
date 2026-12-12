@@ -608,7 +608,7 @@ final class SidebarFileTree: NSObject, NSOutlineViewDataSource, NSOutlineViewDel
 
     private func restoreExpansion(from item: Item) {
         guard item.isDirectory, expanded.contains(item.id) else { return }
-        tree.expandItem(item)
+        if !tree.isItemExpanded(item) { tree.setFolderExpanded(item, expanded: true, animated: false) }
         load(item)
         for child in item.visibleChildren where child.isDirectory {
             restoreExpansion(from: child)
@@ -738,6 +738,7 @@ final class SidebarFileTree: NSObject, NSOutlineViewDataSource, NSOutlineViewDel
 
     func outlineViewItemDidExpand(_ notification: Notification) {
         guard let item = notification.userInfo?["NSObject"] as? Item else { return }
+        tree.updateDisclosure(for: item)
         refreshDiagnosticBadge(for: item, row: tree.row(forItem: item))
         guard !reloading else { return }
         expanded.insert(item.id)
@@ -746,6 +747,7 @@ final class SidebarFileTree: NSObject, NSOutlineViewDataSource, NSOutlineViewDel
 
     func outlineViewItemDidCollapse(_ notification: Notification) {
         guard let item = notification.userInfo?["NSObject"] as? Item else { return }
+        tree.updateDisclosure(for: item)
         refreshDiagnosticBadge(for: item, row: tree.row(forItem: item))
         guard !reloading else { return }
         expanded.remove(item.id)
@@ -753,8 +755,10 @@ final class SidebarFileTree: NSObject, NSOutlineViewDataSource, NSOutlineViewDel
     }
 
     func outlineView(_ outlineView: NSOutlineView, rowViewForItem item: Any) -> NSTableRowView? {
-        outlineView.makeView(withIdentifier: SidebarFileTreeRow.reuseIdentifier, owner: nil) as? SidebarFileTreeRow
+        let row = outlineView.makeView(withIdentifier: SidebarFileTreeRow.reuseIdentifier, owner: nil) as? SidebarFileTreeRow
             ?? SidebarFileTreeRow()
+        row.setDisclosure(outlineView.isItemExpanded(item), animated: false)
+        return row
     }
 
     func outlineView(_ outlineView: NSOutlineView, viewFor tableColumn: NSTableColumn?, item object: Any) -> NSView? {
@@ -1591,6 +1595,11 @@ private final class SidebarFileTreeOutline: NSOutlineView, NSMenuItemValidation 
                       width: frame.width + SidebarFileTreeCell.iconSize, height: frame.height)
     }
 
+    func updateDisclosure(for item: Any) {
+        guard let row = disclosureButton(for: item)?.superview as? SidebarFileTreeRow else { return }
+        row.setDisclosure(isItemExpanded(item), animated: !expandsWithoutAnimation)
+    }
+
     func restoreDisclosureState(for item: Any) {
         disclosureButton(for: item)?.state = isItemExpanded(item) ? .on : .off
     }
@@ -1693,8 +1702,23 @@ private final class SidebarFileTreeOutline: NSOutlineView, NSMenuItemValidation 
 private final class SidebarFileTreeRow: NSTableRowView {
     static let reuseIdentifier = NSUserInterfaceItemIdentifier("SidebarFileTreeRow")
     static let selectionInset: CGFloat = 6
-    private static let normalChevrons = chevrons(color: .secondaryLabelColor)
-    private static let selectedChevrons = chevrons(color: .alternateSelectedControlTextColor)
+    private static let normalChevron = chevron(color: .secondaryLabelColor)
+    private static let selectedChevron = chevron(color: .alternateSelectedControlTextColor)
+    private lazy var glyph: DisclosureGlyph = {
+        let view = DisclosureGlyph()
+        view.translatesAutoresizingMaskIntoConstraints = false
+        view.imageScaling = .scaleNone
+        view.setAccessibilityElement(false)
+        view.wantsLayer = true
+        let side = SidebarFileTreeCell.iconSize
+        NSLayoutConstraint.activate([view.widthAnchor.constraint(equalToConstant: side), view.heightAnchor.constraint(equalToConstant: side)])
+        return view
+    }()
+    private var expanded = false
+
+    private final class DisclosureGlyph: NSImageView {
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    }
 
     private(set) weak var disclosureButton: NSButton?
 
@@ -1756,37 +1780,66 @@ private final class SidebarFileTreeRow: NSTableRowView {
               button.identifier == NSOutlineView.showHideButtonIdentifier else { return }
         disclosureButton = button
         button.ignoresMultiClick = false
+        button.imagePosition = .noImage
+        glyph.frameCenterRotation = 0
+        button.addSubview(glyph)
+        NSLayoutConstraint.activate([
+            glyph.centerXAnchor.constraint(equalTo: button.centerXAnchor), glyph.centerYAnchor.constraint(equalTo: button.centerYAnchor)
+        ])
         updateDisclosureImages()
+        setDisclosure(expanded, animated: false)
+    }
+
+    override func willRemoveSubview(_ subview: NSView) {
+        if subview === disclosureButton {
+            disclosureButton = nil
+            glyph.removeFromSuperview()
+        }
+        super.willRemoveSubview(subview)
+    }
+
+    func setDisclosure(_ expanded: Bool, animated: Bool) {
+        self.expanded = expanded
+        guard let disclosureButton else { return }
+        let down: CGFloat = disclosureButton.isFlipped ? 90 : -90
+        let angle: CGFloat = expanded ? down : (userInterfaceLayoutDirection == .rightToLeft ? 2 * down : 0)
+        if animated && window?.isVisible == true && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            guard glyph.frameCenterRotation != angle else { return }
+            NSAnimationContext.runAnimationGroup { context in
+                context.duration = 0.18
+                glyph.animator().frameCenterRotation = angle
+            }
+        } else {
+            glyph.layer?.removeAnimation(forKey: "transform")
+            glyph.layer?.removeAnimation(forKey: "position")
+            glyph.frameCenterRotation = angle
+        }
     }
 
     private func updateDisclosureImages() {
-        guard let disclosureButton else { return }
-        let images = isSelected && isEmphasized ? Self.selectedChevrons : Self.normalChevrons
-        disclosureButton.image = images.collapsed
-        disclosureButton.alternateImage = images.expanded
+        guard disclosureButton != nil else { return }
+        glyph.image = isSelected && isEmphasized ? Self.selectedChevron : Self.normalChevron
     }
 
     private func updateJJTextColor() {
         for case let cell as SidebarFileTreeCell in subviews { cell.updateJJTextColor() }
     }
 
-    private static func chevrons(color: NSColor) -> (collapsed: NSImage?, expanded: NSImage?) {
-        let configuration = NSImage.SymbolConfiguration(pointSize: NSFont.systemFontSize, weight: .semibold)
-        func image(_ symbol: String) -> NSImage? {
-            guard let glyph = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
-                .withSymbolConfiguration(configuration) else { return nil }
-            // Align the visible arrow toward the name inside the same slot used for file icons.
-            let size = NSSize(width: SidebarFileTreeCell.iconSize, height: glyph.size.height)
-            return NSImage(size: size, flipped: false) { rect in
-                glyph.draw(in: NSRect(x: rect.maxX - glyph.size.width, y: rect.minY,
-                                      width: glyph.size.width, height: rect.height))
-                // Bake the semantic color into the mask so AppKit does not tint it a second time.
-                color.setFill()
-                rect.fill(using: .sourceIn)
-                return true
-            }
+    private static func chevron(color: NSColor) -> NSImage {
+        let side = SidebarFileTreeCell.iconSize
+        return NSImage(size: NSSize(width: side, height: side), flipped: false) { rect in
+            // Same ink dimensions as the small system chevron, centered on its rotation axis.
+            let stroke = NSBezierPath()
+            stroke.move(to: NSPoint(x: rect.midX - 2, y: rect.midY - 3.5))
+            stroke.line(to: NSPoint(x: rect.midX + 2, y: rect.midY))
+            stroke.line(to: NSPoint(x: rect.midX - 2, y: rect.midY + 3.5))
+            stroke.lineWidth = 1.5
+            stroke.lineCapStyle = .round
+            stroke.lineJoinStyle = .round
+            color.setStroke()
+            stroke.stroke()
+            return true
         }
-        return (image("chevron.forward"), image("chevron.down"))
     }
 }
 

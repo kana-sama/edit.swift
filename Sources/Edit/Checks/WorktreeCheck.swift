@@ -95,30 +95,31 @@ enum WorktreeCheck {
         try expect(abs(folderGlyphFrame.minX - fileGlyphFrame.minX) < 0.5 &&
                    abs(folderGlyphFrame.width - fileGlyphFrame.width) < 0.5,
                    "sibling folders and files use the same icon gutter (\(folderGlyphFrame) and \(fileGlyphFrame))")
-        // Measure the painted symbols. Equal button and image-view frames used to hide a much larger folder gap.
-        func gap(from view: NSView, to label: NSTextField) throws -> CGFloat {
-            let rect = tree.convert(view.bounds, from: view)
-            let bitmap = try require(tree.bitmapImageRepForCachingDisplay(in: rect), "render the outline icon")
-            tree.cacheDisplay(in: rect, to: bitmap)
-            func color(_ x: Int, _ y: Int) -> NSColor {
-                bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) ?? .clear
-            }
-            for x in (0..<bitmap.pixelsWide).reversed() {
-                for y in 1..<(bitmap.pixelsHigh - 1) {
-                    let ink = color(x, y), background = color(0, y)
-                    if abs(ink.redComponent - background.redComponent) > 0.12 {
-                        let right = rect.minX + CGFloat(x + 1) * rect.width / CGFloat(bitmap.pixelsWide)
-                        return tree.convert(label.bounds, from: label).minX - right
-                    }
+        // Check the painted chevron, not just the native button's hit area.
+        let bounds = tree.convert(disclose.bounds, from: disclose)
+        let bitmap = try require(tree.bitmapImageRepForCachingDisplay(in: bounds), "render the folder disclosure")
+        tree.cacheDisplay(in: bounds, to: bitmap)
+        var columns = IndexSet(), rows = IndexSet()
+        for y in 1..<(bitmap.pixelsHigh - 1) {
+            let background = bitmap.colorAt(x: 0, y: y)?.usingColorSpace(.sRGB)?.redComponent ?? 0
+            for x in 1..<bitmap.pixelsWide {
+                if let ink = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB),
+                   abs(ink.redComponent - background) > 0.12 {
+                    columns.insert(x)
+                    rows.insert(y)
                 }
             }
-            throw Failure("the outline icon has visible ink")
         }
-        let folderLabel = try require(cell(at: sources, in: tree)?.textField, "folder name")
-        let fileLabel = try require(fileCell.textField, "file name")
-        let folderGap = try gap(from: disclose, to: folderLabel)
-        let fileGap = try gap(from: fileIcon, to: fileLabel)
-        try expect(folderGap <= fileGap + 2, "folder and file symbols sit equally close to their names (\(folderGap), \(fileGap))")
+        let left = try require(columns.first, "the folder disclosure is visible")
+        let right = try require(columns.last, "the folder disclosure has a trailing edge")
+        let scale = CGFloat(bitmap.pixelsWide) / bounds.width
+        let center = CGFloat(left + right + 1) / (2 * scale)
+        let width = CGFloat(right - left + 1) / scale
+        let top = try require(rows.first, "the top of the disclosure")
+        let bottom = try require(rows.last, "the bottom of the disclosure")
+        let centerY = CGFloat(top + bottom + 1) / (2 * scale)
+        try expect(abs(center - bounds.width / 2) <= 0.5 && abs(centerY - bounds.height / 2) <= 0.5 && width < 8,
+                   "the small chevron is centered in its slot (center \(center), \(centerY), width \(width), slot \(bounds.size))")
         let folder = try require(tree.item(atRow: sources), "Sources folder item")
         tree.collapseItem(folder)
         tree.selectRowIndexes(IndexSet(integer: sources), byExtendingSelection: false)
@@ -997,6 +998,7 @@ enum WorktreeCheck {
             $0.owner === tree && $0.options.contains([.cursorUpdate, .activeInKeyWindow, .inVisibleRect])
         }, "native cursor refreshes reach the outline while it tracks the disclosure click")
         let hoveredDisclosure = try disclosure(at: 0, in: tree)
+        let glyph = try require(hoveredDisclosure.subviews.compactMap { $0 as? NSImageView }.first, "rotating disclosure glyph")
         let hover = hoveredDisclosure.convert(NSPoint(x: hoveredDisclosure.bounds.midX, y: hoveredDisclosure.bounds.midY), to: nil)
         var cursorImages: [NSCursor] = []
         let cursorTracking = EditApplication.ClickCursorTracking(currentCursor: { cursorImages.last ?? .arrow },
@@ -1029,13 +1031,13 @@ enum WorktreeCheck {
             guard let rowLayer = row?.layer?.presentation() else { return nil }
             return outline.convert(rowLayer.bounds, from: rowLayer)
         }
-        func waitForFrame(_ detail: String, clicking: Bool = false, matching matches: @escaping (CALayer) -> Bool) async throws {
+        func waitForFrame(_ detail: String, action: (() throws -> Void)? = nil, matching matches: @escaping (CALayer) -> Bool) async throws {
             var observed = false
             frames.onFrame = {
                 if !observed, let outline = tree.layer?.presentation() { observed = matches(outline) }
             }
             defer { frames.onFrame = nil }
-            if clicking { try clickChevron() }
+            try action?()
             try await waitFor(detail) { observed }
         }
         func checkMovement(expanding: Bool, lastChild: @escaping () -> NSTableRowView?) async throws {
@@ -1044,7 +1046,9 @@ enum WorktreeCheck {
             var siblingFrames = 0, intermediateFrames = 0, pairedFrames = 0
             var closestGap: CGFloat?
             do {
-                try await waitForFrame(detail, clicking: true) { outline in
+                try await waitForFrame(detail, action: {
+                    if expanding { try click(0, in: tree) } else { try clickChevron() }
+                }) { outline in
                     sampleDisclosureCursor()
                     guard tree.isItemExpanded(item) == expanding, let sibling = presentedFrame(of: siblingRow(), in: outline)
                     else { return false }
@@ -1053,6 +1057,7 @@ enum WorktreeCheck {
                     intermediateFrames += 1
                     guard let child = presentedFrame(of: lastChild(), in: outline) else { return false }
                     pairedFrames += 1
+                    guard let angle = glyph.layer?.presentation()?.transform.m11, angle > 0.01, angle < 0.99 else { return false }
                     let gap = abs(sibling.minY - child.maxY)
                     closestGap = min(closestGap ?? gap, gap)
                     return gap < 0.5
@@ -1082,7 +1087,8 @@ enum WorktreeCheck {
             let settledY = expanded ? expandedY : collapsedY
             let row = try require(siblingRow(), "sibling row after keyboard expansion")
             try expect(tree.isItemExpanded(item) == expanded && abs(row.frame.minY - settledY) < 0.5 &&
-                       row.layer?.animationKeys()?.isEmpty != false && document.window.firstResponder === tree,
+                       row.layer?.animationKeys()?.isEmpty != false && glyph.layer?.animation(forKey: "transform") == nil &&
+                       document.window.firstResponder === tree,
                        "keyboard expansion or collapse updates row geometry immediately")
         }
 
@@ -1096,7 +1102,11 @@ enum WorktreeCheck {
         try checkViewportWidth()
         try await waitForFrame("the expanded rows settle") { outline in
             sampleDisclosureCursor()
-            return abs((presentedFrame(of: siblingRow(), in: outline)?.minY ?? -1) - expandedY) < 0.5 && siblingRow()?.layer?.animationKeys()?.isEmpty != false
+            let origin = glyph.convert(.zero as NSPoint, to: tree)
+            let tip = glyph.convert(NSPoint(x: glyph.bounds.width, y: 0), to: tree)
+            return (tree.isFlipped ? tip.y > origin.y : tip.y < origin.y) &&
+                abs((presentedFrame(of: siblingRow(), in: outline)?.minY ?? -1) - expandedY) < 0.5 &&
+                siblingRow()?.layer?.animationKeys()?.isEmpty != false
         }
 
         try checkViewportWidth()
@@ -1244,8 +1254,8 @@ enum WorktreeCheck {
     }
 
     private static func checkDisclosureStyle(_ button: NSButton) throws {
-        try expect(button.image?.isTemplate == false && button.alternateImage?.isTemplate == false,
-                   "both disclosure states keep their assigned color through contextual menus")
+        let glyph = try require(button.subviews.compactMap { $0 as? NSImageView }.first, "the disclosure glyph")
+        try expect(glyph.image?.isTemplate == false, "disclosure keeps its assigned color through contextual menus")
     }
 
     private static func checkDisclosureContrast(_ button: NSButton, in window: NSWindow) throws {
