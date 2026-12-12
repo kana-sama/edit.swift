@@ -37,7 +37,7 @@ extension EditApplication {
                 return .pointingHand
             case let split as NSSplitView where hit === foregroundHit:
                 return split.dividerResizeCursor ?? background
-            case let divider as SourceControlDivider:
+            case let divider as SidebarDivider:
                 return divider.isMovable ? .rowResize : .arrow
             case is ClickTarget:
                 return .pointingHand

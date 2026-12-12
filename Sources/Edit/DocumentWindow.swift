@@ -1179,7 +1179,8 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
         if folderURL != nil { findScope = saved?.scope ?? .buffer }
         sidebar.restore(mode: record.sidebarMode ?? (saved == nil ? nil : .search),
                         width: saved?.width ?? SessionFindSettings.defaultWidth, visible: saved?.visible ?? false,
-                        showsHidden: record.worktreeShowsHidden ?? false, searchTreeMode: record.searchTreeMode ?? false,
+                        showsHidden: record.worktreeShowsHidden ?? false, worktreeLayout: record.worktreeLayout,
+                        searchTreeMode: record.searchTreeMode ?? false,
                         referencesTreeMode: record.referencesTreeMode ?? false)
     }
 
@@ -1729,6 +1730,7 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
             editorPosition: hasEditableTextDocument || markdownRevisionRecord != nil ? captureFileEditorPosition() : nil,
             sidebarMode: sidebar.rememberedMode,
             worktreeShowsHidden: sidebar.worktreeShowsHidden ? true : nil,
+            worktreeLayout: sidebar.worktreeLayout,
             searchTreeMode: sidebar.searchTreeMode ? true : nil,
             referencesTreeMode: sidebar.referencesTreeMode ? true : nil,
             isFilePreview: displayedFileURL != nil && isShowingFilePreview ? true : nil,

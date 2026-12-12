@@ -2416,7 +2416,7 @@ final class ControlPanel: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSTab
 
         show(in: probe, mode: .commands)
         guard intercept(key("E", 14, [.command, .shift])) == nil, document == nil,
-              let outline = probe.worktreeSidebar?.outline, probe.sidebarMode == .worktree && probe.isSidebarVisible,
+              let outline = probe.sidebar.worktreePanel?.focusOutline, probe.sidebarMode == .worktree && probe.isSidebarVisible,
               probe.window.firstResponder === outline else {
             throw CheckFailure.shortcutEscaped
         }

@@ -184,6 +184,13 @@ struct SessionFindSettings: Codable, Equatable, Sendable {
     }
 }
 
+struct SessionWorktreeLayout: Codable, Equatable, Sendable {
+    var showsScratches = true
+    var filesExpanded = true
+    var scratchesExpanded = true
+    var scratchHeight: CGFloat = 150
+}
+
 struct SessionDocument: Codable, Sendable {
     var path: String?
     var draft: String?
@@ -198,6 +205,7 @@ struct SessionDocument: Codable, Sendable {
     var editorPosition: EditorPosition? = nil
     var sidebarMode: SidebarMode? = nil
     var worktreeShowsHidden: Bool? = nil
+    var worktreeLayout: SessionWorktreeLayout? = nil
     var searchTreeMode: Bool? = nil
     var referencesTreeMode: Bool? = nil
     var isFilePreview: Bool? = nil

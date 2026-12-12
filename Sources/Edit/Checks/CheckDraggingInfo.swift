@@ -6,7 +6,7 @@ final class CheckDraggingInfo: NSObject, NSDraggingInfo {
     let draggingDestinationWindow: NSWindow?
     let draggingLocation: NSPoint
     let draggingPasteboard: NSPasteboard
-    let draggingSourceOperationMask: NSDragOperation = .move
+    var draggingSourceOperationMask: NSDragOperation = .move
     let draggedImageLocation = NSPoint.zero
     let draggedImage: NSImage? = nil
     let draggingSequenceNumber = 0

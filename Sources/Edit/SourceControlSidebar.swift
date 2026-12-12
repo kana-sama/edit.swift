@@ -20,15 +20,13 @@ final class SourceControlSidebar: NSObject {
     private unowned let document: DocumentWindow
     private unowned let app: Edit
 
-    private let graphToggle = NSButton()
-    private let changeToggle = NSButton()
+    private let graphToggle = SidebarDisclosure()
+    private let changeToggle = SidebarDisclosure()
     private let revsetButton = NSButton()
     private let workingCopyButton = NSButton()
     private let operationsButton = NSButton()
     private let newButton = NSButton()
     private let actionsButton = SourceControlDetailButton()
-    private static let collapsedChevron = disclosureImage("chevron.forward")
-    private static let expandedChevron = disclosureImage("chevron.down")
     private let graphMessage = NSTextField(wrappingLabelWithString: "")
     private let detailTitle = SourceControlDetailButton()
     private let detailMetadata = SourceControlRevisionIdentity(showsBadge: true)
@@ -80,9 +78,9 @@ final class SourceControlSidebar: NSObject {
     private var hasPresentedGraph = false
     private let graphBody = NSView()
     private let changeBody = NSView()
-    private lazy var panes = SourceControlPanes(
-        graphHeader: makeHeader(graphToggle, actions: [revsetButton, workingCopyButton, operationsButton, newButton]),
-        graph: graphBody, changeHeader: makeHeader(changeToggle, identity: detailMetadata, actions: [actionsButton]), change: changeBody
+    private lazy var panes = SidebarPanes(
+        topHeader: graphToggle.header(actions: [revsetButton, workingCopyButton, operationsButton, newButton]),
+        top: graphBody, bottomHeader: changeToggle.header(identity: detailMetadata, actions: [actionsButton]), bottom: changeBody
     )
 
     var focusResponder: NSView {
@@ -601,7 +599,7 @@ final class SourceControlSidebar: NSObject {
 
     @objc private func showDescription(_ sender: Any?) {
         guard !stale, !busy, let selection, !selection.isRoot, presentedDetail?.target == selectedDetailTarget else { return }
-        panes.setChangeExpanded(true)
+        panes.bottomExpanded = true
         updateDisclosures()
         view.layoutSubtreeIfNeeded()
         descriptionPopover.show(selection)
@@ -701,7 +699,7 @@ final class SourceControlSidebar: NSObject {
 
     @objc private func goToWorkingCopy(_ sender: Any?) {
         guard let graph else { return }
-        panes.setGraphExpanded(true)
+        panes.topExpanded = true
         updateDisclosures()
         revealWorkingCopy = true
         if graph.revisions.contains(where: { $0.id == graph.workingCopy.id }) { displayGraph() }
@@ -714,21 +712,18 @@ final class SourceControlSidebar: NSObject {
 
     @objc private func toggleGraph(_ sender: Any?) {
         graphView.dismissRevisionCard()
-        panes.setGraphExpanded(!panes.graphExpanded)
+        panes.topExpanded.toggle()
         updateDisclosures()
     }
 
     @objc private func toggleChange(_ sender: Any?) {
-        panes.setChangeExpanded(!panes.changeExpanded)
+        panes.bottomExpanded.toggle()
         updateDisclosures()
     }
 
     private func updateDisclosures() {
-        for (button, expanded) in [(graphToggle, panes.graphExpanded), (changeToggle, panes.changeExpanded)] {
-            button.image = expanded ? Self.expandedChevron : Self.collapsedChevron
-            button.setAccessibilityExpanded(expanded)
-            button.setAccessibilityHelp("\(expanded ? "Collapse" : "Expand") \(button.title)")
-        }
+        graphToggle.setExpanded(panes.topExpanded)
+        changeToggle.setExpanded(panes.bottomExpanded)
     }
 
     @objc private func showOperations(_ sender: Any?) { operations.show() }
@@ -778,15 +773,8 @@ final class SourceControlSidebar: NSObject {
     }
 
     private func configure() {
-        configure(graphToggle, title: "Changes", action: #selector(toggleGraph(_:)))
-        configure(changeToggle, title: "Change", action: #selector(toggleChange(_:)))
-        for button in [graphToggle, changeToggle] {
-            button.imagePosition = .imageTrailing
-            button.imageHugsTitle = true
-            button.alignment = .natural
-            button.font = .systemFont(ofSize: 12, weight: .semibold)
-            button.contentTintColor = .secondaryLabelColor
-        }
+        graphToggle.configure("Changes", target: self, action: #selector(toggleGraph(_:)))
+        changeToggle.configure("Change", target: self, action: #selector(toggleChange(_:)))
         configure(revsetButton, title: "Log", action: #selector(showRevsets), symbol: "chevron.down")
         revsetButton.identifier = NSUserInterfaceItemIdentifier("JujutsuRevsets")
         revsetButton.imageHugsTitle = true
@@ -890,46 +878,6 @@ final class SourceControlSidebar: NSObject {
     private static func symbol(_ name: String, size: CGFloat) -> NSImage? {
         NSImage(systemSymbolName: name, accessibilityDescription: nil)?
             .withSymbolConfiguration(.init(pointSize: size, weight: .medium))
-    }
-
-    private static func disclosureImage(_ name: String) -> NSImage? {
-        guard let glyph = NSImage(systemSymbolName: name, accessibilityDescription: nil)?
-            .withSymbolConfiguration(.init(pointSize: 9, weight: .semibold)) else { return nil }
-        // Give both symbol shapes the same size and alignment for the button cell.
-        let image = NSImage(size: NSSize(width: 14, height: 12), flipped: false) { bounds in
-            glyph.draw(in: NSRect(x: bounds.midX - glyph.size.width / 2, y: bounds.midY - glyph.size.height / 2,
-                                  width: glyph.size.width, height: glyph.size.height))
-            return true
-        }
-        image.isTemplate = true
-        return image
-    }
-
-    private func makeHeader(_ title: NSButton, identity: SourceControlRevisionIdentity? = nil, actions: [NSButton]) -> NSView {
-        let header = NSView()
-        let row = NSStackView(views: actions)
-        row.orientation = .horizontal
-        row.alignment = .centerY
-        row.spacing = 2
-        for child in [title, row] {
-            header.addSubview(child)
-            child.translatesAutoresizingMaskIntoConstraints = false
-        }
-        if let identity {
-            header.addSubview(identity)
-            identity.translatesAutoresizingMaskIntoConstraints = false
-            NSLayoutConstraint.activate([
-                identity.leadingAnchor.constraint(greaterThanOrEqualTo: title.trailingAnchor, constant: 8),
-                identity.trailingAnchor.constraint(equalTo: row.leadingAnchor, constant: -6),
-                identity.centerYAnchor.constraint(equalTo: title.centerYAnchor)
-            ])
-        }
-        NSLayoutConstraint.activate([
-            title.leadingAnchor.constraint(equalTo: header.leadingAnchor, constant: 11), title.centerYAnchor.constraint(equalTo: header.centerYAnchor),
-            row.leadingAnchor.constraint(greaterThanOrEqualTo: title.trailingAnchor, constant: 12),
-            row.trailingAnchor.constraint(equalTo: header.trailingAnchor, constant: -9), row.centerYAnchor.constraint(equalTo: header.centerYAnchor)
-        ])
-        return header
     }
 }
 

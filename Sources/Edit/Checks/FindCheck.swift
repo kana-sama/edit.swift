@@ -1364,7 +1364,7 @@ enum FindCheck {
         for _ in 0..<2 {
             document.toggleSidebarFocus(.worktree)
             try checkOpened(.worktree)
-            try expect(window.firstResponder === document.worktreeSidebar?.outline, "focus Worktree on opening")
+            try expect(window.firstResponder === document.sidebar.worktreePanel?.focusOutline, "focus Worktree on opening")
             try closeSidebar()
 
             document.performFind(.findInSidebar)
@@ -1450,7 +1450,7 @@ enum FindCheck {
         menu.performActionForItem(at: menu.indexOfItem(withTitle: "Worktree"))
         try expect(document.isSidebarVisible && document.sidebarMode == .worktree &&
                    menu.items.map(\.title) == ["Worktree", "Jujutsu", "Search"] &&
-                   ellipsis.menu.items.map(\.title) == ["New File…", "New Folder…", "New Scratch…", "Reconnect Project Scratches…", "", "Show Hidden Files"] &&
+                   ellipsis.menu.items.map(\.title) == ["New File…", "New Folder…", "New Scratch…", "Reconnect Project Scratches…", "", "Show Hidden Files", "Show Scratches"] &&
                    ellipsis.menu.item(withTitle: "New File…")?.isEnabled == true &&
                    ellipsis.menu.item(withTitle: "New Folder…")?.isEnabled == true &&
                    menu.item(withTitle: "Jujutsu")?.isEnabled == false &&
@@ -1572,22 +1572,21 @@ enum FindCheck {
         try expect(descendant(of: restoredSidebar, type: SidebarActionResultTable.self) == nil,
                    "restoring Worktree does not construct the Search panel")
         let restoredOutline = try require(restored.worktreeSidebar?.outline, "find the restored Worktree outline")
+        let scratches = try require(restored.sidebar.worktreePanel?.scratches, "find the separate scratch outline")
         let (global, _) = try await app.scratchStore.create(name: "Folderless Sidebar.txt", text: "Global scratch",
                                                            format: FileFormat(), in: nil)
         restored.window.makeFirstResponder(restoredOutline)
         restored.setFolder(nil)
         try expect(restored.isSidebarVisible && restored.sidebarMode == .worktree &&
-                   restored.window.firstResponder === restoredOutline &&
+                   restored.window.firstResponder === scratches.outline && restoredOutline.isHiddenOrHasHiddenAncestor &&
                    restoredSplit.splitViewItems[0].viewController.view === restoredSidebar,
-                   "closing the folder keeps the existing Worktree and its keyboard focus")
+                   "closing the folder keeps focus in the same sidebar on its remaining outline")
         try await waitUntil("the folderless Worktree offers its global scratches") {
-            ScratchTreeCheck.row(named: "Scratches", in: restoredOutline) != nil
+            ScratchTreeCheck.row(named: global.name, in: scratches.outline) != nil
         }
-        let group = try require(ScratchTreeCheck.row(named: "Scratches", in: restoredOutline), "global scratch group")
-        restoredOutline.expandItem(restoredOutline.item(atRow: group))
-        let scratchRow = try require(ScratchTreeCheck.row(named: global.name, in: restoredOutline), "global scratch row")
-        restoredOutline.selectRowIndexes(IndexSet(integer: scratchRow), byExtendingSelection: false)
-        restored.worktreeSidebar?.activateSelection()
+        let scratchRow = try require(ScratchTreeCheck.row(named: global.name, in: scratches.outline), "global scratch row")
+        scratches.outline.selectRowIndexes(IndexSet(integer: scratchRow), byExtendingSelection: false)
+        scratches.activateSelection()
         try await waitUntil("opening the global scratch from Worktree focuses its buffer") {
             restored.scratchFile?.id == global.id && restored.window.firstResponder === restored.editor
         }

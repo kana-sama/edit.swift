@@ -5,6 +5,12 @@ import CoreServices
 struct SidebarTreeTransfer {
     let operation: NSDragOperation
     let accept: () -> Bool
+
+    static func copiesLocalFiles(_ info: any NSDraggingInfo) -> Bool {
+        // AppKit can already have narrowed the drag to one operation.
+        let allowed = info.draggingSourceOperationMask
+        return allowed.contains(.copy) && (!allowed.contains(.move) || NSEvent.modifierFlags.contains(.option))
+    }
 }
 
 @MainActor
@@ -100,7 +106,7 @@ final class SidebarWorktreeSource: NSObject {
     func drop(_ info: any NSDraggingInfo, into directory: URL, fromWorktree: Bool) -> SidebarTreeTransfer? {
         guard let folder else { return nil }
         let urls = SidebarFileCommands.fileURLs(on: info.draggingPasteboard)
-        let copy = !fromWorktree || NSEvent.modifierFlags.contains(.option)
+        let copy = !fromWorktree || SidebarTreeTransfer.copiesLocalFiles(info)
         let operation: NSDragOperation = copy ? .copy : .move
         guard info.draggingSourceOperationMask.contains(operation), !urls.isEmpty,
               urls.allSatisfy({ !WorktreeFileOperations.contains(directory, in: $0) && $0.deletingLastPathComponent().path != directory.path })
@@ -224,7 +230,7 @@ final class SidebarScratchSource {
                 (WorktreeFileOperations.path(source.backingURL(for: $0)), $0)
             })
             let files = urls.compactMap { records[WorktreeFileOperations.path($0)] }
-            let copy = NSEvent.modifierFlags.contains(.option)
+            let copy = SidebarTreeTransfer.copiesLocalFiles(info)
             let operation: NSDragOperation = copy ? .copy : .move
             guard files.count == urls.count, info.draggingSourceOperationMask.contains(operation),
                   copy || files.contains(where: { $0.folderPath != category }) else { return nil }

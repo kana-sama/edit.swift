@@ -189,7 +189,13 @@ final class DocumentSidebar: NSObject, NSMenuDelegate {
     private(set) var referencesTreeMode = false
 
     private var search: FindSidebar?
-    private(set) var worktree: SidebarFileTree?
+    private var restoredWorktreeLayout: SessionWorktreeLayout?
+    private(set) var worktreePanel: WorktreeSidebar?
+    var worktree: SidebarFileTree? { worktreePanel?.files }
+    var worktreeLayout: SessionWorktreeLayout? {
+        let layout = worktreePanel?.layout ?? restoredWorktreeLayout
+        return layout == SessionWorktreeLayout() ? nil : layout
+    }
     private(set) var sourceControl: SourceControlSidebar?
     private var references: ReferencesSidebar?
     private var scratchReload: Task<Void, Never>?
@@ -217,10 +223,11 @@ final class DocumentSidebar: NSObject, NSMenuDelegate {
     deinit { scratchReload?.cancel() }
 
     func restore(mode: SidebarMode?, width: Double, visible: Bool, showsHidden: Bool,
-                 searchTreeMode: Bool, referencesTreeMode: Bool) {
+                 worktreeLayout: SessionWorktreeLayout?, searchTreeMode: Bool, referencesTreeMode: Bool) {
         rememberedMode = mode.map(availableMode)
         self.width = width
         restoredWorktreeShowsHidden = showsHidden
+        restoredWorktreeLayout = worktreeLayout
         self.searchTreeMode = searchTreeMode
         self.referencesTreeMode = referencesTreeMode
         document.updateOccurrenceFindSettings()
@@ -343,22 +350,22 @@ final class DocumentSidebar: NSObject, NSMenuDelegate {
         search?.refreshDecorations()
     }
 
-    private func ensureWorktree() -> SidebarFileTree {
-        if let worktree { return worktree }
-        let browser = SidebarFileTree(document: document, app: app, mode: .worktree)
-        worktree = browser
-        browser.view.isHidden = mode != .worktree
-        browser.setDiagnosticPaths(app.pathsWithLanguageErrors)
-        if restoredWorktreeShowsHidden { browser.setShowsHidden(true) }
-        installContent(browser.view)
-        return browser
+    private func ensureWorktree() -> WorktreeSidebar {
+        if let worktreePanel { return worktreePanel }
+        let panel = WorktreeSidebar(document: document, app: app, layout: restoredWorktreeLayout ?? SessionWorktreeLayout())
+        worktreePanel = panel
+        panel.panes.isHidden = mode != .worktree
+        panel.files.setDiagnosticPaths(app.pathsWithLanguageErrors)
+        if restoredWorktreeShowsHidden { panel.files.setShowsHidden(true) }
+        installContent(panel.panes, belowHeader: true)
+        return panel
     }
 
     private lazy var standaloneFileCommands = SidebarFileCommands(document: document, app: app)
 
     func contextMenu(for file: URL) -> NSMenu? {
         if let folder = document.folderURL {
-            let browser = ensureWorktree()
+            let browser = ensureWorktree().files
             browser.update(folder: folder, currentFile: file)
             return browser.contextMenu(for: file, in: folder)
         }
@@ -372,30 +379,36 @@ final class DocumentSidebar: NSObject, NSMenuDelegate {
 
     func revealForRename(_ file: URL, in folder: URL) {
         guard document.folderURL.map(WorktreeFileOperations.path) == WorktreeFileOperations.path(folder) else { return }
+        ensureWorktree().revealFiles()
         showWorktree()
         worktree?.renameFileWhenRevealed(file, in: folder)
     }
 
     private func showWorktree(focus: Bool = true) {
         document.requestAutosave()
-        let browser = ensureWorktree()
+        let panel = ensureWorktree()
         selectMode(.worktree)
-        browser.update(folder: document.folderURL, currentFile: worktreeFile)
-        present(focusing: focus ? browser.outline : nil)
-        browser.setActive(true)
+        panel.updateProject()
+        panel.files.update(folder: document.folderURL, currentFile: worktreeFile)
+        if focus && !panel.panes.showsTop && !panel.panes.showsBottom { panel.revealFiles() }
+        present(focusing: focus ? panel.focusOutline : nil)
+        panel.setActive(true)
         reloadScratches()
     }
 
     func contextMenu(for scratch: ScratchFile) -> NSMenu? {
-        ensureWorktree().contextMenu(for: scratch)
+        ensureWorktree().scratches.contextMenu(for: scratch)
     }
 
     func revealScratchForRename(_ file: ScratchFile) {
+        let panel = ensureWorktree()
         if file.folderPath == ScratchStore.folderPath(for: document.folderURL) {
-            showWorktree()
-            worktree?.renameScratchWhenRevealed(file.id)
+            panel.revealScratches()
+            showWorktree(focus: false)
+            document.window.makeFirstResponder(panel.scratches.outline)
+            panel.scratches.renameScratchWhenRevealed(file.id)
         } else {
-            Task { await ensureWorktree().renameUnlistedScratch(file) }
+            Task { await panel.scratches.renameUnlistedScratch(file) }
         }
     }
 
@@ -444,22 +457,22 @@ final class DocumentSidebar: NSObject, NSMenuDelegate {
         references.revealSelection(previewSelection: focus)
     }
 
-    private func installContent(_ view: NSView) {
+    private func installContent(_ view: NSView, belowHeader: Bool = false) {
         view.translatesAutoresizingMaskIntoConstraints = false
         controller.view.addSubview(view)
         NSLayoutConstraint.activate([
             view.leadingAnchor.constraint(equalTo: controller.view.leadingAnchor),
             view.trailingAnchor.constraint(equalTo: controller.view.trailingAnchor),
-            view.topAnchor.constraint(equalTo: controller.view.topAnchor),
+            view.topAnchor.constraint(equalTo: belowHeader ? controller.view.safeAreaLayoutGuide.topAnchor : controller.view.topAnchor),
             view.bottomAnchor.constraint(equalTo: controller.view.bottomAnchor),
         ])
     }
 
     func reloadScratches() {
-        guard worktreeVisible, let worktree else { return }
+        guard worktreeVisible, let scratches = worktreePanel?.scratches else { return }
         scratchReload?.cancel()
         let store = app.scratchStore
-        scratchReload = Task { [weak self, weak worktree] in
+        scratchReload = Task { [weak self, weak scratches] in
             do {
                 let files = try await store.files()
                 guard !Task.isCancelled, let self, worktreeVisible else { return }
@@ -469,7 +482,7 @@ final class DocumentSidebar: NSObject, NSMenuDelegate {
                     canReconnectScratches = reconnect
                     updateSidebarMenu()
                 }
-                worktree?.updateScratches(files, current: document.scratchFile?.id)
+                scratches?.updateScratches(files, current: document.scratchFile?.id)
             } catch {
                 guard !Task.isCancelled, let self, worktreeVisible else { return }
                 await document.showError("Could Not Load Scratches", detail: error.localizedDescription)
@@ -482,10 +495,10 @@ final class DocumentSidebar: NSObject, NSMenuDelegate {
         if changed && self.mode == .references && isVisible { references?.clearPreview() }
         rememberedMode = mode
         search?.view.isHidden = mode != .search
-        worktree?.view.isHidden = mode != .worktree
+        worktreePanel?.panes.isHidden = mode != .worktree
         sourceControl?.view.isHidden = mode != .sourceControl
         references?.view.isHidden = mode != .references
-        if mode != .worktree { worktree?.setActive(false) }
+        if mode != .worktree { worktreePanel?.setActive(false) }
         if mode != .sourceControl { sourceControl?.setActive(false) }
         document.updateOccurrenceFindSettings()
         if changed && mode != .search { search?.switchedAway() }
@@ -495,6 +508,7 @@ final class DocumentSidebar: NSObject, NSMenuDelegate {
     func folderChanged() {
         if document.folderURL == nil, search == nil { document.findScope = .buffer }
         search?.folderChanged()
+        worktreePanel?.updateProject()
         if worktreeVisible { worktree?.update(folder: document.folderURL, currentFile: worktreeFile) }
         switchToAvailableMode()
         reloadScratches()
@@ -534,11 +548,16 @@ final class DocumentSidebar: NSObject, NSMenuDelegate {
         search?.updateName()
         if worktreeVisible {
             worktree?.update(folder: document.folderURL, currentFile: worktreeFile, revealCurrentFile: reveal)
-            worktree?.updateScratchCurrent(document.scratchFile?.id, reveal: reveal)
+            worktreePanel?.scratches.updateScratchCurrent(document.scratchFile?.id, reveal: reveal)
         }
     }
 
-    func revealCurrentScratch() { worktree?.revealCurrentScratch() }
+    func revealCurrentScratch() {
+        guard worktreeVisible, let panel = worktreePanel, panel.showsScratches,
+              document.scratchFile?.folderPath == ScratchStore.folderPath(for: document.folderURL) else { return }
+        panel.revealScratches()
+        panel.scratches.revealCurrentScratch()
+    }
 
     func editorBufferReplaced() { search?.bufferReplaced() }
 
@@ -576,7 +595,7 @@ final class DocumentSidebar: NSObject, NSMenuDelegate {
         }
     }
 
-    private func updateSidebarMenu() {
+    func updateSidebarMenu() {
         guard let header = sidebarHeader, let options = header.options else { return }
         header.updateTitle(for: mode)
         options.updateTitle(for: mode)
@@ -615,8 +634,9 @@ final class DocumentSidebar: NSObject, NSMenuDelegate {
             menu.addItem(.separator())
             addTreeMode(to: menu, enabled: searchTreeMode)
         case .worktree:
-            guard let worktree else { return }
-            worktree.addRootCreationItems(to: menu)
+            guard let panel = worktreePanel else { return }
+            panel.files.addRootCreationItems(to: menu)
+            panel.scratches.addRootCreationItems(to: menu)
             guard document.folderURL != nil else { return }
             let reconnect = menu.addItem(withTitle: "Reconnect Project Scratches…", action: #selector(reconnectScratches(_:)), keyEquivalent: "")
             reconnect.target = self
@@ -624,7 +644,10 @@ final class DocumentSidebar: NSObject, NSMenuDelegate {
             menu.addItem(.separator())
             let hidden = menu.addItem(withTitle: "Show Hidden Files", action: #selector(toggleHiddenFiles(_:)), keyEquivalent: "")
             hidden.target = self
-            hidden.state = worktree.showsHidden ? .on : .off
+            hidden.state = panel.files.showsHidden ? .on : .off
+            let scratches = menu.addItem(withTitle: "Show Scratches", action: #selector(toggleScratches(_:)), keyEquivalent: "")
+            scratches.target = self
+            scratches.state = panel.showsScratches ? .on : .off
         case .sourceControl:
             menu.addItem(withTitle: "Refresh Changes", action: #selector(refreshSourceControl(_:)), keyEquivalent: "").target = self
         case .references:
@@ -658,7 +681,7 @@ final class DocumentSidebar: NSObject, NSMenuDelegate {
             width = currentWidth
         }
         updateSidebarToolbarVisibility()
-        worktree?.setActive(worktreeVisible)
+        worktreePanel?.setActive(worktreeVisible)
         sourceControl?.setActive(sourceControlVisible)
         if !isVisible {
             search?.clearTransientFocus()
@@ -695,7 +718,7 @@ final class DocumentSidebar: NSObject, NSMenuDelegate {
         guard isVisible else { return }
         if focusIsInSidebar { returnFocus() }
         setVisible(false)
-        worktree?.setActive(false)
+        worktreePanel?.setActive(false)
         sourceControl?.setActive(false)
         search?.clearTransientFocus()
         setSidebarCollapsed(true)
@@ -759,7 +782,7 @@ final class DocumentSidebar: NSObject, NSMenuDelegate {
 
     @objc private func reconnectScratches(_ sender: Any?) {
         guard let folder = document.folderURL else { return }
-        Task { await worktree?.choosePreviousScratchProject(for: folder) }
+        Task { await worktreePanel?.scratches.choosePreviousScratchProject(for: folder) }
     }
 
     @objc private func selectSourceControlSidebar(_ sender: Any?) {
@@ -770,6 +793,11 @@ final class DocumentSidebar: NSObject, NSMenuDelegate {
     @objc private func selectReferencesSidebar(_ sender: Any?) {
         rememberFocus()
         showReferences()
+    }
+
+    @objc private func toggleScratches(_ sender: Any?) {
+        guard worktreeVisible, let panel = worktreePanel else { return }
+        panel.setShowsScratches(!panel.showsScratches)
     }
 
     @objc private func toggleHiddenFiles(_ sender: Any?) {
