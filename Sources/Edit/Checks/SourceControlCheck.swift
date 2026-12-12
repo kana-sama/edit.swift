@@ -2208,6 +2208,7 @@ enum SourceControlCheck {
         companion.alphaValue = 0
         companion.ignoresMouseEvents = true
         companion.collectionBehavior = [.fullScreenAuxiliary]
+        companion.titleVisibility = window.titleVisibility
         companion.toolbarStyle = window.toolbarStyle
         defer {
             companion.toolbar = nil
@@ -2224,6 +2225,12 @@ enum SourceControlCheck {
         document.titleBar.fullScreenTransitionDidFinish()
         try expect(document.titleBar.toolbarWindow === companion && !NSApp.isActive,
                    "test the header with the toolbar in an inactive full-screen companion")
+        // The titlebar may reach its destination before the document. Keep its panel actions and revision controls reachable.
+        guard let sidebar = toolbar.items.compactMap({ $0 as? SidebarMenuItem }).first?.modePicker else {
+            throw Failure("find the sidebar title beside the revision controls")
+        }
+        try expect(sidebar.window === companion && sidebar.visibleRect.contains(sidebar.bounds),
+                   "keep the visible sidebar title in the detached toolbar before the windows align")
         try checkDocumentHeader(controls, over: document.scrollView, in: document)
     }
 

@@ -377,8 +377,10 @@ final class DocumentTitleBar: NSObject, NSToolbarDelegate {
             case .inspector: (edge, pixelOffset) = (bounds.minX, 0)
             default: return nil
             }
-            let screen = window.convertToScreen(NSRect(x: edge, y: 0, width: 0, height: 0))
-            let backingEdge = toolbarWindow.convertToBacking(toolbarWindow.convertFromScreen(screen)).minX.rounded()
+            // AppKit may place its toolbar window before the document reaches its full-screen origin.
+            // Preserve each section's inset from its own window edge throughout that handoff.
+            let edgeX = item.behavior == .sidebar ? edge : toolbarWindow.frame.width - (window.frame.width - edge)
+            let backingEdge = toolbarWindow.convertToBacking(NSRect(x: edgeX, y: 0, width: 0, height: 0)).minX.rounded()
             let pixel = NSRect(x: backingEdge + pixelOffset, y: 0, width: 1, height: 1)
             let toolbarFrame = host.convert(toolbarWindow.convertFromBacking(pixel), from: nil)
             let stroke = NSRect(x: toolbarFrame.minX - host.bounds.minX, y: 0,
@@ -386,7 +388,6 @@ final class DocumentTitleBar: NSObject, NSToolbarDelegate {
             if toolbarWindow !== window, let header = item.behavior == .sidebar ? leftHeader : rightHeader {
                 // Tracking separators cannot connect two windows. Constrain the same header slot
                 // to the actual pane edge, in the toolbar window's coordinates, on each split resize.
-                let edgeX = toolbarWindow.convertFromScreen(screen).minX
                 let section = header.convert(header.bounds, to: nil)
                 let gap: CGFloat = 4
                 header.setDetachedWidth(item.behavior == .sidebar ? edgeX - gap - section.minX :
@@ -886,8 +887,8 @@ final class PanelToolbarControls: NSView {
         let end = leading ? bounds.maxX : toggle.frame.minX - Self.buttonInset
         clip.frame = NSRect(x: start, y: 0, width: max(0, end - start), height: bounds.height)
         guard !clip.isHidden else { return }
-        if leading, let pane = pane(), let window, let paneWindow = pane.window {
-            let left = window.convertToScreen(clip.convert(clip.bounds, to: nil)).minX - paneWindow.frame.minX
+        if leading, let pane = pane(), window != nil {
+            let left = clip.convert(clip.bounds, to: nil).minX
             let width = max(clip.bounds.width - Self.buttonInset, pane.bounds.width - left - Self.buttonInset - 4)
             content.frame = NSRect(x: clip.bounds.maxX - width, y: clip.bounds.midY - 13, width: width, height: 26)
         } else {
