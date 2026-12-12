@@ -60,6 +60,76 @@ enum EditorCheck {
         editor.mouseMoved(with: move)
         try expect(editor.languageHoverWindowForCheck == nil && editor.languageDefinitionLinkRange == nil,
                    "clear the visible hover and Command-link when About Edit takes focus")
+        try await checkHoverReplacement(in: document)
+    }
+
+    private static func checkHoverReplacement(in document: DocumentWindow) async throws {
+        let editor = document.editor
+        let window = document.window
+        editor.string = "first    second    third"
+        editor.hoverWindowsForCheck = (window, window)
+        window.layoutIfNeeded()
+        editor.textLayoutManager?.textViewportLayoutController.layoutViewport()
+        let words = editor.string as NSString
+        func move(to token: String) throws {
+            let range = words.range(of: token)
+            guard let rect = editor.highlightRects(for: [range]).first,
+                  let event = NSEvent.mouseEvent(with: .mouseMoved,
+                      location: editor.convert(NSPoint(x: rect.midX, y: rect.midY), to: nil),
+                      modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber, context: nil,
+                      eventNumber: 0, clickCount: 0, pressure: 0) else { throw Failure("move between hover targets") }
+            editor.mouseMoved(with: event)
+        }
+        func body() -> String? {
+            let view = editor.languageHoverWindowForCheck?.contentView
+            return (LanguageServerCheck.descend(view) { $0 is HoverTextView } as? HoverTextView)?.string
+        }
+
+        var reply: CheckedContinuation<Void, Never>?
+        defer { reply?.resume() }
+        var pending: String?
+        editor.languageHover = { _, range, _ in
+            let word = words.substring(with: range)
+            if word != "first" {
+                pending = word
+                await withCheckedContinuation { reply = $0 }
+            }
+            return EditorLanguageHover(text: word, isMarkdown: false, range: range, server: .zls, solidityDocumentation: nil)
+        }
+        try move(to: "first")
+        try await LanguageServerCheck.wait("show the first token's hover") { body() == "first" }
+        guard let panel = editor.languageHoverWindowForCheck, let x = editor.languageHoverPointerScreenXForCheck else {
+            throw Failure("locate the first hover's arrow")
+        }
+        let original = panel.frame
+        try move(to: "second")
+        try await LanguageServerCheck.wait("hold the second token's response") { pending == "second" }
+        try await Task.sleep(for: .milliseconds(75))
+        try expect(editor.languageHoverWindowForCheck === panel && panel.frame == original &&
+                   body() == "first" && editor.languageHoverPointerScreenXForCheck == x,
+                   "keep the first card and arrow together while waiting")
+        reply?.resume()
+        reply = nil
+        try await LanguageServerCheck.wait("replace the hover in place") { body() == "second" }
+        try expect(editor.languageHoverWindowForCheck === panel && (editor.languageHoverPointerScreenXForCheck ?? x) > x,
+                   "move the arrow with the new content in the same panel")
+        try move(to: "third")
+        try await LanguageServerCheck.wait("hold an unanswered request") { pending == "third" }
+        try expect(body() == "second", "keep the second card until the timeout")
+        try await Task.sleep(for: .milliseconds(330))
+        try expect(editor.languageHoverWindowForCheck == nil, "expire the previous hover even if the new request never finishes")
+        try move(to: "first")
+        reply?.resume()
+        reply = nil
+        try await LanguageServerCheck.wait("ignore the obsolete third reply") { body() == "first" }
+        pending = nil
+        try move(to: "second")
+        try await LanguageServerCheck.wait("start a new switch") { pending == "second" }
+        try move(to: "first")
+        reply?.resume()
+        reply = nil
+        try await Task.sleep(for: .milliseconds(330))
+        try expect(body() == "first", "cancel the switch and departure when returning to the original token")
     }
 
     static func run(in document: DocumentWindow) throws {

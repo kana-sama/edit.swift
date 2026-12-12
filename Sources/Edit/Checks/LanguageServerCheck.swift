@@ -821,15 +821,20 @@ enum LanguageServerCheck {
                    "start the description and declaration block at the left inset and keep a column for labeled rows")
         guard let type = hoverBody(.type, in: view),
               let codeBackground = type.superview?.subviews.compactMap({ $0 as? NSBox }).first(where: {
-                  $0.boxType == .custom && $0.frame == type.frame.insetBy(dx: -6, dy: -4)
+                  // The row uses the measured whole-point height. TextKit can then fit the view to a fractional line.
+                  var measured = type.frame
+                  measured.size.height = ceil(measured.height)
+                  return $0.boxType == .custom && $0.frame == measured.insetBy(dx: -6, dy: -4)
               })
         else { throw Failure("preserve the padded code background behind the type") }
-        try expect(codeBackground.cornerRadius == 6 &&
-                   type.textStorage?.attribute(.font, at: 0, effectiveRange: nil) as? NSFont == EditorTextView.defaultFont,
-                   "preserve the type's background and code font")
         try expect(hoverBody(.declaration, in: view)?.string == "fn debug(\n    comptime format: []const u8,\n    args: anytype,\n) void" &&
-                   hoverBody(.type, in: view)?.string == "fn (comptime []const u8, anytype) void",
+                   type.string == "fn (comptime []const u8, anytype) void",
                    "dedent the signature and remove only the outer type parentheses")
+        let codeFont = EditorTextView.defaultFont
+        try expect(codeBackground.cornerRadius == 6 &&
+                   type.textStorage?.attribute(.font, at: 0, effectiveRange: nil) as? NSFont == MonospaceFont.bold.at(codeFont.pointSize) &&
+                   type.textStorage?.attribute(.font, at: 3, effectiveRange: nil) as? NSFont == codeFont,
+                   "preserve the type's background and code font, including the bold fn keyword")
         try expect(hoverBody(.documentation, in: view)?.string.hasPrefix("Log a debug message.") == true,
                    "render the documentation in its own text view")
         guard let links = hoverBody(.references, in: view), links.string == "A, B, C" else { throw Failure("show comma-separated links") }

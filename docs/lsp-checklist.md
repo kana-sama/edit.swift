@@ -16,6 +16,8 @@ Edit ranks comparable [workspace symbol matches](features/lsp-symbol-navigation/
 
 Edit uses full [semantic token results](features/lsp-highlighting/spec.md) for scrolling and a concurrent visible-range preview for large Zig files with a range provider. It also supports range-only providers and deltas. Every server’s `variable` tokens use the parameter color.
 
+The [shared hover](features/lsp/spec.md#hover) keeps the current card visible for a bounded interval while loading a different token and replaces its contents and anchor together.
+
 Edit [underlines published errors and warnings and shows their messages after the affected lines](features/lsp-diagnostics/spec.md). While the server checks an edit, these marks briefly follow the surviving text.
 The [Worktree marks files and collapsed folders with published errors](features/lsp-worktree-diagnostics/spec.md).
 

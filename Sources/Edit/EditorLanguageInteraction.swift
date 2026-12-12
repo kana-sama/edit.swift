@@ -18,7 +18,8 @@ final class EditorLanguageInteraction: NSObject {
     }
 
     private static let hoverDelay: Duration = .milliseconds(300)
-    private static let symbolPresentationDelay: Duration = .milliseconds(350)
+    private static let replacementDelay: Duration = .milliseconds(50)
+    private static let symbolPreparation: Duration = .milliseconds(50)
 
     private weak var editor: EditorTextView?
     private var eventMonitor: Any?
@@ -363,9 +364,11 @@ final class EditorLanguageInteraction: NSObject {
         let anchor = input?.range ?? target.word
         let key = HoverTarget.symbol(anchor)
         guard beginHover(key) else { return }
-        let presentAfter = ContinuousClock.now + Self.symbolPresentationDelay
+        // Request the replacement while the previous card still has its original departure deadline.
+        let requestDelay = popoverTarget == nil ? Self.hoverDelay : Self.replacementDelay
+        let presentAfter = ContinuousClock.now + requestDelay + Self.symbolPreparation
         hoverTask = Task { [weak self] in
-            do { try await Task.sleep(for: Self.hoverDelay) } catch { return }
+            do { try await Task.sleep(for: requestDelay) } catch { return }
             guard self?.validateHoverPointer() == true else { return }
             let reply = await request?(target.offset, target.word) { [weak self] primary in
                 await self?.displaySymbolHover(primary, input: input, key: key, anchor: anchor, word: target.word)
@@ -403,9 +406,7 @@ final class EditorLanguageInteraction: NSObject {
             return
         }
         guard validateHoverPointer() else { return }
-        closePopover(restoreFocus: true)
         show(content, at: input?.range ?? response?.range ?? word, fallback: anchor)
-        if popover != nil { popoverTarget = key }
     }
 
     private func updateDiagnosticHover(_ diagnostic: EditorDiagnosticHover, pointerX: CGFloat, input: LeanInputHint?) {
@@ -416,16 +417,15 @@ final class EditorLanguageInteraction: NSObject {
         }
         guard beginHover(key) else { return }
         diagnosticHoverX = pointerX
+        let delay = popoverTarget == nil ? Self.hoverDelay : Self.replacementDelay
         hoverTask = Task { [weak self] in
-            do { try await Task.sleep(for: Self.hoverDelay) } catch { return }
+            do { try await Task.sleep(for: delay) } catch { return }
             guard let self, hoverTarget == key, let x = diagnosticHoverX, validateHoverPointer() else { return }
             hoverTask = nil
             diagnosticHoverX = nil
-            closePopover(restoreFocus: true)
             let hint = input.map { EditorHoverContent(leanInputs: $0.inputs) }
             show(.diagnostics(diagnostic.entries, leanInput: hint),
                  at: diagnostic.anchor, pointerX: x)
-            if popover != nil { popoverTarget = key }
         }
     }
 
@@ -478,10 +478,13 @@ final class EditorLanguageInteraction: NSObject {
             do { try await Task.sleep(for: Self.hoverDelay) } catch { return }
             guard let self, self.popover === popover else { return }
             dismissTask = nil
-            guard validateHoverPointer(allowPopover: true) else { return }
-            let point = NSEvent.mouseLocation
-            guard !popover.anchor.contains(point), !popover.frame.contains(point), !popover.isSelecting else { return }
-            if hoverTarget == popoverTarget { cancelHoverRequest() }
+            guard validateHoverPointer(), !popover.isSelecting else { return }
+            // A server range can cover more than one token. A different target still expires the old card.
+            if hoverTarget == nil || hoverTarget == popoverTarget {
+                let point = NSEvent.mouseLocation
+                guard !popover.anchor.contains(point), !popover.frame.contains(point) else { return }
+                cancelHoverRequest()
+            }
             closePopover(restoreFocus: true)
         }
     }
@@ -504,8 +507,9 @@ final class EditorLanguageInteraction: NSObject {
         let screenX = pointerX.map { x in
             window.convertPoint(toScreen: editor.convert(NSPoint(x: x, y: rect.midY), to: nil)).x
         }
-        popover = EditorHoverPopover(
+        guard let next = EditorHoverPopover(
             owner: window, appearance: editor.effectiveAppearance, anchor: anchor, presentation: presentation, pointerX: screenX,
+            replacing: popover,
             onNavigate: { [weak self] location in
                 guard let self, let symbol, popoverTarget == .symbol(symbol),
                       let follow = self.editor?.languageFollowHoverLink else { return }
@@ -514,11 +518,17 @@ final class EditorLanguageInteraction: NSObject {
             },
             onEnter: { [weak self] in self?.pointerEnteredPopover() },
             onExit: { [weak self] in self?.scheduleDeparture() }
-        )
-        if let popover {
+        ) else { return }
+        if popover == nil {
             NotificationCenter.default.addObserver(self, selector: #selector(popoverResignedKey),
-                                                   name: NSWindow.didResignKeyNotification, object: popover.window)
+                                                   name: NSWindow.didResignKeyNotification, object: next.window)
         }
+        dismissTask?.cancel()
+        dismissTask = nil
+        feedbackTask?.cancel()
+        feedbackTask = nil
+        popover = next
+        popoverTarget = hoverTarget
     }
 
     @objc private func popoverResignedKey() { keyWindowChanged() }

@@ -524,6 +524,7 @@ final class EditorHoverPopover {
 #endif
 
     init?(owner: NSWindow, appearance: NSAppearance, anchor: NSRect, presentation: EditorHoverPresentation, pointerX: CGFloat? = nil,
+          replacing previous: EditorHoverPopover? = nil,
           onNavigate: @escaping (LSPLocation) -> Void, onEnter: @escaping () -> Void, onExit: @escaping () -> Void) {
         guard !anchor.isEmpty, let screen = owner.screen ?? NSScreen.main else { return nil }
         let screenFrame = screen.visibleFrame
@@ -539,9 +540,17 @@ final class EditorHoverPopover {
 #if EDIT_AGENT_CHECKS
         pointerScreenXForCheck = placement.frame.minX + placement.shape.pointerX
 #endif
-        panel = HoverPanel(contentRect: placement.frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         content = HoverSurface(placement: placement, layout: layout,
                                onNavigate: onNavigate, onEnter: onEnter, onExit: onExit)
+        if let previous {
+            // Swap the prepared surface and its anchor without ordering the child window out.
+            panel = previous.panel
+            panel.contentView = content
+            panel.setFrame(placement.frame, display: panel.isVisible)
+            panel.invalidateShadow()
+            return
+        }
+        panel = HoverPanel(contentRect: placement.frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         panel.contentView = content
         panel.setFrame(placement.frame, display: false)
         panel.isReleasedWhenClosed = false
