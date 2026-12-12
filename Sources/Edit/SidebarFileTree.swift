@@ -1704,19 +1704,25 @@ private final class SidebarFileTreeRow: NSTableRowView {
     static let selectionInset: CGFloat = 6
     private static let normalChevron = chevron(color: .secondaryLabelColor)
     private static let selectedChevron = chevron(color: .alternateSelectedControlTextColor)
-    private lazy var glyph: DisclosureGlyph = {
-        let view = DisclosureGlyph()
-        view.translatesAutoresizingMaskIntoConstraints = false
-        view.imageScaling = .scaleNone
-        view.setAccessibilityElement(false)
-        view.wantsLayer = true
+    private let glyph = NSImageView()
+    private lazy var glyphSlot: DisclosureSlot = {
         let side = SidebarFileTreeCell.iconSize
-        NSLayoutConstraint.activate([view.widthAnchor.constraint(equalToConstant: side), view.heightAnchor.constraint(equalToConstant: side)])
-        return view
+        let slot = DisclosureSlot(frame: NSRect(x: 0, y: 0, width: side, height: side))
+        slot.translatesAutoresizingMaskIntoConstraints = false
+        slot.setAccessibilityElement(false)
+        // AppKit changes the frame origin when rotating a view around its center.
+        // Constrain the stationary slot so a layout pass cannot reset the rotating image's origin.
+        glyph.frame = slot.bounds
+        glyph.imageScaling = .scaleNone
+        glyph.setAccessibilityElement(false)
+        glyph.wantsLayer = true
+        slot.addSubview(glyph)
+        NSLayoutConstraint.activate([slot.widthAnchor.constraint(equalToConstant: side), slot.heightAnchor.constraint(equalToConstant: side)])
+        return slot
     }()
     private var expanded = false
 
-    private final class DisclosureGlyph: NSImageView {
+    private final class DisclosureSlot: NSView {
         override func hitTest(_ point: NSPoint) -> NSView? { nil }
     }
 
@@ -1781,10 +1787,9 @@ private final class SidebarFileTreeRow: NSTableRowView {
         disclosureButton = button
         button.ignoresMultiClick = false
         button.imagePosition = .noImage
-        glyph.frameCenterRotation = 0
-        button.addSubview(glyph)
+        button.addSubview(glyphSlot)
         NSLayoutConstraint.activate([
-            glyph.centerXAnchor.constraint(equalTo: button.centerXAnchor), glyph.centerYAnchor.constraint(equalTo: button.centerYAnchor)
+            glyphSlot.centerXAnchor.constraint(equalTo: button.centerXAnchor), glyphSlot.centerYAnchor.constraint(equalTo: button.centerYAnchor)
         ])
         updateDisclosureImages()
         setDisclosure(expanded, animated: false)
@@ -1793,15 +1798,15 @@ private final class SidebarFileTreeRow: NSTableRowView {
     override func willRemoveSubview(_ subview: NSView) {
         if subview === disclosureButton {
             disclosureButton = nil
-            glyph.removeFromSuperview()
+            glyphSlot.removeFromSuperview()
         }
         super.willRemoveSubview(subview)
     }
 
     func setDisclosure(_ expanded: Bool, animated: Bool) {
         self.expanded = expanded
-        guard let disclosureButton else { return }
-        let down: CGFloat = disclosureButton.isFlipped ? 90 : -90
+        guard disclosureButton != nil else { return }
+        let down: CGFloat = -90 // The glyph rotates inside its unflipped slot.
         let angle: CGFloat = expanded ? down : (userInterfaceLayoutDirection == .rightToLeft ? 2 * down : 0)
         if animated && window?.isVisible == true && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
             guard glyph.frameCenterRotation != angle else { return }

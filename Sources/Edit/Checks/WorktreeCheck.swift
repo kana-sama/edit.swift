@@ -95,31 +95,7 @@ enum WorktreeCheck {
         try expect(abs(folderGlyphFrame.minX - fileGlyphFrame.minX) < 0.5 &&
                    abs(folderGlyphFrame.width - fileGlyphFrame.width) < 0.5,
                    "sibling folders and files use the same icon gutter (\(folderGlyphFrame) and \(fileGlyphFrame))")
-        // Check the painted chevron, not just the native button's hit area.
-        let bounds = tree.convert(disclose.bounds, from: disclose)
-        let bitmap = try require(tree.bitmapImageRepForCachingDisplay(in: bounds), "render the folder disclosure")
-        tree.cacheDisplay(in: bounds, to: bitmap)
-        var columns = IndexSet(), rows = IndexSet()
-        for y in 1..<(bitmap.pixelsHigh - 1) {
-            let background = bitmap.colorAt(x: 0, y: y)?.usingColorSpace(.sRGB)?.redComponent ?? 0
-            for x in 1..<bitmap.pixelsWide {
-                if let ink = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB),
-                   abs(ink.redComponent - background) > 0.12 {
-                    columns.insert(x)
-                    rows.insert(y)
-                }
-            }
-        }
-        let left = try require(columns.first, "the folder disclosure is visible")
-        let right = try require(columns.last, "the folder disclosure has a trailing edge")
-        let scale = CGFloat(bitmap.pixelsWide) / bounds.width
-        let center = CGFloat(left + right + 1) / (2 * scale)
-        let width = CGFloat(right - left + 1) / scale
-        let top = try require(rows.first, "the top of the disclosure")
-        let bottom = try require(rows.last, "the bottom of the disclosure")
-        let centerY = CGFloat(top + bottom + 1) / (2 * scale)
-        try expect(abs(center - bounds.width / 2) <= 0.5 && abs(centerY - bounds.height / 2) <= 0.5 && width < 8,
-                   "the small chevron is centered in its slot (center \(center), \(centerY), width \(width), slot \(bounds.size))")
+        try checkDisclosurePlacement(at: sources, in: tree, expanded: false)
         let folder = try require(tree.item(atRow: sources), "Sources folder item")
         tree.collapseItem(folder)
         tree.selectRowIndexes(IndexSet(integer: sources), byExtendingSelection: false)
@@ -129,6 +105,7 @@ enum WorktreeCheck {
         try press(" ", code: 49, in: tree)
         try expect(tree.isItemExpanded(folder) && document.window.firstResponder === tree,
                    "Space expands a selected folder and keeps tree focus")
+        try checkDisclosurePlacement(at: sources, in: tree, expanded: true)
         try press(" ", code: 49, in: tree)
         try expect(!tree.isItemExpanded(folder) && document.window.firstResponder === tree &&
                    document.fileURL?.lastPathComponent == "README.md",
@@ -998,7 +975,7 @@ enum WorktreeCheck {
             $0.owner === tree && $0.options.contains([.cursorUpdate, .activeInKeyWindow, .inVisibleRect])
         }, "native cursor refreshes reach the outline while it tracks the disclosure click")
         let hoveredDisclosure = try disclosure(at: 0, in: tree)
-        let glyph = try require(hoveredDisclosure.subviews.compactMap { $0 as? NSImageView }.first, "rotating disclosure glyph")
+        let glyph = try disclosureGlyph(in: hoveredDisclosure)
         let hover = hoveredDisclosure.convert(NSPoint(x: hoveredDisclosure.bounds.midX, y: hoveredDisclosure.bounds.midY), to: nil)
         var cursorImages: [NSCursor] = []
         let cursorTracking = EditApplication.ClickCursorTracking(currentCursor: { cursorImages.last ?? .arrow },
@@ -1253,8 +1230,53 @@ enum WorktreeCheck {
         try checkName("when the new text and title first appear")
     }
 
+    private static func disclosureGlyph(in button: NSButton) throws -> NSImageView {
+        let contents = button.subviews + button.subviews.flatMap(\.subviews)
+        return try require(contents.compactMap { $0 as? NSImageView }.first, "the disclosure glyph")
+    }
+
+    private static func checkDisclosurePlacement(at row: Int, in tree: NSOutlineView, expanded: Bool) throws {
+        tree.window?.layoutIfNeeded()
+        let button = try disclosure(at: row, in: tree)
+        let glyph = try disclosureGlyph(in: button)
+        let slot = button.convert(button.bounds, to: tree)
+        let bounds = tree.rect(ofRow: row)
+        func capture() throws -> NSBitmapImageRep {
+            let bitmap = try require(tree.bitmapImageRepForCachingDisplay(in: bounds), "render the folder row")
+            tree.cacheDisplay(in: bounds, to: bitmap)
+            return bitmap
+        }
+        // Subtract the same row without its glyph so the selection and filename cannot be mistaken for ink.
+        let painted = try capture()
+        glyph.isHidden = true
+        defer { glyph.isHidden = false }
+        let background = try capture()
+        var columns = IndexSet(), rows = IndexSet()
+        for y in 0..<painted.pixelsHigh {
+            for x in 0..<painted.pixelsWide {
+                if let ink = painted.colorAt(x: x, y: y)?.usingColorSpace(.sRGB),
+                   let base = background.colorAt(x: x, y: y)?.usingColorSpace(.sRGB),
+                   abs(ink.redComponent - base.redComponent) > 0.12 {
+                    columns.insert(x)
+                    rows.insert(y)
+                }
+            }
+        }
+        guard let left = columns.first, let right = columns.last, let top = rows.first, let bottom = rows.last else {
+            throw Failure("find the painted disclosure on the folder row")
+        }
+        let scale = CGFloat(painted.pixelsWide) / bounds.width
+        let centerX = bounds.minX + CGFloat(left + right + 1) / (2 * scale)
+        let centerY = CGFloat(top + bottom + 1) / (2 * scale)
+        let width = CGFloat(right - left + 1) / scale
+        let height = CGFloat(bottom - top + 1) / scale
+        try expect(abs(centerX - slot.midX) <= 0.5 && abs(centerY - bounds.height / 2) <= 0.5 &&
+                   (expanded ? height < width && height < 8 : width < height && width < 8),
+                   "center the painted \(expanded ? "open" : "closed") disclosure on its row (ink center \(centerX), \(centerY), slot \(slot), size \(width) × \(height))")
+    }
+
     private static func checkDisclosureStyle(_ button: NSButton) throws {
-        let glyph = try require(button.subviews.compactMap { $0 as? NSImageView }.first, "the disclosure glyph")
+        let glyph = try disclosureGlyph(in: button)
         try expect(glyph.image?.isTemplate == false, "disclosure keeps its assigned color through contextual menus")
     }
 
