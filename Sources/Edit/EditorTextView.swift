@@ -2060,28 +2060,34 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
             return
         }
         let location = selectedRange().location
-        var newLine = NSRect.zero
+        let line: NSRect?
         if jjInlineDiff?.hasProjectedCaret == true {
-            if let line = jjInlineDiff?.projectedCaretRect {
-                newLine = NSRect(x: bounds.minX, y: line.minY, width: bounds.width, height: line.height)
-            }
+            line = jjInlineDiff?.projectedCaretRect
         } else if caretIsNearViewport(location) {
-            if let line = currentLineBounds(at: location) {
-                newLine = NSRect(x: bounds.minX, y: line.minY, width: bounds.width, height: line.height)
-            } else if textStorage?.length == 0, let paragraph = defaultParagraphStyle {
-                newLine = NSRect(x: bounds.minX, y: textContainerOrigin.y, width: bounds.width,
-                                 height: paragraph.minimumLineHeight)
-            }
+            line = currentLineBounds(at: location) ?? emptyLineBounds
+        } else {
+            line = nil
         }
-        setCurrentLine(newLine)
+        setCurrentLine(line ?? .zero)
     }
 
-    private func setCurrentLine(_ newLine: NSRect) {
-        // Moving one layer keeps old line backgrounds out of the text view's scrolling tiles.
-        if currentLineHighlight.frame != newLine {
-            currentLineHighlight.frame = newLine
-            invalidateOverscrollBackground()
-        }
+    private var emptyLineBounds: NSRect? {
+        guard textStorage?.length == 0, let paragraph = defaultParagraphStyle else { return nil }
+        return NSRect(x: 0, y: textContainerOrigin.y, width: 0, height: paragraph.minimumLineHeight)
+    }
+
+    private func setCurrentLine(_ line: NSRect) {
+        // The clip can slide before TextKit resizes its document. Keep a continuous
+        // layer across both overscroll margins and let the clip trim it.
+        let margin = enclosingScrollView?.contentView.bounds.width ?? 0
+        let frame = line.height > 0
+            ? NSRect(x: bounds.minX - margin, y: line.minY, width: bounds.width + 2 * margin, height: line.height)
+            : .zero
+        if currentLineHighlight.frame != frame { currentLineHighlight.frame = frame }
+    }
+
+    fileprivate func resizeCurrentLine() {
+        if currentLineHighlight.frame.height > 0 { setCurrentLine(currentLineHighlight.frame) }
     }
 
     func invalidateOverscrollBackground() {
@@ -2092,10 +2098,6 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
         jjInlineDiff?.drawBackground(in: dirtyRect, includesText: false)
         jjConflictDecorations?.draw(in: dirtyRect, includesDetails: false)
         drawDiagnosticBackground(in: dirtyRect)
-        let line = currentLineHighlight.frame
-        let band = NSRect(x: dirtyRect.minX, y: line.minY, width: dirtyRect.width, height: line.height)
-        CurrentLineHighlight.color.setFill()
-        band.intersection(dirtyRect).fill()
         drawSelectionContinuation(in: dirtyRect)
     }
 
@@ -2583,6 +2585,7 @@ private final class EditorScrollView: NSScrollView {
 
     fileprivate func refreshScrollDecorations() {
         guard let editor = documentView as? EditorTextView else { return }
+        editor.resizeCurrentLine()
         if editor.hasTextForeground { editor.refreshTextForeground() }
         if editor.renameRange != nil { editor.requestLineRefresh() }
         editor.jjDecorations?.layout(in: self)

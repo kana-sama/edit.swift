@@ -212,8 +212,9 @@ enum SidePanelsCheck {
         window.appearance = NSAppearance(named: .darkAqua)
         window.setFrame(NSRect(x: -12_000, y: -12_000, width: 1200, height: 700), display: false)
         window.orderBack(nil)
-        document.editor.insertText(String(repeating: "Source text underneath the document header\n", count: 100),
-                                   replacementRange: NSRange(location: 0, length: 0))
+        let row = "Short line\n"
+        let editor = document.editor
+        editor.string = String(repeating: row, count: 100)
         window.layoutIfNeeded()
         document.scrollView.scrollToVisibleContentOrigin(NSPoint(x: 0, y: 140))
         func click(_ id: NSToolbarItem.Identifier) throws {
@@ -270,12 +271,44 @@ enum SidePanelsCheck {
         }
         try await Task.sleep(for: .milliseconds(290))
         try checkGlass("with both panels open")
+        editor.simulateKeyWindowForCheck = true
+        func focusLine() async throws {
+            document.focusContent()
+            editor.setSelectedRange(NSRange(location: row.utf16.count * 19, length: 0))
+            document.scrollView.scrollToVisibleContentOrigin(NSPoint(x: 0, y: 140))
+            editor.textLayoutManager?.textViewportLayoutController.layoutViewport()
+            editor.refreshCurrentLine()
+            try await Task.sleep(for: .milliseconds(60))
+        }
+        func checkLine() throws {
+            let clip = document.scrollView.contentView
+            guard editor.hasBufferFocus, let line = editor.laidOutLineBounds(at: editor.selectedRange().location) else {
+                throw Failure("Locate the active row during the sidebar slide.")
+            }
+            let y = Int(clip.convert(line, from: editor).midY - clip.bounds.minY)
+            let frame = try EditorCheck.liveViewportBitmap(in: clip)
+            for x in stride(from: frame.pixelsWide / 2, to: frame.pixelsWide - 18, by: 8) {
+                guard frame.colorAt(x: x, y: y) != frame.colorAt(x: x, y: y + Int(line.height)) else {
+                    throw Failure("Keep the active line painted through the inspector at \(x) of \(frame.pixelsWide), y \(y).")
+                }
+            }
+        }
         for (toggle, step) in [(left, "with only the inspector open"), (left, "after opening the left sidebar last"),
                                (right, "with only the left sidebar open again"), (left, "with both panels closed"),
                                (right, "after opening the inspector first"), (left, "after adding the sidebar")] {
+            if toggle == left { try await focusLine() }
             try click(toggle)
             try checkGlass("on the first frame \(step)")
-            try await Task.sleep(for: .milliseconds(370))
+            if toggle == left {
+                for _ in 0..<12 {
+                    try await Task.sleep(for: .milliseconds(20))
+                    try checkLine()
+                }
+                try await Task.sleep(for: .milliseconds(130))
+                try checkLine()
+            } else {
+                try await Task.sleep(for: .milliseconds(370))
+            }
             try checkGlass(step)
         }
         print("Document header backing opacity: \(reference.alpha), maximum change: \(maximumDelta).")
