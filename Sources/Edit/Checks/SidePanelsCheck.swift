@@ -8,6 +8,7 @@ enum SidePanelsCheck {
     }
 
     static func run(in app: Edit) async throws {
+        try await checkDocumentHeaderGlass(in: app)
         let document = app.makeDocument()
         let window = document.window
         defer { window.close() }
@@ -202,5 +203,81 @@ enum SidePanelsCheck {
                   "Restore the old docks as one visible inspector.")
         try check(current?.panel.spaces.map(\.id) == [trailing.id, bottom.id] && current?.panel.selectedSpace == bottom.id,
                   "Keep both layouts and select the previously visible space.")
+    }
+
+    private static func checkDocumentHeaderGlass(in app: Edit) async throws {
+        let document = app.makeDocument()
+        let window = document.window
+        defer { window.close() }
+        window.appearance = NSAppearance(named: .darkAqua)
+        window.setFrame(NSRect(x: -12_000, y: -12_000, width: 1200, height: 700), display: false)
+        window.orderBack(nil)
+        document.editor.insertText(String(repeating: "Source text underneath the document header\n", count: 100),
+                                   replacementRange: NSRange(location: 0, length: 0))
+        window.layoutIfNeeded()
+        document.scrollView.scrollToVisibleContentOrigin(NSPoint(x: 0, y: 140))
+        func click(_ id: NSToolbarItem.Identifier) throws {
+            guard let controls = window.toolbar?.items.first(where: { $0.itemIdentifier == id })?.view as? PanelToolbarControls,
+                  controls.toggle.sendAction(controls.toggle.action, to: controls.toggle.target) else {
+                throw Failure("Click the pinned panel control.")
+            }
+        }
+        func backdrop() throws -> (view: NSView, alpha: CGFloat) {
+            guard let root = window.contentView?.superview else { throw Failure("Find the document window frame.") }
+            let point = NSPoint(x: root.bounds.midX, y: (root.bounds.maxY + window.contentLayoutRect.maxY) / 2)
+            // The window is transparent for isolation. Sample AppKit's own titlebar backing
+            // separately from window opacity and the document behind it.
+            func backgrounds(in view: NSView) -> [NSView] {
+                guard !view.isHiddenOrHasHiddenAncestor, view.convert(view.bounds, to: nil).contains(point) else { return [] }
+                if NSStringFromClass(type(of: view)) == "NSTitlebarBackgroundView" { return [view] }
+                return view.subviews.flatMap { backgrounds(in: $0) }
+            }
+            let matches = backgrounds(in: root)
+            guard matches.count == 1, let view = matches.first else {
+                throw Failure("Use one background above the middle of the editor (found \(matches.count)).")
+            }
+            let local = view.convert(point, from: nil)
+            let sample = NSRect(x: local.x - 1, y: local.y - 1, width: 2, height: 2)
+            guard let bitmap = view.bitmapImageRepForCachingDisplay(in: sample) else {
+                throw Failure("Capture the native document header material.")
+            }
+            view.cacheDisplay(in: sample, to: bitmap)
+            guard let pixel = bitmap.colorAt(x: bitmap.pixelsWide / 2, y: bitmap.pixelsHigh / 2) else {
+                throw Failure("Read the native document header opacity.")
+            }
+            return (view, pixel.alphaComponent)
+        }
+        let left = DocumentTitleBar.leftPanelItemIdentifier
+        let right = DocumentTitleBar.rightPanelItemIdentifier
+        try click(left)
+        try await Task.sleep(for: .milliseconds(370))
+        let reference = try backdrop()
+        var maximumDelta: CGFloat = 0
+
+        func checkGlass(_ step: String) throws {
+            let current = try backdrop()
+            maximumDelta = max(maximumDelta, abs(current.alpha - reference.alpha))
+            guard maximumDelta <= 0.04, current.view === reference.view else {
+                throw Failure("Keep the same material above the editor \(step) (opacity \(reference.alpha) → \(current.alpha)).")
+            }
+        }
+
+        try click(right)
+        try checkGlass("on the first inspector open frame")
+        for _ in 0..<6 {
+            try await Task.sleep(for: .milliseconds(16))
+            try checkGlass("while the inspector slides in")
+        }
+        try await Task.sleep(for: .milliseconds(290))
+        try checkGlass("with both panels open")
+        for (toggle, step) in [(left, "with only the inspector open"), (left, "after opening the left sidebar last"),
+                               (right, "with only the left sidebar open again"), (left, "with both panels closed"),
+                               (right, "after opening the inspector first"), (left, "after adding the sidebar")] {
+            try click(toggle)
+            try checkGlass("on the first frame \(step)")
+            try await Task.sleep(for: .milliseconds(370))
+            try checkGlass(step)
+        }
+        print("Document header backing opacity: \(reference.alpha), maximum change: \(maximumDelta).")
     }
 }

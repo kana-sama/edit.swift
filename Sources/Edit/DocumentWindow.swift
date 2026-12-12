@@ -92,7 +92,7 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
     let scrollView: NSScrollView
     let editorContentView: NSView
     let documentSplitView = DocumentPanelSplitView(frame: .zero)
-    private var documentSplit: NSSplitViewController?
+    private let documentSplit = NSSplitViewController()
     private var terminalPanel: TerminalPanel?
     private(set) lazy var leanInfoview = DocumentLeanInfoview(document: self, preferences: app.leanGoalPreferences)
     private var openedLeanScopes: Set<URL> = []
@@ -105,8 +105,7 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
     private var restoringPanelLayout = false
     private var inspectorTransition = 0
     private var clearCollapsingFrameFocus: (() -> Void)?
-    private var terminalSidebar: NSSplitViewItem?
-    private var terminalSidebarPanelConstraints: [NSLayoutConstraint] = []
+    private let terminalSidebar = makeTerminalSidebar()
     private var terminalSidebarWidth = TerminalDockSizes().rightWidth
     private var pendingPanelFocus: Bool?
     var isTerminalVisible: Bool { isTerminalDockedRight && terminalPanel?.hasVisibleTerminal == true }
@@ -543,6 +542,7 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
         }
         window.contentView = editorContentView
         pinToEditorContent(scrollView)
+        installDocumentSplit()
         window.toolbarStyle = .unifiedCompact
         window.toolbar = titleBar.toolbar
         window.trackTitlebarPointer()
@@ -591,34 +591,29 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
         }
     }
 
-    func installDocumentSplit() -> NSSplitViewController {
-        if let documentSplit { return documentSplit }
+    private func installDocumentSplit() {
         let size = window.contentView?.bounds.size ?? window.contentLayoutRect.size
         let frame = window.frame
-        let responder = window.firstResponder as? NSView
         let editor = NSViewController()
         editor.view = editorContentView
         let editorItem = NSSplitViewItem(viewController: editor)
         editorItem.automaticallyAdjustsSafeAreaInsets = true
         editorItem.minimumThickness = Self.minimumEditorWidth
-        let split = NSSplitViewController()
+        let split = documentSplit
         documentSplitView.isVertical = true
         documentSplitView.dividerStyle = .thin
         documentSplitView.onDividerChange = { [weak self] in self?.scheduleWorkspacePanelSave() }
         split.splitView = documentSplitView
+        // Give the toolbar both dividers up front. Each pane loads its content on demand.
         split.addSplitViewItem(editorItem)
+        sidebar.install(in: split)
+        split.addSplitViewItem(terminalSidebar)
         split.view.setFrameSize(size)
         window.contentViewController = split
         if window.frame != frame { window.setFrame(frame, display: window.isVisible) }
-        window.initialFirstResponder = contentResponder
-        if let responder, responder.window === window { window.makeFirstResponder(responder) }
-        documentSplit = split
-        NotificationCenter.default.addObserver(self, selector: #selector(documentSplitDidResize(_:)),
-                                               name: NSSplitView.didResizeSubviewsNotification, object: documentSplitView)
-        return split
     }
 
-    var isTerminalDockedRight: Bool { terminalSidebar?.isCollapsed == false }
+    var isTerminalDockedRight: Bool { !terminalSidebar.isCollapsed }
 
     func isPanelVisible(_ dock: TerminalDock) -> Bool { dock == .right && isTerminalDockedRight }
 
@@ -808,7 +803,6 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
         }
         let panel = preparePanel(restoring: state, liveTerminals: liveTerminals)
         pendingPanelFocus = state.isVisible ? state.wasFocused : nil
-        if pendingFullScreen && state.isVisible { _ = installDocumentSplit() }
         restoreVisiblePanelsIfReady()
         panel.startSavedShells()
     }
@@ -887,13 +881,14 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
 
     private func showPanel(_ panel: TerminalPanel, animated: Bool = false) {
         guard !isTerminalDockedRight else { return }
-        let sliding = animated && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-        if terminalSidebar == nil {
-            preserveEditorViewport { installTerminalSidebar(panel, initiallyCollapsed: sliding) }
+        if panel.view.superview == nil {
+            mountTerminalPanel(panel)
+            terminalSidebar.preferredThicknessFraction = min(0.75, terminalSidebarWidth / max(documentSplitView.bounds.width, 1))
         }
-        guard let item = terminalSidebar else { return }
         panel.setVisible(true)
-        setInspectorCollapsed(false, item: item, animated: sliding)
+        setInspectorCollapsed(false, animated: animated)
+        // AppKit reapplies a preferred fraction when entering full screen.
+        terminalSidebar.preferredThicknessFraction = NSSplitViewItem.unspecifiedDimension
         scheduleWorkspacePanelSave()
     }
 
@@ -930,8 +925,7 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
         }
     }
 
-    private func installTerminalSidebar(_ panel: TerminalPanel, initiallyCollapsed: Bool) {
-        let split = installDocumentSplit()
+    private static func makeTerminalSidebar() -> NSSplitViewItem {
         let controller = NSViewController()
         let host = NSView()
         host.clipsToBounds = true
@@ -943,38 +937,29 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
         item.collapseBehavior = .preferResizingSiblingsWithFixedSplitView
         item.minimumThickness = Self.minimumTerminalSidebarWidth
         item.maximumThickness = NSSplitViewItem.unspecifiedDimension
-        item.preferredThicknessFraction = min(0.75, terminalSidebarWidth / max(documentSplitView.bounds.width, 1))
+        item.isCollapsed = true
+        return item
+    }
 
-        terminalSidebar = item
-        split.addSplitViewItem(item)
+    private func mountTerminalPanel(_ panel: TerminalPanel) {
+        let host = terminalSidebar.viewController.view
         host.addSubview(panel.view)
         panel.view.translatesAutoresizingMaskIntoConstraints = false
-        terminalSidebarPanelConstraints = [
+        NSLayoutConstraint.activate([
             panel.view.leadingAnchor.constraint(equalTo: host.leadingAnchor),
             panel.view.trailingAnchor.constraint(equalTo: host.trailingAnchor),
-            panel.view.topAnchor.constraint(equalTo: documentSplitView.safeAreaLayoutGuide.topAnchor),
+            panel.view.topAnchor.constraint(equalTo: host.safeAreaLayoutGuide.topAnchor),
             panel.view.bottomAnchor.constraint(equalTo: host.bottomAnchor),
-        ]
-        NSLayoutConstraint.activate(terminalSidebarPanelConstraints)
-
-        window.layoutIfNeeded()
-        documentSplitView.setPosition(documentSplitView.bounds.maxX - terminalSidebarWidth,
-                                      ofDividerAt: split.splitViewItems.count - 2)
-        // AppKit reapplies a preferred fraction when entering full screen.
-        item.preferredThicknessFraction = NSSplitViewItem.unspecifiedDimension
-        if initiallyCollapsed {
-            item.isCollapsed = true
-            window.layoutIfNeeded()
-        }
+        ])
     }
 
     private var currentTerminalSidebarWidth: CGFloat {
-        guard isTerminalDockedRight, let width = terminalSidebar?.viewController.view.frame.width, width > 0
-        else { return terminalSidebarWidth }
-        return width
+        let width = terminalSidebar.viewController.view.frame.width
+        return isTerminalDockedRight && width > 0 ? width : terminalSidebarWidth
     }
 
-    private func setInspectorCollapsed(_ collapsed: Bool, item: NSSplitViewItem, animated: Bool, restoringContentFocus: Bool = false) {
+    private func setInspectorCollapsed(_ collapsed: Bool, animated: Bool, restoringContentFocus: Bool = false) {
+        let item = terminalSidebar
         inspectorTransition += 1
         let transition = inspectorTransition
         let sliding = animated && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
@@ -987,7 +972,7 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
             if restoringContentFocus && terminalPanel?.containsFrameResponder(window.firstResponder) == true { focusContent() }
         }
         @MainActor func didFinish() {
-            guard collapsed, transition == inspectorTransition, terminalSidebar === item else { return }
+            guard collapsed, transition == inspectorTransition else { return }
             terminalPanel?.setVisible(false)
             titleBar.setTerminalDocked(false)
             clearCollapsingFrameFocus?()
@@ -998,9 +983,9 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
         } else {
             preserveEditorViewport {
                 item.isCollapsed = collapsed
-                if !collapsed, let split = documentSplit {
+                if !collapsed {
                     documentSplitView.setPosition(documentSplitView.bounds.maxX - terminalSidebarWidth,
-                                                  ofDividerAt: split.splitViewItems.count - 2)
+                                                  ofDividerAt: documentSplit.splitViewItems.count - 2)
                 }
             }
             didFinish()
@@ -1009,30 +994,18 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
         titleBar.updatePanelButtons()
     }
 
-    @objc private func documentSplitDidResize(_ notification: Notification) {
-        guard terminalSidebar != nil else { return }
-        titleBar.resize()
-    }
-
     private func detachRightPanel() {
-        guard let terminalSidebar else { return }
+        inspectorTransition += 1
         clearCollapsingFrameFocus?()
         clearCollapsingFrameFocus = nil
-        let width = currentTerminalSidebarWidth
-        if width > 0 { terminalSidebarWidth = width }
         titleBar.setTerminalDocked(false)
-        NSLayoutConstraint.deactivate(terminalSidebarPanelConstraints)
-        terminalSidebarPanelConstraints.removeAll()
         terminalPanel?.view.removeFromSuperview()
-        self.terminalSidebar = nil
-        documentSplit?.removeSplitViewItem(terminalSidebar)
-        titleBar.resize()
     }
 
     private func hidePanel(animated: Bool = false, restoringContentFocus: Bool = true) {
-        guard isTerminalDockedRight, let item = terminalSidebar else { return }
+        guard isTerminalDockedRight else { return }
         terminalSidebarWidth = currentTerminalSidebarWidth
-        setInspectorCollapsed(true, item: item, animated: animated, restoringContentFocus: restoringContentFocus)
+        setInspectorCollapsed(true, animated: animated, restoringContentFocus: restoringContentFocus)
         scheduleWorkspacePanelSave()
     }
 

@@ -179,7 +179,6 @@ final class DocumentSidebar: NSObject, NSMenuDelegate {
     private var animateToolbarToggle = false
     private var pendingToolbarHide: UUID?
     private var splitView: NSSplitView { document.documentSplitView }
-    private var installed = false
     private weak var sidebarHeader: SidebarMenuItem?
     private weak var focusBeforeSidebar: NSView?
     private(set) var rememberedMode: SidebarMode?
@@ -639,27 +638,19 @@ final class DocumentSidebar: NSObject, NSMenuDelegate {
         item.state = enabled ? .on : .off
     }
 
-    private func installIfNeeded() {
-        guard !installed else { return }
-        let window = document.window
-        let split = document.installDocumentSplit()
+    func install(in split: NSSplitViewController) {
         item.minimumThickness = Self.minimumWidth
         item.allowsFullHeightLayout = true
         item.maximumThickness = Self.maximumWidth
         item.canCollapse = true
         item.collapseBehavior = .preferResizingSiblingsWithFixedSplitView
-        item.preferredThicknessFraction = min(0.7, CGFloat(width) / max(splitView.bounds.width, 1))
         item.isCollapsed = true
         split.insertSplitViewItem(item, at: 0)
-        document.titleBar.installSidebar(self)
-        window.initialFirstResponder = document.contentResponder
         NotificationCenter.default.addObserver(self, selector: #selector(splitResized(_:)),
                                                name: NSSplitView.didResizeSubviewsNotification, object: split.splitView)
-        installed = true
     }
 
     @objc private func splitResized(_ notification: Notification) {
-        guard installed else { return }
         document.titleBar.resize()
         setVisible(!item.isCollapsed)
         let currentWidth = controller.view.frame.width
@@ -677,7 +668,7 @@ final class DocumentSidebar: NSObject, NSMenuDelegate {
     }
 
     private var focusIsInSidebar: Bool {
-        guard installed, let view = document.window.firstResponder as? NSView else { return false }
+        guard let view = document.window.firstResponder as? NSView else { return false }
         return view.isDescendant(of: controller.view)
     }
 
@@ -685,8 +676,7 @@ final class DocumentSidebar: NSObject, NSMenuDelegate {
         let window = document.window
         let responder = window.firstResponder
         let desiredWidth = max(width, Self.minimumWidth)
-        let needsOpening = !installed || !isVisible || item.isCollapsed
-        PanelLayout.withoutAnimation { installIfNeeded() }
+        let needsOpening = !isVisible || item.isCollapsed
         setVisible(true)
         if needsOpening {
             item.preferredThicknessFraction = min(0.7, CGFloat(desiredWidth) / max(splitView.bounds.width, 1))
@@ -702,7 +692,7 @@ final class DocumentSidebar: NSObject, NSMenuDelegate {
     }
 
     private func hide() {
-        guard installed && isVisible else { return }
+        guard isVisible else { return }
         if focusIsInSidebar { returnFocus() }
         setVisible(false)
         worktree?.setActive(false)

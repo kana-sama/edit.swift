@@ -538,7 +538,9 @@ enum FindCheck {
         let firstTable = try require(descendant(of: restored[0].window.contentView, type: SidebarActionResultTable.self),
                                      "the first sidebar reopens visibly")
         try await waitUntil("the first window reruns its case-insensitive query") { firstTable.numberOfRows == 2 }
-        try expect(restored[1].window.contentViewController as? NSSplitViewController == nil && restored[1].canPerformFind(.next),
+        let split = restored[1].window.contentViewController as? NSSplitViewController
+        try expect(!restored[1].isSidebarVisible && split?.splitViewItems.first?.isCollapsed == true &&
+                   restored[1].canPerformFind(.next),
                    "the second sidebar stays hidden and still has its own query")
         restored[1].performFind(.toggleSidebar)
         try expect(restored[1].isSidebarVisible && restored[1].sidebarMode == .search,

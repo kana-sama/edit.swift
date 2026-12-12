@@ -22,7 +22,7 @@ enum HeaderCheck {
               left.window === window, right.window === window else { throw Failure("measure the two pinned panel controls") }
         // An open sidebar or inspector provides its own toolbar space for its pinned control.
         let sidebarOpen = !left.content.isHiddenOrHasHiddenAncestor
-        let inspectorOpen = items.contains { $0.itemIdentifier == .inspectorTrackingSeparator }
+        let inspectorOpen = !right.content.isHiddenOrHasHiddenAncestor
         let leftSlot = sidebarOpen ? 0 : left.toggle.bounds.width + 8
         return ceil(leftSlot + (inspectorOpen ? 0 : right.toggle.bounds.width))
     }
@@ -111,7 +111,7 @@ enum HeaderCheck {
             let center = NSPoint(x: view.bounds.midX, y: view.bounds.midY)
             let hit = frameView.hitTest(view.convert(center, to: frameView.superview))
             try expect(hit === view || hit?.isDescendant(of: view) == true,
-                       "AppKit routes pointer events to the visible part of the title")
+                       "AppKit routes pointer events to the visible part of the title (\(type(of: view)), hit \(hit.map { String(describing: type(of: $0)) } ?? "none"))")
         }
         let primaryMenu = document.titleBar.agentContextMenu
         try titleClick(folderTitle, in: document.window)

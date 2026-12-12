@@ -33,7 +33,6 @@ final class DocumentTitleBar: NSObject, NSToolbarDelegate {
     private(set) var errorNavigation: DiagnosticErrorNavigation?
     private var diagnosticNavigationHidden = false
     private weak var conflictControls: JJConflictPanel?
-    private weak var sidebar: DocumentSidebar?
     private var sidebarHeaderVisible = false
     private var terminalDocked = false
     private weak var leftHeader: PanelToolbarControls?
@@ -63,12 +62,6 @@ final class DocumentTitleBar: NSObject, NSToolbarDelegate {
         return toolbar
     }
 
-    func installSidebar(_ sidebar: DocumentSidebar) {
-        self.sidebar = sidebar
-        guard !toolbar.items.contains(where: { $0.itemIdentifier == .sidebarTrackingSeparator }) else { return }
-        toolbar.insertItem(withItemIdentifier: .sidebarTrackingSeparator, at: 1)
-    }
-
     func setSidebarHeaderVisible(_ visible: Bool) {
         updatePanelButtons()
         guard sidebarHeaderVisible != visible else { return }
@@ -81,12 +74,6 @@ final class DocumentTitleBar: NSObject, NSToolbarDelegate {
         guard terminalDocked != docked else { return }
         terminalDocked = docked
         updateItems {
-            guard let right = toolbar.items.firstIndex(where: { $0.itemIdentifier == Self.rightPanelItemIdentifier }) else { return }
-            if docked {
-                toolbar.insertItem(withItemIdentifier: .inspectorTrackingSeparator, at: right)
-            } else {
-                toolbar.removeItem(identifier: .inspectorTrackingSeparator)
-            }
             rightHeader?.setExpanded(docked)
             fitLabels()
         }
@@ -120,12 +107,11 @@ final class DocumentTitleBar: NSObject, NSToolbarDelegate {
     }
 
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        let leading: [NSToolbarItem.Identifier] = sidebar == nil ? [] : [.sidebarTrackingSeparator]
-        let trailing: [NSToolbarItem.Identifier] = terminalDocked ? [.inspectorTrackingSeparator] : []
         let conflicts = conflictControls == nil ? [] : [Self.conflictsItemIdentifier]
         let errors = errorNavigation == nil || diagnosticNavigationHidden ? [] : [Self.diagnosticErrorsItemIdentifier]
-        return [Self.leftPanelItemIdentifier] + leading + [Self.fileItemIdentifier, .flexibleSpace] + errors + conflicts +
-            [Self.languageServerItemIdentifier] + trailing + [Self.rightPanelItemIdentifier]
+        // Changing the tracking separators rebuilds AppKit's titlebar backgrounds.
+        return [Self.leftPanelItemIdentifier, .sidebarTrackingSeparator, Self.fileItemIdentifier, .flexibleSpace] + errors + conflicts +
+            [Self.languageServerItemIdentifier, .inspectorTrackingSeparator, Self.rightPanelItemIdentifier]
     }
 
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
