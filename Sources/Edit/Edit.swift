@@ -119,7 +119,6 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
     private weak var insertLineAboveItem: NSMenuItem?
     private weak var leanInfoviewItem: NSMenuItem?
     private weak var focusJujutsuItem: NSMenuItem?
-    private weak var findPreviousItem: NSMenuItem?
     private var controlPanel: ControlPanel?
     private var pickedWindowFocusGeneration: UInt64 = 0
     private var windowEventMonitor: Any?
@@ -473,7 +472,7 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
                 item.isEnabled = canRunEditorActions
             }
         }
-        if menu === focusJujutsuItem?.menu || menu === findPreviousItem?.menu { updateJujutsuShortcut() }
+        if menu === focusJujutsuItem?.menu { updateJujutsuShortcut() }
         guard let recentMenu, menu === recentMenu || menu === recentMenu.supermenu else { return }
         let files = Array(recentFiles.entries(in: activeDocument?.folderURL).prefix(10))
         let worktrees = Array(recentFiles.worktrees.prefix(10))
@@ -923,11 +922,8 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
         let document = activeDocument
         let inWorkspace = document?.hasJujutsuWorkspace == true
         document?.recheckJujutsuSidebar(available: inWorkspace)
-        // Keep Find Previous on the same shortcut in windows where Jujutsu is unavailable.
         focusJujutsuItem?.keyEquivalent = inWorkspace ? "g" : ""
         focusJujutsuItem?.keyEquivalentModifierMask = [.command, .shift]
-        findPreviousItem?.keyEquivalent = inWorkspace ? "" : "g"
-        findPreviousItem?.keyEquivalentModifierMask = [.command, .shift]
     }
 
     private func focusSidebar(_ mode: SidebarMode) {
@@ -2006,9 +2002,7 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
         edit.addCommand("Find in Workspace", #selector(openWorkspaceFind(_:)), "f", [.command, .shift]).target = self
         edit.addCommand("Replace…", #selector(openReplace(_:)), "f", [.command, .option]).target = self
         edit.addCommand("Find Next", #selector(findNext(_:)), "g").target = self
-        let previousItem = edit.addCommand("Find Previous", #selector(findPrevious(_:)), "g", [.command, .shift])
-        previousItem.target = self
-        findPreviousItem = previousItem
+        edit.addCommand("Find Previous", #selector(findPrevious(_:))).target = self
         edit.addItem(.separator())
 
         let lines = NSMenu(title: "Lines")

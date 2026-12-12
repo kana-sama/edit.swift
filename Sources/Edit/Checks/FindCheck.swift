@@ -143,6 +143,10 @@ enum FindCheck {
         let undo = try require(input.undoManager, "the overlay has query Undo")
         try expect(undo !== editor.undoManager, "the overlay owns its query Undo history")
         try await waitUntil("initial active match and count") { status("1 of 3") }
+        let jujutsu = try event(5, "G", [.command, .shift])
+        try expect(app.routeWindowEvent(jujutsu) != nil && !menu.performKeyEquivalent(with: jujutsu) &&
+                   editor.selectedRange() == first && status("1 of 3"),
+                   "leave Shift-Command-G to Jujutsu even with an active search")
         let controls = try ["Match Case", "Whole Word", "Regular Expression", "Previous Match", "Next Match",
                             "Open in Sidebar", "Close Find"].map { try button($0) }
         func frames() -> [NSRect] {

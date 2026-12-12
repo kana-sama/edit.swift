@@ -66,7 +66,8 @@ enum SourceControlCheck {
                                              charactersIgnoringModifiers: "g", isARepeat: false, keyCode: 5) else {
             throw Failure("find the Focus Jujutsu command and its shortcut")
         }
-        try expect(!app.validateUserInterfaceItem(focus), "disable Focus Jujutsu without an open folder")
+        try expect(!app.validateUserInterfaceItem(focus) && previous.keyEquivalent.isEmpty,
+                   "leave Shift-Command-G unassigned without an open folder")
         _ = try await app.openFile(nested, in: document)
         try expect(app.validateUserInterfaceItem(focus) && focus.keyEquivalent == "g" &&
                    focus.keyEquivalentModifierMask == [.command, .shift] && previous.keyEquivalent.isEmpty,
@@ -271,8 +272,8 @@ enum SourceControlCheck {
         document.setFolder(plain)
         try expect(document.isSidebarVisible && document.sidebarMode == .worktree && sidebarMenu.menu.item(withTitle: "Jujutsu")?.isEnabled == false,
                    "leave Jujutsu and disable its switcher item when leaving the workspace")
-        try expect(!app.validateUserInterfaceItem(focus) && focus.keyEquivalent.isEmpty && previous.keyEquivalent == "g",
-                   "restore the Find Previous shortcut outside the workspace")
+        try expect(!app.validateUserInterfaceItem(focus) && focus.keyEquivalent.isEmpty && previous.keyEquivalent.isEmpty,
+                   "keep Shift-Command-G reserved for Jujutsu after leaving the workspace")
         app.focusJujutsu(nil)
         try expect(document.sidebarMode == .worktree, "ignore a direct focus command outside a workspace")
         try await checkImmutableActivation(executable: executable, workspace: workspace, changeID: history.changeID, file: file)
