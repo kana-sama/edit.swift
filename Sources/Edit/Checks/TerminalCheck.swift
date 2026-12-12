@@ -877,6 +877,7 @@ enum TerminalCheck {
         let window = document.window
         defer { window.close() }
         window.setFrame(NSRect(x: -10_000, y: -10_600, width: 1024, height: 600), display: false)
+        window.orderBack(nil)
         document.togglePanel(.right)
         document.performFind(.toggleSidebar)
         let split = try require(window.contentViewController as? NSSplitViewController, "find both sidebar edges")
@@ -910,6 +911,41 @@ enum TerminalCheck {
         companion.layoutIfNeeded()
         try expect(companion.isVisible && !NSApp.isActive && document.titleBar.toolbarWindow === companion,
                    "host the toolbar in a transparent, inactive companion window")
+        if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            let mode = try require(toolbar.items.compactMap { $0 as? SidebarMenuItem }.first?.modePicker, "find the detached sidebar title")
+            let spaces = try require(spacesButton(in: companion), "find the detached inspector title")
+            func presentedX(_ view: NSView) -> CGFloat? {
+                guard let layer = view.layer?.presentation(), let root = view.window?.contentView?.superview?.layer?.presentation()
+                else { return nil }
+                return root.convert(layer.bounds, from: layer).minX
+            }
+            for (pane, title, name) in [(sidebar, mode as NSView, "Left"), (inspector, spaces as NSView, "Right")] {
+                let toggle = try panelToggle("Edit.Panel.Toggle" + name, in: companion)
+                let pinned = windowPosition(of: toggle)
+                let openX = windowPosition(of: pane).minX
+                let titleX = windowPosition(of: title).minX
+                for _ in 0..<2 {
+                    try click(at: NSPoint(x: pinned.midX, y: pinned.midY), in: companion)
+                    let end = ContinuousClock.now.advanced(by: .milliseconds(360))
+                    var sawSlide = false
+                    while ContinuousClock.now < end {
+                        if let paneX = presentedX(pane), let actual = presentedX(title), let buttonX = presentedX(toggle) {
+                            let offset = paneX - openX
+                            if abs(offset) > 2 && abs(offset) < pane.bounds.width - 2 {
+                                sawSlide = true
+                                try expect(abs(buttonX - pinned.minX) <= 2, "keep the detached toggle pinned during the slide")
+                                let expected = titleX + offset
+                                if pane === sidebar ? expected + title.bounds.width > pinned.maxX + 3 : expected < pinned.minX - 5 {
+                                    try expect(abs(actual - expected) <= 2, "move the detached title with the visible pane (\(actual), expected \(expected))")
+                                }
+                            }
+                        }
+                        try await Task.sleep(for: .milliseconds(8))
+                    }
+                    try expect(sawSlide, "sample the detached header while its pane moves")
+                }
+            }
+        }
         try await checkInspectorToolbar(in: companion, document: document, panel: panelController(in: inspector))
         document.titleBar.fullScreenTransitionDidFinish()
         let continuation = try require(view("Edit.TitleBar.Dividers", in: companion.contentView?.superview) as? TitleBarDividers,

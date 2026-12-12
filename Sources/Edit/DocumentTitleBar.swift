@@ -110,8 +110,8 @@ final class DocumentTitleBar: NSObject, NSToolbarDelegate {
             update()
             let window = document.window
             window.layoutIfNeeded()
-            if let host = toolbarWindow, host !== window { host.layoutIfNeeded() }
             updateDividerContinuation()
+            if let host = toolbarWindow, host !== window { host.layoutIfNeeded() }
         }
     }
 
@@ -300,7 +300,14 @@ final class DocumentTitleBar: NSObject, NSToolbarDelegate {
 
     func resize() {
         fitLabels()
-        updateDividerContinuation()
+        if let host = toolbarWindow, host !== document.window {
+            PanelLayout.withoutAnimation {
+                updateDividerContinuation()
+                host.layoutIfNeeded()
+            }
+        } else {
+            updateDividerContinuation()
+        }
     }
 
     func fullScreenTransitionDidFinish() {
@@ -359,7 +366,9 @@ final class DocumentTitleBar: NSObject, NSToolbarDelegate {
             let pane = item.viewController.view
             guard pane.window === window, pane.bounds.width > 0 else { return nil }
             guard item.behavior == .sidebar ? sidebarHeaderVisible : item.behavior == .inspector && terminalDocked else { return nil }
-            let bounds = pane.convert(pane.bounds, to: nil)
+            // The split allocates the visible section before it translates the full-width glass content.
+            guard let section = split.splitView.arrangedSubviews.first(where: { $0 === pane || pane.isDescendant(of: $0) }) else { return nil }
+            let bounds = section.convert(section.bounds, to: nil)
             let edge: CGFloat
             let pixelOffset: CGFloat
             // Continue the visible glass edge on the sidebar's side of the gutter.
