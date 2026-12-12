@@ -1,6 +1,6 @@
 # Diagnostic error navigation
 
-When the displayed file has language-server errors, show a compact red control in the document header, beside the change and conflict controls. Place an error symbol, a count, and previous and next arrows on its rounded background. Use the same error publications, displayed ranges and edit remapping as the editor underlines. Warnings and information do not contribute to the count.
+When the displayed file has language-server errors, show a compact red control immediately to the left of the change and conflict navigator, with a six-point gap between the controls. Let the error control take space from the flexible part of the toolbar so the change navigator stays in place as errors appear or clear. Place an error symbol, a count, and previous and next arrows on its rounded background. Use the same error publications, displayed ranges and edit remapping as the editor underlines. Warnings and information do not contribute to the count.
 
 From the primary caret each arrow selects and reveals the nearest error in its direction. Within an error, visit the adjacent error in source order. Allow separate messages with the same underline to be visited individually. Show the current error message in the control’s tooltip. Inside an error show its one-based index and the total. Between errors show the total. Disable each arrow at its respective boundary.
 

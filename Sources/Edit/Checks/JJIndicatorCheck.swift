@@ -149,23 +149,36 @@ enum JJIndicatorCheck {
 
         let selection = editor.selectedRange()
         let viewport = document.scrollView.documentVisibleRect
+        let original = panel.navigation.convert(panel.navigation.bounds, to: nil)
         let word = (editor.string as NSString).range(of: "Row 1\n")
         editor.setDiagnostics([.init(range: word, lineEnd: word.upperBound - 1, message: "Misspelled identifier")])
-        document.window.layoutIfNeeded()
-        let items = document.titleBar.toolbar.items
-        guard let index = items.firstIndex(where: { $0.itemIdentifier == DocumentTitleBar.conflictsItemIdentifier }),
-              items.indices.contains(index + 1), let errors = items[index + 1].view as? DiagnosticErrorNavigation,
-              let host = panel.window, host === errors.window, !errors.isHiddenOrHasHiddenAncestor else {
-            throw Failure("show errors immediately beside conflicts in the same document header")
+        func checkBothNavigators() throws {
+            document.window.layoutIfNeeded()
+            let items = document.titleBar.toolbar.visibleItems ?? []
+            guard let index = items.firstIndex(where: { $0.itemIdentifier == DocumentTitleBar.conflictsItemIdentifier }),
+                  index > 0, items[index - 1].itemIdentifier == DocumentTitleBar.diagnosticErrorsItemIdentifier,
+                  let item = items[index - 1].view, let errors = document.titleBar.errorNavigation,
+                  errors.isDescendant(of: item), let host = panel.window, host === errors.window else {
+                throw Failure("place the error navigator just before the change navigator in the visible toolbar")
+            }
+            let changes = panel.navigation.convert(panel.navigation.bounds, to: nil)
+            let errorRect = errors.convert(errors.bounds, to: nil)
+            try expect(changes.minX - errorRect.maxX >= 4 && abs(changes.midY - errorRect.midY) < 2 &&
+                       errors.visibleRect.width >= errors.intrinsicContentSize.width,
+                       "leave visible space between the error and change badges on the same row")
+            try expect(abs(changes.minX - original.minX) <= 0.5 && document.scrollView.documentVisibleRect == viewport &&
+                       editor.selectedRange() == selection, "keep the change navigator and code stationary when errors appear")
         }
-        let conflictRect = panel.convert(panel.bounds, to: nil)
-        let errorRect = errors.convert(errors.bounds, to: nil)
-        try expect(conflictRect.maxX <= errorRect.minX && abs(conflictRect.midY - errorRect.midY) < 2 &&
-                   errorRect.width >= errors.intrinsicContentSize.width && document.scrollView.documentVisibleRect == viewport &&
-                   editor.selectedRange() == selection, "fit both navigators on one row without moving the code")
+        try checkBothNavigators()
+        // The repository can also publish its first changes after errors have arrived.
+        document.titleBar.setDocumentStatus(revision: nil, conflict: nil)
+        document.titleBar.setDocumentStatus(revision: nil, conflict: panel)
+        try checkBothNavigators()
         editor.setDiagnostics([])
-        try expect(document.conflictPanel === panel && next.isEnabled,
-                   "clearing diagnostics keeps the conflict controls active")
+        document.window.layoutIfNeeded()
+        try expect(document.conflictPanel === panel && next.isEnabled &&
+                   abs(panel.navigation.convert(panel.navigation.bounds, to: nil).minX - original.minX) <= 0.5,
+                   "clearing diagnostics keeps the conflict controls active and in place")
         next.performClick(nil)
         try expect(editor.selectedRange().location == first.range.location && counter.stringValue == "1/2",
                    "jump to the first conflict from above it")

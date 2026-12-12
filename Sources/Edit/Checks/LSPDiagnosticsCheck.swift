@@ -237,9 +237,10 @@ enum LSPDiagnosticsCheck {
         let warning = LSPError(range: early, lineEnd: first.lineEnd, message: "Warning", severity: .warning)
         editor.setCaretSelections([.init(location: 0, length: 0)])
         editor.setDiagnostics([first, duplicate, warning, marker])
-        guard let control = document.titleBar.toolbar.items.first(where: {
-            $0.itemIdentifier == DocumentTitleBar.diagnosticErrorsItemIdentifier
-        })?.view as? DiagnosticErrorNavigation,
+        guard let control = document.titleBar.errorNavigation,
+              let item = document.titleBar.toolbar.items.first(where: {
+                  $0.itemIdentifier == DocumentTitleBar.diagnosticErrorsItemIdentifier
+              })?.view, control.isDescendant(of: item),
               let count = control.contents.subviews.compactMap({ $0 as? NSTextField }).first else {
             throw Failure(detail: "install the error navigator in the document toolbar")
         }
