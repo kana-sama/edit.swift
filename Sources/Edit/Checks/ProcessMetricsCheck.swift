@@ -4,13 +4,19 @@ import AppKit
 enum ProcessMetricsCheck {
     private final class UnorderedPopover: NSPopover {
         private var presented = false
+        private(set) var lastCloseWasAnimated: Bool?
         var onShow: (() -> Void)?
         override var isShown: Bool { presented }
         override func show(relativeTo rect: NSRect, of anchor: NSView, preferredEdge: NSRectEdge) {
             onShow?()
             presented = true
         }
-        override func close() { presented = false }
+        override func close() {
+            delegate?.popoverWillClose?(Notification(name: NSPopover.willCloseNotification, object: self))
+            lastCloseWasAnimated = animates
+            presented = false
+            delegate?.popoverDidClose?(Notification(name: NSPopover.didCloseNotification, object: self))
+        }
     }
 
     private struct Failure: LocalizedError {
@@ -139,8 +145,9 @@ enum ProcessMetricsCheck {
             popover.close()
             anchor.close()
         }
+        let indexing = LSPWorkDoneActivity(title: "Indexing generated workspace modules and their dependencies")
         popover.update([
-            .init(server: .zls, state: .ready, progress: [], enabled: [.stop, .restart], processIdentifier: { serverPID }),
+            .init(server: .zls, state: .ready, progress: [indexing], enabled: [.stop, .restart], processIdentifier: { serverPID }),
             .init(server: .zigAnalyzer, state: .stopped, progress: [], enabled: [.start, .restart]),
             .init(server: .odin, state: .stopped, progress: [], enabled: [.start, .restart]),
         ])
@@ -168,6 +175,38 @@ enum ProcessMetricsCheck {
               let serverName: NSTextField = LanguageServerCheck.statusView("name", in: serverCard),
               let stoppedMemory: NSTextField = LanguageServerCheck.statusView("usage.memory", in: stoppedCard) else {
             throw Failure(message: "Build the grid with Edit first and show CPU and memory values")
+        }
+        let button = popover.button
+        func clickStatusButton() { _ = button.sendAction(button.action, to: button.target) }
+        for dismissFromButton in [true, false] {
+            clickStatusButton()
+            guard native.isShown, popover.isObservingForCheck, monitor.history.isEmpty,
+                  editCPU.stringValue == "—", !anchor.isVisible else {
+                throw Failure(message: "Open immediately on every click while the first sample is pending")
+            }
+            if dismissFromButton { clickStatusButton() } else { native.close() }
+            guard !native.isShown, native.lastCloseWasAnimated == false, !popover.isObservingForCheck else {
+                throw Failure(message: "Finish dismissal before the next click can arrive")
+            }
+        }
+        // Exercise a localized byte count and a multi-core CPU value wider than ordinary readings.
+        serverUsage.update([.init(uptimeNanoseconds: 1, usage: .init(memoryBytes: 1023, cpuPercent: 3200))], pid: serverPID)
+        grid.layoutSubtreeIfNeeded()
+        guard let detail: NSTextField = LanguageServerCheck.statusView("detail", in: serverCard),
+              let memoryTrack = serverMemory.superview,
+              detail.intrinsicContentSize.width > detail.bounds.width,
+              detail.convert(detail.bounds, to: serverCard).maxX < memoryTrack.convert(memoryTrack.bounds, to: serverCard).minX,
+              detail.toolTip?.contains(indexing.title) == true else {
+            throw Failure(message: "Truncate long LSP progress before the memory bar and keep the full status in its tooltip")
+        }
+        for card in popover.cardsForCheck {
+            for key in ["usage.memory", "usage.cpu"] {
+                guard let field: NSTextField = LanguageServerCheck.statusView(key, in: card), let track = field.superview,
+                      abs(track.bounds.width - memoryTrack.bounds.width) < 0.5,
+                      field.bounds.width >= field.intrinsicContentSize.width - 0.5 else {
+                    throw Failure(message: "Fit complete readings in equally wide CPU and memory bars across all cards")
+                }
+            }
         }
 
         func waitForHistory(_ failure: String, until condition: () -> Bool) async throws {
@@ -275,7 +314,6 @@ enum ProcessMetricsCheck {
             throw Failure(message: "Keep previous terminal CPU peaks after the terminal usage drops to zero")
         }
         native.close()
-        popover.popoverDidClose(Notification(name: NSPopover.didCloseNotification, object: native))
         guard !popover.isObservingForCheck, editCPU.stringValue.contains("%") else {
             throw Failure(message: "Stop updating the closed popover and keep its readings")
         }

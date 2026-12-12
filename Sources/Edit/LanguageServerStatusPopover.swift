@@ -29,6 +29,7 @@ final class LanguageServerStatusPopover: NSObject, NSPopoverDelegate {
     var indicator: Indicator? { statusButton.indicator }
     private let popover: NSPopover
     private let grid = ServerCardStack()
+    private var fittedGridSize: NSSize?
     private let scroll = NSScrollView()
     enum EditorAction: Equatable { case hotSwap, restart }
 
@@ -50,7 +51,6 @@ final class LanguageServerStatusPopover: NSObject, NSPopoverDelegate {
     private var statuses: [ServerStatus] = []
     private let monitor: ProcessUsageMonitor
     private var observation: ProcessUsageMonitor.Observation?
-    private var preparingOpen: Task<Void, Never>?
 
     struct ServerStatus {
         let server: LanguageServer
@@ -122,6 +122,7 @@ final class LanguageServerStatusPopover: NSObject, NSPopoverDelegate {
     private var orderedCards: [ProcessCard] { [editCard, terminalCard] + visibleServers.compactMap { cards[$0] } }
 
     private func arrangeCards() {
+        fittedGridSize = nil
         for row in grid.arrangedSubviews {
             if let row = row as? NSStackView {
                 for card in row.arrangedSubviews {
@@ -132,9 +133,9 @@ final class LanguageServerStatusPopover: NSObject, NSPopoverDelegate {
             grid.removeArrangedSubview(row)
             row.removeFromSuperview()
         }
-        let cards: [NSView] = orderedCards
+        let cards = orderedCards
         for start in stride(from: 0, to: cards.count, by: 2) {
-            var views = Array(cards[start..<min(start + 2, cards.count)])
+            var views: [NSView] = Array(cards[start..<min(start + 2, cards.count)])
             if views.count == 1 {
                 let spacer = NSView()
                 spacer.widthAnchor.constraint(equalToConstant: Self.cardWidth).isActive = true
@@ -146,47 +147,39 @@ final class LanguageServerStatusPopover: NSObject, NSPopoverDelegate {
             row.spacing = 6
             grid.addArrangedSubview(row)
         }
+        for card in cards.dropFirst() {
+            card.usage.readingsWidthAnchor.constraint(equalTo: editCard.usage.readingsWidthAnchor).isActive = true
+        }
     }
 
     private func sizeContent() {
-        let size = grid.fittingSize
+        // The cards have fixed outer dimensions. Their live readings change the layout inside a card.
+        let size = fittedGridSize ?? grid.fittingSize
+        if fittedGridSize == nil || grid.frame.size != size {
+            grid.setFrameSize(size)
+            grid.layoutSubtreeIfNeeded()
+            fittedGridSize = size
+        }
         // The same cards fit compact displays through AppKit's overlay scroller.
         let heightLimit = button.window?.screen.map { $0.visibleFrame.height - 40 } ?? size.height
         let visible = NSSize(width: size.width, height: min(size.height, heightLimit))
-        grid.setFrameSize(size)
-        grid.layoutSubtreeIfNeeded()
-        scroll.hasVerticalScroller = size.height > visible.height
-        scroll.setFrameSize(visible)
-        popover.contentSize = visible
+        let scrolls = size.height > visible.height
+        if scroll.hasVerticalScroller != scrolls { scroll.hasVerticalScroller = scrolls }
+        if scroll.frame.size != visible { scroll.setFrameSize(visible) }
+        if popover.contentSize != visible { popover.contentSize = visible }
     }
 
     @objc private func toggle(_ sender: NSButton) {
-        if popover.isShown || preparingOpen != nil {
+        if popover.isShown {
             close()
             return
         }
-        guard sender.window != nil, !sender.isHiddenOrHasHiddenAncestor else { return }
-        let livePIDs = statuses.compactMap { $0.processIdentifier() }
-        if monitor.hasReadings(for: livePIDs) {
-            present(from: sender)
-        } else {
-            let wasKey = sender.window?.isKeyWindow == true
-            preparingOpen = Task { [weak self, weak sender, monitor] in
-                await monitor.prepareReadings(for: livePIDs)
-                guard !Task.isCancelled, let self, let sender else { return }
-                preparingOpen = nil
-                guard !wasKey || sender.window?.isKeyWindow == true else { return }
-                present(from: sender)
-            }
-        }
-    }
-
-    private func present(from sender: NSButton) {
         guard sender.window != nil, !sender.isHiddenOrHasHiddenAncestor else { return }
         editCard.setActionsEnabled(editorActionsEnabled())
         displayReadings()
         sizeContent()
         scroll.contentView.scroll(to: .zero)
+        popover.animates = !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         popover.show(relativeTo: sender.bounds, of: sender, preferredEdge: .minY)
         if popover.isShown {
             observation = monitor.observe { [weak self] in self?.displayReadings() }
@@ -194,10 +187,13 @@ final class LanguageServerStatusPopover: NSObject, NSPopoverDelegate {
     }
 
     func close() {
-        preparingOpen?.cancel()
-        preparingOpen = nil
         observation = nil
         if popover.isShown { popover.close() }
+    }
+
+    func popoverWillClose(_ notification: Notification) {
+        // AppKit ignores show() while a closing animation still owns this popover.
+        popover.animates = false
     }
 
     func popoverDidClose(_ notification: Notification) { observation = nil }

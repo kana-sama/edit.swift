@@ -125,21 +125,14 @@ final class ProcessUsageMonitor {
     private let processGroups: () -> [pid_t: ProcessUsageGroup]
     private let observers = NSHashTable<Observation>.weakObjects()
     private var current: ProcessUsageSnapshot?
-    private var sampledGroups: [pid_t: ProcessUsageGroup] = [:]
     private var trackedGroups: [pid_t: ProcessUsageGroup] = [:]
     private(set) var readings: [ProcessUsageGroup: ProcessUsage] = [:]
     private(set) var history: [ProcessUsageGroup: [ProcessUsageSample]] = [:]
     private var timer: Task<Void, Never>?
-    private var measurement: Task<Void, Never>?
 
     init(interval: Duration = .seconds(5), processGroups: @escaping () -> [pid_t: ProcessUsageGroup] = { [:] }) {
         self.interval = interval
         self.processGroups = processGroups
-    }
-
-    func hasReadings(for pids: [pid_t]) -> Bool {
-        sampledGroups == processGroups() && readings[.edit]?.cpuPercent != nil &&
-            pids.allSatisfy { readings[.languageServer($0)]?.cpuPercent != nil }
     }
 
     func observe(_ update: @escaping () -> Void) -> Observation {
@@ -164,42 +157,25 @@ final class ProcessUsageMonitor {
     func stop() {
         timer?.cancel()
         timer = nil
-        measurement?.cancel()
-        measurement = nil
-    }
-
-    func prepareReadings(for pids: [pid_t]) async {
-        guard !hasReadings(for: pids), !Task.isCancelled else { return }
-        await measure()
-        guard !hasReadings(for: pids), !Task.isCancelled else { return }
-        do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
-        await measure()
     }
 
     private func measure() async {
-        if let measurement { await measurement.value; return }
         let (root, previous, previousGroups) = (root, current, trackedGroups)
-        let task = Task { [weak self] in
-            guard let groups = self?.processGroups() else { return }
-            let (sample, time, surviving, tracked, readings) = await Task.detached(priority: .utility) {
-                let time = DispatchTime.now().uptimeNanoseconds
-                let sample = ProcessUsageSnapshot.read(root: root)
-                // Keep already sampled processes in their group while they shut down.
-                let surviving = sample.survivingGroups(previousGroups, since: previous)
-                let tracked = surviving.merging(groups) { _, live in live }
-                return (sample, time, surviving, tracked, sample.usage(for: root, since: previous, grouping: tracked))
-            }.value
-            guard !Task.isCancelled, let self else { return }
-            current = sample
-            sampledGroups = groups
-            trackedGroups = tracked
-            self.readings = readings
-            record(readings, at: time, surviving: surviving)
-            measurement = nil
-            for observer in observers.allObjects { observer.update() }
-        }
-        measurement = task
-        await task.value
+        let groups = processGroups()
+        let (sample, time, surviving, tracked, readings) = await Task.detached(priority: .utility) {
+            let time = DispatchTime.now().uptimeNanoseconds
+            let sample = ProcessUsageSnapshot.read(root: root)
+            // Keep already sampled processes in their group while they shut down.
+            let surviving = sample.survivingGroups(previousGroups, since: previous)
+            let tracked = surviving.merging(groups) { _, live in live }
+            return (sample, time, surviving, tracked, sample.usage(for: root, since: previous, grouping: tracked))
+        }.value
+        guard !Task.isCancelled else { return }
+        current = sample
+        trackedGroups = tracked
+        self.readings = readings
+        record(readings, at: time, surviving: surviving)
+        for observer in observers.allObjects { observer.update() }
     }
 
     private func record(_ readings: [ProcessUsageGroup: ProcessUsage], at time: UInt64,

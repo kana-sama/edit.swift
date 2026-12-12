@@ -6,6 +6,7 @@ final class ProcessUsageView: NSView {
                              help: "Average CPU since the previous sample. A full bar is one logical CPU (100%).")
     private let memory = Metric(id: "memory", name: "RAM", color: .systemPurple, minimumHistorySpan: 1_048_576,
                                 help: "Physical memory footprint. The bar shows the share of the sum of the cards in this window.")
+    private let readings = NSStackView()
     private var pid: pid_t?
     private var sampleTime: UInt64?
     private var totalMemory: UInt64?
@@ -13,25 +14,30 @@ final class ProcessUsageView: NSView {
     init() {
         super.init(frame: .zero)
         identifier = .init("Edit.LanguageServer.usage")
-        let readings = NSStackView(views: [cpu, memory])
+        for metric in [cpu, memory] { readings.addArrangedSubview(metric) }
         readings.orientation = .vertical
         readings.alignment = .width
         readings.distribution = .fillEqually
         readings.spacing = 4
         readings.translatesAutoresizingMaskIntoConstraints = false
         addSubview(readings)
+        let compactWidth = readings.widthAnchor.constraint(equalToConstant: 80)
+        compactWidth.priority = .defaultHigh
         NSLayoutConstraint.activate([
             readings.topAnchor.constraint(equalTo: topAnchor),
             readings.bottomAnchor.constraint(equalTo: bottomAnchor),
             readings.trailingAnchor.constraint(equalTo: trailingAnchor),
-            readings.widthAnchor.constraint(equalToConstant: 104),
+            compactWidth,
+            cpu.widthAnchor.constraint(equalTo: readings.widthAnchor),
+            memory.widthAnchor.constraint(equalTo: readings.widthAnchor),
             heightAnchor.constraint(equalToConstant: 38),
         ])
     }
 
     required init?(coder: NSCoder) { nil }
 
-    var readingsLeadingAnchor: NSLayoutXAxisAnchor { cpu.leadingAnchor }
+    var readingsLeadingAnchor: NSLayoutXAxisAnchor { readings.leadingAnchor }
+    var readingsWidthAnchor: NSLayoutDimension { readings.widthAnchor }
 
     func clearIfProcessChanged(to pid: pid_t?) {
         if self.pid != pid { update([], pid: pid) }
@@ -98,6 +104,7 @@ final class ProcessUsageView: NSView {
             toolTip = help
             reading.setAccessibilityHelp(help)
             for view in [label, reading] {
+                view.setContentCompressionResistancePriority(.required, for: .horizontal)
                 view.translatesAutoresizingMaskIntoConstraints = false
                 addSubview(view)
             }

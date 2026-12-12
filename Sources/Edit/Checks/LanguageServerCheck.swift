@@ -10,7 +10,7 @@ enum LanguageServerCheck {
     static func run(in app: Edit, document: DocumentWindow, capture: (NSWindow) throws -> Void,
                     captureHover: (NSView, String) throws -> Void,
                     captureServers: (NSView, LanguageServerCommand) throws -> Void) async throws {
-        try await checkCardMarginsOnOpen()
+        try checkCardMarginsOnOpen()
         try checkHoverPlacement()
         try checkHoverLayout(in: document.window, capture: captureHover)
         try checkMarkdownBlocks(in: document.window, capture: captureHover)
@@ -94,9 +94,9 @@ enum LanguageServerCheck {
         try expect(try await app.openFile(main, in: document) === document, "open the Zig fixture")
         try await wait("initialize ZLS from PATH (\(lsp.session.state.title))") { lsp.session.supportsDefinition }
         guard let zlsPID = zls.processIdentifier else { throw Failure("find the running ZLS process") }
-        await app.processUsage.prepareReadings(for: [zlsPID])
-        try expect((app.processUsage.readings[.languageServer(zlsPID)]?.memoryBytes ?? 0) > 0,
-                   "attribute the live ZLS process to its own card")
+        try await wait("attribute the live ZLS process to its own card in the background") {
+            (app.processUsage.readings[.languageServer(zlsPID)]?.memoryBytes ?? 0) > 0
+        }
         document.window.layoutIfNeeded()
         let button = lsp.statusButton
         try expect(!button.isHidden && button.title.isEmpty && button.image != nil && lsp.statusIndicatorForCheck == .partial,
@@ -458,7 +458,7 @@ enum LanguageServerCheck {
         try await wait("use PATH for a standalone document in the same project") { zls.supportsDefinition }
     }
 
-    private static func checkCardMarginsOnOpen() async throws {
+    private static func checkCardMarginsOnOpen() throws {
         // Stop at AppKit's presentation boundary, before it can order a separate window.
         final class UnorderedPopover: NSPopover {
             private var presented = false
@@ -468,7 +468,6 @@ enum LanguageServerCheck {
         }
         let native = UnorderedPopover()
         let monitor = ProcessUsageMonitor()
-        await monitor.prepareReadings(for: [])
         let popover = LanguageServerStatusPopover(popover: native, monitor: monitor, perform: { _, _ in })
         let anchor = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 48, height: 32),
                               styleMask: .borderless, backing: .buffered, defer: true)

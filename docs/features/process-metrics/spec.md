@@ -8,11 +8,13 @@ Measure the current Edit instance and its process tree. Attribute the roots of a
 
 Show CPU as an average over the sample interval. A fully used logical CPU counts as 100%, so a process tree can exceed 100%. Count work from processes still present at the end of the interval. Show memory as the sum of each sampled process's physical memory footprint. Show a dash when a process is unavailable or CPU has no previous sample. Clear a server's history if its process changes.
 
-Stack CPU above RAM to the right of the title. Give each current value a matching scale underneath. The CPU scale fills at 100% and the numeric value still shows higher readings. The RAM scale shows the fraction of the sum of the visible cards. A missing value leaves its scale empty.
+Stack CPU above RAM to the right of the title. The scales share a compact width across all visible cards and widen together if a formatted reading needs more room. Truncate long LSP status text with an ellipsis before the scales and preserve the full status in its tooltip. Give each current value a matching scale underneath. The CPU scale fills at 100% and the numeric value still shows higher readings. The RAM scale shows the fraction of the sum of the visible cards. A missing value leaves its scale empty.
 
 Draw recent CPU and RAM readings as faint, separate lines across the card header, with teal for CPU and purple for RAM. The history traces use their own vertical ranges to show changes over time. Keep them behind the title and the current readings. Preserve the position of labels and actions as values change. Scroll within the popover when the cards exceed the available height.
 
-Use one sampler for the running editor. Warm it up at startup, sample off the main thread and refresh every five seconds whether or not a popover is open. Keep up to two minutes of recent samples for each group and space the graph points by their actual sample times. Show the cached values and history in the first presented frame. When a running process has no CPU measurement yet, collect two readings a quarter of a second apart before opening. Pause updates to hidden views while the sampler continues collecting history. Keep previous terminal samples when all terminal processes stop and the current reading falls to zero.
+Use one sampler for the running editor. Warm it up at startup, sample off the main thread and refresh every five seconds whether or not a popover is open. Keep up to two minutes of recent samples for each group and space the graph points by their actual sample times. Open immediately with cached values and history. For a new process, show a dash until the background sampler supplies the missing reading. Pause updates to hidden views while the sampler continues collecting history. Keep previous terminal samples when all terminal processes stop and the current reading falls to zero.
+
+Animate the opening according to the system motion preference. Complete dismissal immediately, both on the header button and on a click outside, so the next click can reopen the popover. Reuse measured grid geometry between openings while its rows stay the same.
 
 ## Acceptance
 
