@@ -79,11 +79,10 @@ enum EditorHoverPresentation: Sendable {
         if server == .zigAnalyzer {
             let analyzer = isMarkdown ? ZigAnalyzerHover.sections(in: text) : nil
             var type = zlsSupplement.flatMap(Self.zlsType)
-            var links = zlsSupplement.flatMap(Self.zlsLinks)
+            let links = zlsSupplement.flatMap(Self.zlsLinks)
             if awaitsZLSSupplement {
                 let status = EditorHoverContent(text: "Waiting for ZLS…", isMarkdown: false)
                 type = Section(kind: .type, content: status, isPlaceholder: true)
-                links = Section(kind: .references, content: status, isPlaceholder: true)
             }
             if analyzer != nil || type != nil || links != nil {
                 var sections = analyzer ?? [Section(kind: .documentation, content: EditorHoverContent(text: text, isMarkdown: isMarkdown))]

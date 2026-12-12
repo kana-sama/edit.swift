@@ -97,7 +97,6 @@ extension LanguageServerCheck {
                    && lsp.highlightingSession === zig && lsp.formattingSession === zls,
                    "prefer zig-analyzer for symbols, rename and semantic tokens, and ZLS for formatting")
         try checkZigCards(in: lsp, zlsAction: "Stop", analyzerAction: "Stop")
-        try await checkZigFormattingViewport(in: app, profile: profile)
 
         guard let hover = await lsp.hover(at: offset, word: call), case .structured(let function) = hover.presentation else {
             throw Failure("structure a live analyzer function hover")
@@ -212,6 +211,7 @@ extension LanguageServerCheck {
                    (links.attribute(.link, at: link.location, effectiveRange: nil) as? URL).map {
                        FileBuffer.canonicalURL($0).path == source.path
                    } == true, "retain the live ZLS link to the imported type")
+        try await checkProgressiveZigHover(in: document, type: pointName, expectedLink: source) { _, _ in }
         try await checkZigImportCompletion(in: document, text: caller)
 
         let imported = (caller as NSString).range(of: "addPoint")
@@ -258,6 +258,7 @@ extension LanguageServerCheck {
         try await wait("persist only the ZLS stop in the original workspace") {
             zls.state == .stopped && zig.supportsHover && peer.languageFeatures.session(for: .zls)?.state == .ready
         }
+        try await checkZigFormattingViewport(in: app, profile: profile)
         keepDefaults = true
     }
 
@@ -339,7 +340,7 @@ extension LanguageServerCheck {
         try expect(ZigAnalyzerHover.sections(in: "Ordinary **Markdown**.") == nil, "preserve ordinary Markdown hovers")
     }
 
-    private static func checkProgressiveZigHover(in document: DocumentWindow, type: NSRange,
+    private static func checkProgressiveZigHover(in document: DocumentWindow, type: NSRange, expectedLink: URL? = nil,
                                                 capture: (NSView, String?) throws -> Void) async throws {
         let editor = document.editor
         let features = document.languageFeatures
@@ -352,16 +353,20 @@ extension LanguageServerCheck {
         defer {
             features.beforeApplyZLSHoverForCheck = nil
             release.finish()
-            editor.cancelOperation(nil)
+            editor.invalidateLanguageInteraction()
         }
 
         document.window.makeFirstResponder(editor)
         editor.scrollRangeToVisible(type)
         document.window.layoutIfNeeded()
-        if let layout = editor.textLayoutManager { layout.ensureLayout(for: layout.documentRange) }
+        if let layout = editor.textLayoutManager {
+            layout.ensureLayout(for: layout.documentRange)
+            layout.textViewportLayoutController.layoutViewport()
+        }
         guard let rect = editor.highlightRects(for: [type]).first else { throw Failure("lay out the hover target") }
         let point = editor.convert(NSPoint(x: rect.midX, y: rect.midY), to: nil)
         let move = try hoverMouseEvent(.mouseMoved, at: point, in: document.window)
+        let started = ContinuousClock.now
         editor.mouseMoved(with: move)
         try await wait("show the analyzer hover while the ZLS supplement is held") {
             pending && editor.languageHoverWindowForCheck != nil
@@ -370,46 +375,45 @@ extension LanguageServerCheck {
               let declaration = hoverBody(.declaration, in: view), declaration.string.contains("PixelPoint") else {
             throw Failure("display the primary declaration in the isolated hover")
         }
+        try expect(ContinuousClock.now - started >= .milliseconds(350), "wait at least 350 ms before showing the symbol hover")
         let frame = panel.frame
         let title = document.window.title
         let source = editor.string
         let selection = (declaration.string as NSString).range(of: "PixelPoint")
-        let loadingColumns = try [EditorHoverPresentation.Section.Kind.type, .references].map { kind in
-            let prefix = "EditorLanguageHover.\(kind.rawValue)"
-            guard let label = descend(view, matching: { $0.identifier?.rawValue == "\(prefix).label" }) as? NSTextField,
-                  !label.isHidden, label.stringValue == kind.rawValue,
-                  let status = descend(view, matching: { $0.identifier?.rawValue == "\(prefix).status" }) as? NSTextView,
-                  !status.isHidden, status.string == "Waiting for ZLS…", !status.isSelectable,
-                  let highlight = descend(view, matching: { $0.identifier?.rawValue == "\(prefix).loadingHighlight" }),
-                  let gradient = highlight.layer?.sublayers?.first as? CAGradientLayer,
-                  hoverBody(kind, in: view) == nil else {
-                throw Failure("show the \(kind.rawValue) label and waiting message while ZLS is pending")
-            }
-            let labelFrame = label.convert(label.bounds, to: view)
-            let statusFrame = status.convert(status.bounds, to: view)
-            try expect(labelFrame.maxX < statusFrame.minX && (statusFrame.minY...statusFrame.maxY).contains(labelFrame.midY) &&
-                       highlight.frame.contains(status.frame), "align the \(kind.rawValue) waiting message inside its highlight")
-            let sweep = gradient.animation(forKey: "sweep") as? CABasicAnimation
-            if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
-                try expect(sweep == nil, "keep the waiting text still with Reduce Motion")
-            } else {
-                let startX = (sweep?.fromValue as? NSNumber)?.doubleValue ?? 0
-                let endX = (sweep?.toValue as? NSNumber)?.doubleValue ?? 0
-                try expect(sweep?.keyPath == "position.x" && startX < 0 && endX > highlight.bounds.width,
-                           "sweep the loading highlight from left to right across the \(kind.rawValue) row")
-            }
-            if kind == .type {
-                try expect(highlight.superview?.subviews.prefix(while: { $0 !== highlight }).contains { view in
-                    guard let background = view as? NSBox else { return false }
-                    return background.fillColor == HoverTextView.codeBackground && background.frame.contains(status.frame)
-                } == true, "draw the Type waiting message inside the normal code block background")
-            }
-            return statusFrame.minX
+        let prefix = "EditorLanguageHover.Type"
+        guard let label = descend(view, matching: { $0.identifier?.rawValue == "\(prefix).label" }) as? NSTextField,
+              !label.isHidden, label.stringValue == "Type",
+              let status = descend(view, matching: { $0.identifier?.rawValue == "\(prefix).status" }) as? NSTextView,
+              !status.isHidden, status.string == "Waiting for ZLS…", !status.isSelectable,
+              let highlight = descend(view, matching: { $0.identifier?.rawValue == "\(prefix).loadingHighlight" }),
+              let gradient = highlight.layer?.sublayers?.first as? CAGradientLayer,
+              hoverBody(.type, in: view) == nil else {
+            throw Failure("show the Type label and waiting message while ZLS is pending")
         }
-        try expect(loadingColumns[0] == loadingColumns[1], "align the Type and Links waiting messages in one content column")
-        try expect(hoverBody(.documentation, in: view)?.string == "A point in screen coordinates." &&
-                   hoverBody(.size, in: view)?.string == "8 bytes" && hoverBody(.alignment, in: view)?.string == "4 bytes",
-                   "show the analyzer description and layout while ZLS is pending")
+        try expect(descend(view, matching: { $0.identifier?.rawValue.hasPrefix("EditorLanguageHover.Links.") == true }) == nil,
+                   "leave Links out of the pending hover")
+        let labelFrame = label.convert(label.bounds, to: view)
+        let statusFrame = status.convert(status.bounds, to: view)
+        try expect(labelFrame.maxX < statusFrame.minX && (statusFrame.minY...statusFrame.maxY).contains(labelFrame.midY) &&
+                   highlight.frame.contains(status.frame), "align the Type waiting message inside its highlight")
+        let sweep = gradient.animation(forKey: "sweep") as? CABasicAnimation
+        if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            try expect(sweep == nil, "keep the waiting text still with Reduce Motion")
+        } else {
+            let startX = (sweep?.fromValue as? NSNumber)?.doubleValue ?? 0
+            let endX = (sweep?.toValue as? NSNumber)?.doubleValue ?? 0
+            try expect(sweep?.keyPath == "position.x" && startX < 0 && endX > highlight.bounds.width,
+                       "sweep the loading highlight from left to right across the Type row")
+        }
+        try expect(highlight.superview?.subviews.prefix(while: { $0 !== highlight }).contains { view in
+            guard let background = view as? NSBox else { return false }
+            return background.fillColor == HoverTextView.codeBackground && background.frame.contains(status.frame)
+        } == true, "draw the Type waiting message inside the normal code block background")
+        if expectedLink == nil {
+            try expect(hoverBody(.documentation, in: view)?.string == "A point in screen coordinates." &&
+                       hoverBody(.size, in: view)?.string == "8 bytes" && hoverBody(.alignment, in: view)?.string == "4 bytes",
+                       "show the analyzer description and layout while ZLS is pending")
+        }
         try capture(view, "pending")
         try expect(panel.makeFirstResponder(declaration), "select the declaration while the supplement is pending")
         declaration.setSelectedRange(selection)
@@ -417,21 +421,34 @@ extension LanguageServerCheck {
         try await Task.sleep(for: .milliseconds(520))
         release.finish()
         try await wait("fill the reserved row when ZLS finishes later") {
-            hoverBody(.type, in: view)?.string == "type"
+            guard let type = hoverBody(.type, in: view) else { return false }
+            return expectedLink == nil ? type.string == "type" : hoverBody(.references, in: view) != nil
         }
         let updatedDeclaration = hoverBody(.declaration, in: view)
         let settledFrame = panel.frame
         try expect(editor.languageHoverWindowForCheck === panel && settledFrame.minX == frame.minX &&
-                   settledFrame.width == frame.width && settledFrame.height < frame.height &&
+                   settledFrame.width == frame.width &&
                    (settledFrame.minY == frame.minY || settledFrame.maxY == frame.maxY) &&
                    document.window.title == title && editor.string == source &&
                    panel.firstResponder === updatedDeclaration && updatedDeclaration?.selectedRange() == selection,
                    "fit the one-line Type while keeping the card anchored and preserving its selection")
-        try expect(descend(view, matching: { $0.identifier?.rawValue.hasSuffix(".loadingHighlight") == true }) == nil &&
-                   descend(view, matching: { $0.identifier?.rawValue == "EditorLanguageHover.Links.label" }) == nil,
-                   "clear both loading highlights and remove the Links row when ZLS supplies only Type")
+        try expect(descend(view, matching: { $0.identifier?.rawValue.hasSuffix(".loadingHighlight") == true }) == nil,
+                   "clear the Type highlight when ZLS settles")
+        if let expectedLink {
+            guard let links = hoverBody(.references, in: view)?.textStorage,
+                  links.length > 0, let link = links.attribute(.link, at: 0, effectiveRange: nil) as? URL else {
+                throw Failure("show the Links row after the server supplies a clickable reference")
+            }
+            try expect(FileBuffer.canonicalURL(link).path == expectedLink.path, "link to the imported type")
+        } else {
+            try expect(abs(settledFrame.height - frame.height) <= 1 &&
+                       descend(view, matching: { $0.identifier?.rawValue == "EditorLanguageHover.Links.label" }) == nil,
+                       "keep the same height and omit Links when ZLS supplies only Type")
+        }
         updatedDeclaration?.setSelectedRange(NSRange(location: 0, length: 0))
         try capture(view, nil)
+        let variant = expectedLink == nil ? "Type only" : "Type and Links"
+        print("Edit passed the progressive Zig hover check for \(variant).")
     }
 
     private static func checkZigCompletionDocumentation(in document: DocumentWindow, at offset: Int) async throws {
@@ -987,7 +1004,7 @@ extension LanguageServerCheck {
 
     private static func checkZigCards(in features: DocumentLanguageFeatures, zlsAction: String, analyzerAction: String,
                                       toggle: LanguageServer? = nil) throws {
-        guard let cards = features.statusPopoverForCheck as? NSStackView,
+        guard let cards = features.statusPopoverForCheck,
               let zls: NSView = statusView("card.zls", in: cards),
               let analyzer: NSView = statusView("card.zig-analyzer", in: cards)
         else { throw Failure("find separate ZLS and zig-analyzer status cards") }
@@ -998,7 +1015,9 @@ extension LanguageServerCheck {
         window.contentView = cards
         defer { window.contentView = nil; window.close() }
         window.layoutIfNeeded()
-        try expect(cards.arrangedSubviews.count == 2 && !zls.frame.intersects(analyzer.frame),
+        let zlsFrame = zls.convert(zls.bounds, to: cards)
+        let analyzerFrame = analyzer.convert(analyzer.bounds, to: cards)
+        try expect(!zlsFrame.isEmpty && !analyzerFrame.isEmpty && !zlsFrame.intersects(analyzerFrame),
                    "lay out both Zig cards in the same popover")
         for (server, card, action) in [(LanguageServer.zls, zls, zlsAction), (.zigAnalyzer, analyzer, analyzerAction)] {
             guard let button: NSButton = statusView("toggle", in: card),

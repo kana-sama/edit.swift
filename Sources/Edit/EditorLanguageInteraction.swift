@@ -18,6 +18,7 @@ final class EditorLanguageInteraction: NSObject {
     }
 
     private static let hoverDelay: Duration = .milliseconds(300)
+    private static let symbolPresentationDelay: Duration = .milliseconds(350)
 
     private weak var editor: EditorTextView?
     private var eventMonitor: Any?
@@ -362,12 +363,14 @@ final class EditorLanguageInteraction: NSObject {
         let anchor = input?.range ?? target.word
         let key = HoverTarget.symbol(anchor)
         guard beginHover(key) else { return }
+        let presentAfter = ContinuousClock.now + Self.symbolPresentationDelay
         hoverTask = Task { [weak self] in
             do { try await Task.sleep(for: Self.hoverDelay) } catch { return }
             guard self?.validateHoverPointer() == true else { return }
             let reply = await request?(target.offset, target.word) { [weak self] primary in
                 await self?.displaySymbolHover(primary, input: input, key: key, anchor: anchor, word: target.word)
             }
+            do { try await ContinuousClock().sleep(until: presentAfter) } catch { return }
             guard !Task.isCancelled, let self, hoverTarget == key else { return }
             await displaySymbolHover(reply, input: input, key: key, anchor: anchor, word: target.word)
             guard !Task.isCancelled, hoverTarget == key else { return }
