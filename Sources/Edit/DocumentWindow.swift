@@ -387,9 +387,9 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
         manualSyntaxLanguage = language
         if wasLean != (resolvedSyntaxLanguage == .lean) { updateIndentation(resample: true) }
         app.syntaxOverrides.set(language, for: fileURL)
-        titleBar.updateFileSettingsPopover()
         updateTitle()
         refreshSyntax(immediate: true)
+        titleBar.updateFileSettingsPopover()
     }
 
     var isBusy: Bool { activity.isBusy }
@@ -481,6 +481,18 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
     private func applyWordWrap(_ enabled: Bool) {
         editor.setWordWrap(enabled, preservingViewport: !scrollView.isHidden)
         titleBar.updateFileSettingsPopover()
+    }
+
+    func setUnicodeInputEnabled(_ enabled: Bool) {
+        editor.unicodeInputOverride = enabled
+        titleBar.updateFileSettingsPopover()
+        if let fileURL {
+            app.fileUnicodeInput[fileURL] = enabled
+            for document in app.documents where document !== self && document.fileURL == fileURL {
+                document.editor.unicodeInputOverride = enabled
+                document.titleBar.updateFileSettingsPopover()
+            }
+        }
     }
 
     var isSaveCleanupEnabled: Bool {
@@ -1791,6 +1803,7 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
         installText(text, openingConflicts: openingConflicts, restoredConflicts: restoredConflicts)
         if fileURL == nil {
             untitledSaveCleanupEnabled = record.saveCleanupEnabled ?? true
+            editor.unicodeInputOverride = record.unicodeInputEnabled
             draftRecoveryRevision = record.draftRecovery
             scheduleDraftCheckpoint()
         }
@@ -1808,6 +1821,7 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
             placement: placement,
             syntaxLanguage: manualSyntaxLanguage?.rawValue,
             saveCleanupEnabled: fileURL == nil && !untitledSaveCleanupEnabled ? false : nil,
+            unicodeInputEnabled: fileURL == nil ? editor.unicodeInputOverride : nil,
             folderPath: folderURL?.path,
             linkedWorktreePath: worktreeFileURL != displayedFileURL ? worktreeFileURL?.path : nil,
             findSettings: savedFind == .empty ? nil : savedFind,
@@ -2080,6 +2094,8 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
             app.syntaxOverrides.set(manualSyntaxLanguage, for: fileURL)
             if wasUntitled && editor.wrapsWords { app.fileWordWrap.set(true, for: file.url) }
             editor.setWordWrap(app.fileWordWrap.isEnabled(for: file.url), preservingViewport: true)
+            if wasUntitled, let enabled = editor.unicodeInputOverride { app.fileUnicodeInput[file.url] = enabled }
+            editor.unicodeInputOverride = app.fileUnicodeInput[file.url]
             if wasUntitled && untitledIndentation != .init() { app.fileIndentation[file.url] = untitledIndentation }
             if wasUntitled && !untitledSaveCleanupEnabled { app.fileSaveCleanup.setEnabled(false, for: file.url) }
             untitledIndentation = .init()
@@ -2931,6 +2947,7 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
         titleBar.closeFileSettingsPopover()
         untitledIndentation = .init()
         untitledSaveCleanupEnabled = true
+        editor.unicodeInputOverride = fileURL.flatMap { app.fileUnicodeInput[$0] }
         if editor.renameRange != nil { _ = editor.onCancelSymbolRename?() }
         let projection = restoredConflicts.isEmpty
             ? JJConflictEdit.project(openingConflicts?.blocks ?? confirmedConflicts, in: text)

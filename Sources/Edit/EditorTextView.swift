@@ -142,9 +142,14 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
     var preferredLineEnding = "\n"
     private(set) var indentationSettings = Indentation.standard
     var leanUnicodeInput: LeanUnicodeInput?
+    var unicodeInputOverride: Bool? {
+        didSet { if !isUnicodeInputEnabled { leanUnicodeInput = nil } }
+    }
+    var isUnicodeInputEnabled: Bool { unicodeInputOverride ?? (syntaxLanguage == .lean) }
     var syntaxLanguage: SyntaxLanguage = .plainText {
         didSet {
             (textLayoutManager?.textSelectionNavigation as? EditorWordNavigation)?.wordBoundary = wordBoundary
+            if oldValue != syntaxLanguage { leanUnicodeInput = nil }
             if (oldValue == .lean) != (syntaxLanguage == .lean) { updatePointerHovers() }
         }
     }
@@ -766,7 +771,7 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
         }
         let character = typed.flatMap { $0.count == 1 && $0 != "\n" && $0 != "\r" && $0 != "\t" ? $0 : nil }
         let implicitTyping = replacementRange.location == NSNotFound || (nativeKeyInput != nil && replacementRange == selectedRange())
-        let abbreviation = syntaxLanguage == .lean && implicitTyping
+        let abbreviation = isUnicodeInputEnabled && implicitTyping
             ? character.flatMap { beginLeanInput(typing: $0) } : nil
         defer { if let abbreviation { trackLeanInput(abbreviation) } }
         trackLanguageTyping(character, enabled: character != nil && abbreviation == nil) {

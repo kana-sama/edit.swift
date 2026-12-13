@@ -207,6 +207,7 @@ struct SessionDocument: Codable, Sendable {
     var placement: WindowPlacement
     var syntaxLanguage: String? = nil
     var saveCleanupEnabled: Bool? = nil
+    var unicodeInputEnabled: Bool? = nil
     var folderPath: String? = nil
     var linkedWorktreePath: String? = nil
     var findSettings: SessionFindSettings? = nil

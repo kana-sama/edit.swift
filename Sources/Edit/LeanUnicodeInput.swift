@@ -49,7 +49,7 @@ struct LeanUnicodeInput {
 
 extension EditorTextView {
     func beginLeanInput(typing character: String) -> String? {
-        guard syntaxLanguage == .lean, !hasMarkedText(), isEditable else { return nil }
+        guard !hasMarkedText(), isEditable else { return nil }
         if let current = leanUnicodeInput, current.carets == caretSelections {
             let extended = current.prefix + character
             if LeanAbbreviations.prefixes[extended] != nil { return extended }
@@ -84,7 +84,7 @@ extension EditorTextView {
     @discardableResult
     func convertLeanInput() -> Bool {
         defer { leanUnicodeInput = nil }
-        guard syntaxLanguage == .lean, !hasMarkedText(), !isRenamingSymbol,
+        guard isUnicodeInputEnabled, !hasMarkedText(), !isRenamingSymbol,
               let input = leanUnicodeInput, input.carets == caretSelections,
               let match = LeanAbbreviations.prefixes[input.prefix], let text = textStorage?.mutableString,
               let ranges = leanInputRanges(input.prefix, at: input.carets, in: text) else { return false }
@@ -95,6 +95,6 @@ extension EditorTextView {
                              selection: NSRange(location: range.location + parts[0].utf16.count, length: 0))
         }
         let plan = MultiCaretEditing.typingPlan(edits)
-        return applyMultiEdits(plan.edits, selections: plan.selections, actionName: "Insert Lean Symbol")
+        return applyMultiEdits(plan.edits, selections: plan.selections, actionName: "Insert Unicode Symbol")
     }
 }

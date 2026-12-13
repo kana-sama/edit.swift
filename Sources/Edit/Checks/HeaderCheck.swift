@@ -281,6 +281,7 @@ enum HeaderCheck {
               let style = find("Edit.FileSettings.IndentStyle", in: content) as? ModeSelector,
               let width = find("Edit.FileSettings.TabWidth", in: content) as? ModeSelector,
               let wrap = find("Edit.FileSettings.WordWrap", in: content) as? NSSwitch,
+              let unicodeInput = find("Edit.FileSettings.UnicodeInput", in: content) as? NSSwitch,
               let cleanup = find("Edit.FileSettings.CleanUpOnSave", in: content) as? NSSwitch,
               let wrapMenuItem = NSApp.mainMenu?.item(withTitle: "View")?.submenu?.item(withTitle: "Toggle Word Wrap"),
               let wrapMenuAction = wrapMenuItem.action else {
@@ -291,10 +292,11 @@ enum HeaderCheck {
         }
         try expect(!window.isVisible && language.title == SyntaxLanguage.plainText.displayName &&
                    choices(style) == ["Auto", "Tabs", "Spaces"] && choices(width) == ["Auto", "2", "4"] &&
-                   style.selectedSegment == 0 && width.selectedSegment == 0 && wrap.state == .off && cleanup.state == .on,
+                   style.selectedSegment == 0 && width.selectedSegment == 0 && wrap.state == .off &&
+                   unicodeInput.state == .off && cleanup.state == .on,
                    "show automatic indentation, the current language, and the default switches on first open")
         content.layoutSubtreeIfNeeded()
-        let controls: [NSView] = [language, style, width, wrap, cleanup]
+        let controls: [NSView] = [language, style, width, wrap, unicodeInput, cleanup]
         let rows = controls.reduce(NSRect.null) { $0.union($1.convert($1.bounds, to: content)) }
         try expect(!rows.isEmpty && rows.minY > content.bounds.minY && rows.maxY < content.bounds.maxY,
                    "leave space above and below the controls on first open (\(rows) in \(content.bounds))")
@@ -303,7 +305,14 @@ enum HeaderCheck {
         let widthFrame = width.convert(width.bounds, to: content)
         try expect(wrapFrame.midX > widthFrame.midX && abs(wrapFrame.maxX - widthFrame.maxX) < 1 &&
                    abs(cleanupFrame.maxX - widthFrame.maxX) < 1,
-                   "both switches sit at the trailing edge of the settings column")
+                   "wrap and cleanup switches sit at the trailing edge of the settings column")
+        func toggleUnicodeInput(_ state: NSControl.StateValue) {
+            unicodeInput.state = state
+            _ = unicodeInput.sendAction(unicodeInput.action, to: unicodeInput.target)
+        }
+        toggleUnicodeInput(.on)
+        try expect(editor.isUnicodeInputEnabled && document.resolvedSyntaxLanguage == .plainText && !window.isDocumentEdited,
+                   "enable Unicode input without changing language or editing the file")
         cleanup.state = .off
         _ = cleanup.sendAction(cleanup.action, to: cleanup.target)
         try expect(!document.isSaveCleanupEnabled && !window.isDocumentEdited, "disable cleanup for this file without editing it")
@@ -331,16 +340,20 @@ enum HeaderCheck {
         try titleClick(icon, in: window, type: .leftMouseDown)
         try expect(document.resolvedSyntaxLanguage == .plainText && language.title == SyntaxLanguage.plainText.displayName &&
                    document.detectedIndentation == Indentation(style: .tabs, width: 4) &&
-                   !editor.wrapsWords && wrap.state == .off && cleanup.state == .on, "a different file keeps its own settings")
+                   !editor.wrapsWords && wrap.state == .off && unicodeInput.state == .off && cleanup.state == .on,
+                   "a different file keeps its own settings")
         try expect(editor.indentationSettings == .init(style: .tabs, width: 3) && width.selectedSegment == -1,
                    "opening settings preserves a three-column file without selecting another width")
         width.buttonForCheck(at: 1).performClick(nil)
         try expect(editor.indentationSettings == Indentation(style: .tabs, width: 2) && width.selectedSegment == 1,
                    "choosing two columns replaces the legacy width")
+        document.setSyntaxLanguage(.lean)
+        try expect(unicodeInput.state == .on, "Lean enables Unicode input by default")
+        toggleUnicodeInput(.off)
         _ = try await app.openFile(spaces, in: document)
         try titleClick(icon, in: window, type: .leftMouseDown)
         try expect(language.title == SyntaxLanguage.rust.displayName && document.resolvedSyntaxLanguage == .rust &&
-                   style.selectedSegment == 1 && width.selectedSegment == 2 && wrap.state == .on &&
+                   style.selectedSegment == 1 && width.selectedSegment == 2 && wrap.state == .on && unicodeInput.state == .on &&
                    editor.indentationSettings == Indentation(style: .tabs, width: 4) && editor.wrapsWords && cleanup.state == .off,
                    "reopening the file restores its settings in the editor and popover")
         width.buttonForCheck(at: 0).performClick(nil)
@@ -358,6 +371,28 @@ enum HeaderCheck {
         width.buttonForCheck(at: 0).performClick(nil)
         try expect(document.indentationOverride == .init() && editor.indentationSettings == .init(style: .spaces, width: 2),
                    "both Auto segments restore the file's detected indentation")
+        _ = try await app.openFile(tabs, in: document)
+        try titleClick(icon, in: window, type: .leftMouseDown)
+        try expect(document.resolvedSyntaxLanguage == .lean && unicodeInput.state == .off,
+                   "reopening a Lean buffer respects an explicit opt-out")
+        func type(_ text: String) {
+            for character in text {
+                editor.insertText(String(character), replacementRange: NSRange(location: NSNotFound, length: 0))
+            }
+        }
+        editor.setSelectedRange(NSRange(location: editor.string.utf16.count, length: 0))
+        type(#"\alpha"#)
+        try expect(editor.string.hasSuffix(#"\alpha"#), "disabled Lean input leaves abbreviations intact")
+        document.setSyntaxLanguage(.plainText)
+        toggleUnicodeInput(.on)
+        type(#"\alpha\to"#)
+        editor.insertTab(nil)
+        try expect(editor.string.hasSuffix("α→"), "complete Unicode symbols immediately and with Tab in plain text")
+        type(#"\al"#)
+        toggleUnicodeInput(.off)
+        toggleUnicodeInput(.on)
+        type("pha")
+        try expect(editor.string.hasSuffix(#"\alpha"#), "turning off Unicode input cancels a pending abbreviation")
     }
 
     private static func checkStoredIndentation(for file: URL) throws -> IndentationOverride {

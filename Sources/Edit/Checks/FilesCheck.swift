@@ -879,6 +879,7 @@ enum FilesCheck {
 
         await document.newBuffer()
         document.setSaveCleanupEnabled(false)
+        document.setUnicodeInputEnabled(true)
         let disabledText = "keep \t\n\n"
         editor.insertText(disabledText, replacementRange: NSRange(0..<0))
         let encoded = try JSONEncoder().encode(document.sessionDocument())
@@ -888,6 +889,8 @@ enum FilesCheck {
         let savedDisabled = await document.save(to: disabledFile)
         try expect(try savedDisabled && Data(contentsOf: disabledFile) == Data(disabledText.utf8) && !document.isSaveCleanupEnabled,
                    "an untitled cleanup opt-out survives restoring and follows the file on its first save")
+        try expect(editor.isUnicodeInputEnabled && app.fileUnicodeInput[FileBuffer.canonicalURL(disabledFile)] == true,
+                   "Unicode input survives draft restoration and the first save")
 
         let suite = "dev.edit-swift.save-cleanup-check.\(UUID())"
         let defaults = try resolve(UserDefaults(suiteName: suite))
@@ -900,6 +903,13 @@ enum FilesCheck {
         let moved = FileSaveCleanup(defaults: defaults)
         try expect(moved.isEnabled(for: disabledFile) && !moved.isEnabled(for: copy),
                    "the opt-out moves with a Worktree rename")
+        let unicode = FileUnicodeInput(defaults: defaults)
+        unicode[disabledFile] = false
+        unicode[file] = true
+        unicode.move(from: disabledFile, to: copy)
+        let reloaded = FileUnicodeInput(defaults: defaults)
+        try expect(reloaded[disabledFile] == nil && reloaded[copy] == false && reloaded[file] == true,
+                   "persist both Unicode input choices across moves and leave the original path automatic")
     }
 
     private static func checkUntitledSavePanels(for document: DocumentWindow) throws {
