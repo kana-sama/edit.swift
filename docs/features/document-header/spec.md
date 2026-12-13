@@ -12,7 +12,7 @@ Click the file icon in the editable source view to open the settings for the cur
 
 ## Glass and window controls
 
-Keep a single 40-point row in the window content. The compact window frame holds the standard macOS buttons. Preserve the row, its glass and the native window transition on entry to full screen. Release the leading space as the buttons leave the window. Keep them hidden until requested and restore their original positions on exit.
+Keep a single 40-point row in the window content. For grouped windows, follow the [window tabs layout](../window-tabs/spec.md#header). The compact window frame holds the standard macOS buttons. Preserve the row, its glass and the native window transition on entry to full screen. Release the leading space as the buttons leave the window. Keep them hidden until requested and restore their original positions on exit.
 
 In full screen, reaching the top edge above the window reveals standard AppKit buttons inside the same row. Slide the leading controls with them and keep the trailing toggle fixed. Use an arrow over the window buttons. Keep the buttons still while the green button’s menu is open. Close and Exit Full Screen target the document window. Minimize stays disabled. Show the edited state on Close. Leave hover symbols to AppKit. Honor Reduce Motion, keyboard navigation and VoiceOver.
 

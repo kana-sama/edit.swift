@@ -1571,8 +1571,8 @@ enum TerminalCheck {
         // Deliver the layout and callback without switching the user's macOS Spaces.
         let proposed: NSApplication.PresentationOptions = [.fullScreen, .autoHideMenuBar, .autoHideToolbar]
         let presentation = document.window(window, willUseFullScreenPresentationOptions: proposed)
-        try expect(presentation.contains(.fullScreen) && presentation.contains(.autoHideMenuBar) && !presentation.contains(.autoHideToolbar),
-                   "keep the menu bar independent of the document controls")
+        try expect(presentation.contains(.fullScreen) && presentation.contains(.autoHideMenuBar) && presentation.contains(.autoHideToolbar),
+                   "let AppKit reveal the frame independently of the document controls")
         var expanded = window.frame
         expanded.size.width += 400
         expanded.size.height += 180

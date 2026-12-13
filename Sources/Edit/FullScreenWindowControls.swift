@@ -87,10 +87,21 @@ final class FullScreenWindowControls: NSObject {
         originals.count == 3 && originals.allSatisfy { $0.window === window && !$0.isHiddenOrHasHiddenAncestor }
     }
 
+    // A permanently visible system toolbar must keep its own row.
+    var autoHidesToolbar = true
+    var tabsOverlayHeader: Bool {
+        autoHidesToolbar && window.tabAccessory != nil && (phase == .fullScreen || window.styleMask.contains(.fullScreen))
+    }
+
     // AppKit can move the controls before didEnter, replace the strip while
     // showing the menu bar, or return our inline buttons from a later lookup.
     func synchronizeFrame(sources: [NSButton]? = nil) {
-        guard phase != .windowed, !synchronizing else { return }
+        guard !synchronizing else { return }
+        if window.tabAccessory != nil {
+            if group != nil || strip != nil { detach() }
+            return
+        }
+        guard phase != .windowed else { return }
         synchronizing = true
         defer { synchronizing = false }
         if phase == .exiting {

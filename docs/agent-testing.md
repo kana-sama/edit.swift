@@ -28,6 +28,7 @@ Use separate fresh directories via `EDIT_BUILD_DIR` and `EDIT_SDK_CACHE_DIR` to 
 
 ## Focused checks
 
+- `./script/check --only tabs` exercises the Window menu preference, native tab grouping, selection and detachment, header layout and session recovery. It simulates full-screen callbacks without switching Spaces.
 - `./script/check --only restart` publishes a second editor module at the disposable agent bundle's launch path and runs Hot Swap Edit from Command Mode. It checks the same windows and shell in the replacement editor, including input and output after the update.
 - `./script/check --only full-restart` exercises Restart Edit from the menu and the incompatible hot swap alert. It checks cancellation, session-save and launch failures, and restoration in a new process.
 - `./script/check --only process-metrics [screenshot-path]` checks the editor process tree, per-server attribution, background history on first presentation, and the Terminals card's Stop action. The optional PNG captures the cards with live measurements.

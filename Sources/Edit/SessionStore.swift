@@ -192,6 +192,14 @@ struct SessionWorktreeLayout: Codable, Equatable, Sendable {
 }
 
 struct SessionDocument: Codable, Sendable {
+    // Keep membership on the document so removing a discarded draft cannot shift other tabs.
+    struct Tab: Codable, Sendable {
+        let group: Int
+        let order: Int
+        let selected: Bool
+    }
+
+    var tab: Tab? = nil
     var path: String?
     var draft: String?
     var format: FileFormat?

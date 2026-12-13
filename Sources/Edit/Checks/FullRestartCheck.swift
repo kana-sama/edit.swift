@@ -39,13 +39,17 @@ enum FullRestartCheck {
                 let pids = text.split(separator: "\n").compactMap { pid_t($0) }
                 return pids.count == 2 && pids[0] != pids[1] && windows.last?.terminalProcessIDs == [pids[1]]
             }
-            let restored = originalPID != String(getpid()) && windows.map(\.window.frame) == [first, second]
+            let restored = originalPID != String(getpid()) && windows.map(\.window.frame) == [first, first, second]
+                && windows[0].window.tabGroup?.windows == [windows[1].window, windows[0].window]
+                && windows[0].window.tabGroup?.selectedWindow === windows[0].window
+                && windows[1].editor.string == "First tab"
+                && windows[2].window.tabAccessory == nil
                 && windows.first?.fileURL == file && windows.first?.editor.string == "Saved on restart\n"
                 && windows.first?.editor.selectedRange() == selection
                 && windows.last?.editor.string == "Untitled draft" && windows.last?.window.isDocumentEdited == true
                 && !NSApp.isActive && windows.allSatisfy { !$0.window.isVisible }
             let report = restored && commandRestarted
-                ? "Restarted in a new process with both windows, selection, draft and the running terminal command.\n"
+                ? "Restarted in a new process with two tabs, a separate window, selection, draft and the running terminal command.\n"
                 : "Full restart failed. Restored windows: \(restored). Ran the command in the new shell: \(commandRestarted).\n"
             try report.write(to: root.appending(path: "full-restart-result"), atomically: true, encoding: .utf8)
             return
@@ -57,6 +61,9 @@ enum FullRestartCheck {
         initial.editor.insertText("Saved on restart\n", replacementRange: .init(location: 0, length: 0))
         initial.editor.setSelectedRange(selection)
         initial.window.setFrame(first, display: false)
+        let tab = app.makeDocument()
+        tab.editor.insertText("First tab", replacementRange: .init(location: 0, length: 0))
+        tab.window.setFrame(first, display: false)
         let draft = app.makeDocument()
         draft.editor.insertText("Untitled draft", replacementRange: .init(location: 0, length: 0))
         draft.window.setFrame(second, display: false)
@@ -122,6 +129,9 @@ enum FullRestartCheck {
             throw Failure("Record one active compound command before quitting the original process")
         }
 
+        // Tab order differs from document creation order. The terminal stays separate.
+        tab.window.addTabbedWindow(initial.window, ordered: .above)
+        tab.window.tabGroup?.selectedWindow = initial.window
         app.confirmRestartForCheck = { _ in .alertFirstButtonReturn }
         await app.replaceEditorRuntime()
         try await Task.sleep(for: .seconds(8))

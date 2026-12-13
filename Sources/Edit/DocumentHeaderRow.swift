@@ -26,6 +26,18 @@ final class DocumentHeaderRow: NSView {
     private let accessories = NSStackView()
     private var hasScrolled = false
     private var hovered = false
+    private var rowTop: NSLayoutConstraint?
+    private var hasTabs = false
+    private var reserved: CGFloat = 80
+
+    func setTabs(_ present: Bool, overlay: Bool) {
+        let offset = present && !overlay ? Self.height : 0
+        guard let rowTop, present != hasTabs || rowTop.constant != offset else { return }
+        hasTabs = present
+        rowTop.constant = offset
+        reserveControls(reserved)
+    }
+
     private var firstSlot: NSLayoutConstraint?
     private weak var split: NSSplitViewController?
     private(set) var controlsWidth: CGFloat = 80
@@ -74,12 +86,14 @@ final class DocumentHeaderRow: NSView {
         }
         let first = left.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 85)
         firstSlot = first
+        let rowTop = topAnchor.constraint(equalTo: container.topAnchor)
+        self.rowTop = rowTop
         NSLayoutConstraint.activate([
-            topAnchor.constraint(equalTo: container.topAnchor),
+            rowTop,
             leadingAnchor.constraint(equalTo: container.leadingAnchor),
             trailingAnchor.constraint(equalTo: container.trailingAnchor),
             heightAnchor.constraint(equalToConstant: Self.height),
-            glass.topAnchor.constraint(equalTo: topAnchor),
+            glass.topAnchor.constraint(equalTo: container.topAnchor),
             glass.bottomAnchor.constraint(equalTo: bottomAnchor),
             glass.leadingAnchor.constraint(equalTo: editor.leadingAnchor),
             glass.trailingAnchor.constraint(equalTo: editor.trailingAnchor),
@@ -157,7 +171,7 @@ final class DocumentHeaderRow: NSView {
     }
 
     func updateWindowGeometry() {
-        guard let window, let split else { return }
+        guard let window, let split, let rowTop else { return }
         let name: NSAppearance.Name = window.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? .vibrantDark : .vibrantLight
         if leftTitle?.appearance?.name != name { leftTitle?.appearance = NSAppearance(named: name) }
         let full = window.styleMask.contains(.fullScreen) || !window.styleMask.contains(.titled)
@@ -167,14 +181,15 @@ final class DocumentHeaderRow: NSView {
             let pane = item.viewController.view
             // AppKit can reserve extra space at the top of the sidebar alone.
             let base = max(0, pane.safeAreaInsets.top - pane.additionalSafeAreaInsets.top)
-            let top = full ? max(0, Self.height - base) : 0
+            let top = full || hasTabs ? max(0, Self.height + rowTop.constant - base) : 0
             if pane.additionalSafeAreaInsets.top != top { pane.additionalSafeAreaInsets.top = top }
         }
     }
 
     func reserveControls(_ width: CGFloat) {
-        controlsWidth = width
-        let start = max(6, width + 5)
+        reserved = width
+        controlsWidth = hasTabs ? 0 : width
+        let start = max(6, controlsWidth + 5)
         if firstSlot?.constant != start { firstSlot?.constant = start }
     }
 

@@ -104,6 +104,8 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
         ? SessionStore(url: storageFolder.appending(path: "session.json"))
         : .application()
     lazy var draftRecovery = DraftRecoveryStore(directory: storageFolder.appending(path: "DraftRecovery", directoryHint: .isDirectory))
+    private static let tabsPreference = "openNewWindowsInTabs"
+    private lazy var openNewWindowsInTabs = !isAgentCheck && UserDefaults.standard.bool(forKey: Self.tabsPreference)
     lazy var syntaxOverrides = SyntaxLanguageOverrides(defaults: isAgentCheck ? nil : .standard)
     lazy var leanGoalPreferences = LeanGoalPreferences(defaults: isAgentCheck ? nil : .standard)
     lazy var fileWordWrap = FileWordWrap(defaults: isAgentCheck ? nil : .standard)
@@ -588,10 +590,19 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
         Task { await document.newBuffer() }
     }
 
+    @objc func toggleOpenNewWindowsInTabs(_ sender: Any?) {
+        openNewWindowsInTabs.toggle()
+        if !isAgentCheck { UserDefaults.standard.set(openNewWindowsInTabs, forKey: Self.tabsPreference) }
+    }
+
     @objc func newWindow(_ sender: Any?) {
+        openNewWindow(asTabOf: openNewWindowsInTabs ? activeDocument : nil)
+    }
+
+    func openNewWindow(asTabOf source: DocumentWindow?) {
         guard !isQuitting else { return }
-        let placement = documents.isEmpty ? lastPlacement : nil
-        let document = makeDocument(placement: placement)
+        let document = makeDocument(placement: documents.isEmpty ? lastPlacement : nil)
+        source?.window.addTabbedWindow(document.window, ordered: .above)
         if !isAgentCheck { document.present() }
     }
 
@@ -734,6 +745,7 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
             return existing
         }
 
+        let tabSource = choice == .automatic && openNewWindowsInTabs ? source ?? externalOpenDocument : nil
         let document = existing ?? makeDocument()
         if existing == nil, let folder { document.setFolder(folder) }
         if let existing, shouldFocus() { presentForOpen(existing, focusContent: !target.isDirectory) }
@@ -749,7 +761,13 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
                                  filePosition: filePosition.map(FileOpeningLocation.position), resolvedTarget: target) != nil,
               isCurrent(request, at: target.canonical) else { return nil }
         opened = true
-        if existing == nil { presentForOpen(document, takingFocus: shouldFocus()) }
+        if existing == nil {
+            let focus = shouldFocus()
+            if focus, let tabSource, documents.contains(where: { $0 === tabSource }) {
+                tabSource.window.addTabbedWindow(document.window, ordered: .above)
+            }
+            presentForOpen(document, takingFocus: focus)
+        }
         return document
     }
 
@@ -785,7 +803,7 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
         observeOpenPresentationForCheck?(document, takingFocus)
 #endif
         if !takingFocus {
-            if !isAgentCheck { document.window.orderBack(nil) }
+            if !isAgentCheck { document.orderNewWindowInBackground() }
             return
         }
         if focusContent && document.window.attachedSheet == nil { document.focusContent() }
@@ -1071,6 +1089,9 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
     func validateUserInterfaceItem(_ item: any NSValidatedUserInterfaceItem) -> Bool {
         guard !isQuitting else { return false }
         switch item.action {
+        case #selector(toggleOpenNewWindowsInTabs(_:)):
+            (item as? NSMenuItem)?.state = openNewWindowsInTabs ? .on : .off
+            return true
         case #selector(focusSelection(_:)): return activeDocument?.canFocusSelection ?? false
         case #selector(exitFocus(_:)): return activeDocument?.canExitFocus ?? false
         case #selector(toggleMarkdownPreview(_:)): return activeDocument?.canToggleMarkdownPreview ?? false
@@ -1358,7 +1379,9 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
                 awaitingTerminationReply = false
                 for document in documents {
                     document.editor.isEditable = document.hasEditableTextDocument
-                    if !isAgentCheck && !document.window.isVisible { document.window.orderFront(nil) }
+                    if !isAgentCheck, !document.window.isVisible, document.window.tabbedWindows == nil {
+                        document.window.orderFront(nil)
+                    }
                 }
                 let document = activeDocument ?? makeDocument(placement: lastPlacement)
                 if !isAgentCheck { document.present() }
@@ -1463,8 +1486,23 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
 
     func sessionSnapshot() -> EditorSession {
         let active = activeDocument
+        var records = documents.map { $0.sessionDocument() }
+        let indices: [NSWindow: Int] = Dictionary(uniqueKeysWithValues: documents.enumerated().map {
+            ($0.element.window, $0.offset)
+        })
+        for (index, document) in documents.enumerated() {
+            guard let group = document.window.tabGroup, group.windows.count > 1,
+                  group.windows.first === document.window else { continue }
+            let selected = group.selectedWindow ?? document.window
+            let placement = records[indices[selected] ?? index].placement
+            for (order, window) in group.windows.enumerated() {
+                guard let member = indices[window] else { continue }
+                records[member].tab = .init(group: index, order: order, selected: window === selected)
+                records[member].placement = placement
+            }
+        }
         return EditorSession(
-            documents: documents.map { $0.sessionDocument() },
+            documents: records,
             activeIndex: documents.firstIndex { $0 === active },
             lastWindow: active?.placement ?? lastPlacement
         )
@@ -1622,15 +1660,17 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
         var recent: [(index: Int, url: URL?, folder: URL?, scratch: ScratchFile?)] = []
         let windowsByFolder = Dictionary(grouping: previous.documents.compactMap(\.folderPath), by: { $0 })
 
-        func install(_ opening: SessionOpening?, at index: Int) {
-            guard let opening else { return }
+        func install(_ opening: SessionOpening, at index: Int, selected: Bool) -> DocumentWindow {
+            // Only the selected window stages a full-screen transition for the group.
+            var placement = opening.record.placement
+            if !selected { placement.isFullScreen = false }
             let document: DocumentWindow
             if let placeholder, restored.isEmpty, documents.contains(where: { $0 === placeholder }),
                placeholder.canRestoreSession {
                 document = placeholder
-                document.restorePlacement(opening.record.placement)
+                document.restorePlacement(placement)
             } else {
-                document = DocumentWindow(app: self, placement: opening.record.placement)
+                document = DocumentWindow(app: self, placement: placement)
                 let successor = restored.first { $0.index > index }?.document
                 let insertion = successor.flatMap { successor in documents.firstIndex { $0 === successor } }
                 documents.insert(document, at: insertion ?? documents.endIndex)
@@ -1645,9 +1685,39 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
             } else if !opening.isScratch, let url = opening.url, opening.record.path != nil {
                 recent.append((index, document.worktreeFileURL ?? url, opening.folder, nil))
             }
+            return document
+        }
+
+        // Prepare files concurrently, then present each group once, with its final selection.
+        let tabs = previous.documents.compactMap(\.tab)
+        var remaining = Dictionary(grouping: tabs, by: \.group).mapValues(\.count)
+        typealias Member = (index: Int, opening: SessionOpening)
+        var pending: [Int: [Member]] = [:]
+        func ready(_ opening: SessionOpening?, at index: Int) {
+            var members: [Member] = []
+            if let tab = previous.documents[index].tab {
+                if let opening { pending[tab.group, default: []].append((index, opening)) }
+                remaining[tab.group, default: 0] -= 1
+                guard remaining[tab.group] == 0 else { return }
+                members = pending.removeValue(forKey: tab.group) ?? []
+                members.sort { ($0.opening.record.tab?.order ?? 0) < ($1.opening.record.tab?.order ?? 0) }
+            } else if let opening {
+                members = [(index, opening)]
+            }
+            guard !members.isEmpty else { return }
+            let selected = members.firstIndex { $0.opening.record.tab?.selected == true } ?? 0
             let key = NSApp.keyWindow
             let isRestoredKey = restored.contains { $0.document.window === key }
-            let preferred = index == previous.activeIndex && isRestoredKey
+            let preferred = members.contains { $0.index == previous.activeIndex } && isRestoredKey
+            let windows = members.enumerated().map { offset, member in
+                install(member.opening, at: member.index, selected: offset == selected)
+            }
+            let document = windows[selected]
+            // Setting selectedWindow would order it immediately, before full-screen staging.
+            // Insert the other tabs around the window that AppKit already has selected.
+            for (index, member) in windows.enumerated() where index != selected {
+                document.window.tabGroup?.insertWindow(member.window, at: index)
+            }
             presentRestoredWindow(document, behind: preferred ? nil : key)
         }
 
@@ -1663,13 +1733,13 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
             for await (index, opening, issues) in group {
                 if placeholder == nil {
                     warnings += issues
-                    install(opening, at: index)
+                    ready(opening, at: index)
                 } else {
                     // A caller supplying a reusable window expects it to receive the first surviving record.
                     waiting[index] = (opening, issues)
                     while let (opening, issues) = waiting.removeValue(forKey: next) {
                         warnings += issues
-                        install(opening, at: next)
+                        ready(opening, at: next)
                         next += 1
                     }
                 }
@@ -2074,6 +2144,12 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
         let window = addMenu("Window")
         window.addCommand("Minimize", #selector(NSWindow.performMiniaturize(_:)), "m")
         window.addCommand("Zoom", #selector(NSWindow.performZoom(_:)))
+        window.addItem(.separator())
+        window.addCommand("Show Previous Tab", #selector(NSWindow.selectPreviousTab(_:)), "\t", [.control, .shift])
+        window.addCommand("Show Next Tab", #selector(NSWindow.selectNextTab(_:)), "\t", [.control])
+        window.addCommand("Move Tab to New Window", #selector(NSWindow.moveTabToNewWindow(_:)))
+        window.addCommand("Merge All Windows", #selector(NSWindow.mergeAllWindows(_:)))
+        window.addCommand("Open New Windows in Tabs", #selector(toggleOpenNewWindowsInTabs(_:))).target = self
         let help = addMenu("Help")
         app.mainMenu = menuBar
         app.windowsMenu = window
@@ -2087,6 +2163,8 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
         guard let scope = arguments.first, arguments.count <= 2 else { throw CheckError.unknownScope }
         let screenshot = arguments.dropFirst().first
         switch scope {
+        case "tabs":
+            try await WindowTabsCheck.run(self, initial: document, path: screenshot)
         case "process-metrics":
             try await ProcessMetricsCheck.run(in: self, document: document) { view in
                 if let screenshot { try captureCheckView(view, screenshot: screenshot) }

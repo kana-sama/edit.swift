@@ -223,7 +223,21 @@ final class DocumentTitleBar: NSObject {
         return width
     }
 
+    private var tabOverlay = false
+
+    func updateTabLayout() {
+        let window = document.window
+        window.sizeTabAccessory()
+        if tabOverlay != windowControls.tabsOverlayHeader { resize() }
+    }
+
     func resize() {
+        let window = document.window
+        tabOverlay = windowControls.tabsOverlayHeader
+        // The revealed system frame needs its own background above the still-live header.
+        if window.titlebarAppearsTransparent == tabOverlay { window.titlebarAppearsTransparent = !tabOverlay }
+        window.sizeTabAccessory()
+        row.setTabs(window.tabAccessory != nil, overlay: tabOverlay)
         row.updateWindowGeometry()
         windowControls.measure()
         leftHeader?.needsLayout = true
@@ -232,9 +246,6 @@ final class DocumentTitleBar: NSObject {
 
     func fullScreenTransitionDidFinish() {
         let window = document.window
-        // The system frame is shorter than our row in full screen. Keep it
-        // transparent even when AppKit rebuilds it for an inspector slide.
-        window.titlebarAppearsTransparent = true
         if !window.styleMask.contains(.fullScreen), window.styleMask.contains(.titled) {
             if window.toolbar !== toolbar { window.toolbar = toolbar }
             if !toolbar.isVisible { toolbar.isVisible = true }

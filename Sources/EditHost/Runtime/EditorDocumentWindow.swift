@@ -2,6 +2,72 @@ import AppKit
 
 @MainActor
 public final class EditorDocumentWindow: NSWindow {
+    // AppKit installs the tab bar as the document window’s only bottom accessory.
+    public private(set) weak var tabAccessory: NSTitlebarAccessoryViewController?
+    // AppKit can reinstall the same controller with our .right alignment
+    // after the group shrinks to one window and grows again.
+    private weak var previousTabAccessory: NSTitlebarAccessoryViewController?
+    private var groupObservation: NSKeyValueObservation?
+    public var tabsChanged: (() -> Void)?
+    public var createTab: (() -> Void)?
+
+    public override func newWindowForTab(_ sender: Any?) {
+        createTab?()
+    }
+
+    public override func addTitlebarAccessoryViewController(_ child: NSTitlebarAccessoryViewController) {
+        guard child === previousTabAccessory || child.layoutAttribute == .bottom,
+              (tabGroup?.windows.count ?? 0) > 1 else {
+            super.addTitlebarAccessoryViewController(child)
+            return
+        }
+        previousTabAccessory = child
+        tabAccessory = child
+        child.layoutAttribute = .right
+        sizeTabAccessory()
+        // Only the selected window has the actual bar, initially sized
+        // for a bottom accessory. Preserve its intrinsic height on insertion.
+        let autoresizes = child.view.autoresizesSubviews
+        child.view.autoresizesSubviews = false
+        super.addTitlebarAccessoryViewController(child)
+        child.view.autoresizesSubviews = autoresizes
+        sizeTabAccessory()
+        // Tearing off a tab can bypass removeTitlebarAccessoryViewController.
+        groupObservation = tabGroup?.observe(\.windows) { [weak self] _, _ in
+            DispatchQueue.main.async { self?.checkTabs() }
+        }
+        tabsChanged?()
+    }
+
+    public override func removeTitlebarAccessoryViewController(at index: Int) {
+        let removingTabs = styleMask.contains(.titled) && titlebarAccessoryViewControllers[index] === tabAccessory
+        super.removeTitlebarAccessoryViewController(at: index)
+        if removingTabs { clearTabs() }
+    }
+
+    private func checkTabs() {
+        if (tabGroup?.windows.count ?? 0) < 2 { clearTabs() }
+    }
+
+    private func clearTabs() {
+        groupObservation = nil
+        tabAccessory = nil
+        tabsChanged?()
+    }
+
+    public func sizeTabAccessory() {
+        guard let view = tabAccessory?.view else { return }
+        // The three buttons travel with the tab bar, even when their host is offscreen.
+        let zoom = standardWindowButton(.zoomButton)
+        let leading = zoom.map { $0.convert($0.bounds, to: nil).maxX } ?? 72
+        let width = max(1, frame.width - leading)
+        if view.frame.width != width { view.setFrameSize(NSSize(width: width, height: view.frame.height)) }
+        if view.subviews.count == 1, let bar = view.subviews.first, bar.frame.height < view.bounds.height {
+            let y = floor(view.bounds.midY - bar.frame.height / 2)
+            if bar.frame.minY != y { bar.setFrameOrigin(NSPoint(x: bar.frame.minX, y: y)) }
+        }
+    }
+
     private var slidingPanelCount = 0
     public weak var headerView: NSView?
     public var headerButtons: [NSButton] = []

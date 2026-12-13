@@ -1,0 +1,225 @@
+import AppKit
+
+@MainActor
+enum WindowTabsCheck {
+    private struct Failure: LocalizedError {
+        let errorDescription: String?
+        init(_ description: String) { errorDescription = description }
+    }
+
+    static func run(_ app: Edit, initial: DocumentWindow, path: String?) async throws {
+        try checkPreference(in: app, initial: initial)
+        let docs = [initial, app.makeDocument(), app.makeDocument()]
+        defer { app.documents.forEach { $0.window.close() } }
+        let bounds = NSRect(x: -12000, y: -12000, width: 1000, height: 255)
+        for (d, name) in zip(docs, ["edit.swift", "zig-analyzer", "odin-pg"]) {
+            let root = FileManager.default.temporaryDirectory.appendingPathComponent(name)
+            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+            let file = root.appendingPathComponent("Notes.txt")
+            try "Window tabs\n\nEach workspace keeps its own editor and panels.\n".write(to: file, atomically: true, encoding: .utf8)
+            _ = try await app.openFile(root, in: d)
+            _ = try await app.openFile(file, in: d)
+            d.window.animationBehavior = .none
+            d.window.appearance = NSAppearance(named: .darkAqua)
+            d.window.setFrame(bounds, display: false)
+            d.window.layoutIfNeeded()
+        }
+        let a = docs[0].window, b = docs[1].window, c = docs[2].window
+        func report(_ stage: String, _ d: DocumentWindow, overlay: Bool = false) throws {
+            let w = d.window
+            w.layoutIfNeeded()
+            let tab = w.tabAccessory?.view
+            let bar = tab?.subviews.first
+            let row = d.titleBar.row
+            func frame(_ v: NSView?) -> NSRect { v.map { $0.convert($0.bounds, to: nil) } ?? .zero }
+            let tabs = (w.tabGroup?.windows.count ?? 0) > 1
+            let top: CGFloat = tabs && !overlay ? 80 : 40
+            guard !NSApp.isActive, w.ignoresMouseEvents, w.alphaValue == 0,
+                  w.titlebarAppearsTransparent == !overlay, frame(row).minY == w.frame.height - top, frame(row.glass).height == top,
+                  d.scrollView.contentInsets.top == top else { throw Failure("Bad insets at " + stage) }
+            if tabs {
+                let button = w.standardWindowButton(.zoomButton)
+                let zoom = frame(button)
+                let leading = zoom.maxX
+                guard let bar, frame(bar).minX == leading,
+                      frame(bar).maxX == w.frame.width, abs(frame(bar).midY - zoom.midY) <= 0.5 else {
+                    throw Failure("Misaligned tab strip at " + stage)
+                }
+            }
+            guard !w.isVisible, let path, let v = w.contentView?.superview, let rep = v.bitmapImageRepForCachingDisplay(in: v.bounds) else { return }
+            v.cacheDisplay(in: v.bounds, to: rep)
+            try rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path + "-" + stage + ".png"))
+        }
+        let options: NSApplication.PresentationOptions = [.fullScreen, .autoHideMenuBar, .autoHideDock]
+        guard initial.window(a, willUseFullScreenPresentationOptions: options).contains(.autoHideToolbar) else {
+            throw Failure("Allow a tab added after entering full screen to use the native overlay")
+        }
+        try report("single", initial)
+        a.addTabbedWindow(b, ordered: .above)
+        b.addTabbedWindow(c, ordered: .above)
+        a.tabGroup?.selectedWindow = a
+        try await Task.sleep(for: .milliseconds(350))
+        try report("merged", initial)
+        a.setFrame(NSRect(x: -12000, y: -12000, width: 660, height: 255), display: false)
+        try report("narrow", initial)
+        a.setFrame(bounds, display: false)
+        initial.toggleSidebarFocus(.worktree)
+        try await Task.sleep(for: .milliseconds(420))
+        try report("sidebar", initial)
+        guard let bar = a.tabAccessory?.view.subviews.first else { throw Failure("Missing tab bar") }
+        a.orderBack(nil)
+        let point = bar.convert(NSPoint(x: bar.bounds.midX, y: bar.bounds.midY), to: nil)
+        func event(_ type: NSEvent.EventType) -> NSEvent {
+            NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                               windowNumber: a.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 0.5)!
+        }
+        NSApp.postEvent(event(.leftMouseUp), atStart: true)
+        a.sendEvent(event(.leftMouseDown))
+        try await Task.sleep(for: .milliseconds(320))
+        guard a.tabGroup?.selectedWindow === b else { throw Failure("Select second tab by click") }
+        try report("clicked", docs[1])
+        b.moveTabToNewWindow(nil)
+        try await Task.sleep(for: .milliseconds(350))
+        guard a.tabGroup?.windows.count == 2, b.tabGroup?.windows.count == 1 else {
+            throw Failure("Detach one of three tabs")
+        }
+        try report("detached", docs[1])
+        let remaining = a.tabGroup?.selectedWindow === a ? initial : docs[2]
+        try report("remaining", remaining)
+        a.tabGroup?.selectedWindow = c
+        let store = SessionStore(url: FileManager.default.temporaryDirectory.appendingPathComponent("tabs.json"))
+        try store.write(app.sessionSnapshot())
+        c.mergeAllWindows(nil)
+        try await Task.sleep(for: .milliseconds(450))
+        guard let group = a.tabGroup, group.windows.count == 3,
+              let merged = docs.first(where: { $0.window === group.selectedWindow }) else { throw Failure("Merge all windows") }
+        try report("again", merged)
+        let original = merged.window
+        let others = group.windows.filter { $0 !== original }
+        group.removeWindow(others[1])
+        group.selectedWindow = original
+        try await Task.sleep(for: .milliseconds(320))
+        guard !merged.window(original, willUseFullScreenPresentationOptions: [.fullScreen]).contains(.autoHideToolbar),
+              merged.window(original, willUseFullScreenPresentationOptions: options).contains(.autoHideToolbar) else {
+            throw Failure("Use native auto-hide together with the menu bar")
+        }
+        merged.windowWillEnterFullScreen(.init(name: NSWindow.willEnterFullScreenNotification, object: merged.window))
+        merged.windowDidEnterFullScreen(.init(name: NSWindow.didEnterFullScreenNotification, object: merged.window))
+        guard let accessory = original.tabAccessory?.view, let toggle = merged.titleBar.leftHeader?.toggle else {
+            throw Failure("Configure the system toolbar for full-screen reveal")
+        }
+        try report("fullscreenDelegate", merged, overlay: true)
+        let position = merged.scrollView.contentView.bounds.origin
+        // Model the detached frame's visibility without changing Spaces.
+        for hidden in [true, false, true, false] {
+            for kind in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
+                original.standardWindowButton(kind)?.isHidden = hidden
+            }
+            accessory.isHidden = hidden
+            merged.windowDidUpdate(.init(name: NSWindow.didUpdateNotification, object: original))
+            try report(hidden ? "hidden" : "revealed", merged, overlay: true)
+            guard merged.scrollView.contentView.bounds.origin == position,
+                  toggle.convert(toggle.bounds, to: nil).minX < 20,
+                  original.headerButtons.isEmpty, !merged.titleBar.row.isHidden else {
+                throw Failure("Keep the document and header in place under the native tab row")
+            }
+        }
+        group.selectedWindow = others[0]
+        try await Task.sleep(for: .milliseconds(250))
+        others[0].close()
+        try await Task.sleep(for: .milliseconds(320))
+        try report("afterClose", merged)
+        original.newWindowForTab(nil)
+        guard let added = app.documents.last, added !== merged, original.tabGroup?.windows.count == 2 else {
+            throw Failure("Reopen a second tab after closing one")
+        }
+        added.windowWillEnterFullScreen(.init(name: NSWindow.willEnterFullScreenNotification, object: added.window))
+        added.windowDidEnterFullScreen(.init(name: NSWindow.didEnterFullScreenNotification, object: added.window))
+        for d in [added, merged, added, merged] {
+            original.tabGroup?.selectedWindow = d.window
+            try await Task.sleep(for: .milliseconds(250))
+            guard original.tabGroup?.selectedWindow === d.window else { throw Failure("Select reopened tab") }
+            try report(d === merged ? "returned" : "added", d, overlay: true)
+        }
+        added.windowWillExitFullScreen(.init(name: NSWindow.willExitFullScreenNotification, object: added.window))
+        added.windowDidExitFullScreen(.init(name: NSWindow.didExitFullScreenNotification, object: added.window))
+        merged.windowWillExitFullScreen(.init(name: NSWindow.willExitFullScreenNotification, object: merged.window))
+        merged.windowDidExitFullScreen(.init(name: NSWindow.didExitFullScreenNotification, object: merged.window))
+        try report("exitDelegate", merged)
+        original.tabGroup?.removeWindow(added.window)
+        try await Task.sleep(for: .milliseconds(300))
+        try report("last", merged)
+        app.documents.forEach { $0.window.close() }
+        try await checkRestore(in: app, store: store)
+    }
+
+    private static func checkPreference(in app: Edit, initial: DocumentWindow) throws {
+        guard let menu = NSApp.windowsMenu,
+              let merge = menu.items.firstIndex(where: { $0.action == #selector(NSWindow.mergeAllWindows(_:)) }),
+              menu.items.indices.contains(merge + 1) else { throw Failure("Find Merge All Windows") }
+        let toggle = menu.items[merge + 1]
+        guard let action = toggle.action, action == #selector(Edit.toggleOpenNewWindowsInTabs(_:)),
+              app.validateUserInterfaceItem(toggle), toggle.state == .off else { throw Failure("Start with separate windows") }
+        app.newWindow(nil)
+        guard let separate = app.documents.last, separate !== initial,
+              separate.window.tabGroup !== initial.window.tabGroup else { throw Failure("Create a separate window") }
+        separate.window.close()
+        guard NSApp.sendAction(action, to: toggle.target, from: toggle),
+              app.validateUserInterfaceItem(toggle), toggle.state == .on else { throw Failure("Toggle new windows in tabs") }
+        app.newWindow(nil)
+        guard let tab = app.documents.last, initial.window.tabGroup?.windows == [initial.window, tab.window] else {
+            throw Failure("Create a tab from New Window")
+        }
+        tab.window.close()
+        app.toggleOpenNewWindowsInTabs(nil)
+    }
+
+    private static func checkRestore(in app: Edit, store: SessionStore) async throws {
+        app.toggleOpenNewWindowsInTabs(nil)
+        var shown: [DocumentWindow] = []
+        // Hold the selected file until the detached window has its complete first frame.
+        app.holdSessionFileReadForCheck = { url in
+            guard url.deletingLastPathComponent().lastPathComponent == "odin-pg" else { return }
+            let deadline = ContinuousClock.now + .seconds(5)
+            while shown.isEmpty && ContinuousClock.now < deadline {
+                try? await Task.sleep(for: .milliseconds(10))
+            }
+        }
+        app.observeStartupPresentationForCheck = { shown.append($0) }
+        defer {
+            app.holdSessionFileReadForCheck = nil
+            app.toggleOpenNewWindowsInTabs(nil)
+            app.observeStartupPresentationForCheck = nil
+        }
+        await app.restoreStartupSession(from: app.readStartupSession(from: store))
+        let docs = app.documents
+        guard docs.count == 3, shown == [docs[1], docs[2]],
+              docs[0].window.tabGroup?.windows == [docs[0].window, docs[2].window],
+              docs[0].window.tabGroup?.selectedWindow === docs[2].window,
+              docs[2].window.tab.title == "odin-pg", docs[2].editor.string.hasPrefix("Window tabs"),
+              docs[1].window.tabGroup?.windows == [docs[1].window],
+              docs[1].window.tabAccessory == nil, docs[2].window.tabAccessory != nil,
+              docs.map({ $0.folderURL?.lastPathComponent }) == ["edit.swift", "zig-analyzer", "odin-pg"],
+              !NSApp.isActive else { throw Failure("Restore two windows and the selected second tab after detaching the middle tab") }
+        docs.forEach { $0.window.close() }
+        shown.removeAll()
+        guard var saved = try store.read() else { throw Failure("Read the saved tab group") }
+        for index in [0, 2] { saved.documents[index].placement.isFullScreen = true }
+        await app.restore(saved)
+        guard shown.count == 2, app.documents.count == 3, app.documents[2].placement.isFullScreen,
+              !app.documents[0].placement.isFullScreen, app.documents[2].window.tabGroup?.windows.count == 2 else {
+            throw Failure("Stage just the selected tab for full screen")
+        }
+        let selected = app.documents[2]
+        selected.windowDidFailToEnterFullScreen(selected.window)
+        app.documents.forEach { $0.window.close() }
+        shown.removeAll()
+        saved.documents[0].placement.isFullScreen = false
+        saved.documents[2].folderPath = nil
+        saved.documents[2].path = store.url.appendingPathExtension("missing").path
+        await app.restore(saved)
+        guard shown.count == 2, app.documents.count == 2, shown.allSatisfy({ $0.window.tabAccessory == nil }) else {
+            throw Failure("A missing selected tab leaves the surviving window standalone")
+        }
+    }
+}

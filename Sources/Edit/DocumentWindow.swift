@@ -533,7 +533,16 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
         window.titleVisibility = .hidden
         window.isReleasedWhenClosed = false
         window.isRestorable = false
-        window.tabbingMode = .disallowed
+        window.tabbingIdentifier = "Edit.Document"
+        window.tabbingMode = .automatic
+        window.tabsChanged = { [weak self] in
+            self?.titleBar.windowControls.synchronizeFrame()
+            self?.titleBar.resize()
+        }
+        window.createTab = { [weak self] in
+            guard let self else { return }
+            self.app.openNewWindow(asTabOf: self)
+        }
         window.delegate = self
         appearanceObservation = window.observe(\.effectiveAppearance) { [weak self] _, _ in
             Task { @MainActor in
@@ -1206,8 +1215,19 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
         }
     }
 
-    private func orderForPresentation(behind frontWindow: NSWindow?) {
-        if let frontWindow, frontWindow.isVisible {
+    func orderNewWindowInBackground() {
+        orderForPresentation(behind: nil, inBackground: true)
+    }
+
+    private func orderForPresentation(behind frontWindow: NSWindow?, inBackground: Bool = false) {
+        // A global opt-out also disables Merge All Windows. Prevent implicit grouping
+        // only while ordering a standalone window, including during session restore.
+        let standalone = !window.isVisible && (window.tabGroup?.windows.count ?? 0) < 2
+        if standalone { window.tabbingMode = .disallowed }
+        defer { if standalone { window.tabbingMode = .automatic } }
+        if inBackground {
+            window.orderBack(nil)
+        } else if let frontWindow, frontWindow.isVisible {
             window.order(.below, relativeTo: frontWindow.windowNumber)
         } else {
             window.makeKeyAndOrderFront(nil)
@@ -1271,12 +1291,17 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
 
     func window(_ window: NSWindow, willUseFullScreenPresentationOptions proposedOptions: NSApplication.PresentationOptions)
         -> NSApplication.PresentationOptions {
-        proposedOptions.subtracting(.autoHideToolbar)
+        // AppKit chooses this on entry, even if the second tab is added later.
+        // The document header stays in the content view in either case.
+        let autoHide = proposedOptions.contains([.fullScreen, .autoHideMenuBar])
+        titleBar.windowControls.autoHidesToolbar = autoHide
+        return autoHide ? proposedOptions.union(.autoHideToolbar) : proposedOptions.subtracting(.autoHideToolbar)
     }
 
     func windowDidUpdate(_ notification: Notification) {
         guard window.headerView != nil else { return }
         titleBar.windowControls.synchronizeFrame()
+        titleBar.updateTabLayout()
     }
 
     func windowDidEnterFullScreen(_ notification: Notification) {
@@ -1316,6 +1341,7 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
     }
 
     func windowDidBecomeKey(_ notification: Notification) {
+        titleBar.updateTabLayout()
         titleBar.updateEmphasis()
         reportAutosaveFailure()
         jjDocumentChanges?.recheck()
@@ -2956,8 +2982,10 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
         if let folderURL {
             let folderName = folderURL.lastPathComponent
             let name = folderName.isEmpty ? folderURL.path : folderName
+            window.tab.title = name
             window.title = showsEmptyFolder && symbolPreview == nil ? name : "\(name) — \(fileName)"
         } else {
+            window.tab.title = fileName
             window.title = fileName
         }
     }
