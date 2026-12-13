@@ -109,12 +109,12 @@ enum FullRestartCheck {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         draft.showTerminal()
         guard let terminal = draft.window.firstResponder as? TerminalSessionView,
-              let pane = PanelFrameView.containing(terminal)?.body as? TerminalPane,
+              let frame = PanelFrameView.containing(terminal), let pane = frame.body as? TerminalPane,
               try await waitForShell({ terminal.promptDirectory != nil }) else {
             throw Failure("Open a terminal at its first shell prompt")
         }
-        let option = pane.resumeCommandMenuItem()
-        guard let toggle = option.action, NSApp.sendAction(toggle, to: option.target, from: option) else {
+        frame.header.commandPin.performClick(nil)
+        guard pane.restartsRunningCommand else {
             throw Failure("Enable command restart in the draft's terminal frame")
         }
         terminal.send(txt: #"cd "$HOME/Command directory""# + "\r")

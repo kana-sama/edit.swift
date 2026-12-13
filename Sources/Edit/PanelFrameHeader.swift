@@ -54,6 +54,8 @@ final class PanelFrameHeader: NSView, PanelFocusRingHost, NSDraggingSource, NSMe
     private let options = NSButton()
     private let chooseGame = NSButton()
     private let rerun = NSButton()
+    let commandPin = NSButton()
+    private static let commandPinTitle = "Restart Running Command on Reopen"
     private let buttons = PanelFrameAction.allCases.map { (action: $0, button: NSButton()) }
     private let focusRing = PanelFocusRing()
     private static let buttonWidth: CGFloat = 24
@@ -80,6 +82,12 @@ final class PanelFrameHeader: NSView, PanelFocusRingHost, NSDraggingSource, NSMe
         configure(rerun, title: "Rerun Last Test", symbol: "arrow.clockwise", identifier: "Edit.Tests.Rerun", action: #selector(rerunLast))
         rerun.isHidden = true
         rerun.isEnabled = false
+        configure(commandPin, title: Self.commandPinTitle, symbol: "pin",
+                  identifier: "Edit.Terminal.CommandPin", action: #selector(toggleCommandRestoration))
+        commandPin.setButtonType(.toggle)
+        commandPin.alternateImage = NSImage(systemSymbolName: "pin.fill", accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(pointSize: 12, weight: .regular).applying(.init(paletteColors: [.controlAccentColor])))
+        commandPin.isHidden = true
         for (action, button) in buttons {
             let item = action.presentation
             configure(button, title: item.title, symbol: item.symbol, identifier: item.identifier, action: #selector(performAction(_:)))
@@ -131,7 +139,15 @@ final class PanelFrameHeader: NSView, PanelFocusRingHost, NSDraggingSource, NSMe
     var showsGameButton: Bool { kind == .preview && bounds.width >= Self.trailingInset + 2 * Self.buttonWidth }
 
     private var fixedButtonsWidth: CGFloat {
-        Self.buttonWidth * (showsGameButton || kind == .tests ? 2 : 1)
+        Self.buttonWidth * (showsGameButton || kind == .tests || kind == .terminal ? 2 : 1)
+    }
+
+    func setCommandPin(pinned: Bool, available: Bool) {
+        commandPin.state = pinned ? .on : .off
+        guard commandPin.isEnabled != (pinned || available) else { return }
+        commandPin.isEnabled = pinned || available
+        commandPin.toolTip = commandPin.isEnabled ? Self.commandPinTitle
+            : "Requires prompt and command reports from the login shell"
     }
 
     func setRerunEnabled(_ enabled: Bool, main: Bool = false) {
@@ -159,7 +175,8 @@ final class PanelFrameHeader: NSView, PanelFocusRingHost, NSDraggingSource, NSMe
         var x = leadingWidth
         chooseGame.isHidden = !showsGameButton
         rerun.isHidden = kind != .tests
-        for button in [chooseGame, rerun] where !button.isHidden {
+        commandPin.isHidden = kind != .terminal
+        for button in [chooseGame, rerun, commandPin] where !button.isHidden {
             button.frame = NSRect(x: x, y: 0, width: Self.buttonWidth, height: bounds.height)
             x += Self.buttonWidth
         }
@@ -213,6 +230,8 @@ final class PanelFrameHeader: NSView, PanelFocusRingHost, NSDraggingSource, NSMe
     @objc private func browseGame() { (owner?.body as? PlaydatePreviewView)?.chooseGame() }
 
     @objc private func rerunLast() { (owner?.body as? TerminalPane)?.rerunLast() }
+
+    @objc private func toggleCommandRestoration() { (owner?.body as? TerminalPane)?.toggleCommandRestoration() }
 
     override func draw(_ dirtyRect: NSRect) {
         NSColor.labelColor.withAlphaComponent(showsFocus ? 0.17 : 0.035).setFill()

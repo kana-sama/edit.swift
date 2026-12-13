@@ -503,6 +503,12 @@ final class TerminalPanel: NSObject {
                 frame?.header.setRerunEnabled(pane?.canRerun == true, main: pane?.rerunsMain == true)
             }
             pane.onRerun = { [weak frame] pane, target in frame?.panel?.onRerun?(pane, target) }
+        } else {
+            pane.onCommandPinChange = { [weak frame, weak pane] in
+                guard let pane else { return }
+                frame?.header.setCommandPin(pinned: pane.restartsRunningCommand, available: pane.terminal.shellIntegrationActive)
+            }
+            pane.onCommandPinChange?()
         }
         frame.header.setRerunEnabled(pane.canRerun, main: pane.rerunsMain)
         frame.display(pane, kind: pane.isTestOutput ? .tests : .terminal, title: pane.title)
@@ -915,10 +921,6 @@ final class TerminalPanel: NSObject {
             menu.addItem(PanelFrameAction.splitRow(right: frameAction(.splitRight), down: frameAction(.splitDown)))
         } else if !visible.contains(.splitDown) {
             menu.addItem(frameAction(.splitDown))
-        }
-        if let pane = frame.terminalPane, !pane.isTestOutput {
-            menu.addItem(pane.resumeCommandMenuItem())
-            menu.addItem(.separator())
         }
         if let preview = frame.body as? PlaydatePreviewView {
             if !frame.header.showsGameButton {
@@ -1525,6 +1527,7 @@ final class TerminalPane: NSView, LocalProcessTerminalViewDelegate {
     var onSplit: ((TerminalPane, TerminalSplitDirection) -> Void)?
     var onTitleChange: (() -> Void)?
     var onShellStateChange: (() -> Void)?
+    var onCommandPinChange: (() -> Void)?
     var onRunStateChange: (() -> Void)?
     var onRerun: ((TerminalPane, RunTarget) -> Void)?
     private(set) var workingDirectory: URL {
@@ -1603,7 +1606,10 @@ final class TerminalPane: NSView, LocalProcessTerminalViewDelegate {
         terminal.onShellEnvironment = { [weak self] shell, values in
             self?.startShell(shell, environment: values)
         }
-        terminal.onShellActivity = { [weak self] in self?.updateDirectoryNotice() }
+        terminal.onShellActivity = { [weak self] in
+            self?.updateDirectoryNotice()
+            self?.onCommandPinChange?()
+        }
         if liveTerminal == nil, restoredState?.isShellFrozen == true { terminal.freezeShell() }
         if liveTerminal == nil {
             terminal.scrollerStyle = .overlay
@@ -1758,20 +1764,11 @@ final class TerminalPane: NSView, LocalProcessTerminalViewDelegate {
         return TerminalSavedCommand(line: line, directory: directory, shell: shell)
     }
 
-    func resumeCommandMenuItem() -> NSMenuItem {
-        let item = NSMenuItem(title: "Restart Running Command on Reopen", action: #selector(toggleCommandRestoration(_:)),
-                              keyEquivalent: "")
-        item.target = self
-        item.state = restartsRunningCommand ? .on : .off
-        item.isEnabled = restartsRunningCommand || terminal.shellIntegrationActive
-        if !item.isEnabled { item.toolTip = "Requires prompt and command reports from the login shell" }
-        return item
-    }
-
-    @objc private func toggleCommandRestoration(_ sender: NSMenuItem) {
-        guard supportsShellIntegration else { return }
+    func toggleCommandRestoration() {
+        guard !isTestOutput, restartsRunningCommand || terminal.shellIntegrationActive else { return }
         restartsRunningCommand.toggle()
         if !restartsRunningCommand { pendingCommand = nil }
+        onCommandPinChange?()
         onShellStateChange?()
     }
 
@@ -1901,11 +1898,9 @@ final class TerminalPane: NSView, LocalProcessTerminalViewDelegate {
         kill.target = self
         kill.isEnabled = !terminal.isShellFrozen && !terminal.isStoppingShell
         let split = PanelFrameAction.splitRow(right: splitRight, down: splitDown)
-        for item in [copy, paste, .separator(), split, .separator(), wrap] {
+        for item in [copy, paste, .separator(), split, .separator(), wrap, clear, .separator(), kill] {
             menu.addItem(item)
         }
-        if !isTestOutput { menu.addItem(resumeCommandMenuItem()) }
-        for item in [clear, .separator(), kill] { menu.addItem(item) }
         return menu
     }
 
@@ -2032,6 +2027,7 @@ final class TerminalPane: NSView, LocalProcessTerminalViewDelegate {
             environment["EDIT_SHELL_PROJECT"] = project?.path
             environment["EDIT_SHELL_RESOURCES"] = resources.path
             terminal.prepareIntegration(token: token, resuming: pendingCommand?.line, in: workingDirectory)
+            onCommandPinChange?()
             switch shellName {
             case "zsh":
                 environment["EDIT_ORIGINAL_ZDOTDIR"] = environment["ZDOTDIR"]

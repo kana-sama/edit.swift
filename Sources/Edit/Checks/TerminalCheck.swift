@@ -472,7 +472,9 @@ enum TerminalCheck {
             document.setFolder(project)
             document.showTerminal()
             let terminal = try require(document.window.firstResponder as? TerminalSessionView, "start \(shell) in its terminal")
-            let pane = try require(PanelFrameView.containing(terminal)?.body as? TerminalPane, "find the shell frame")
+            let frame = try require(PanelFrameView.containing(terminal), "find the shell frame")
+            let pane = try require(frame.body as? TerminalPane, "find the shell pane")
+            let pin = frame.header.commandPin
             let notice = try require(pane.subviews.compactMap { $0 as? TerminalDirectoryNotice }.first, "find its directory notice")
             func atPrompt(_ expected: URL) -> Bool {
                 terminal.promptDirectory.map { WorktreeFileOperations.path($0) == WorktreeFileOperations.path(expected) } ?? false
@@ -483,7 +485,8 @@ enum TerminalCheck {
                 let rows = terminal.terminalStateSnapshot().visibleRows.map(\.text).joined(separator: "\n")
                 throw Failure("receive \(shell) prompt in \(project.path) (reported \(terminal.promptDirectory?.path ?? "none"), output \(rows))")
             }
-            try expect(notice.isHidden && pane.resumeCommandMenuItem().state == .off, "start without a warning or automatic restart")
+            try expect(notice.isHidden && !pin.isHidden && pin.isEnabled && pin.state == .off,
+                       "start without a warning and offer an unpinned command at the first prompt")
             if !shell.hasSuffix("/fish") {
                 terminal.send(txt: "printf '%s' \"$EDIT_FIXTURE_RC\" > \"$HOME/profile-result\"\r")
                 try await waitFor("preserve the user's login startup file") {
@@ -528,8 +531,9 @@ enum TerminalCheck {
                 (try? String(contentsOf: home.appending(path: "pending-input"), encoding: .utf8)) == "kept"
             }
 
-            let option = "Restart Running Command on Reopen"
-            try expect(menuAction(option, in: pane.makeContextMenu()), "enable restart only for the selected terminal")
+            pin.performClick(nil)
+            try expect(pin.state == .on && pane.restartsRunningCommand && document.window.firstResponder === terminal,
+                       "pin command restart in the header without leaving the shell")
             let command = "pwd >> \"$HOME/dirs\"; cd '../Project Two'; echo ran >> \"$HOME/runs\"; /bin/sleep 12"
             terminal.send(txt: command + "\r")
             try await waitFor("capture the compound foreground command in its starting directory") {
@@ -554,7 +558,10 @@ enum TerminalCheck {
             defer { replacement.window.close() }
             await app.restore(.init(documents: [record], activeIndex: 0, lastWindow: nil), reusing: replacement)
             let restored = try require(replacement.window.firstResponder as? TerminalSessionView, "restore the per-frame terminal")
-            let restoredPane = try require(PanelFrameView.containing(restored)?.body as? TerminalPane, "restore the terminal frame")
+            let restoredFrame = try require(PanelFrameView.containing(restored), "restore the terminal frame")
+            let restoredPane = try require(restoredFrame.body as? TerminalPane, "restore the shell pane")
+            let restoredPin = restoredFrame.header.commandPin
+            try expect(restoredPin.state == .on, "show the saved pin immediately on restore")
             try await waitFor("restart the saved shell command exactly once") {
                 (try? String(contentsOf: home.appending(path: "runs"), encoding: .utf8)) == "ran\nran\n" &&
                     restored.runningCommand == command
@@ -566,6 +573,8 @@ enum TerminalCheck {
             try await waitFor("drop completed commands from the next session") {
                 restored.promptDirectory != nil && restoredPane.snapshot(includingHistory: false).commandToResume == nil
             }
+            restoredPin.performClick(nil)
+            try expect(restoredPin.state == .off && !restoredPane.restartsRunningCommand, "unpin the restored terminal")
         }
     }
 
@@ -1246,11 +1255,13 @@ enum TerminalCheck {
         let originalSplit = outer.arrangedSubviews[0].frame.maxX
         let close = try require(view("Edit.Panel.FrameClose", in: header) as? NSButton, "find the direct close button")
         try expect(document.window.makeFirstResponder(close), "focus a visible header control")
-        for (position, expected) in [(CGFloat(72), promoted), (150, ["Split Right", "Split Down"]),
-                                     (175, ["Split Down"]), (originalSplit, [])] {
+        for (position, expected) in [(CGFloat(72), promoted), (175, ["Split Right", "Split Down"]),
+                                     (200, ["Split Down"]), (originalSplit, [])] {
             outer.setPosition(position, ofDividerAt: 0)
             document.window.layoutIfNeeded()
             let menu = try actions(in: header)
+            try expect(!header.commandPin.isHidden && header.bounds.contains(header.commandPin.frame),
+                       "keep the command pin directly accessible in a narrow shell frame")
             let hidden = promoted.filter { PanelSessionCheck.menuCommand($0, in: menu) != nil }
             try expect(hidden == expected,
                        "move only the actions that cannot fit into the overflow at \(position) points")
