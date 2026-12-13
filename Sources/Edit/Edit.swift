@@ -183,19 +183,25 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
     private var restartRequested = false
     private(set) var aboutPanel: AboutEditPanel?
 
-    private var focusedDocument: DocumentWindow? {
-        let app = NSApplication.shared
-        return documents.first { $0.window === app.keyWindow }
-            ?? documents.first { $0.window === app.mainWindow }
+    private func selectedDocument(in window: NSWindow?) -> DocumentWindow? {
+        guard let window = window as? EditorDocumentWindow else { return nil }
+        let selected = window.tabGroup?.selectedWindow ?? window
+        return documents.first { $0.window === selected }
     }
 
-    private var activeDocument: DocumentWindow? { focusedDocument ?? documents.last }
+    private var focusedDocument: DocumentWindow? {
+        selectedDocument(in: NSApp.keyWindow) ?? selectedDocument(in: NSApp.mainWindow)
+    }
+
+    private var activeDocument: DocumentWindow? {
+        // During menu tracking the last created window can be a background tab.
+        focusedDocument ?? selectedDocument(in: documents.last?.window)
+    }
 
     private var externalOpenDocument: DocumentWindow? {
         focusedDocument ?? NSApp.orderedWindows.lazy.filter(\.isVisible).compactMap { window in
-                self.documents.first { $0.window === window }
-            }.first
-            ?? documents.last
+            self.selectedDocument(in: window)
+        }.first ?? selectedDocument(in: documents.last?.window)
     }
 
     func run() throws {
@@ -728,7 +734,7 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
         guard !isQuitting, !Task.isCancelled else { return nil }
         let existing: DocumentWindow?
         switch choice {
-        case .automatic: existing = windowForOpening(target, preferred: source ?? externalOpenDocument)
+        case .automatic: existing = windowForOpening(target, from: source)
         case .new: existing = nil
         case .reuse: existing = source ?? externalOpenDocument
         }
@@ -771,13 +777,15 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
         return document
     }
 
-    private func windowForOpening(_ target: OpenFileTarget, preferred: DocumentWindow?) -> DocumentWindow? {
+    private func windowForOpening(_ target: OpenFileTarget, from source: DocumentWindow?) -> DocumentWindow? {
         var candidates = Array(documents.reversed())
-        if let preferred, let index = candidates.firstIndex(where: { $0 === preferred }) {
+        if let preferred = source ?? externalOpenDocument, let index = candidates.firstIndex(where: { $0 === preferred }) {
             candidates.insert(candidates.remove(at: index), at: 0)
         }
         if target.isDirectory {
             if let same = candidates.first(where: { $0.folderURL?.path == target.canonical.path }) { return same }
+            // Open Recent has an explicit source. A fresh buffer there can have prior window history.
+            if let source, candidates.first === source, source.canOpenRecentWorktree { return source }
         } else {
             if let same = candidates.first(where: { document in
                 guard let displayed = document.displayedFileURL else { return false }

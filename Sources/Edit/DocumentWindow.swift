@@ -500,6 +500,11 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
     }
 
     var canRequestOpen: Bool { window.attachedSheet == nil && activity.acceptsOpenRequest }
+    var canOpenRecentWorktree: Bool {
+        folderURL == nil && displayedFileURL == nil && hasEditableTextDocument && terminalPanel == nil &&
+            !window.isDocumentEdited && !editor.hasMarkedText() && editor.string.isEmpty && canReplaceBuffer
+    }
+
     var canRestoreSession: Bool {
         folderURL == nil && displayedFileURL == nil && !sidebar.hasContent && terminalPanel == nil && inactiveTerminals.isEmpty &&
             !window.isDocumentEdited && autosave.generation == 0 && openRequestGeneration == 0 &&

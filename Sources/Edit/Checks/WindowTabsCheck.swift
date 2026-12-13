@@ -8,6 +8,7 @@ enum WindowTabsCheck {
     }
 
     static func run(_ app: Edit, initial: DocumentWindow, path: String?) async throws {
+        try await checkRecentWorktree(in: app)
         try checkPreference(in: app, initial: initial)
         let docs = [initial, app.makeDocument(), app.makeDocument()]
         defer { app.documents.forEach { $0.window.close() } }
@@ -151,6 +152,61 @@ enum WindowTabsCheck {
         try report("last", merged)
         app.documents.forEach { $0.window.close() }
         try await checkRestore(in: app, store: store)
+    }
+
+    private static func checkRecentWorktree(in app: Edit) async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: "RecentProject")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let file = root.appending(path: "Main.txt")
+        try "remembered".write(to: file, atomically: true, encoding: .utf8)
+        await app.recentFiles.recordWorktree(root, opening: file)
+        guard let menu = NSApp.mainMenu?.item(withTitle: "File")?.submenu?.item(withTitle: "Open Recent")?.submenu
+        else { throw Failure("Find File → Open Recent") }
+        enum EmptyTab: CaseIterable { case fresh, newBuffer, sidebar }
+        for state in EmptyTab.allCases {
+            let left = app.makeDocument(), right = app.makeDocument()
+            defer {
+                left.beforeInstallFileForCheck = nil
+                right.beforeInstallFileForCheck = nil
+                left.window.close()
+                right.window.close()
+            }
+            left.window.addTabbedWindow(right.window, ordered: .above)
+            left.window.tabGroup?.selectedWindow = left.window
+            switch state {
+            case .fresh: break
+            case .newBuffer: await left.newBuffer()
+            case .sidebar: left.toggleSidebarFocus(.worktree)
+            }
+            app.menuWillOpen(menu)
+            guard let item = menu.items.first(where: { !$0.isAlternate && $0.action == #selector(Edit.openRecentWorktree(_:)) }),
+                  let action = item.action else { throw Failure("Find the recent project") }
+            weak var pending: DocumentWindow?
+            let (gate, release) = AsyncStream<Void>.makeStream()
+            defer { release.finish() }
+            for document in [left, right] {
+                document.beforeInstallFileForCheck = { [weak document] _ in
+                    pending = document
+                    for await _ in gate { break }
+                }
+            }
+            guard NSApp.sendAction(action, to: item.target, from: item) else { throw Failure("Choose the recent worktree") }
+            for _ in 0..<300 where pending == nil { try await Task.sleep(for: .milliseconds(10)) }
+            guard pending != nil, left.window.tabGroup?.selectedWindow === left.window,
+                  left.window.title == "Untitled", left.editor.string.isEmpty, right.editor.string.isEmpty else {
+                throw Failure("Keep the selected empty tab while the project loads")
+            }
+            release.finish()
+            for _ in 0..<300 where pending?.isBusy == true { try await Task.sleep(for: .milliseconds(10)) }
+            guard pending === left, left.window.tabGroup?.windows == [left.window, right.window],
+                  left.window.tabGroup?.selectedWindow === left.window, left.window.tab.title == "RecentProject",
+                  left.editor.string == "remembered", right.folderURL == nil else {
+                throw Failure("Open the project in the selected empty tab with its original order (\(state))")
+            }
+            let existing = try await app.openPickedURL(root, isWorktree: true, in: right, window: .automatic,
+                                                       shouldFocus: { true })
+            guard existing === left, right.folderURL == nil else { throw Failure("Prefer an already open worktree") }
+        }
     }
 
     private static func checkPreference(in app: Edit, initial: DocumentWindow) throws {

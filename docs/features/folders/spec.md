@@ -10,7 +10,7 @@ Open the last file opened within the folder if it is readable. Otherwise show **
 
 File → **Close Workspace** and **File: Close Workspace** in Command Mode remove the folder context from the current window. If the window shows a file or preview from that folder, finish autosave and apply the usual close rules. Keep the current title and presentation until the empty, editable **Untitled** buffer is ready. **No File Open** also becomes **Untitled**. An already open untitled draft, scratch, or file outside the folder stays open with its selection. Hide Worktree or Jujutsu when it is the visible sidebar. The window stays open, and Close Workspace is available again when a folder is opened in it.
 
-File → Open Recent shows **Recent Worktrees** followed by **Recent Files** from the [active project's and shared histories](../recent-files/spec.md), each with up to ten entries. Choosing a worktree brings its existing window forward or opens it in a pristine or new window. Its remembered file persists across launches and is independent of the menu limit.
+File → Open Recent shows **Recent Worktrees** followed by **Recent Files** from the [active project's and shared histories](../recent-files/spec.md), each with up to ten entries. Choosing a worktree follows the [Open Recent window selection rules](../recent-files/spec.md). Its remembered file persists across launches and is independent of the menu limit.
 
 With a folder open, a nonempty ⌘P query searches recent files and regular files within the folder according to the [Control folder search rules](../control/spec.md). Clearing the query shows eligible pins followed by recent files, including [recent scratches associated with that folder](../scratch-files/spec.md#go-to-file).
 
