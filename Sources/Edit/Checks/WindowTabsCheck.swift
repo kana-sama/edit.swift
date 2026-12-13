@@ -8,6 +8,7 @@ enum WindowTabsCheck {
     }
 
     static func run(_ app: Edit, initial: DocumentWindow, path: String?) async throws {
+        try checkPanelLayouts(in: app)
         try await checkRecentWorktree(in: app)
         try checkPreference(in: app, initial: initial)
         let docs = [initial, app.makeDocument(), app.makeDocument()]
@@ -44,7 +45,7 @@ enum WindowTabsCheck {
                 let leading = zoom.maxX
                 guard let bar, frame(bar).minX == leading,
                       frame(bar).maxX == w.frame.width, abs(frame(bar).midY - zoom.midY) <= 0.5 else {
-                    throw Failure("Misaligned tab strip at " + stage)
+                    throw Failure("Misaligned tab strip at \(stage), bar \(frame(bar)), zoom \(zoom)")
                 }
             }
             guard !w.isVisible, let path, let v = w.contentView?.superview, let rep = v.bitmapImageRepForCachingDisplay(in: v.bounds) else { return }
@@ -152,6 +153,46 @@ enum WindowTabsCheck {
         try report("last", merged)
         app.documents.forEach { $0.window.close() }
         try await checkRestore(in: app, store: store)
+    }
+
+    private static func checkPanelLayouts(in app: Edit) throws {
+        let a = app.makeDocument(), b = app.makeDocument()
+        defer {
+            if app.documents.contains(where: { $0 === a }) { a.window.close() }
+            b.window.close()
+        }
+        for document in [a, b] {
+            document.window.animationBehavior = .none
+            document.window.setFrame(NSRect(x: -12000, y: -12000, width: 1200, height: 700), display: false)
+        }
+        a.window.orderBack(nil)
+        a.toggleSidebarFocus(.search)
+        a.togglePanel(.right)
+        a.window.addTabbedWindow(b.window, ordered: .above)
+        guard let group = a.window.tabGroup else { throw Failure("Group the panel fixtures") }
+        group.selectedWindow = a.window
+        a.window.layoutIfNeeded()
+        let panel = try PanelSessionCheck.panelView(.right, in: a.window)
+        let widths = a.documentSplitView.arrangedSubviews.map { $0.frame.width }
+        group.selectedWindow = b.window
+        b.window.layoutIfNeeded()
+        guard !b.isSidebarVisible, !b.isTerminalDockedRight else {
+            throw Failure("Switching tabs opened empty panels in the destination")
+        }
+        b.togglePanel(.right)
+        try PanelSessionCheck.resizeInspector(in: b.window, to: 450)
+        let inspectorWidth = b.documentSplitView.arrangedSubviews.last?.frame.width
+        group.selectedWindow = a.window
+        a.window.layoutIfNeeded()
+        guard a.isSidebarVisible, a.isTerminalDockedRight, panel.window === a.window, !panel.isHiddenOrHasHiddenAncestor,
+              a.documentSplitView.arrangedSubviews.map({ $0.frame.width }) == widths,
+              inspectorWidth != widths.last else { throw Failure("Keep both panel widths on return") }
+        a.window.close()
+        b.window.layoutIfNeeded()
+        guard !b.isSidebarVisible, b.isTerminalDockedRight,
+              b.documentSplitView.arrangedSubviews.last?.frame.width == inspectorWidth else {
+            throw Failure("Keep the surviving tab's inspector when closing its neighbor")
+        }
     }
 
     private static func checkRecentWorktree(in app: Edit) async throws {

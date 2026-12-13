@@ -48,6 +48,22 @@ struct TerminalDockSizes: Codable, Sendable, Equatable {
 final class DocumentPanelSplitView: NSSplitView {
     var onDividerChange: (() -> Void)?
 
+    override func setPosition(_ position: CGFloat, ofDividerAt index: Int) {
+        // AppKit copies the outgoing tab's dividers to the incoming window before
+        // selecting it. That can expand a pane without loading its content.
+        if let window = window as? EditorDocumentWindow, let selected = window.tabGroup?.selectedWindow, selected !== window {
+            // The tab bar has already moved. Align it without relying on a split resize.
+            window.sizeTabAccessory()
+            return
+        }
+        setPanelPosition(position, ofDividerAt: index)
+    }
+
+    // Edit can restore a document's own panel widths while its tab is in the background.
+    func setPanelPosition(_ position: CGFloat, ofDividerAt index: Int) {
+        super.setPosition(position, ofDividerAt: index)
+    }
+
     override func mouseDown(with event: NSEvent) {
         let frames = arrangedSubviews.map(\.frame)
         super.mouseDown(with: event)

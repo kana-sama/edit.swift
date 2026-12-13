@@ -20,6 +20,7 @@ On quit and restart, remember the order and selection of each group along with i
 
 ## Acceptance
 
+- Open Search and the inspector in one tab. Switch to a tab with both closed, open its inspector at a different width and switch back. Each tab keeps its own panel visibility, content and widths, including when the other tab closes.
 - Open three windows, merge, detach the middle tab, select the second remaining tab and quit. Relaunch with the preference enabled. Expect two windows, one with the two tabs in order and the other with no tab bar. Repeat with a missing file and with the preference off.
 - Merge in a regular window, enter full screen, close the right tab and add another. Switch back and forth. Check the native reveal on both tabs and the two rows after exiting full screen.
 - Toggle the preference and create windows both ways. Verify that plus still opens a tab when the preference is off, and explicit new-window commands stay separate when it is on.

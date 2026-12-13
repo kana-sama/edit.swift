@@ -1011,8 +1011,8 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
             preserveEditorViewport {
                 item.isCollapsed = collapsed
                 if !collapsed {
-                    documentSplitView.setPosition(documentSplitView.bounds.maxX - terminalSidebarWidth,
-                                                  ofDividerAt: documentSplit.splitViewItems.count - 2)
+                    documentSplitView.setPanelPosition(documentSplitView.bounds.maxX - terminalSidebarWidth,
+                                                       ofDividerAt: documentSplit.splitViewItems.count - 2)
                 }
             }
             didFinish()

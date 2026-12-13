@@ -169,7 +169,7 @@ final class DocumentSidebar: NSObject, NSMenuDelegate {
     private lazy var item = NSSplitViewItem(sidebarWithViewController: controller)
     private var animateToolbarToggle = false
     private var pendingToolbarHide: UUID?
-    private var splitView: NSSplitView { document.documentSplitView }
+    private var splitView: DocumentPanelSplitView { document.documentSplitView }
     private weak var sidebarHeader: SidebarMenuItem?
     private weak var focusBeforeSidebar: NSView?
     private(set) var rememberedMode: SidebarMode?
@@ -742,7 +742,7 @@ final class DocumentSidebar: NSObject, NSMenuDelegate {
         } else {
             PanelLayout.withoutAnimation {
                 item.isCollapsed = collapsed
-                if let desiredWidth { splitView.setPosition(desiredWidth, ofDividerAt: 0) }
+                if let desiredWidth { splitView.setPanelPosition(desiredWidth, ofDividerAt: 0) }
                 document.window.layoutIfNeeded()
             }
         }
