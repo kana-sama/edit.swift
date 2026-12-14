@@ -16,18 +16,29 @@ final class EditorBrewfile: NSObject {
     private struct Choice {
         let title: String
         let action: Action
-        init(_ title: String, _ action: Action) { self.title = title; self.action = action }
+        let packageName: String?
+
+        init(_ title: String, _ action: Action, name: String? = nil) {
+            self.title = title
+            self.action = action
+            packageName = name
+        }
+
+        init(_ operation: BrewCommand.Action, _ package: Package, alias: String? = nil) {
+            let name = alias ?? package.name
+            self.init("\(operation.rawValue) \(name)…", .change(operation, [package]), name: name)
+        }
     }
 
     private struct Lens {
         var anchor: Int?
         let title: String
         let label: String
-        var tint: NSColor = .secondaryLabelColor
+        let style: BrewfileButton.Style
         var action: Action?
     }
 
-    private final class Button: EditorCodeLensButton {
+    private final class Button: BrewfileButton {
         var command: (Int, Action)?
     }
 
@@ -39,6 +50,9 @@ final class EditorBrewfile: NSObject {
     private var parse: Task<Void, Never>?
     private var timeout: Task<Void, Never>?
     private var lenses: [Lens] = []
+    private var extras: [Package] = []
+    private var restorations: [Package: NSRange] = [:]
+    private var bulk: [Choice] = []
     private var buttons: [Button] = []
     private var generation = 0
     private var inventoryRevision = 0
@@ -109,6 +123,9 @@ final class EditorBrewfile: NSObject {
             generation += 1
         }
         defer { editor.requestLineRefresh() }
+        extras = []
+        bulk = []
+        restorations = [:]
         guard let model else { lenses = []; return }
         let busy = state.progress != nil || !state.pending.isEmpty
         var included = Set<Package>()
@@ -124,12 +141,11 @@ final class EditorBrewfile: NSObject {
             if !busy, inventory != nil {
                 if let installed {
                     if installed.outdated, !row.hasOtherOptions {
-                        choices.append(Choice("Upgrade \(package.name)…", .change(.upgrade, [package])))
+                        choices.append(Choice(.upgrade, package))
                         if included.insert(installed.package).inserted { outdated.append(package) }
                     }
-                    choices.append(Choice("Uninstall \(package.name)…", .change(.uninstall, [installed.package])))
                 } else if !row.hasOtherOptions {
-                    choices.append(Choice("Install \(package.name)…", .change(.install, [package])))
+                    choices.append(Choice(.install, package))
                     if included.insert(package).inserted { missing.append(package) }
                 }
                 if row.hasOtherOptions, installed == nil || installed?.outdated == true {
@@ -137,55 +153,81 @@ final class EditorBrewfile: NSObject {
                 }
             }
             choices.append(Choice("Remove from Brewfile", .remove(row.range)))
-            if !busy { choices.append(Choice("Refresh Packages", .refresh)) }
-            let color: NSColor = installed?.outdated == true ? .systemOrange : installed == nil && inventory != nil ? .systemRed : .secondaryLabelColor
-            return Lens(anchor: row.range.location, title: title + " ▾", label: error ?? "\(package.name) · \(title)",
-                        tint: color, action: .menu(choices))
+            if !busy, let installed {
+                choices.append(Choice(.uninstall, installed.package, alias: package.name))
+            }
+            let style: BrewfileButton.Style
+            if let installed {
+                let upgrade = installed.outdated && installed.latest != installed.version ? installed.latest : nil
+                style = .status(symbol: installed.outdated ? "arrow.up" : "checkmark",
+                                color: installed.outdated ? .systemOrange : .systemGreen,
+                                value: installed.version ?? title, upgrade: upgrade)
+            } else if inventory != nil {
+                style = .status(symbol: "arrow.down", color: .systemRed,
+                                value: row.hasOtherOptions ? "Not installed" : "Install", upgrade: nil)
+            } else {
+                style = .action(.secondaryLabelColor)
+            }
+            return Lens(anchor: row.range.location, title: title, label: error ?? "\(package.name) · \(title)",
+                        style: style, action: .menu(choices))
         }
-        func footer(_ title: String, _ action: Action? = nil, label: String? = nil, color: NSColor = .secondaryLabelColor) {
-            lenses.append(Lens(title: title, label: label ?? title, tint: color, action: action))
+        func notice(_ title: String, _ message: String? = nil, color: NSColor = .secondaryLabelColor) {
+            lenses.append(Lens(title: title, label: message ?? title, style: .action(color), action: message.map(Action.details)))
         }
-        if let failure = state.failure {
-            footer("Command failed…", .details(failure), label: failure, color: .systemRed)
-        }
+        if let failure = state.failure { notice("Command failed…", failure, color: .systemRed) }
         if busy {
-            footer(state.progress ?? "Checking packages…")
+            notice(state.progress ?? "Checking packages…")
             return
         }
-        var extras: [Package] = []
         if model.complete {
+            let matches = model.commented.compactMap { entry -> (Package, NSRange)? in
+                guard let installed = state.inventories[entry.package.kind]?.lookup(entry.package) else { return nil }
+                return (installed.package, entry.prefix)
+            }
+            for (package, entries) in Dictionary(grouping: matches, by: { $0.0 }) where entries.count == 1 {
+                restorations[package] = entries[0].1
+            }
+            var groups: [Choice] = []
             for kind in Brewfile.Kind.allCases {
                 guard let items = state.inventories[kind]?.extras(for: model, kind: kind), !items.isEmpty else { continue }
                 extras += items
-                let label = "\(items.count) \(kind.label(items.count))"
-                var choices = items.map { Choice("Insert \($0.name)", .insert([$0])) }
-                if items.count > 1 { choices.insert(Choice("Insert all \(label)", .insert(items)), at: 0) }
-                footer("+ \(label) ▾", .menu(choices), label: "Insert \(label) missing from this Brewfile")
+                groups.append(Choice("Add \(items.count) \(kind.label(items.count))", .insert(items)))
             }
-            if extras.count > 1 { footer("Insert all", .insert(extras)) }
+            if groups.count > 1 { bulk.append(Choice("Add by Manager", .menu(groups))) }
         } else {
-            let message = "Extra packages are hidden until the file contains only complete, literal declarations. Edit does not evaluate Ruby conditions or expressions."
-            footer("Partial Brewfile…", .details(message), label: message)
+            notice("Partial Brewfile…", "Extra packages are hidden until the file contains only complete, literal declarations. Edit does not evaluate Ruby conditions or expressions.")
         }
-        if !missing.isEmpty { footer("Install \(missing.count)…", .change(.install, missing)) }
-        if !outdated.isEmpty { footer("Upgrade \(outdated.count)…", .change(.upgrade, outdated)) }
+        if !missing.isEmpty { bulk.append(Choice("Install \(missing.count) missing…", .change(.install, missing))) }
+        if !outdated.isEmpty { bulk.append(Choice("Upgrade \(outdated.count) outdated…", .change(.upgrade, outdated))) }
+        bulk.append(Choice("Refresh", .refresh))
         if !extras.isEmpty {
-            var choices = extras.map { Choice("Uninstall \($0.kind.rawValue) “\($0.name)”…", .change(.uninstall, [$0])) }
-            if extras.count > 1 { choices.append(Choice("Uninstall all \(extras.count) extras…", .change(.uninstall, extras))) }
-            footer("Uninstall extras ▾", .menu(choices))
+            let noun = extras.count == 1 ? "extra" : "extras"
+            bulk.append(Choice("Uninstall \(extras.count) \(noun)…", .change(.uninstall, extras)))
         }
         let warnings = Brewfile.Kind.allCases.compactMap { state.errors[$0] ?? state.inventories[$0]?.warning }
-        if !warnings.isEmpty {
-            let message = Set(warnings).sorted().joined(separator: "\n")
-            footer("Check failed…", .details(message), label: message, color: .systemOrange)
-        }
-        if !state.checking.isEmpty { footer("Checking updates…") }
-        footer("Refresh", .refresh)
+        if !warnings.isEmpty { notice("Check failed…", Set(warnings).sorted().joined(separator: "\n"), color: .systemOrange) }
+        if !state.checking.isEmpty { notice("Checking updates…") }
+    }
+
+    private func extraMenu(_ package: Package) -> NSMenu {
+        let verb = restorations[package] == nil ? "Add" : "Uncomment"
+        return menu([Choice("\(verb) \(package.name)", .insert([package]), name: package.name),
+                     Choice(.uninstall, package)])
     }
 
     private func menuItem(_ choice: Choice) -> NSMenuItem {
         let item = NSMenuItem(title: choice.title, action: #selector(activate(_:)), keyEquivalent: "")
         item.target = self
+        let title = NSMutableAttributedString(string: choice.title, attributes: [.font: NSFont.menuFont(ofSize: 0)])
+        if case .change(.uninstall, _) = choice.action {
+            title.addAttribute(.foregroundColor, value: NSColor.systemRed, range: NSRange(location: 0, length: title.length))
+        }
+        if let name = choice.packageName {
+            title.addAttributes([.font: MonospaceFont.medium.at(NSFont.systemFontSize),
+                                 .backgroundColor: NSColor.labelColor.withAlphaComponent(0.08)],
+                                range: (choice.title as NSString).range(of: name, options: .backwards))
+        }
+        item.attributedTitle = title
         if case .menu(let choices) = choice.action {
             item.submenu = menu(choices)
         } else {
@@ -196,7 +238,10 @@ final class EditorBrewfile: NSObject {
 
     private func menu(_ choices: [Choice]) -> NSMenu {
         let menu = NSMenu()
-        for choice in choices { menu.addItem(menuItem(choice)) }
+        for choice in choices {
+            if case .change(.uninstall, _) = choice.action { menu.addItem(.separator()) }
+            menu.addItem(menuItem(choice))
+        }
         return menu
     }
 
@@ -212,6 +257,10 @@ final class EditorBrewfile: NSObject {
             } else if line.end == text.length {
                 choices.append(Choice(lens.title, action))
             }
+        }
+        if line.end == text.length {
+            if !extras.isEmpty { choices.append(Choice("Add all", .insert(extras))) }
+            choices += bulk
         }
         return choices.map(menuItem)
     }
@@ -237,12 +286,19 @@ final class EditorBrewfile: NSObject {
             alert.informativeText = message
             alert.beginSheetModal(for: window)
         case .insert(let items):
-            let end = text.length
-            let separator = editor.preferredLineEnding
-            let prefix = LineEditing.line(at: end, in: text).start == end ? "" : separator
-            let value = prefix + items.map(\.declaration).joined(separator: separator) + separator
-            let edit = EditorTextEdit(range: NSRange(location: end, length: 0), text: value)
-            _ = editor.replaceFoundText([edit], caret: end + value.utf16.count)
+            let prefixes = items.compactMap { restorations[$0] }.sorted { $0.location < $1.location }
+            var edits = prefixes.map { EditorTextEdit(range: $0, text: "") }
+            var caret = prefixes.first?.location ?? 0
+            let additions = items.filter { restorations[$0] == nil }
+            if !additions.isEmpty {
+                let end = text.length
+                let separator = editor.preferredLineEnding
+                let prefix = LineEditing.line(at: end, in: text).start == end ? "" : separator
+                let value = prefix + additions.map(\.declaration).joined(separator: separator) + separator
+                edits.append(EditorTextEdit(range: NSRange(location: end, length: 0), text: value))
+                caret = end + value.utf16.count - prefixes.reduce(0) { $0 + $1.length }
+            }
+            _ = editor.replaceFoundText(edits, caret: caret)
         case .remove(let range):
             let first = LineEditing.line(at: range.location, in: text)
             let last = LineEditing.line(at: range.upperBound - 1, in: text)
@@ -253,7 +309,7 @@ final class EditorBrewfile: NSObject {
             _ = editor.replaceFoundText([EditorTextEdit(range: removal, text: "")], caret: removal.location)
         case .change(let operation, let items):
             let alert = NSAlert()
-            let target = items.count == 1 ? "“\(items[0].name)”" : "\(items.count) packages"
+            let target = items.count == 1 ? "this package" : "\(items.count) packages"
             alert.messageText = "\(operation.rawValue) \(target)?"
             alert.informativeText = "This changes packages on this Mac. The Brewfile stays unchanged."
             let list = NSTextView.scrollableTextView()
@@ -284,56 +340,33 @@ final class EditorBrewfile: NSObject {
     }
 
     func layout() {
-        guard !lenses.isEmpty, !editor.hasMarkedText(), editor.conflictEdits.isEmpty,
+        guard !lenses.isEmpty || !bulk.isEmpty, !editor.hasMarkedText(), editor.conflictEdits.isEmpty,
               let manager = editor.textLayoutManager, let text = editor.textStorage?.mutableString else {
             removeButtons(from: 0)
             resize(.zero)
             return
         }
         let visible = manager.textViewportLayoutController.viewportRange.map { editor.charRange($0, in: manager) }
-        let font = NSFont.systemFont(ofSize: max(10, (editor.font ?? EditorTextView.defaultFont).pointSize - 1))
+        let font = editor.sourceFaces.regular
+        let pointSize = max(10, font.pointSize - 1)
+        let label = NSFont.systemFont(ofSize: pointSize, weight: .medium)
+        let mono = MonospaceFont.medium.at(pointSize)
+        let cell = editor.sourceFaces.columnWidth
+        let height = editor.defaultParagraphStyle?.minimumLineHeight ?? 20
+        let baseline = height - editor.textBaselineOffset + font.descender.rounded()
         let start = editor.textContainerOrigin.x + (editor.textContainer?.lineFragmentPadding ?? 0)
-        var footerX = start
-        var footerY: CGFloat?
+        let right = min(editor.bounds.width, editor.enclosingScrollView?.contentSize.width ?? editor.bounds.width) - start
+        let width = max(1, right - start)
+        let column = min(42 * cell, max(0, width - min(17 * cell, width * 0.4)))
         var count = 0
         var size = editor.wrapsWords ? NSSize.zero : NSSize(width: minimumSize.width, height: 0)
-        var lastEdge: [CGFloat: CGFloat] = [:]
-        for lens in lenses {
-            if let anchor = lens.anchor, visible.map({ NSLocationInRange(anchor, $0) }) != true { continue }
-            let width = ceil((lens.title as NSString).size(withAttributes: [.font: font]).width) + 8
-            let frame: NSRect
-            let baseline: CGFloat
-            if let anchor = lens.anchor {
-                guard anchor < text.length, let metrics = editor.laidOutLineMetrics(at: anchor),
-                      metrics.bounds.maxY > editor.visibleRect.minY, metrics.bounds.minY < editor.visibleRect.maxY else { continue }
-                let row = metrics.bounds
-                let x = max(row.maxX, lastEdge[row.minY] ?? 0) + 12
-                frame = NSRect(x: x, y: row.minY, width: width, height: row.height)
-                guard !editor.wrapsWords || frame.maxX + 8 <= editor.bounds.maxX else { continue }
-                lastEdge[row.minY] = frame.maxX
-                baseline = metrics.baseline - row.minY
-                if !editor.wrapsWords { size.width = max(size.width, frame.maxX + 8) }
-            } else {
-                let height = editor.defaultParagraphStyle?.minimumLineHeight ?? 20
-                if footerY == nil {
-                    if text.length == 0 { footerY = editor.textContainerOrigin.y }
-                    else if let last = editor.laidOutLineBounds(at: text.length - 1) { footerY = last.maxY }
-                    else { break }
-                }
-                guard var y = footerY else { break }
-                if footerX > start, footerX + width + 8 > editor.bounds.width {
-                    footerX = start
-                    y += height
-                    footerY = y
-                }
-                frame = NSRect(x: footerX, y: y, width: width, height: height)
-                footerX = frame.maxX + 10
-                baseline = height - editor.textBaselineOffset + (editor.font?.descender ?? -3).rounded()
-                size.height = frame.maxY + editor.textContainerInset.height
-            }
+
+        func place(_ lens: Lens, _ frame: NSRect, at offset: CGFloat, extra: Package? = nil) {
+            guard frame.intersects(editor.visibleRect) else { return }
             let button: Button
-            if count < buttons.count { button = buttons[count] }
-            else {
+            if count < buttons.count {
+                button = buttons[count]
+            } else {
                 button = Button(frame: .zero)
                 button.isBordered = false
                 button.refusesFirstResponder = true
@@ -343,13 +376,98 @@ final class EditorBrewfile: NSObject {
                 editor.addSubview(button, positioned: .above, relativeTo: nil)
                 buttons.append(button)
             }
-            button.configure(title: lens.title, label: lens.label, font: font, baseline: baseline)
-            button.tint = lens.tint
+            if button.title != lens.title { button.title = lens.title }
+            if button.toolTip != lens.label {
+                button.toolTip = lens.label
+                button.setAccessibilityLabel(lens.label)
+            }
+            if button.font != font { button.font = font }
+            button.style = lens.style
+            button.baseline = offset
             button.command = lens.action.map { (generation, $0) }
             button.isEnabled = lens.action != nil && parse == nil
+            button.more = nil
+            if let extra {
+                button.more = { [weak self, generation] in
+                    guard let self, current(generation) else { return nil }
+                    return extraMenu(extra)
+                }
+            }
             if button.frame != frame { button.frame = frame }
             count += 1
         }
+
+        func textWidth(_ text: String, _ face: NSFont) -> CGFloat {
+            ceil((text as NSString).size(withAttributes: [.font: face]).width)
+        }
+        var lastEdge: [CGFloat: CGFloat] = [:]
+        for lens in lenses {
+            guard let anchor = lens.anchor, anchor < text.length, visible.map({ NSLocationInRange(anchor, $0) }) == true,
+                  let metrics = editor.laidOutLineMetrics(at: anchor) else { continue }
+            let row = metrics.bounds
+            let length: CGFloat
+            if case .status(let icon, _, let value, let upgrade) = lens.style {
+                let versions = value + (upgrade.map { " → " + $0 } ?? "")
+                length = textWidth(versions, icon == "arrow.down" ? label : mono) + ceil(pointSize * 1.65) + 22
+            } else {
+                length = textWidth(lens.title, label) + 10
+            }
+            let preferred = min(start + column, right - length)
+            let x = max(preferred, max(row.maxX, lastEdge[row.minY] ?? 0) + 12)
+            let frame = NSRect(x: x, y: row.minY, width: length, height: row.height)
+            guard !editor.wrapsWords || frame.maxX + 8 <= editor.bounds.maxX else { continue }
+            lastEdge[row.minY] = frame.maxX
+            if !editor.wrapsWords { size.width = max(size.width, frame.maxX + 8) }
+            place(lens, frame, at: metrics.baseline - row.minY)
+        }
+
+        // Include the final insertion row even when the file is empty or ends in a newline.
+        let last = text.length > 0 ? editor.laidOutLineBounds(at: text.length - 1) : nil
+        let emptyLine = LineEditing.line(at: text.length, in: text).start == text.length
+        var y = last?.maxY ?? (editor.textContainerOrigin.y + manager.usageBoundsForTextContainer.maxY)
+        if text.length == 0 { y = editor.textContainerOrigin.y + height }
+        else if emptyLine, last != nil { y += height }
+        y += ceil(height / 2)
+        for lens in lenses where lens.anchor == nil {
+            place(lens, NSRect(x: start - 5, y: y, width: min(width, textWidth(lens.title, label) + 10), height: height), at: baseline)
+            y += height
+        }
+        if !extras.isEmpty {
+            let addWidth = textWidth("Add all", label) + 10
+            let reserved = addWidth + 42
+            let heading = "Installed outside Brewfile  \(extras.count)"
+            let title = textWidth(heading, label) + reserved < width ? heading : "Unlisted  \(extras.count)"
+            let bar = NSRect(x: start, y: y, width: width, height: height + 14)
+            place(Lens(title: title, label: heading, style: .heading(reserved: reserved)), bar, at: baseline + 7)
+            let add = Lens(title: "Add all", label: "Add all to Brewfile", style: .action(.systemBlue), action: .insert(extras))
+            place(add, NSRect(x: right - 34 - addWidth, y: y + 7, width: addWidth, height: height), at: baseline)
+            y += 7
+        } else if !bulk.isEmpty {
+            let refresh = Lens(title: "Refresh", label: "Refresh Packages", style: .action(.secondaryLabelColor), action: .refresh)
+            place(refresh, NSRect(x: start - 5, y: y, width: textWidth(refresh.title, label) + 10, height: height), at: baseline)
+        }
+        if bulk.count > 1 {
+            let more = Lens(title: "•••", label: "Package Actions", style: .action(.secondaryLabelColor), action: .menu(bulk))
+            let x = extras.isEmpty ? start + textWidth("Refresh", label) + 12 : right - 28
+            place(more, NSRect(x: x, y: y, width: 28, height: height), at: baseline)
+        }
+        y += extras.isEmpty ? height : height + 9
+        let wrap = max(6, Int((column - 8) / cell))
+        for package in extras {
+            let method = package.kind.rawValue
+            let lines = (method.count + package.name.count + 3 + wrap - 1) / wrap
+            let frame = NSRect(x: start, y: y, width: width, height: height * CGFloat(lines))
+            y = frame.maxY
+            guard frame.intersects(editor.visibleRect) else { continue }
+            let restore = restorations[package] != nil
+            let verb = restore ? "Uncomment" : "Add to Brewfile"
+            let version = state.inventories[package.kind]?.lookup(package)?.version
+            let style = BrewfileButton.Style.suggestion(method: method, name: package.name, version: version,
+                                                       restore: restore, column: column, wrap: wrap)
+            let lens = Lens(title: package.declaration, label: "\(verb) · \(package.declaration)", style: style, action: .insert([package]))
+            place(lens, frame, at: baseline, extra: package)
+        }
+        size.height = y + editor.textContainerInset.height
         removeButtons(from: count)
         resize(size)
     }

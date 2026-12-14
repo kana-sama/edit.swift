@@ -58,7 +58,10 @@ struct Brewfile: Sendable {
                   let kind = Kind(rawValue: String(match.1)) else { return nil }
             self.init(kind, String(match.3))
             var tail = declaration[match.range.upperBound...].trimmingCharacters(in: .whitespacesAndNewlines)
-            if tail.last == ")" { tail.removeLast() }
+            if match.0.contains("(") {
+                guard tail.last == ")" else { return nil }
+                tail.removeLast()
+            }
             var keys = Set<String>()
             while let option = tail.prefixMatch(of: #/^\s*,\s*(\w+):\s*/#) {
                 let key = String(option.1)
@@ -91,12 +94,23 @@ struct Brewfile: Sendable {
     }
 
     private(set) var rows: [Row] = []
+    private(set) var commented: [(package: Package, prefix: NSRange)] = []
     private(set) var methods: [NSRange: String] = [:]
     private(set) var complete = true
 
     init(units: [UInt16] = [], statements: [(NSRange, String)] = []) {
         for (range, kind) in statements {
             let text = String(decoding: units[range.location..<range.upperBound], as: UTF16.self)
+            if kind == "comment" {
+                // Only remove the marker of a standalone, literal package declaration.
+                guard let prefix = text.prefixMatch(of: /^#[ \t]*/),
+                      units[..<range.location].reversed().prefix(while: { $0 != 10 && $0 != 13 })
+                        .allSatisfy({ $0 == 32 || $0 == 9 }),
+                      let package = Package(declaration: String(text[prefix.range.upperBound...].prefix { $0 != "#" }))
+                else { continue }
+                commented.append((package, NSRange(location: range.location, length: prefix.0.utf16.count)))
+                continue
+            }
             guard kind == "call" || kind == "identifier", let method = text.prefixMatch(of: /^\w+/),
                   let documentation = Self.documentation[String(method.output)] else {
                 complete = false
