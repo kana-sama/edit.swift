@@ -766,7 +766,16 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
         }
     }
 
-    private func refreshTestCodeLens() {
+    private func refreshCodeLens() {
+        if hasEditableTextDocument, scratchFile == nil, resolvedSyntaxLanguage == .ruby, let fileURL,
+           ["brewfile", ".brewfile"].contains(fileURL.lastPathComponent.lowercased()) {
+            if editor.brewfile?.file != fileURL {
+                editor.brewfile = EditorBrewfile(editor: editor, file: fileURL, state: app.brewState)
+            }
+            editor.brewfile?.update()
+        } else if editor.brewfile != nil {
+            editor.brewfile = nil
+        }
         guard let file = runnableFile else {
             editor.testCodeLens?.reset()
             editor.testCodeLens = nil
@@ -1365,6 +1374,7 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
         titleBar.updateEmphasis()
         reportAutosaveFailure()
         jjDocumentChanges?.recheck()
+        if editor.brewfile != nil { app.brewState.refreshIfNeeded() }
         app.jjChanges.refreshSoon(sourceControlFileSubscription)
         app.updateJujutsuShortcut()
         app.updateLeanShortcut()
@@ -2410,7 +2420,7 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
     }
 
     private func refreshSyntax(immediate: Bool, preparedSyntax: SyntaxSnapshot? = nil, allowsLSP: Bool = true) {
-        defer { refreshTestCodeLens() }
+        defer { refreshCodeLens() }
         let language = resolvedSyntaxLanguage
         refreshMarkdown(immediate: immediate)
         editor.syntaxLanguage = language
@@ -2884,6 +2894,7 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
         languageFeatures.close()
         runStart?.cancel()
         editor.testCodeLens?.reset()
+        if editor.brewfile != nil { editor.brewfile = nil }
         jjDocumentChanges?.stop()
         clearSourceControlFile()
         editor.exitFocus(notify: false)
@@ -2970,6 +2981,7 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
         editor.resetMultiCarets()
         syntaxHighlighting?.prepareForBufferReplacement()
         editor.testCodeLens?.reset()
+        if editor.brewfile != nil { editor.brewfile = nil }
         editor.bracketNavigation.reset()
         editor.occurrenceHighlighting.reset()
         editor.string = projection.text
@@ -3021,7 +3033,7 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
         languageFeatures.updateDocument()
         openLeanInfoviewIfNeeded()
         app.updateLeanShortcut()
-        refreshTestCodeLens()
+        refreshCodeLens()
         sidebar.documentTitleChanged(reveal: revealInWorktree)
         updateJJContext()
     }

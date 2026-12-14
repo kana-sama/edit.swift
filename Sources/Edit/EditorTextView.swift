@@ -88,6 +88,12 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
     var onBufferEdit: ((NSTextStorage, [EditorTextEdit]?) -> Void)?
     lazy var quickFixLens = EditorQuickFixLens(editor: self)
     var testCodeLens: EditorTestCodeLens?
+    var brewfile: EditorBrewfile? {
+        didSet {
+            oldValue?.reset()
+            updatePointerHovers()
+        }
+    }
     private var applyingTextEdits: [EditorTextEdit]?
     lazy var layoutSpacing = EditorLayoutSpacing(editor: self)
     private(set) var jjDecorations: JJEditorDecorations?
@@ -122,7 +128,7 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
             updatePointerHovers()
         }
     }
-    var hasPointerHovers: Bool { languageInteractionEnabled || syntaxLanguage == .lean }
+    var hasPointerHovers: Bool { languageInteractionEnabled || syntaxLanguage == .lean || brewfile != nil }
 
     private func updatePointerHovers() {
         languageInteraction.setEnabled(hasPointerHovers)
@@ -266,7 +272,9 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
     override func setFrameSize(_ size: NSSize) {
         // An unwrapped annotation is part of the scroll extent, outside TextKit's layout.
         let lensWidth = wrapsWords ? 0 : testCodeLens?.minimumWidth ?? 0
-        super.setFrameSize(NSSize(width: max(size.width, diagnosticMinimumWidth, lensWidth), height: size.height))
+        let brewSize = brewfile?.minimumSize ?? .zero
+        super.setFrameSize(NSSize(width: max(size.width, diagnosticMinimumWidth, lensWidth, wrapsWords ? 0 : brewSize.width),
+                                  height: max(size.height, brewSize.height)))
     }
 
     override var undoManager: UndoManager? { renameDraft?.undoManager ?? editorUndoManager }
@@ -546,9 +554,9 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
             item.target = self
             menu.addItem(item)
         }
-        if let testCodeLens {
+        if testCodeLens != nil || brewfile != nil {
             let offset = characterIndexForInsertion(at: convert(event.locationInWindow, from: nil))
-            let items = testCodeLens.menuItems(at: offset)
+            let items = testCodeLens?.menuItems(at: offset) ?? brewfile?.menuItems(at: offset) ?? []
             if !items.isEmpty {
                 menu.addItem(.separator())
                 items.forEach(menu.addItem)
@@ -2045,6 +2053,7 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
             self.jjInlineDiff?.layout()
             self.jjConflictDecorations?.layoutActions()
             self.testCodeLens?.layout()
+            self.brewfile?.layout()
             self.quickFixLens.layout()
 #if EDIT_AGENT_CHECKS
             self.didRefreshLinesForCheck?(self.currentLineHighlight.frame)

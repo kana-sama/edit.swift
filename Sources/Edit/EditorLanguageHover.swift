@@ -4,7 +4,7 @@ struct EditorLanguageHover: Sendable {
     let text: String
     let isMarkdown: Bool
     let range: NSRange?
-    let server: LanguageServer
+    let server: LanguageServer?
     let solidityDocumentation: SolarHover.Documentation?
     var zlsSupplement: ZLSHover? = nil
     var awaitsZLSSupplement = false

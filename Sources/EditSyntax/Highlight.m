@@ -1081,6 +1081,24 @@ bool edit_zig_tests_v3(const void *tree, EditZigTestCapture test, EditZigDefinit
     return !check(context);
 }
 
+EDIT_VISIBLE EditRubyStatementsFunction edit_ruby_statements_v1;
+bool edit_ruby_statements_v1(const void *tree, EditSyntaxCapture statement, EditSyntaxCancelled check, void *context) {
+    const SyntaxTree *handle = tree;
+    if (ts_tree_language(handle->tree) != tree_sitter_ruby()) return false;
+    TSTree *snapshot = ts_tree_copy(handle->tree);
+    if (!snapshot) return false;
+    for (TSNode node = ts_node_named_child(ts_tree_root_node(snapshot), 0); !ts_node_is_null(node) && !check(context);
+         node = ts_node_next_named_sibling(node)) {
+        const char *kind = ts_node_type(node);
+        if (strcmp(kind, "comment") == 0) continue;
+        if (ts_node_has_error(node) || !ts_node_is_null(ts_node_child_by_field_name(node, "receiver", 8)) ||
+            !ts_node_is_null(ts_node_child_by_field_name(node, "block", 5))) kind = "dynamic";
+        statement(context, ts_node_start_byte(node) / 2, ts_node_end_byte(node) / 2, kind);
+    }
+    ts_tree_delete(snapshot);
+    return !check(context);
+}
+
 static TSNode odinChild(TSNode parent, const char *kind) {
     if (ts_node_is_null(parent)) return (TSNode){0};
     for (TSNode child = ts_node_named_child(parent, 0); !ts_node_is_null(child); child = ts_node_next_named_sibling(child)) {

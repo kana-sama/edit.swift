@@ -356,7 +356,8 @@ final class EditorLanguageInteraction: NSObject {
 
     private func updateHover(for target: Hit?, input: LeanInputHint?) {
         let request = editor?.languageInteractionEnabled == true ? editor?.languageHover : nil
-        guard let target, request != nil || input != nil else {
+        let local = target.flatMap { editor?.brewfile?.documentation(at: $0.word) }
+        guard let target, request != nil || input != nil || local != nil else {
             cancelHoverRequest()
             scheduleDeparture()
             return
@@ -375,7 +376,7 @@ final class EditorLanguageInteraction: NSObject {
             }
             do { try await ContinuousClock().sleep(until: presentAfter) } catch { return }
             guard !Task.isCancelled, let self, hoverTarget == key else { return }
-            await displaySymbolHover(reply, input: input, key: key, anchor: anchor, word: target.word)
+            await displaySymbolHover(local ?? reply, input: input, key: key, anchor: anchor, word: target.word)
             guard !Task.isCancelled, hoverTarget == key else { return }
             hoverTask = nil
         }

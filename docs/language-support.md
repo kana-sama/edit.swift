@@ -7,7 +7,7 @@ Track highlighting quality separately for each bundled language mode. **✅** me
 | Zig | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Odin | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Lean 4 | ✅ | ✅ | ❔ | ✅ | ✅ |
-| Ruby | ✅ | ✅ | ✅ | ❌ | ❔ |
+| Ruby (including [Brewfile](features/brewfile/spec.md)) | ✅ | ✅ | ✅ | ❌ | ❔ |
 | Solidity | ✅ | ✅ | ✅ | ❌ | ❔ |
 | Swift | ✅ | ✅ | ❔ | ✅ | ❌ |
 | Makefile | ✅ | ✅ | ❔ | ❌ | ❔ |

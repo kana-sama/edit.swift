@@ -107,6 +107,7 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
     lazy var draftRecovery = DraftRecoveryStore(directory: storageFolder.appending(path: "DraftRecovery", directoryHint: .isDirectory))
     private static let tabsPreference = "openNewWindowsInTabs"
     private lazy var openNewWindowsInTabs = !isAgentCheck && UserDefaults.standard.bool(forKey: Self.tabsPreference)
+    lazy var brewState = BrewState(isolated: isAgentCheck)
     lazy var syntaxOverrides = SyntaxLanguageOverrides(defaults: isAgentCheck ? nil : .standard)
     lazy var leanGoalPreferences = LeanGoalPreferences(defaults: isAgentCheck ? nil : .standard)
     lazy var fileWordWrap = FileWordWrap(defaults: isAgentCheck ? nil : .standard)
@@ -250,6 +251,7 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
                     try await ControlPanel(app: self).checkPins(in: sample)
                     try await ControlSearchCheck.run(in: self)
                     try await SyntaxCheck.run(in: self)
+                    try await BrewfileCheck.run(in: self, document: makeDocument())
                     try await MarkdownCheck.run(in: self)
                     try await BracketCheck.run(in: self)
                     try await OccurrenceCheck.run(in: self)
@@ -2267,6 +2269,10 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
             }
         case "playdate-live":
             try await PlaydateCheck.hardware(in: document) { window in
+                try checkWindow(window, screenshot: screenshot)
+            }
+        case "brewfile":
+            try await BrewfileCheck.run(in: self, document: document) { window in
                 try checkWindow(window, screenshot: screenshot)
             }
         case "odin-run":

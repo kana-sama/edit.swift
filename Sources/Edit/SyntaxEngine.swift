@@ -194,6 +194,11 @@ enum SyntaxEngine {
         return unsafeBitCast(entry, to: EditZigTests.self)
     }()
 
+    private static let readRubyStatements: EditRubyStatements? = {
+        guard let library, let entry = dlsym(library, "edit_ruby_statements_v1") else { return nil }
+        return unsafeBitCast(entry, to: EditRubyStatements.self)
+    }()
+
     private static let readOdinRuns: EditOdinRuns? = {
         guard let library, let entry = dlsym(library, "edit_odin_runs_v2") else { return nil }
         return unsafeBitCast(entry, to: EditOdinRuns.self)
@@ -283,6 +288,21 @@ enum SyntaxEngine {
         }
 
         deinit { treeAPI?.release(tree) }
+
+        func brewfile() -> Brewfile? {
+            guard language == .ruby, let readRubyStatements else { return nil }
+            typealias Statements = [(NSRange, String)]
+            var result: Statements = []
+            let found = withUnsafeMutablePointer(to: &result) { output in
+                readRubyStatements(UnsafeRawPointer(tree), { context, start, end, kind in
+                    guard let context, let kind else { return }
+                    context.assumingMemoryBound(to: Statements.self).pointee.append(
+                        (NSRange(Int(start)..<Int(end)), String(cString: kind))
+                    )
+                }, { _ in Task.isCancelled }, output)
+            }
+            return found ? Brewfile(units: units, statements: result) : nil
+        }
 
         func runDeclarations() -> [RunDeclaration]? {
             if language == .zig { return zigTests()?.map(RunDeclaration.zig) }

@@ -108,7 +108,7 @@ enum SyntaxLanguage: String, CaseIterable, Sendable {
         "makefile": .makefile, "gnumakefile": .makefile, "ocamlmakefile": .makefile,
         "makefile.am": .makefile, "makefile.in": .makefile,
         "sconscript": .python, "sconstruct": .python,
-        "brewfile": .ruby, "gemfile": .ruby, "podfile": .ruby, "rakefile": .ruby, "vagrantfile": .ruby,
+        "brewfile": .ruby, ".brewfile": .ruby, "gemfile": .ruby, "podfile": .ruby, "rakefile": .ruby, "vagrantfile": .ruby,
         ".bash_profile": .shell, ".bashrc": .shell, ".envrc": .shell, ".profile": .shell,
         ".zprofile": .shell, ".zshenv": .shell, ".zshrc": .shell, "apkbuild": .shell, "pkgbuild": .shell,
         "cargo.lock": .toml
