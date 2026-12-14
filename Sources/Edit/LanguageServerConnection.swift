@@ -329,7 +329,7 @@ final class LanguageServerConnection: @unchecked Sendable {
         decoder.userInfo[LSPDocumentURI.serverKey] = server
     }
 
-    func start() async throws -> LSPCapabilities {
+    func start() async throws -> (LSPCapabilities, String?) {
         try await onQueue { try self.launch() }
         let response = try await request(.initialize, timeout: 15)
         guard let result = try JSONDecoder().decode(Reply<Initialize>.self, from: response).result else {
@@ -345,7 +345,7 @@ final class LanguageServerConnection: @unchecked Sendable {
             self.capabilities = capabilities
             self.needsZLSIndexWorkarounds = result.needsZLSIndexWorkarounds
         }
-        return capabilities
+        return (capabilities, result.serverInfo?.version)
     }
 
     func updateDocument(_ snapshot: LSPDocument) {

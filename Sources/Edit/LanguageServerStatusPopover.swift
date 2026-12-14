@@ -51,6 +51,11 @@ final class LanguageServerStatusPopover: NSObject, NSPopoverDelegate {
     private var cards: [LanguageServer: ServerPopoverCard] = [:]
     private var visibleServers: [LanguageServer] = []
     private var statuses: [ServerStatus] = []
+    private let notices = NSStackView()
+    private var messages: [String] = []
+    private var checks: [LanguageServerRelease: Task<Void, Never>] = [:]
+    private var updates: [LanguageServerRelease: String] = [:]
+    private var dismissed = Set<String>()
     private let monitor: ProcessUsageMonitor
     private var observation: ProcessUsageMonitor.Observation?
 
@@ -59,6 +64,7 @@ final class LanguageServerStatusPopover: NSObject, NSPopoverDelegate {
         let state: LanguageServerSession.State
         let progress: [LSPWorkDoneActivity]
         let enabled: Set<LanguageServerCommand>
+        var release: LanguageServerRelease?
         var processIdentifier: @MainActor () -> pid_t? = { nil }
     }
 
@@ -81,6 +87,9 @@ final class LanguageServerStatusPopover: NSObject, NSPopoverDelegate {
         button.setAccessibilityLabel("Process Usage and Language Servers")
         button.toolTip = "Process Usage and Language Servers"
 
+        notices.orientation = .vertical
+        notices.alignment = .width
+        notices.spacing = 4
         grid.orientation = .vertical
         grid.alignment = .width
         grid.spacing = 6
@@ -124,6 +133,7 @@ final class LanguageServerStatusPopover: NSObject, NSPopoverDelegate {
             arrangeCards()
             if popover.isShown { sizeContent() }
         }
+        refreshNotices()
         if popover.isShown { displayReadings() }
     }
 
@@ -131,6 +141,7 @@ final class LanguageServerStatusPopover: NSObject, NSPopoverDelegate {
 
     private func arrangeCards() {
         fittedGridSize = nil
+        notices.removeFromSuperview()
         for row in grid.arrangedSubviews {
             if let row = row as? NSStackView {
                 for card in row.arrangedSubviews {
@@ -155,13 +166,14 @@ final class LanguageServerStatusPopover: NSObject, NSPopoverDelegate {
             row.spacing = 6
             grid.addArrangedSubview(row)
         }
+        if !messages.isEmpty { grid.addArrangedSubview(notices) }
         for card in cards.dropFirst() {
             card.usage.readingsWidthAnchor.constraint(equalTo: editCard.usage.readingsWidthAnchor).isActive = true
         }
     }
 
     private func sizeContent() {
-        // The cards have fixed outer dimensions. Their live readings change the layout inside a card.
+        // Readings change inside fixed-size cards. Notices invalidate the fitted height.
         let size = fittedGridSize ?? grid.fittingSize
         if fittedGridSize == nil || grid.frame.size != size {
             grid.setFrameSize(size)
@@ -196,6 +208,7 @@ final class LanguageServerStatusPopover: NSObject, NSPopoverDelegate {
         popover.animates = !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         popover.show(relativeTo: sender.bounds, of: sender, preferredEdge: .minY)
         if popover.isShown {
+            refreshNotices()
             observation = monitor.observe { [weak self] in self?.displayReadings() }
             dismissalMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown, .keyDown]) {
                 [weak self] event in
@@ -260,8 +273,90 @@ final class LanguageServerStatusPopover: NSObject, NSPopoverDelegate {
 
     func popoverDidClose(_ notification: Notification) {
         observation = nil
+        for task in checks.values { task.cancel() }
+        checks.removeAll()
+        updates.removeAll()
+        refreshNotices()
         if let dismissalMonitor { NSEvent.removeMonitor(dismissalMonitor) }
         dismissalMonitor = nil
+    }
+
+    private func refreshNotices() {
+        let releases = Set(statuses.compactMap(\.release))
+        for (release, task) in checks where !releases.contains(release) {
+            task.cancel()
+            checks.removeValue(forKey: release)
+            updates.removeValue(forKey: release)
+        }
+        if popover.isShown {
+            for release in releases where checks[release] == nil {
+                checks[release] = Task { [weak self] in
+                    guard !Task.isCancelled else { return }
+#if EDIT_AGENT_CHECKS
+                    let version = await self?.checkReleaseForTesting?(release)
+#else
+                    let version = await release.check()
+#endif
+                    guard let self, !Task.isCancelled else { return }
+                    updates[release] = version
+                    refreshNotices()
+                }
+            }
+        }
+        let rows: [(String, Bool)] = statuses.compactMap { status in
+            if case .notInstalled(let reason) = status.state { return (reason, false) }
+            guard let release = status.release, let latest = updates[release] else { return nil }
+            let name = status.server == .lean ? "Lean" : status.server.name
+            let text = "\(name) \(latest) is available. You’re using \(release.version)."
+            return dismissed.contains(text) ? nil : (text, true)
+        }
+        let strings = rows.map { $0.0 }
+        guard messages != strings else { return }
+        messages = strings
+        notices.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        for (text, update) in rows {
+            let icon = NSImageView(image: NSImage(systemSymbolName: update ? "arrow.up.circle" : "exclamationmark.triangle",
+                                                   accessibilityDescription: nil) ?? NSImage())
+            icon.contentTintColor = update ? .controlAccentColor : .systemOrange
+            let label = NSTextField(wrappingLabelWithString: text)
+            label.identifier = .init("Edit.LanguageServer.notice")
+            label.font = .systemFont(ofSize: 12)
+            label.preferredMaxLayoutWidth = Self.cardWidth * 2 - 62
+            label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+            label.setContentHuggingPriority(.init(1), for: .horizontal)
+            icon.widthAnchor.constraint(equalToConstant: 16).isActive = true
+            let row = NSStackView(views: [icon, label])
+            row.alignment = .centerY
+            row.distribution = .fill
+            row.edgeInsets = NSEdgeInsets(top: 5, left: 10, bottom: 5, right: 10)
+            row.spacing = 6
+            if update {
+                let close = NSButton(image: NSImage(systemSymbolName: "xmark", accessibilityDescription: "Dismiss Update") ?? NSImage(),
+                                     target: self, action: #selector(dismissUpdate(_:)))
+                close.identifier = .init("Edit.LanguageServer.dismissUpdate")
+                close.bezelStyle = .accessoryBarAction
+                close.showsBorderOnlyWhileMouseInside = true
+                close.widthAnchor.constraint(equalToConstant: 22).isActive = true
+                close.controlSize = .small
+                close.toolTip = "Dismiss Update"
+                close.tag = notices.arrangedSubviews.count
+                row.addArrangedSubview(close)
+            }
+            notices.addArrangedSubview(row)
+        }
+        if rows.isEmpty {
+            notices.removeFromSuperview()
+        } else if notices.superview == nil {
+            grid.addArrangedSubview(notices)
+        }
+        fittedGridSize = nil
+        if popover.isShown { sizeContent() }
+    }
+
+    @objc private func dismissUpdate(_ sender: NSButton) {
+        guard messages.indices.contains(sender.tag) else { return }
+        dismissed.insert(messages[sender.tag])
+        refreshNotices()
     }
 
     private func stopTerminalSessions() {
@@ -285,6 +380,7 @@ final class LanguageServerStatusPopover: NSObject, NSPopoverDelegate {
     }
 
 #if EDIT_AGENT_CHECKS
+    var checkReleaseForTesting: ((LanguageServerRelease) async -> String?)?
     var contentForCheck: NSView {
         sizeContent()
         return scroll

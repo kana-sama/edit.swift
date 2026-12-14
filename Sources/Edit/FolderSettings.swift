@@ -43,7 +43,7 @@ struct FolderSettings {
         let target = executable.resolvingSymlinksInPath()
         guard (try? target.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true,
               FileManager.default.isExecutableFile(atPath: target.path) else {
-            throw SettingsError("\(key) does not point to an executable file: \(executable.path)")
+            throw LanguageServerLaunch.Missing(".edit/zig.json: \(key) does not point to an executable file: \(executable.path)")
         }
         return executable
     }

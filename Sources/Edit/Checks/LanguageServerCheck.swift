@@ -10,7 +10,7 @@ enum LanguageServerCheck {
     static func run(in app: Edit, document: DocumentWindow, capture: (NSWindow) throws -> Void,
                     captureHover: (NSView, String) throws -> Void,
                     captureServers: (NSView, LanguageServerCommand) throws -> Void) async throws {
-        try checkCardMarginsOnOpen()
+        try await checkCardMarginsOnOpen(capture: captureHover)
         try checkHoverPlacement()
         try checkHoverLayout(in: document.window, capture: captureHover)
         try checkMarkdownBlocks(in: document.window, capture: captureHover)
@@ -456,7 +456,7 @@ enum LanguageServerCheck {
         try await wait("use PATH for a standalone document in the same project") { zls.supportsDefinition }
     }
 
-    private static func checkCardMarginsOnOpen() throws {
+    private static func checkCardMarginsOnOpen(capture: (NSView, String) throws -> Void) async throws {
         // Stop at AppKit's presentation boundary, before it can order a separate window.
         final class UnorderedPopover: NSPopover {
             private var presented = false
@@ -488,6 +488,48 @@ enum LanguageServerCheck {
             }
             popover.close()
         }
+
+        guard let release = LanguageServerRelease(.lean, version: "4.9.0") else { throw Failure("read the installed version") }
+        let tag = URL(string: "https://github.com/leanprover/lean4/releases/tag/")!
+        try expect(release.newerVersion(at: tag.appending(path: "v4.10.0")) == "4.10.0" &&
+                   release.newerVersion(at: tag.appending(path: "v4.8.0")) == nil &&
+                   release.newerVersion(at: tag.appending(path: "v4.10.0-rc1")) == nil,
+                   "compare stable releases numerically")
+        var requests = 0
+        popover.checkReleaseForTesting = { _ in requests += 1; return "4.10.0" }
+        let ready = LanguageServerStatusPopover.ServerStatus(server: .lean, state: .ready,
+                                                             progress: [], enabled: [.stop, .restart], release: release)
+        popover.update([ready])
+        await Task.yield()
+        try expect(requests == 0, "do not check for updates while the popover is closed")
+        popover.button.performClick(nil)
+        let width = native.contentSize.width
+        let height = native.contentSize.height
+        let grid = popover.cardGridForCheck
+        try await wait("show an update when opening the popover") {
+            let notice: NSTextField? = statusView("notice", in: grid)
+            return notice?.stringValue.contains("4.10.0") == true
+        }
+        guard let dismiss: NSButton = statusView("dismissUpdate", in: grid) else { throw Failure("dismiss an update") }
+        try expect(requests == 1 && native.contentSize.height > height && native.contentSize.width == width,
+                   "fit the update inside the popover without moving columns")
+        guard let notice: NSTextField = statusView("notice", in: grid) else { throw Failure("show the update label") }
+        try expect(notice.convert(notice.bounds, to: grid).minX < 44, "align notices with the first column of cards")
+        grid.wantsLayer = true
+        grid.layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor
+        try capture(grid, "update")
+        dismiss.performClick(nil)
+        popover.update([ready])
+        try expect(native.contentSize.height == height && requests == 1, "keep a dismissed update hidden")
+        popover.update([.init(server: .lean, state: .notInstalled("Lean toolchain v4.37.0 is not installed."),
+                              progress: [], enabled: [.start, .restart])])
+        let problem: NSTextField? = statusView("notice", in: grid)
+        try expect(problem?.stringValue.contains("4.37.0") == true, "show the missing project version in the popover")
+        try capture(grid, "missing")
+        popover.update([.init(server: .lean, state: .ready, progress: [], enabled: [.stop, .restart])])
+        await Task.yield()
+        try expect(requests == 1 && native.contentSize.height == height, "skip pinned tools and clear the previous notice")
+        popover.close()
     }
 
     private static func checkPopoverControls(in lsp: DocumentLanguageFeatures, toggle: LanguageServerCommand,

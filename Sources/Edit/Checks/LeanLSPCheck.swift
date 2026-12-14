@@ -16,6 +16,7 @@ enum LeanLSPCheck {
             document.window.close()
             try? FileManager.default.removeItem(at: root)
         }
+        try await checkLocalTools(in: root)
         let file = sources.appending(path: "Main.lean")
         let text = """
             def tripleIt (x : Nat) : Nat := x + x + x
@@ -120,7 +121,73 @@ enum LeanLSPCheck {
         try await LeanInlineOutputCheck.run(in: document, source: text)
         try await checkPostfixLink(in: app, document: document, file: sources.appending(path: "Definition.lean"),
                                    capture: captureDefinition)
+        try Data("leanprover/lean4:v0.0.0\n".utf8).write(to: root.appending(path: "lean-toolchain"))
+        try await wait(for: "recheck a newly pinned toolchain", session: session) {
+            if case .notInstalled(let reason) = session.state { return reason.contains("v0.0.0") && session.release == nil }
+            return false
+        }
         try require(!document.window.isVisible && document.window.alphaValue == 0 && !NSApp.isActive, "keep the check hidden")
+    }
+
+    private static func checkLocalTools(in root: URL) async throws {
+        let tools = root.appending(path: "Local tools", directoryHint: .isDirectory)
+        let bin = tools.appending(path: "bin", directoryHint: .isDirectory)
+        let local = tools.appending(path: "Lean/bin", directoryHint: .isDirectory)
+        let files = FileManager.default
+        for directory in [bin, local] { try files.createDirectory(at: directory, withIntermediateDirectories: true) }
+        let elan = bin.appending(path: "elan")
+        let script = #"""
+        #!/bin/sh
+        if [ "$1 $2" != "dump-state --no-net" ]; then
+            touch "$PWD/proxy-started"
+            exit 1
+        fi
+        name=leanprover/lean4:v4.36.0
+        if [ -n "$ELAN_TOOLCHAIN" ]; then name="$ELAN_TOOLCHAIN"; fi
+        echo '{"toolchains":{"installed":[{"resolved_name":"leanprover/lean4:v4.36.0","path":"'"$PWD"'/Lean"}],"resolved_active":{"cached":"'"$name"'"}}}'
+        """#
+        try script.write(to: elan, atomically: true, encoding: .utf8)
+        try files.setAttributes([.posixPermissions: 0o755], ofItemAtPath: elan.path)
+        try files.linkItem(at: elan, to: bin.appending(path: "lean"))
+        try files.createSymbolicLink(at: bin.appending(path: "lake"), withDestinationURL: elan)
+        for name in ["lean", "lake", "ols", "forge", "zig-analyzer", "zls", "sourcekit-lsp"] {
+            let tool = (name == "lean" || name == "lake" ? local : bin).appending(path: name)
+            try "#!/bin/sh\nexit 1\n".write(to: tool, atomically: true, encoding: .utf8)
+            try files.setAttributes([.posixPermissions: 0o755], ofItemAtPath: tool.path)
+        }
+        func resolve(_ server: LanguageServer) async throws -> LanguageServerLaunch {
+            guard let launch = try await LanguageServerLaunch.resolve(server, in: tools, openedFolder: tools,
+                environment: ["PATH": bin.path + ":/usr/bin:/bin", "MISE_AUTO_INSTALL": "true"]) else {
+                throw Failure(detail: "resolve \(server.name) from the fixture")
+            }
+            return launch
+        }
+        for server in LanguageServer.defaultServers {
+            let launch = try await resolve(server)
+            try require(launch.environment["MISE_AUTO_INSTALL"] == "false" && launch.environment["MISE_OFFLINE"] == "true",
+                        "disable automatic tool installation in each server environment")
+            if server == .lean {
+                try require(!launch.pinned && launch.executable.path == local.appending(path: "lean").path &&
+                            launch.arguments == ["--server"] && launch.version == "4.36.0", "bypass a hard-linked Lean proxy")
+            }
+        }
+        let manifest = tools.appending(path: "lean-toolchain")
+        try Data("leanprover/lean4:v4.36.0\n".utf8).write(to: manifest)
+        try Data().write(to: tools.appending(path: "lakefile.toml"))
+        let lake = try await resolve(.lean)
+        try require(lake.pinned && lake.executable.path == local.appending(path: "lake").path &&
+                    lake.arguments == ["serve", "--"] && lake.environment["PATH"]?.hasPrefix(local.path + ":") == true &&
+                    lake.environment["ELAN_TOOLCHAIN"] == "leanprover/lean4:v4.36.0",
+                    "keep the selected toolchain for Lake and its workers")
+        try Data("leanprover/lean4:v4.37.0\n".utf8).write(to: manifest)
+        do {
+            _ = try await resolve(.lean)
+            throw Failure(detail: "do not replace a missing project toolchain")
+        } catch let error as LanguageServerLaunch.Missing {
+            try require(error.reason.contains("4.37.0"), "identify the missing toolchain")
+        }
+        try require(!files.fileExists(atPath: tools.appending(path: "proxy-started").path), "never invoke an installer proxy")
+        try files.removeItem(at: tools)
     }
 
     private static func checkAssistance(in app: Edit, root: URL, sources: URL) async throws {

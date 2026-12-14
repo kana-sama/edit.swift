@@ -3,7 +3,7 @@ import Foundation
 @MainActor
 final class LanguageServerSession {
     enum State: Equatable {
-        case starting, ready, stopping, stopped, notOnPATH, toolchainUnavailable, failed(String)
+        case starting, ready, stopping, stopped, notOnPATH, toolchainUnavailable, notInstalled(String), failed(String)
 
         var title: String {
             switch self {
@@ -11,15 +11,18 @@ final class LanguageServerSession {
             case .ready: "Ready"
             case .stopping: "Stopping"
             case .stopped: "Stopped"
-            case .notOnPATH: "Not on PATH"
+            case .notOnPATH, .notInstalled: "Not installed"
             case .toolchainUnavailable: "Toolchain unavailable"
             case .failed: "Failed"
             }
         }
 
         var failureReason: String? {
-            if case .failed(let reason) = self { return reason }
-            return nil
+            switch self {
+            case .failed(let reason), .notInstalled(let reason): reason
+            case .notOnPATH: "Executable not found on PATH."
+            default: nil
+            }
         }
     }
 
@@ -37,6 +40,7 @@ final class LanguageServerSession {
     }
     private(set) var semanticTokensRefresh = 0
     private(set) var progress: [LSPWorkDoneActivity] = []
+    private(set) var release: LanguageServerRelease?
     private(set) var generation = 0
     var revision: Int { document.revision }
     var state: State { root == nil && rootLookup != nil ? .starting : phase }
@@ -45,7 +49,7 @@ final class LanguageServerSession {
     var canStart: Bool {
         guard canControl else { return false }
         switch phase {
-        case .stopped, .notOnPATH, .toolchainUnavailable, .failed: return true
+        case .stopped, .notOnPATH, .toolchainUnavailable, .notInstalled, .failed: return true
         default: return false
         }
     }
@@ -431,6 +435,7 @@ final class LanguageServerSession {
 
     private func replaceConnection(startingAt root: URL?) {
         generation += 1
+        release = nil
         let generation = generation
         let previous = connection
         let previousTransition = transition
@@ -462,9 +467,14 @@ final class LanguageServerSession {
     }
 
     private func launch(in root: URL, generation: Int) async {
-        let launch: Launch?
+        let launch: LanguageServerLaunch?
         do {
-            launch = try await Self.resolveExecutable(for: server, in: root, openedFolder: recognizedScope?.openedFolder)
+            launch = try await LanguageServerLaunch.resolve(server, in: root, openedFolder: recognizedScope?.openedFolder,
+                                                            environment: ShellEnvironment.shared.values)
+        } catch let error as LanguageServerLaunch.Missing {
+            guard !Task.isCancelled, self.generation == generation else { return }
+            setPhase(.notInstalled(error.reason))
+            return
         } catch {
             guard !Task.isCancelled, self.generation == generation else { return }
             setPhase(.failed(error.localizedDescription))
@@ -522,11 +532,17 @@ final class LanguageServerSession {
             }
         }
         do {
-            let capabilities = try await connection.start()
+            let (capabilities, version) = try await connection.start()
             guard !Task.isCancelled, self.generation == generation, self.connection === connection else { return }
             self.capabilities = capabilities
-            indexMonitor = FileSystemEvents(directory: root) { [weak connection, server] events in
-                connection?.updateWatchedFiles(server.indexChanges(events, in: root))
+            if !launch.pinned { release = LanguageServerRelease(server, version: launch.version ?? version) }
+            indexMonitor = FileSystemEvents(directory: root) { [weak self] events in
+                guard let self, self.generation == generation else { return }
+                if server == .lean, events.contains(where: { $0.path == root.appending(path: "lean-toolchain").path }) {
+                    replaceConnection(startingAt: root)
+                    return
+                }
+                self.connection?.updateWatchedFiles(server.indexChanges(events, in: root))
             }
             if canControl { connection.updateDocument(document) }
             setPhase(.ready)
@@ -561,35 +577,4 @@ final class LanguageServerSession {
         onStateChange?()
     }
 
-    private struct Launch: Sendable {
-        let executable: URL
-        let arguments: [String]
-        let environment: [String: String]
-    }
-
-    @concurrent private nonisolated static func resolveExecutable(for server: LanguageServer, in root: URL,
-                                                                  openedFolder: URL?) async throws -> Launch? {
-        let environment = await ShellEnvironment.shared.values
-        guard !Task.isCancelled else { return nil }
-        let command = server.command(in: root)
-        if server.handles(.zig), let openedFolder,
-           let executable = try FolderSettings(folder: openedFolder).zigExecutable(for: server) {
-            return Launch(executable: executable, arguments: command.arguments, environment: environment)
-        }
-        if let path = environment["PATH"], let executable = ShellEnvironment.executable(in: path, named: command.name),
-           server != .sourceKit || executable.path != "/usr/bin/sourcekit-lsp" {
-            return Launch(executable: executable, arguments: command.arguments, environment: environment)
-        }
-        if server == .sourceKit,
-           let result = try? await JJCommand.run(URL(fileURLWithPath: "/usr/bin/xcrun"),
-                                                arguments: ["--find", server.executable], in: root,
-                                                environment: environment, limit: 8_192, timeout: 3),
-           result.status == 0, let output = String(data: result.stdout, encoding: .utf8) {
-            let path = output.trimmingCharacters(in: .newlines)
-            if path.hasPrefix("/"), FileManager.default.isExecutableFile(atPath: path) {
-                return Launch(executable: URL(filePath: path), arguments: command.arguments, environment: environment)
-            }
-        }
-        return nil
-    }
 }

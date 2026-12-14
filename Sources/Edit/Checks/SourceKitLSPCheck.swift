@@ -239,10 +239,10 @@ enum SourceKitLSPCheck {
             return symbols?.contains(where: { $0.name == "NewlyIndexedSwiftType" }) == true
         }
 
-        guard let stack = lsp.statusPopoverForCheck as? NSStackView,
-              let zlsCard: NSView = LanguageServerCheck.statusView("card.zls", in: stack),
-              let analyzerCard: NSView = LanguageServerCheck.statusView("card.zig-analyzer", in: stack),
-              let swiftCard: NSView = LanguageServerCheck.statusView("card.sourcekit-lsp", in: stack),
+        guard let popover = lsp.statusPopoverForCheck,
+              let zlsCard: NSView = LanguageServerCheck.statusView("card.zls", in: popover),
+              let analyzerCard: NSView = LanguageServerCheck.statusView("card.zig-analyzer", in: popover),
+              let swiftCard: NSView = LanguageServerCheck.statusView("card.sourcekit-lsp", in: popover),
               let zls = lsp.session(for: .zls), let analyzer = lsp.session(for: .zigAnalyzer),
               let toggle: NSButton = LanguageServerCheck.statusView("toggle", in: swiftCard),
               let restart: NSButton = LanguageServerCheck.statusView("restart", in: swiftCard)
@@ -252,20 +252,21 @@ enum SourceKitLSPCheck {
         }
         let zigGenerations = [zls.generation, analyzer.generation]
         let zigStates = [zls.state, analyzer.state]
-        let window = NSWindow(contentRect: stack.frame, styleMask: .borderless, backing: .buffered, defer: false)
+        let window = NSWindow(contentRect: popover.frame, styleMask: .borderless, backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.alphaValue = 0
         window.ignoresMouseEvents = true
-        window.contentView = stack
+        window.contentView = popover
         defer { window.contentView = nil; window.close() }
         window.layoutIfNeeded()
-        try require(stack.arrangedSubviews.count == 3 && !zlsCard.frame.intersects(analyzerCard.frame) &&
-                    !swiftCard.frame.intersects(zlsCard.frame) && !swiftCard.frame.intersects(analyzerCard.frame),
+        let frames = [zlsCard, analyzerCard, swiftCard].map { $0.convert($0.bounds, to: popover) }
+        try require(frames.allSatisfy { !$0.isEmpty && popover.bounds.contains($0) } &&
+                    !frames[0].intersects(frames[1]) && !frames[1].intersects(frames[2]) && !frames[0].intersects(frames[2]),
                     "show all three cards and their controls together in the mixed folder")
-        try capture(stack, "servers")
+        try capture(popover, "servers")
         toggle.performClick(nil)
         try await wait("stop SourceKit-LSP from the adjacent card") { swift.state == .stopped }
-        try require(stack.arrangedSubviews.contains { $0 === zlsCard } && stack.arrangedSubviews.contains { $0 === analyzerCard }
+        try require(zlsCard.isDescendant(of: popover) && analyzerCard.isDescendant(of: popover)
                     && zigGenerations == [zls.generation, analyzer.generation] && zigStates == [zls.state, analyzer.state],
                     "stop Swift independently while both Zig cards retain their states and sessions")
         toggle.performClick(nil)
