@@ -24,6 +24,9 @@ final class JJChangeNavigation: HeaderNavigation {
     override init() {
         super.init()
         identifier = .init("JujutsuConflictNavigation")
+        icon.image = NSImage(systemSymbolName: "exclamationmark.triangle.fill", accessibilityDescription: "Conflicts")?
+            .withSymbolConfiguration(.init(pointSize: 12, weight: .medium))
+        icon.toolTip = "Conflicts"
         label.font = .systemFont(ofSize: 11, weight: .medium)
         picker.font = label.font
         picker.isBordered = false
@@ -31,6 +34,7 @@ final class JJChangeNavigation: HeaderNavigation {
         picker.identifier = .init("JujutsuNavigationMode")
         picker.setAccessibilityLabel("Navigation mode")
         picker.addItems(withTitles: JJNavigationMode.allCases.map(\.rawValue))
+        picker.item(withTitle: JJNavigationMode.conflicts.rawValue)?.image = icon.image
         picker.target = self
         picker.action = #selector(selectMode)
         for view in [label, picker] { contents.addSubview(view) }
@@ -42,8 +46,8 @@ final class JJChangeNavigation: HeaderNavigation {
         super.layout()
         let height = contents.bounds.height
         let labelHeight = label.intrinsicContentSize.height
-        label.frame = NSRect(x: 7, y: (height - labelHeight) / 2, width: labelWidth, height: labelHeight)
-        picker.frame = NSRect(x: 4, y: (height - picker.intrinsicContentSize.height) / 2,
+        label.frame = NSRect(x: Self.leadingInset, y: (height - labelHeight) / 2, width: labelWidth, height: labelHeight)
+        picker.frame = NSRect(x: Self.leadingInset - 3, y: (height - picker.intrinsicContentSize.height) / 2,
                               width: labelWidth + 3, height: picker.intrinsicContentSize.height)
     }
 
@@ -61,15 +65,21 @@ final class JJChangeNavigation: HeaderNavigation {
             } else {
                 fillColor = .labelColor.withAlphaComponent(0.10)
             }
+            picker.imagePosition = conflict ? .imageOnly : .noImage
             label.stringValue = mode.rawValue
             picker.selectItem(withTitle: mode.rawValue)
             setAccessibilityLabel("Navigate " + mode.rawValue.lowercased())
             nameControls(prefix: "Jujutsu", noun: mode.singular)
         }
-        label.isHidden = canSwitch
+        icon.isHidden = canSwitch || mode != .conflicts
+        label.isHidden = canSwitch || mode == .conflicts
         picker.isHidden = !canSwitch
         picker.isEnabled = canSwitch
-        labelWidth = ceil(canSwitch ? picker.intrinsicContentSize.width : label.intrinsicContentSize.width)
+        if mode == .conflicts {
+            labelWidth = Self.iconWidth + (canSwitch ? 14 : 0)
+        } else {
+            labelWidth = ceil(canSwitch ? picker.intrinsicContentSize.width : label.intrinsicContentSize.width)
+        }
         update(position: position, available: available)
     }
 

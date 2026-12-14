@@ -2,11 +2,9 @@ import AppKit
 
 @MainActor
 final class DiagnosticErrorNavigation: HeaderNavigation {
-    private static let iconWidth: CGFloat = 14
-    static let minimumWidth = width(label: iconWidth, counter: counterWidth("1"))
+    static let minimumWidth = width(label: iconWidth, counter: ceil(counter("1").intrinsicContentSize.width))
 
     private unowned let document: DocumentWindow
-    private let icon = NSImageView()
     private var errors: [LSPError] = []
     private var visitedIndex: Int?
     private var position: HeaderNavigationPosition?
@@ -21,23 +19,10 @@ final class DiagnosticErrorNavigation: HeaderNavigation {
         fillColor = NSColor.systemRed.blended(withFraction: 0.6, of: NSColor(white: 0.14, alpha: 1)) ?? .systemRed
         icon.image = NSImage(systemSymbolName: "xmark.octagon.fill", accessibilityDescription: "Errors")?
             .withSymbolConfiguration(.init(pointSize: 12, weight: .medium))
-        icon.contentTintColor = .labelColor
-        labelWidth = Self.iconWidth
-        contents.addSubview(icon)
         onNavigate = { [weak self] in self?.navigate(by: $0) }
     }
 
     required init?(coder: NSCoder) { nil }
-
-    override func setHeaderEmphasis(_ active: Bool) {
-        super.setHeaderEmphasis(active)
-        icon.contentTintColor = active ? .labelColor : NSColor.white.withAlphaComponent(0.65)
-    }
-
-    override func layout() {
-        super.layout()
-        icon.frame = NSRect(x: 7, y: 0, width: labelWidth, height: contents.bounds.height)
-    }
 
     func setErrors(_ errors: [LSPError]) {
         // A point diagnostic can expand backward to underline a whole word.

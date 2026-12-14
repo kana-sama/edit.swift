@@ -12,7 +12,7 @@ Each tab is a document window with its own worktree, document, undo history, pan
 
 In a regular window with multiple tabs, place the native tab bar beside the window controls across the remaining width of the compact titlebar. Move the [document header](../document-header/spec.md) and the initial content of each pane down by one row. Return to the single-row layout as soon as one tab remains.
 
-In full screen with the menu bar set to hide, let AppKit reveal the window controls and tabs together at the top edge, above the document header. Give the revealed row an opaque background across its full width, including behind the window controls. Keep the document header and scroll position stationary throughout the reveal. If the system keeps the toolbar visible, give it its own row. A single document keeps the inline full-screen controls.
+In full screen with the menu bar set to hide, let AppKit reveal the window controls and tabs together at the top edge, above the document header. Give the revealed row an opaque background across its full width, including behind the window controls. Keep the document header and scroll position stationary throughout the reveal. If the system keeps the toolbar visible, give it its own row. When using the [camera area](../document-header/spec.md#camera-area-in-full-screen), the native controls reveal over the header even after closing the last sibling. Otherwise a single document keeps the inline full-screen controls.
 
 ## Session
 

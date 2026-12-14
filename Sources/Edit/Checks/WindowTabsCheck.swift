@@ -176,6 +176,10 @@ enum WindowTabsCheck {
         try report("last", merged)
         app.documents.forEach { $0.window.close() }
         try await checkRestore(in: app, store: store)
+        app.documents.forEach { $0.window.close() }
+        // Install the full-screen controller probe only after exercising
+        // normal window ordering and session restoration.
+        try await CameraHeaderCheck.run(in: app, path: path)
     }
 
     private static func checkPanelLayouts(in app: Edit) throws {

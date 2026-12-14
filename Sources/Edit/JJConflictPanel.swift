@@ -2,21 +2,30 @@ import AppKit
 
 @MainActor
 final class JJConflictPanel: NSView {
-    enum Presentation {
-        case segments, menu, compactMenu
+    struct Presentation: Equatable {
+        enum Format { case segments, menu, icon, hidden }
+        let format: Format
+        let dim: String?
 
-        var spacing: CGFloat { self == .compactMenu ? 2 : 4 }
-        var arrowWidth: CGFloat { self == .compactMenu ? 18 : 22 }
+        static let segments = Self(format: .segments, dim: "Dim resolved")
+        static let menu = Self(format: .menu, dim: "Dim")
+        static let compactMenu = Self(format: .icon, dim: "")
+        static let withoutDim = Self(format: .icon, dim: nil)
+        static let navigationOnly = Self(format: .hidden, dim: nil)
 
-        var dimTitle: String {
-            switch self {
-            case .segments: "Dim resolved"
-            case .menu: "Dim"
-            case .compactMenu: ""
-            }
-        }
+        var includesDim: Bool { dim != nil }
+        var dimTitle: String { dim ?? "" }
+
+        // Prefer two readable labels, then expand whichever control has room.
+        static let expanded: [Self] = [
+            .segments, Self(format: .segments, dim: "Dim"),
+            Self(format: .menu, dim: "Dim resolved"), .menu,
+            Self(format: .segments, dim: ""), Self(format: .menu, dim: ""),
+            Self(format: .icon, dim: "Dim resolved"), Self(format: .icon, dim: "Dim"),
+        ]
     }
 
+    private static let spacing: CGFloat = 4
     private static let height = ModeSelector.height
     private static let controlFont = NSFont.systemFont(ofSize: 11, weight: .medium)
     private static let dimSlideDuration: TimeInterval = 0.160
@@ -26,8 +35,24 @@ final class JJConflictPanel: NSView {
     var onChangeStyle: ((JJConflict.Style) -> Void)?
     var onShowPendingChanges: ((Bool) -> Void)?
     var onPreferredSizeChange: (() -> Void)?
-    var presentation: Presentation = .segments {
-        didSet { if presentation != oldValue { updatePresentation() } }
+    private(set) var presentation: Presentation = .segments
+    struct Gaps: Equatable {
+        var afterNavigation: CGFloat = 0
+        var beforeFormat: CGFloat = 0
+    }
+    private var gaps = Gaps()
+
+    func present(_ mode: Presentation, gaps: Gaps = Gaps()) {
+        guard mode != presentation || gaps != self.gaps else { return }
+        self.gaps = gaps
+        if mode != presentation {
+            presentation = mode
+            updatePresentation()
+        } else {
+            if gaps.afterNavigation > 0 { navigation.layer?.removeAnimation(forKey: Self.dimSlideKey) }
+            invalidateIntrinsicContentSize()
+            needsLayout = true
+        }
     }
 
     private let format = ModeSelector(["Diff", "Snapshot"])
@@ -88,45 +113,71 @@ final class JJConflictPanel: NSView {
     deinit { dimTransition?.cancel() }
 
     override var intrinsicContentSize: NSSize {
-        NSSize(width: width(for: presentation), height: Self.height)
+        NSSize(width: width(for: presentation) + gaps.afterNavigation + gaps.beforeFormat, height: Self.height)
+    }
+
+    private func reservesDim(_ mode: Presentation) -> Bool {
+        mode.includesDim && (showsDim || closingDim)
     }
 
     func width(for presentation: Presentation) -> CGFloat {
-        navigationWidth(for: presentation) + (hasConflicts ? presentation.spacing + formatWidth(for: presentation) : 0)
-            + (showsDim || closingDim ? dimTravel(for: presentation) : 0)
+        navigation.intrinsicContentSize.width
+            + (hasConflicts && presentation != .navigationOnly ? Self.spacing + formatWidth(for: presentation) : 0)
+            + (reservesDim(presentation) ? dimTravel(for: presentation) : 0)
+    }
+
+    // Keep the existing views and hit targets, inserting the camera's
+    // unused space only between the two controls on opposite sides.
+    func placement(for mode: Presentation, endingAt end: CGFloat,
+                   fromRight: (CGFloat, CGFloat) -> CGFloat) -> (start: CGFloat, end: CGFloat, gaps: Gaps) {
+        let nav = navigation.intrinsicContentSize.width
+        guard hasConflicts, mode != .navigationOnly else {
+            let x = fromRight(end, nav)
+            return (x, x + nav, Gaps())
+        }
+        var gaps = Gaps()
+        let format = formatWidth(for: mode)
+        let formatX = fromRight(end, format)
+        var edge = formatX - Self.spacing
+        if reservesDim(mode) {
+            let dim = dimWidth(for: mode)
+            let dimX = fromRight(edge, dim)
+            gaps.beforeFormat = edge - dimX - dim
+            edge = dimX - Self.spacing
+        }
+        let navX = fromRight(edge, nav)
+        gaps.afterNavigation = edge - navX - nav
+        return (navX, formatX + format, gaps)
     }
 
     override func layout() {
         super.layout()
         let y = (bounds.height - Self.height) / 2
-        let navWidth = navigationWidth(for: presentation)
-        navigation.arrowWidth = presentation.arrowWidth
-        let dimSpace = showsDim || closingDim ? dimTravel(for: presentation) : 0
-        navigation.frame = NSRect(x: closingDim ? dimSpace : 0, y: y, width: navWidth, height: Self.height)
-        let x = navWidth + presentation.spacing
+        let navWidth = navigation.intrinsicContentSize.width
+        let dimSpace = reservesDim(presentation) ? dimTravel(for: presentation) : 0
+        let slide = closingDim && gaps.afterNavigation == 0 ? dimSpace : 0
+        navigation.frame = NSRect(x: slide, y: y, width: navWidth, height: Self.height)
+        let x = navWidth + Self.spacing + gaps.afterNavigation
         dimClip.frame = NSRect(x: x, y: y, width: dimSpace, height: Self.height)
         pending.frame = NSRect(x: showsDim ? 0 : dimSpace, y: 0, width: dimWidth(for: presentation), height: Self.height)
-        let formatControl: NSControl = presentation == .segments ? format : formatMenu
-        formatControl.frame = NSRect(x: x + dimSpace, y: y, width: formatWidth(for: presentation), height: Self.height)
-    }
-
-    private func navigationWidth(for presentation: Presentation) -> CGFloat {
-        navigation.width(arrow: presentation.arrowWidth)
+        let formatControl: NSControl = presentation.format == .segments ? format : formatMenu
+        formatControl.frame = NSRect(x: x + dimSpace + gaps.beforeFormat, y: y, width: formatWidth(for: presentation), height: Self.height)
     }
 
     private func dimWidth(for presentation: Presentation) -> CGFloat {
-        pendingCell.width(for: presentation.dimTitle)
+        ceil(pendingCell.width(for: presentation.dimTitle))
     }
 
     private func dimTravel(for presentation: Presentation) -> CGFloat {
-        dimWidth(for: presentation) + presentation.spacing
+        dimWidth(for: presentation) + Self.spacing
     }
 
     private func formatWidth(for presentation: Presentation) -> CGFloat {
-        switch presentation {
+        switch presentation.format {
         case .segments: ceil(format.intrinsicContentSize.width)
         case .menu: ceil(("Snapshot" as NSString).size(withAttributes: [.font: Self.controlFont]).width) + 30
-        case .compactMenu: 31
+        case .icon: 42
+        case .hidden: 0
         }
     }
 
@@ -139,12 +190,12 @@ final class JJConflictPanel: NSView {
         // The compact control can have a different travel distance during live resizing.
         navigation.layer?.removeAnimation(forKey: Self.dimSlideKey)
         pending.layer?.removeAnimation(forKey: Self.dimSlideKey)
-        format.isHidden = !hasConflicts || presentation != .segments
-        formatMenu.isHidden = !hasConflicts || presentation == .segments
-        formatMenu.imagePosition = presentation == .compactMenu ? .imageOnly : .noImage
-        pending.isHidden = !showsDim && !closingDim
+        format.isHidden = !hasConflicts || presentation.format != .segments
+        formatMenu.isHidden = !hasConflicts || presentation.format == .segments || presentation == .navigationOnly
+        formatMenu.imagePosition = presentation.format == .icon ? .imageOnly : .noImage
+        pending.isHidden = !reservesDim(presentation)
         pending.title = presentation.dimTitle
-        pending.imagePosition = presentation == .compactMenu ? .imageOnly : .imageLeading
+        pending.imagePosition = presentation.dimTitle.isEmpty ? .imageOnly : .imageLeading
         updateFormatSelection()
         invalidateIntrinsicContentSize()
         needsLayout = true
@@ -160,7 +211,7 @@ final class JJConflictPanel: NSView {
         case .snapshot: "doc.text"
         default: "arrow.left.arrow.right"
         }
-        formatDisplay.image = presentation == .compactMenu ? Self.symbol(symbol) : nil
+        formatDisplay.image = presentation.format == .icon ? Self.symbol(symbol) : nil
         formatMenu.setAccessibilityValue(title)
         formatMenu.needsDisplay = true
     }
@@ -169,6 +220,7 @@ final class JJConflictPanel: NSView {
                 position: HeaderNavigationPosition, available: Bool, conflictCurrent: Bool,
                 hasDraft: Bool, pendingChanges: Bool, canShowPending: Bool) {
         let oldWidth = width(for: presentation)
+        let hadConflicts = hasConflicts
         navigation.update(mode: mode, canSwitch: canSwitch, position: position, available: available)
         if hasConflicts != !conflicts.isEmpty {
             hasConflicts = !conflicts.isEmpty
@@ -177,7 +229,8 @@ final class JJConflictPanel: NSView {
         let style = index.map { conflicts[$0].style }
         let showDim = style == .diff
         let visibilityChanged = showsDim != showDim
-        let animateDim = hasConflicts && visibilityChanged && window != nil && !isHiddenOrHasHiddenAncestor &&
+        let animateDim = hasConflicts && visibilityChanged && presentation.includesDim &&
+            window != nil && !isHiddenOrHasHiddenAncestor &&
             !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         let start = animateDim ? dimSlideStart() : nil
         if visibilityChanged {
@@ -187,7 +240,7 @@ final class JJConflictPanel: NSView {
             pending.layer?.removeAnimation(forKey: Self.dimSlideKey)
             showsDim = showDim
             closingDim = animateDim && !showDim
-            pending.isHidden = !showsDim && !closingDim
+            pending.isHidden = !reservesDim(presentation)
             pending.setAccessibilityElement(showsDim)
             needsLayout = true
         }
@@ -207,12 +260,12 @@ final class JJConflictPanel: NSView {
         pending.isEnabled = conflictCurrent && showsDim && canShowPending
         updatePendingHelp()
         current = true
-        preferredSizeChanged(from: oldWidth)
+        preferredSizeChanged(from: oldWidth, contentsChanged: hadConflicts != hasConflicts || visibilityChanged)
         if let start { slideDim(from: start) }
     }
 
-    private func preferredSizeChanged(from oldWidth: CGFloat) {
-        guard oldWidth != width(for: presentation) else { return }
+    private func preferredSizeChanged(from oldWidth: CGFloat, contentsChanged: Bool = false) {
+        guard contentsChanged || oldWidth != width(for: presentation) else { return }
         invalidateIntrinsicContentSize()
         needsLayout = true
         onPreferredSizeChange?()
@@ -251,7 +304,9 @@ final class JJConflictPanel: NSView {
             animation.fillMode = .backwards
             layer.add(animation, forKey: Self.dimSlideKey)
         }
-        slide(navigation, from: start.navigation, duration: navigationDuration, delay: navigationDelay)
+        if gaps.afterNavigation == 0 {
+            slide(navigation, from: start.navigation, duration: navigationDuration, delay: navigationDelay)
+        }
         slide(pending, from: start.button, duration: duration)
 
         guard closingDim else { return }
@@ -306,7 +361,7 @@ private final class ConflictDimmingCell: NSButtonCell {
     private static let spacing: CGFloat = 5
 
     func width(for title: String) -> CGFloat {
-        if title.isEmpty { return ModeSelector.height }
+        if title.isEmpty { return ceil(image?.size.width ?? 0) + 2 * Self.padding }
         return (image?.size.width ?? 0) + Self.spacing + titleWidth(title) + 2 * Self.padding
     }
 

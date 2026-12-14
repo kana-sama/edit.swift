@@ -1,7 +1,7 @@
 import AppKit
 
 @MainActor
-public final class EditorDocumentWindow: NSWindow {
+public final class EditorDocumentWindow: NotchWindow {
     // AppKit installs the tab bar as the document window’s only bottom accessory.
     public private(set) weak var tabAccessory: NSTitlebarAccessoryViewController?
     // AppKit can reinstall the same controller with our .right alignment
@@ -89,13 +89,14 @@ public final class EditorDocumentWindow: NSWindow {
     public var onScrollWheel: ((NSEvent, NSPoint) -> Bool)?
 
     public func slidePanel(_ item: NSSplitViewItem, collapsed: Bool, completion: (@MainActor @Sendable () -> Void)? = nil) {
+        layoutIfNeeded()
         slidingPanelCount += 1
         // Finder's sidebar action uses a 300 ms implicit split-item transition.
         NSAnimationContext.runAnimationGroup { context in
             context.duration = 0.3
             context.allowsImplicitAnimation = true
             item.isCollapsed = collapsed
-            item.viewController.view.window?.layoutIfNeeded()
+            self.layoutIfNeeded()
         } completionHandler: { [weak self] in
             Task { @MainActor in
                 self?.slidingPanelCount -= 1

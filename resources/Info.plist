@@ -43,6 +43,8 @@
             <array><string>dev-edit-swift</string></array>
         </dict>
     </array>
+    <key>NSPrefersDisplaySafeAreaCompatibilityMode</key>
+    <false/>
     <key>LSMinimumSystemVersion</key>
     <string>27.0</string>
 </dict>

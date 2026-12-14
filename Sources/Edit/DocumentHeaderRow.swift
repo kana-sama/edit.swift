@@ -17,6 +17,33 @@ final class DocumentHeaderRow: NSView {
             ? .white.withAlphaComponent(0.25) : .black.withAlphaComponent(0.28)
     }
     private static let height: CGFloat = 40
+    private var rowHeight: NSLayoutConstraint?
+    private var titleStart: NSLayoutConstraint?
+    private var statusEnd: NSLayoutConstraint?
+    private var accessoryEnd: NSLayoutConstraint?
+
+    #if EDIT_AGENT_CHECKS
+    var cameraGapForCheck: ClosedRange<CGFloat>?
+    #endif
+
+    var cameraGap: ClosedRange<CGFloat>? {
+        #if EDIT_AGENT_CHECKS
+        if let cameraGapForCheck { return cameraGapForCheck }
+        #endif
+        guard let window = window as? EditorDocumentWindow, window.usesCameraBand,
+              let screen = window.screen, let left = screen.auxiliaryTopLeftArea,
+              let right = screen.auxiliaryTopRightArea else { return nil }
+        return floor(left.maxX - window.frame.minX - 8)...ceil(right.minX - window.frame.minX + 8)
+    }
+
+    func avoidCamera(titleShift: CGFloat, statusShift: CGFloat, actionGap: CGFloat = 8, statusGap: CGFloat = 5) {
+        if accessories.spacing != actionGap { accessories.spacing = actionGap }
+        if let accessoryEnd, accessoryEnd.constant != -statusGap { accessoryEnd.constant = -statusGap }
+        guard let titleStart, let statusEnd else { return }
+        if titleStart.constant != 4 + titleShift { titleStart.constant = 4 + titleShift }
+        if statusEnd.constant != -8 - statusShift { statusEnd.constant = -8 - statusShift }
+    }
+
     let glass = DocumentHeaderMaterial()
     private weak var scrollView: NSScrollView?
     private weak var observedClip: NSClipView?
@@ -88,11 +115,19 @@ final class DocumentHeaderRow: NSView {
         firstSlot = first
         let rowTop = topAnchor.constraint(equalTo: container.topAnchor)
         self.rowTop = rowTop
+        let rowHeight = heightAnchor.constraint(equalToConstant: Self.height)
+        let titleStart = tracking(file.leadingAnchor.constraint(equalTo: editor.leadingAnchor, constant: 4))
+        let statusEnd = tracking(status.trailingAnchor.constraint(equalTo: editor.trailingAnchor, constant: -8))
+        let accessoryEnd = accessories.trailingAnchor.constraint(equalTo: status.leadingAnchor, constant: -5)
+        self.rowHeight = rowHeight
+        self.titleStart = titleStart
+        self.statusEnd = statusEnd
+        self.accessoryEnd = accessoryEnd
         NSLayoutConstraint.activate([
             rowTop,
             leadingAnchor.constraint(equalTo: container.leadingAnchor),
             trailingAnchor.constraint(equalTo: container.trailingAnchor),
-            heightAnchor.constraint(equalToConstant: Self.height),
+            rowHeight,
             glass.topAnchor.constraint(equalTo: container.topAnchor),
             glass.bottomAnchor.constraint(equalTo: bottomAnchor),
             glass.leadingAnchor.constraint(equalTo: editor.leadingAnchor),
@@ -111,13 +146,13 @@ final class DocumentHeaderRow: NSView {
             tracking(right.leadingAnchor.constraint(equalTo: editor.trailingAnchor, constant: 5)),
             file.centerYAnchor.constraint(equalTo: centerYAnchor),
             file.leadingAnchor.constraint(greaterThanOrEqualTo: left.trailingAnchor),
-            tracking(file.leadingAnchor.constraint(equalTo: editor.leadingAnchor, constant: 4)),
+            titleStart,
             status.centerYAnchor.constraint(equalTo: centerYAnchor),
             status.widthAnchor.constraint(equalToConstant: HeaderIconButton.buttonSize.width),
             status.heightAnchor.constraint(equalToConstant: HeaderIconButton.buttonSize.height),
             status.trailingAnchor.constraint(lessThanOrEqualTo: right.trailingAnchor, constant: -41),
-            tracking(status.trailingAnchor.constraint(equalTo: editor.trailingAnchor, constant: -8)),
-            accessories.trailingAnchor.constraint(equalTo: status.leadingAnchor, constant: -5),
+            statusEnd,
+            accessoryEnd,
             accessories.centerYAnchor.constraint(equalTo: centerYAnchor),
         ])
         updateWindowGeometry()
@@ -171,17 +206,25 @@ final class DocumentHeaderRow: NSView {
     }
 
     func updateWindowGeometry() {
-        guard let window, let split, let rowTop else { return }
+        guard let window, let split, let rowTop, let rowHeight else { return }
         let name: NSAppearance.Name = window.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? .vibrantDark : .vibrantLight
         if leftTitle?.appearance?.name != name { leftTitle?.appearance = NSAppearance(named: name) }
-        let full = window.styleMask.contains(.fullScreen) || !window.styleMask.contains(.titled)
+        let band = (window as? EditorDocumentWindow)?.cameraBandHeight
+        let full = band != nil || window.styleMask.contains(.fullScreen) || !window.styleMask.contains(.titled)
+        let height = max(30, band ?? Self.height)
+        // Reserve enough usable width for the file and pinned controls even
+        // when the camera is entirely inside the editor pane.
+        let minWidth = cameraGap.map { $0.upperBound - $0.lowerBound + 208 } ?? DocumentWindow.minimumEditorWidth
+        let editor = split.splitViewItems[1]
+        if editor.minimumThickness != minWidth { editor.minimumThickness = minWidth }
+        if rowHeight.constant != height { rowHeight.constant = height }
         // The compact window frame already contributes 40pt. Reserve the
         // remainder when AppKit moves the system controls above the content.
         for item in split.splitViewItems {
             let pane = item.viewController.view
             // AppKit can reserve extra space at the top of the sidebar alone.
             let base = max(0, pane.safeAreaInsets.top - pane.additionalSafeAreaInsets.top)
-            let top = full || hasTabs ? max(0, Self.height + rowTop.constant - base) : 0
+            let top = full || hasTabs ? max(0, height + rowTop.constant - base) : 0
             if pane.additionalSafeAreaInsets.top != top { pane.additionalSafeAreaInsets.top = top }
         }
     }

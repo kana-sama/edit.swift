@@ -12,15 +12,35 @@ Click the file icon in the editable source view to open the settings for the cur
 
 ## Glass and window controls
 
-Keep a single 40-point row in the window content. For grouped windows, follow the [window tabs layout](../window-tabs/spec.md#header). The compact window frame holds the standard macOS buttons. Preserve the row, its glass and the native window transition on entry to full screen. Release the leading space as the buttons leave the window. Keep them hidden until requested and restore their original positions on exit.
+Keep a single 40-point row in the window content, except when using the [camera area](#camera-area-in-full-screen). For grouped windows, follow the [window tabs layout](../window-tabs/spec.md#header). The compact window frame holds the standard macOS buttons. Preserve the row, its glass and the native window transition on entry to full screen. Release the leading space as the buttons leave the window. Keep them hidden until requested and restore their original positions on exit.
 
-In full screen, reaching the top edge above the window reveals standard AppKit buttons inside the same row. Slide the leading controls with them and keep the trailing toggle fixed. Use an arrow over the window buttons. Keep the buttons still while the green button’s menu is open. Close and Exit Full Screen target the document window. Minimize stays disabled. Show the edited state on Close. Leave hover symbols to AppKit. Honor Reduce Motion, keyboard navigation and VoiceOver.
+For a single full-screen document outside the camera area, reaching the top edge reveals standard AppKit buttons inside the same row. Slide the leading controls with them and keep the trailing toggle fixed. Use an arrow over the window buttons. Keep the buttons still while the green button’s menu is open. Close and Exit Full Screen target the document window. Minimize stays disabled. Show the edited state on Close. Leave hover symbols to AppKit. Honor Reduce Motion, keyboard navigation and VoiceOver.
 
 Only suppress a detached compact frame that contains all three original buttons. If AppKit presents an unfamiliar frame, leave it under system control and omit the inline group.
 
 At the top of the document the center is clear. Fade in the backdrop and its subtle one-pixel bottom edge together over 160 ms when the visible surface scrolls down or the pointer enters the center. Fade out when both conditions clear. Honor Reduce Motion and Reduce Transparency. Track the visible surface after opening or closing an inline diff, switching previews, or restoring a reading position.
 
 Apply the native background blur directly above the live document in the same parent view. Text, the current line, selection and diff colors must move together under the tint. Keep the controls sharp. Fit the backdrop to the exposed editor on every frame of a panel slide. The sidebar material and dividers continue through their headers.
+
+## Camera area in full screen
+
+On a display with a camera cutout and an automatically hidden menu, use the areas on either side of the camera for the glass header. Match the height of the top inset, leaving eight points clear on each side of the cutout. Keep the content, glass, scroll position and header stationary when the system menu and native window controls appear over them. Reveal the tabs with those controls when the group has multiple windows.
+
+Keep the selected tab at the top edge throughout tab switches and closes, including the transition to a single tab. Carry the menu state and fade across tab switches. Hide the detached toolbar and its hit targets as soon as the menu or toolbar starts hiding. A replacement toolbar must not flash or restart a reveal. A new visit to the edge or keyboard menu navigation may reveal it again. Honor Reduce Motion.
+
+Use the ordinary layout in windows, in Split View, on displays without a cutout, with a permanently visible menu or when the required system interfaces are unavailable. The camera layout uses private AppKit and SkyLight interfaces adapted from [UTM #7885](https://github.com/utmapp/UTM/pull/7885). Keep the hooks in EditHost, check the method signatures before installation and limit frame and menu changes to eligible document windows and their full-screen Spaces.
+
+## Fitting controls
+
+Keep the project button's eight-point insets, the four-point gaps between merge controls and the full arrow hit areas. Use a warning triangle for Conflicts. Size both navigation counters to the displayed total or index and total. Keep the arrows anchored at the trailing edge as the number of digits changes.
+
+With a cutout, shorten the directory before moving the filename. Leave the project on the left when the filename and its icon need to move right. The line and column can cross together without the filename.
+
+1. Shorten Dim and the format selector down to their icons before moving controls.
+2. Pack the format selector, Dim, conflict navigation and error navigation individually from the trailing edge. Preserve their order. After each crossing, expand Dim and the format selector independently into free space on their respective sides. Prefer two readable labels. Expanding a label must preserve the visible coordinates and the side of every control.
+3. When neither side has room, hide Dim, then the format selector, then conflict navigation and finally error navigation. Restore them in reverse order.
+
+Follow the [panel interaction rules](../panel-spaces/spec.md#showing-panels) throughout.
 
 ## Acceptance
 
@@ -34,3 +54,5 @@ Apply the native background blur directly above the live document in the same pa
 - Scroll source text under the header. Open the left sidebar, then open the inspector and inspect the first frames of the slide. Compare the glass above the source with both panels open, either panel open, and both closed. Repeat with the opposite order.
 - Move the primary caret through multiple lines, select backward across characters, and add a second caret. Check a line with a tab and composed characters, the empty line after a final newline, and the position after an insertion. Toggle Markdown Preview and check the position on return to the source.
 - Hold a switch between two documents with different paths and positions. Verify that the outgoing path, filename, and position match the visible buffer while the destination is pending and that the destination metadata matches its restored position on the first frame.
+- On a display with a cutout, switch tabs and close siblings during a menu fade. Check for flashes, a black strip, a shifted header or an unintended exit from full screen. Repeat the transition to a single tab, then exit full screen and check the ordinary header.
+- Resize both panels in both directions with diagnostics and merge conflicts. Check each crossing and the expansion of the remaining labels. Open and close both panels by keyboard and by click. Verify the counter on intermediate frames of the slide.

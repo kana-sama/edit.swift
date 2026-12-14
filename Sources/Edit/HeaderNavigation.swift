@@ -37,14 +37,18 @@ struct HeaderNavigationPosition: Equatable {
 @MainActor
 class HeaderNavigation: NSBox {
     var onNavigate: ((Int) -> Void)?
-    private let count = NSTextField(labelWithString: "")
+    private let count = HeaderNavigation.counter("")
     let previous = NSButton()
     let next = NSButton()
     let contents = NSView()
     private var countWidth: CGFloat = 0
-    var labelWidth: CGFloat = 0
-    static let defaultArrowWidth: CGFloat = 22
-    var arrowWidth = HeaderNavigation.defaultArrowWidth
+    static let iconWidth: CGFloat = 14
+    static let leadingInset: CGFloat = 6
+    private static let labelGap: CGFloat = 3
+    private static let countGap: CGFloat = 2
+    private static let arrowWidth: CGFloat = 22
+    var labelWidth = HeaderNavigation.iconWidth
+    let icon = NSImageView()
 
     init() {
         super.init(frame: .zero)
@@ -55,7 +59,6 @@ class HeaderNavigation: NSBox {
         wantsLayer = true
         cornerRadius = ModeSelector.cornerRadius
         contentView = contents
-        count.font = MonospaceFont.semibold.at(11)
         count.alignment = .center
         count.textColor = .secondaryLabelColor
         previous.tag = -1
@@ -69,12 +72,14 @@ class HeaderNavigation: NSBox {
             button.target = self
             button.action = #selector(navigate(_:))
         }
-        for view in [count, previous, next] { contents.addSubview(view) }
+        icon.contentTintColor = .labelColor
+        for view in [icon, count, previous, next] { contents.addSubview(view) }
     }
 
     required init?(coder: NSCoder) { nil }
 
     func setHeaderEmphasis(_ active: Bool) {
+        icon.contentTintColor = active ? .labelColor : NSColor.white.withAlphaComponent(0.65)
         count.textColor = active ? .secondaryLabelColor : DocumentHeaderRow.inactiveMetadata
     }
 
@@ -89,38 +94,40 @@ class HeaderNavigation: NSBox {
         }
     }
 
-    override var intrinsicContentSize: NSSize { NSSize(width: width(arrow: arrowWidth), height: ModeSelector.height) }
-
-    func width(arrow: CGFloat) -> CGFloat {
-        Self.width(label: labelWidth, counter: countWidth, arrow: arrow)
+    override var intrinsicContentSize: NSSize {
+        NSSize(width: Self.width(label: labelWidth, counter: countWidth), height: ModeSelector.height)
     }
 
-    static func width(label: CGFloat, counter: CGFloat, arrow: CGFloat = defaultArrowWidth) -> CGFloat {
-        7 + label + 5 + counter + 4 + 2 * arrow + 3
+    static func width(label: CGFloat, counter: CGFloat) -> CGFloat {
+        leadingInset + label + labelGap + counter + countGap + 2 * arrowWidth + 3
     }
 
-    static func counterWidth(_ total: String) -> CGFloat {
-        ceil(((total + "/" + total) as NSString).size(withAttributes: [.font: MonospaceFont.semibold.at(11)]).width) + 2
+    static func counter(_ text: String) -> NSTextField {
+        let field = NSTextField(labelWithString: text)
+        field.font = MonospaceFont.semibold.at(11)
+        return field
     }
 
     override func layout() {
         super.layout()
         let height = contents.bounds.height
         let countHeight = count.intrinsicContentSize.height
-        count.frame = NSRect(x: 7 + labelWidth + 5, y: (height - countHeight) / 2, width: countWidth, height: countHeight)
-        previous.frame = NSRect(x: count.frame.maxX + 4, y: 0, width: arrowWidth, height: height)
-        next.frame = previous.frame.offsetBy(dx: arrowWidth, dy: 0)
+        icon.frame = NSRect(x: Self.leadingInset, y: 0, width: Self.iconWidth, height: height)
+        count.frame = NSRect(x: Self.leadingInset + labelWidth + Self.labelGap, y: (height - countHeight) / 2,
+                             width: countWidth, height: countHeight)
+        previous.frame = NSRect(x: count.frame.maxX + Self.countGap, y: 0, width: Self.arrowWidth, height: height)
+        next.frame = previous.frame.offsetBy(dx: Self.arrowWidth, dy: 0)
     }
 
     func update(position: HeaderNavigationPosition, available: Bool) {
         let total = String(position.count)
-        // Reserve both halves so the arrows stay in place as the caret leaves a change.
-        let newWidth = Self.counterWidth(total)
+        // The trailing edge anchors both arrows. Grow only toward the title.
+        count.stringValue = position.current.map { "\($0 + 1)/\(total)" } ?? total
+        let newWidth = ceil(count.intrinsicContentSize.width)
         if countWidth != newWidth {
             countWidth = newWidth
             invalidateIntrinsicContentSize()
         }
-        count.stringValue = position.current.map { "\($0 + 1)/\(total)" } ?? total
         previous.isEnabled = available && position.previous != nil
         next.isEnabled = available && position.next != nil
         needsLayout = true

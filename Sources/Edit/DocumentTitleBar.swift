@@ -187,8 +187,18 @@ final class DocumentTitleBar: NSObject {
         return header
     }
 
-    @objc private func toggleLeftSidebar() { document.sidebar.toggleFromToolbar() }
-    @objc private func toggleRightPanel() { document.togglePanel(.right, animated: true) }
+    // A focused toolbar button can also be activated with the keyboard.
+    private var animatePanelToggle: Bool {
+        let event = NSApp.currentEvent?.type
+        return event != .keyDown && event != .keyUp
+    }
+
+    @objc private func toggleLeftSidebar() {
+        if animatePanelToggle { document.sidebar.toggleFromToolbar() }
+        else { document.performFind(.toggleSidebar) }
+    }
+
+    @objc private func toggleRightPanel() { document.togglePanel(.right, animated: animatePanelToggle) }
 
     func updatePanelButtons() {
         for (visible, button, name) in [(document.isSidebarVisible, leftPanelButton, "Left Sidebar"),
@@ -224,15 +234,23 @@ final class DocumentTitleBar: NSObject {
     }
 
     private var tabOverlay = false
+    private var laidOutBand: CGFloat?
 
     func updateTabLayout() {
         let window = document.window
+        window.synchronizeCameraFrame()
         window.sizeTabAccessory()
-        if tabOverlay != windowControls.tabsOverlayHeader { resize() }
+        if laidOutBand != window.cameraBandHeight {
+            window.cameraTabsChanged()
+            resize()
+        } else if tabOverlay != windowControls.tabsOverlayHeader {
+            resize()
+        }
     }
 
     func resize() {
         let window = document.window
+        laidOutBand = window.cameraBandHeight
         tabOverlay = windowControls.tabsOverlayHeader
         // The revealed system frame needs its own background above the still-live header.
         if window.titlebarAppearsTransparent == tabOverlay { window.titlebarAppearsTransparent = !tabOverlay }
@@ -241,6 +259,7 @@ final class DocumentTitleBar: NSObject {
         row.updateWindowGeometry()
         windowControls.measure()
         leftHeader?.needsLayout = true
+        rightHeader?.needsLayout = true
         fitLabels()
     }
 
@@ -253,6 +272,169 @@ final class DocumentTitleBar: NSObject {
         }
         resize()
         document.window.layoutIfNeeded()
+    }
+
+    // A gap belongs to neither side. Pack actions from the right, then place each
+    // indivisible piece of the title at the first usable position from the left.
+    private func fitAroundCamera(_ gap: ClosedRange<CGFloat>, exposed: NSRect, showsFile: Bool,
+                                 file: CGFloat, project: CGFloat) {
+        guard let title = fileTitle, let name = fileLabel, let folder = folderButton, let caret = caretLabel,
+              let path = pathLabel else { return }
+        let start = ceil(max(exposed.minX + 4, max(6, row.controlsWidth + 5) + 36))
+        let end = floor(min(exposed.maxX - 8, document.window.frame.width - 45))
+        let left = gap.lowerBound, right = gap.upperBound
+        let errors = diagnosticNavigationHidden ? nil : errorNavigation
+        let errorWidth = ceil(errors?.intrinsicContentSize.width ?? 0)
+        let projectWidth = ceil(project)
+        let icon = showsFile ? Self.iconWidth + Self.iconSpacing : 0
+        let caretWidth = caret.stringValue.isEmpty ? 0 : ceil(caret.intrinsicContentSize.width)
+        let pathWidth = path.stringValue.isEmpty ? 0 : ceil(path.intrinsicContentSize.width)
+        let inset: CGFloat = projectWidth > 0 ? 6 : 8
+        func fromRight(_ edge: CGFloat, _ width: CGFloat) -> CGFloat {
+            (edge > left && edge - width < right ? left : edge) - width
+        }
+        func fromLeft(_ edge: CGFloat, _ width: CGFloat) -> CGFloat {
+            edge < right && edge + width > left ? right : edge
+        }
+        let statusWidth = HeaderIconButton.buttonSize.width
+        let statusX = fromRight(end, statusWidth)
+        let projectX = fromLeft(start, inset + projectWidth)
+        let afterProject = projectX + inset + projectWidth
+        let fileStart = afterProject + (projectWidth > 0 && showsFile ? Self.itemSpacing : 0)
+        let fileX = fromLeft(fileStart, icon + file)
+        let idealEnd = fileX + icon + file
+
+        struct Actions {
+            var format: JJConflictPanel.Presentation
+            var gaps: JJConflictPanel.Gaps
+            var first: CGFloat
+            var conflictX: CGFloat
+            var rightCount: Int
+            var errorGap: CGFloat
+            var statusGap: CGFloat
+        }
+        func actions(_ format: JJConflictPanel.Presentation, showErrors: Bool = true, showChanges: Bool = true) -> Actions {
+            var rightCount = 0
+            func place(_ edge: CGFloat, _ width: CGFloat) -> CGFloat {
+                let x = fromRight(edge, width)
+                if x >= right { rightCount += 1 }
+                return x
+            }
+            let changes = showChanges ? conflictControls?.placement(for: format, endingAt: statusX - 5, fromRight: place) : nil
+            let changeX = changes?.start ?? statusX
+            let err = showErrors ? errorWidth : 0
+            let errorX = err > 0 ? place(changeX - (changes == nil ? 5 : 8), err) : changeX
+            return Actions(format: format, gaps: changes?.gaps ?? .init(), first: errorX, conflictX: changeX, rightCount: rightCount,
+                           errorGap: err > 0 && changes != nil ? changeX - errorX - err : 8,
+                           statusGap: max(5, statusX - (changes?.end ?? (errorX + err))))
+        }
+
+        // Compact widths determine which side each action occupies. Reclaim
+        // free space on each side without forcing another action across.
+        let bare = 8 + icon + file
+        let minimum = 8 + icon + min(file, 38)
+        func pickActions() -> Actions {
+            let fitsFile = fromLeft(start, bare) + bare + 8
+            let compact = actions(.compactMenu)
+            if compact.first >= fitsFile {
+                guard conflictControls != nil else { return compact }
+                // A longer label must not displace a visible line and column.
+                let caretEnd = fromLeft(idealEnd, caretWidth) + caretWidth
+                let required = caretEnd + 8 <= compact.first ? caretEnd + 8 : min(idealEnd + 8, compact.first)
+                for mode in JJConflictPanel.Presentation.expanded {
+                    let candidate = actions(mode)
+                    if candidate.rightCount == compact.rightCount, candidate.first >= required { return candidate }
+                }
+                return compact
+            }
+            // Keep the navigators after dropping Dim, then the format menu.
+            if conflictControls != nil {
+                for mode in [JJConflictPanel.Presentation.withoutDim, .navigationOnly] {
+                    let partial = actions(mode)
+                    if partial.first >= fitsFile { return partial }
+                }
+            }
+            let errorsOnly = actions(.navigationOnly, showChanges: false)
+            let conflictsOnly = actions(.navigationOnly, showErrors: false)
+            if errorsOnly.first >= fitsFile { return errorsOnly }
+            if conflictsOnly.first >= fitsFile { return conflictsOnly }
+            if idealEnd + 8 > statusX {
+                let fitsShortName = fromLeft(start, minimum) + minimum + 8
+                if errorWidth > 0, errorsOnly.first >= fitsShortName { return errorsOnly }
+                if conflictsOnly.first >= fitsShortName { return conflictsOnly }
+            }
+            return actions(.navigationOnly, showErrors: false, showChanges: false)
+        }
+        let selected = pickActions()
+        let limit = selected.first - 8
+        let showChanges = selected.conflictX < statusX
+        let showErrors = selected.first < selected.conflictX
+        func room(_ x: CGFloat) -> CGFloat { max(0, (x < right ? min(left, limit) : limit) - x) }
+
+        var folderSize = projectWidth
+        var origin = projectWidth == 0 ? fileX - inset : projectX
+        var x = fileX
+        if idealEnd > limit {
+            // Shorten the project on the chosen side before truncating the filename.
+            let a = start + 8, b = max(start, right) + 8
+            x = room(a) >= icon + file || room(a) >= room(b) ? a : b
+            origin = x - 8
+            let available = room(origin) - 6 - Self.itemSpacing - icon - file
+            if projectWidth > 0, available >= min(32, projectWidth) {
+                folderSize = min(available, projectWidth)
+                x = origin + 6 + folderSize + Self.itemSpacing
+            } else if projectX < left, afterProject <= left, x >= right {
+                origin = projectX
+                x = right
+            } else {
+                folderSize = 0
+            }
+        }
+        let nameWidth = min(file, max(0, room(x) - icon))
+        let afterFile = x + icon + nameWidth
+        var caretX = fromLeft(afterFile, caretWidth)
+        let showCaret = caretWidth > 0 && caretX + caretWidth <= limit
+        let adjacent = showCaret && caretX == afterFile
+        var suffix = showCaret ? caretX + caretWidth : afterFile
+        var badge: CGFloat = 0
+        if let revisionStatus {
+            for mode in [SourceControlRevisionBanner.Presentation.full, .label, .icon] {
+                let width = ceil(revisionStatus.width(for: mode)) + Self.itemSpacing
+                if width <= room(suffix) { badge = width; revisionStatus.presentation = mode; break }
+            }
+        }
+        let extra = room(x) - icon - nameWidth - (adjacent ? caretWidth : 0) - (showCaret && !adjacent ? 0 : badge)
+        let directory = extra >= min(pathWidth, 28) ? min(pathWidth, extra) : 0
+        if adjacent { caretX += directory }
+        if !showCaret || adjacent { suffix += directory }
+
+        func visible(_ view: NSView?, _ show: Bool) {
+            if let view, view.isHidden == show { view.isHidden = !show }
+        }
+        func spacing(_ amount: CGFloat, after view: NSView) {
+            if title.customSpacing(after: view) != amount { title.setCustomSpacing(amount, after: view) }
+        }
+        func set(_ constraint: NSLayoutConstraint?, _ value: CGFloat) {
+            if constraint?.constant != value { constraint?.constant = value }
+        }
+        let padding: CGFloat = folderSize > 0 ? 6 : 8
+        if title.edgeInsets.left != padding { title.edgeInsets.left = padding }
+        set(titleWidthLimit, max(1, ceil(suffix + badge - origin)))
+        set(folderWidth, folderSize)
+        set(fileWidth, nameWidth)
+        set(self.pathWidth, directory)
+        spacing(folderSize > 0 ? max(7, x - origin - padding - folderSize) : 7, after: folder)
+        spacing(showCaret ? max(0, caretX - afterFile - directory) : Self.itemSpacing, after: name)
+        visible(folder, folderSize > 0)
+        visible(path, directory > 0)
+        visible(caret, showCaret)
+        visible(revisionStatus, badge > 0)
+        visible(errors, showErrors)
+        visible(conflictControls, showChanges)
+        conflictControls?.present(selected.format, gaps: selected.gaps)
+        row.avoidCamera(titleShift: origin > start ? max(0, origin - exposed.minX - 4) : 0,
+                        statusShift: max(0, end - statusX - statusWidth),
+                        actionGap: selected.errorGap, statusGap: selected.statusGap)
     }
 
     func fitLabels() {
@@ -272,6 +454,19 @@ final class DocumentTitleBar: NSObject {
         let fileIdeal = showsFile ? fileLabel?.intrinsicContentSize.width ?? 0 : 0
         let folderIdeal = document.folderURL == nil ? 0 : min(folderButton?.intrinsicContentSize.width ?? 0, 160)
 
+        if let gap = row.cameraGap {
+            fitAroundCamera(gap, exposed: exposed, showsFile: showsFile, file: ceil(fileIdeal), project: folderIdeal)
+            return
+        }
+        row.avoidCamera(titleShift: 0, statusShift: 0)
+        if let title = fileTitle, let folderButton, let fileLabel, let caretLabel {
+            if title.customSpacing(after: folderButton) != Self.itemSpacing {
+                title.setCustomSpacing(Self.itemSpacing, after: folderButton)
+            }
+            let spacing = caretLabel.isHidden ? Self.itemSpacing : 0
+            if title.customSpacing(after: fileLabel) != spacing { title.setCustomSpacing(spacing, after: fileLabel) }
+        }
+
         // Reserve the names before selecting a presentation for the actions.
         let file = min(fileIdeal, width)
         let folderRoom = min(folderIdeal, width - file)
@@ -284,7 +479,7 @@ final class DocumentTitleBar: NSObject {
         var showErrors = !diagnosticNavigationHidden && errorNavigation != nil
         func controlsWidth() -> CGFloat {
             // The compact menu only needs the gap to the file icon.
-            let gap: CGFloat = format == .compactMenu ? 4 : 12
+            let gap: CGFloat = format == .segments || format == .menu ? 12 : 4
             let conflict = !showChanges ? 0 : conflictControls.map { $0.width(for: format) + gap } ?? 0
             let status = !showRevision ? 0 : revisionStatus.map { $0.width(for: revision) + Self.itemSpacing } ?? 0
             let errors = !showErrors ? 0 : errorNavigation.map {
@@ -303,8 +498,10 @@ final class DocumentTitleBar: NSObject {
         if showRevision, controlsWidth() > formatRoom { revision = .label }
         if showRevision, controlsWidth() > formatRoom { revision = .icon }
         if showChanges, controlsWidth() > formatRoom { format = .compactMenu }
-        if controlsWidth() > remaining { showErrors = false }
+        if showChanges, controlsWidth() > remaining { format = .withoutDim }
+        if showChanges, controlsWidth() > remaining { format = .navigationOnly }
         if controlsWidth() > remaining { showChanges = false }
+        if controlsWidth() > remaining { showErrors = false }
         if controlsWidth() > remaining { showRevision = false }
         if let revisionStatus, revisionStatus.isHidden == showRevision { revisionStatus.isHidden = !showRevision }
         if let errorNavigation, errorNavigation.isHidden == showErrors { errorNavigation.isHidden = !showErrors }
@@ -319,7 +516,7 @@ final class DocumentTitleBar: NSObject {
         let path = pathRoom >= min(28, pathIdeal) ? min(pathIdeal, pathRoom) : 0
 
         revisionStatus?.presentation = revision
-        conflictControls?.presentation = format
+        conflictControls?.present(format)
         let hideFolder = folder == 0
         if let folderButton, folderButton.isHidden != hideFolder { folderButton.isHidden = hideFolder }
         // Align the project bezel with the sidebar title when the sidebar collapses.
@@ -436,8 +633,12 @@ final class DocumentTitleBar: NSObject {
 
     func updateCaretPosition() {
         let width = caretLabel?.intrinsicContentSize.width
+        let errorWidth = errorNavigation?.intrinsicContentSize.width
         updateCaretLabel()
-        if caretLabel?.intrinsicContentSize.width != width { fitLabels() }
+        errorNavigation?.selectionChanged()
+        if caretLabel?.intrinsicContentSize.width != width || errorNavigation?.intrinsicContentSize.width != errorWidth {
+            fitLabels()
+        }
     }
 
     private func updateCaretLabel() {
@@ -642,16 +843,22 @@ final class DocumentTitleBar: NSObject {
 
 @MainActor
 private final class ProjectButton: NSButton {
+    private static let padding: CGFloat = 8
     override var allowsVibrancy: Bool { false }
     override var intrinsicContentSize: NSSize {
-        NSSize(width: ceil(super.intrinsicContentSize.width) + 16, height: ModeSelector.height)
+        NSSize(width: ceil(super.intrinsicContentSize.width) + 2 * Self.padding, height: ModeSelector.height)
     }
 
     override func draw(_ dirtyRect: NSRect) {
         let opacity = ModeSelector.trackOpacity + (isHighlighted ? 0.12 : 0)
         NSColor.labelColor.withAlphaComponent(opacity).setFill()
         NSBezierPath(roundedRect: bounds, xRadius: ModeSelector.cornerRadius, yRadius: ModeSelector.cornerRadius).fill()
-        super.draw(dirtyRect)
+        let text = bounds.insetBy(dx: Self.padding, dy: 0)
+        guard text.width > 0 else { return }
+        NSGraphicsContext.saveGraphicsState()
+        text.clip()
+        cell?.drawInterior(withFrame: text, in: self)
+        NSGraphicsContext.restoreGraphicsState()
     }
 }
 
@@ -701,15 +908,24 @@ final class PanelToolbarControls: NSView {
         let end = leading ? bounds.maxX : toggle.frame.minX - Self.buttonInset
         clip.frame = NSRect(x: start, y: 0, width: max(0, end - start), height: bounds.height)
         guard !clip.isHidden else { return }
+        let row = superview as? DocumentHeaderRow
+        let gap = row?.cameraGap
         if leading, let pane = pane(), window != nil {
             // Use only the part actually sliding offscreen. During a divider
             // drag the old pane width can outlive a collapse and re-expansion.
             let offset = min(0, pane.convert(pane.bounds, to: nil).minX)
-            let width = max(0, clip.bounds.width - Self.buttonInset - offset)
-            content.frame = NSRect(x: clip.bounds.maxX - width, y: clip.bounds.midY - 13, width: width, height: 26)
+            var width = max(0, clip.bounds.width - Self.buttonInset - offset)
+            if let gap {
+                let edge = clip.convert(clip.bounds, to: nil).maxX
+                if edge > gap.lowerBound && edge < gap.upperBound + 38 { width = max(0, width - edge + gap.lowerBound) }
+            }
+            content.frame = NSRect(x: Self.buttonInset + offset, y: clip.bounds.midY - 13, width: width, height: 26)
         } else {
             let size = content.fittingSize
-            content.frame = NSRect(x: 0, y: clip.bounds.midY - size.height / 2, width: size.width, height: size.height)
+            let start = clip.convert(clip.bounds, to: nil).minX
+            var inset: CGFloat = 0
+            if let gap, start < gap.upperBound && start + size.width > gap.lowerBound { inset = gap.upperBound - start }
+            content.frame = NSRect(x: inset, y: clip.bounds.midY - size.height / 2, width: size.width, height: size.height)
         }
     }
 }

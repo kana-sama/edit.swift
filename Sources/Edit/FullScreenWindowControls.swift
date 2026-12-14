@@ -92,7 +92,8 @@ final class FullScreenWindowControls: NSObject {
     // A permanently visible system toolbar must keep its own row.
     var autoHidesToolbar = true
     var tabsOverlayHeader: Bool {
-        autoHidesToolbar && window.tabAccessory != nil && (phase == .fullScreen || window.styleMask.contains(.fullScreen))
+        window.tabAccessory != nil && (window.usesCameraBand ||
+            (autoHidesToolbar && (phase == .fullScreen || window.styleMask.contains(.fullScreen))))
     }
 
     // AppKit moves the titlebar into a transparent window for the reveal.
@@ -123,6 +124,12 @@ final class FullScreenWindowControls: NSObject {
     // showing the menu bar, or return our inline buttons from a later lookup.
     func synchronizeFrame(sources: [NSButton]? = nil) {
         guard !synchronizing else { return }
+        if window.usesCameraBand {
+            if group != nil || strip != nil { detach() }
+            row.reserveControls(0)
+            updateTabBackground()
+            return
+        }
         if window.tabAccessory != nil {
             if group != nil || strip != nil { detach() }
             updateTabBackground()

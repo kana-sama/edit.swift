@@ -171,13 +171,38 @@ enum SidePanelsCheck {
             try await Task.sleep(for: .milliseconds(360))
             try check(!frame.header.showsFocus, "Release the visual focus when the inspector has closed.")
         }
-        document.performFind(.toggleSidebar)
-        try check(document.isSidebarVisible, "Open the sidebar immediately from the keyboard.")
-        document.performFind(.toggleSidebar)
-        document.togglePanel(.right)
-        try check(document.isTerminalDockedRight, "Open the inspector immediately from a command.")
-        document.togglePanel(.right)
-        try check(!document.isSidebarVisible && !document.isTerminalDockedRight, "Hide both sides immediately.")
+        let commands = NSApp.mainMenu.map(ControlCommand.fromMenu) ?? []
+        guard let split = window.contentViewController as? NSSplitViewController else { throw Failure("Find the panel split.") }
+        for (action, behavior) in [(#selector(Edit.toggleRightPanel(_:)), NSSplitViewItem.Behavior.inspector),
+                                   (#selector(Edit.toggleSidebar(_:)), .sidebar)] {
+            guard let command = commands.first(where: { $0.item.action == action }) else {
+                throw Failure("Find the panel command for \(action).")
+            }
+            for fromControl in [true, false] {
+                for opening in [true, false] {
+                    if fromControl {
+                        command.run(in: document)
+                    } else {
+                        try check(NSApp.sendAction(action, to: command.item.target, from: command.item), "Dispatch \(action).")
+                    }
+                    window.layoutIfNeeded()
+                    try check(command.toggleState(in: document) == opening, "Toggle \(action) immediately.")
+                    // The split item already reports its final state while its pane is still sliding.
+                    try await Task.sleep(for: .milliseconds(32))
+                    guard let item = split.splitViewItems.first(where: { $0.behavior == behavior }),
+                          let root = split.splitView.layer?.presentation() else { throw Failure("Find the presented split.") }
+                    let pane = item.viewController.view
+                    var exposed: CGFloat = 0
+                    if !pane.isHiddenOrHasHiddenAncestor, let layer = pane.layer?.presentation(), layer.superlayer != nil {
+                        exposed = layer.convert(layer.bounds, to: root).intersection(root.bounds).width
+                    }
+                    let expected = opening ? pane.bounds.width : 0
+                    let header = behavior == .sidebar ? document.titleBar.leftHeader : document.titleBar.rightHeader
+                    try check(abs(exposed - expected) < 1 && header?.content.isAccessibilityHidden() == !opening,
+                              "Finish \(action) without a slide (Command Mode \(fromControl), opening \(opening), \(exposed) vs \(expected)).")
+                }
+            }
+        }
 
         func space() -> TerminalSpaceState {
             let id = UUID()

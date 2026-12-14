@@ -553,6 +553,7 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
         window.tabbingIdentifier = "Edit.Document"
         window.tabbingMode = .automatic
         window.tabsChanged = { [weak self] in
+            self?.window.cameraTabsChanged()
             self?.titleBar.windowControls.synchronizeFrame()
             self?.titleBar.resize()
         }
@@ -604,7 +605,6 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
         editor.onNavigationSelectionChange = { [weak self] in
             guard let self else { return }
             titleBar.updateCaretPosition()
-            titleBar.errorNavigation?.selectionChanged()
             if resolvedSyntaxLanguage == .lean { leanInfoview.refresh() }
             recordEditorSelection()
         }
@@ -1311,6 +1311,7 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
         // AppKit chooses this on entry, even if the second tab is added later.
         // The document header stays in the content view in either case.
         let autoHide = proposedOptions.contains([.fullScreen, .autoHideMenuBar])
+        self.window.permitsCameraBand = autoHide || proposedOptions.contains(.hideMenuBar)
         titleBar.windowControls.autoHidesToolbar = autoHide
         return autoHide ? proposedOptions.union(.autoHideToolbar) : proposedOptions.subtracting(.autoHideToolbar)
     }
@@ -1328,6 +1329,7 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
     }
 
     func windowDidFailToEnterFullScreen(_ window: NSWindow) {
+        self.window.cameraTransitionFailed(stillFullScreen: false)
         titleBar.windowControls.finish(fullScreen: false)
         isChangingFullScreen = false
         normalFrame = nil
@@ -1342,6 +1344,7 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
     }
 
     func windowDidFailToExitFullScreen(_ window: NSWindow) {
+        self.window.cameraTransitionFailed(stillFullScreen: true)
         titleBar.windowControls.finish(fullScreen: true)
         isChangingFullScreen = false
         titleBar.fullScreenTransitionDidFinish()
