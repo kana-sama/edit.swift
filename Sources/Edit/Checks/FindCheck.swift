@@ -1382,8 +1382,11 @@ enum FindCheck {
         defer { try? FileManager.default.removeItem(at: root) }
         document.setFolder(root)
         let window = document.window
-        try expect(document.sidebarMode == .search && document.sessionDocument().sidebarMode == nil,
-                   "a new folder window defaults to Search and has no remembered mode")
+        try expect(document.sessionDocument().sidebarMode == nil, "a new folder window has no remembered mode")
+        app.toggleSidebar(nil)
+        try expect(document.isSidebarVisible && document.sidebarMode == .worktree && document.worktreeSidebar != nil,
+                   "Command-B opens Worktree in a new folder window")
+        app.toggleSidebar(nil)
 
         app.openSidebarFind(nil)
         let findField = try require(window.firstResponder as? FindFieldTextView, "Find in Sidebar focuses Find")

@@ -1,6 +1,6 @@
 # Worktree sidebar
 
-Worktree browses the contents of the folder open in the current window. Use Shift-Command-E or the sidebar’s menu to show and focus it. Press Shift-Command-E again from Worktree to focus the current buffer and keep Worktree visible. Command-B toggles sidebar visibility. The Search and Worktree modes share the native, full-height sidebar. Each window restores its mode and visibility independently.
+Worktree browses the contents of the folder open in the current window. Use Shift-Command-E or the sidebar’s menu to show and focus it. Press Shift-Command-E again from Worktree to focus the current buffer and keep Worktree visible. Command-B toggles the sidebar in its last mode. If the window has no remembered mode, it opens Worktree. The Search and Worktree modes share the native, full-height sidebar. Each window restores its mode and visibility independently.
 
 When Worktree receives focus and the window has no open file, keep its existing selection or select its first visible row as soon as one is available. Selecting the first row this way leaves the editor on **No File Open** or in its current draft. An empty tree receives focus with an empty selection.
 

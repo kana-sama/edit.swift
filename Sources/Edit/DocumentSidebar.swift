@@ -192,7 +192,7 @@ final class DocumentSidebar: NSObject, NSMenuDelegate {
     private var scratchReload: Task<Void, Never>?
     private var canReconnectScratches = false
 
-    var mode: SidebarMode { rememberedMode ?? (document.folderURL == nil ? .worktree : .search) }
+    var mode: SidebarMode { rememberedMode ?? .worktree }
     var isSearchVisible: Bool { isVisible && mode == .search }
     private var worktreeVisible: Bool { isVisible && mode == .worktree }
     private var sourceControlVisible: Bool { isVisible && mode == .sourceControl }
