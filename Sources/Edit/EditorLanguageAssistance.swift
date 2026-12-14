@@ -34,7 +34,8 @@ final class EditorLanguageAssistance {
             return items.enumerated().map { index, candidate in
                 guard case .server(let item) = candidate else { return candidate.row }
                 guard let path else {
-                    return .init(label: item.label, detail: type(for: item, resolvedDetail: resolved[index]?.detail) ?? item.detail)
+                    let detail = type(for: item, resolvedDetail: resolved[index]?.detail) ?? item.detail
+                    return .init(label: item.label, detail: detail, detailIsCode: true)
                 }
                 let label: String
                 let detail: String?
@@ -647,7 +648,7 @@ final class EditorLanguageAssistance {
             if let doc, !doc.value.isEmpty {
                 content = EditorHoverContent(text: doc.value, isMarkdown: doc.isMarkdown, preservesSoftBreaks: true)
             } else if leadingType == nil, let detail, !detail.isEmpty, detail != item.label {
-                content = EditorHoverContent(text: detail, isMarkdown: false)
+                content = EditorHoverContent(monospaced: detail)
             } else {
                 content = nil
             }

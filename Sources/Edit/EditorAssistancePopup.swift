@@ -91,6 +91,11 @@ final class EditorCompletionChoices: NSObject, NSTableViewDataSource, NSTableVie
     struct Item: Equatable {
         let label: String
         let detail: String?
+        var detailIsCode = false
+
+        @MainActor var detailFont: NSFont {
+            detailIsCode ? MonospaceFont.regular.at(11) : .systemFont(ofSize: 11)
+        }
     }
 
     private let table = CompletionTable()
@@ -151,11 +156,10 @@ final class EditorCompletionChoices: NSObject, NSTableViewDataSource, NSTableVie
             return
         }
         let labelFont = MonospaceFont.medium.at(12)
-        let detailFont = NSFont.systemFont(ofSize: 11)
         if pathCompletion {
             naturalPathWidth = items.reduce(Self.minimumPathWidth) { width, item in
                 guard let detail = item.detail else { return width }
-                let pathWidth = (detail as NSString).size(withAttributes: [.font: detailFont]).width
+                let pathWidth = (detail as NSString).size(withAttributes: [.font: item.detailFont]).width
                 let labelWidth = (item.label as NSString).size(withAttributes: [.font: labelFont]).width
                 let fit = max(labelWidth + pathWidth + 42, (pathWidth + 2) / CompletionCell.pathDetailFraction)
                 return max(width, ceil(fit))
@@ -173,7 +177,7 @@ final class EditorCompletionChoices: NSObject, NSTableViewDataSource, NSTableVie
         self.items = items
         let naturalWidth = items.prefix(30).map { item in
             (item.label as NSString).size(withAttributes: [.font: labelFont]).width +
-                ((item.detail ?? "") as NSString).size(withAttributes: [.font: detailFont]).width
+                ((item.detail ?? "") as NSString).size(withAttributes: [.font: item.detailFont]).width
         }.max() ?? 0
         naturalListWidth = min(330, max(Self.minimumListWidth, ceil(naturalWidth) + 42))
         table.reloadData()
@@ -359,7 +363,7 @@ final class EditorCompletionChoices: NSObject, NSTableViewDataSource, NSTableVie
         let identifier = NSUserInterfaceItemIdentifier("CompletionCandidate")
         let cell = tableView.makeView(withIdentifier: identifier, owner: nil) as? CompletionCell ?? CompletionCell()
         cell.identifier = identifier
-        cell.update(label: item.label, detail: item.detail, pathCompletion: pathCompletion)
+        cell.update(item, pathCompletion: pathCompletion)
         return cell
     }
 
@@ -391,7 +395,6 @@ private final class CompletionCell: NSTableCellView {
     init() {
         super.init(frame: .zero)
         name.font = MonospaceFont.medium.at(12)
-        detail.font = .systemFont(ofSize: 11)
         detail.textColor = .secondaryLabelColor
         detail.alignment = .right
         for field in [name, detail] {
@@ -411,7 +414,7 @@ private final class CompletionCell: NSTableCellView {
 
     required init?(coder: NSCoder) { fatalError("Completion cells are created in code.") }
 
-    func update(label: String, detail: String?, pathCompletion: Bool) {
+    func update(_ item: EditorCompletionChoices.Item, pathCompletion: Bool) {
         if pathCompletion {
             standardDetailWidth.isActive = false
             pathDetailWidth.isActive = true
@@ -419,10 +422,11 @@ private final class CompletionCell: NSTableCellView {
             pathDetailWidth.isActive = false
             standardDetailWidth.isActive = true
         }
-        name.stringValue = label
-        self.detail.stringValue = detail ?? ""
-        self.detail.lineBreakMode = pathCompletion ? .byTruncatingMiddle : .byTruncatingTail
-        setAccessibilityLabel([label, detail].compactMap { $0 }.joined(separator: ", "))
-        toolTip = [label, detail].compactMap { $0 }.joined(separator: "\n")
+        name.stringValue = item.label
+        detail.font = item.detailFont
+        detail.stringValue = item.detail ?? ""
+        detail.lineBreakMode = pathCompletion ? .byTruncatingMiddle : .byTruncatingTail
+        setAccessibilityLabel([item.label, item.detail].compactMap { $0 }.joined(separator: ", "))
+        toolTip = [item.label, item.detail].compactMap { $0 }.joined(separator: "\n")
     }
 }

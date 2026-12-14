@@ -85,8 +85,17 @@ enum LeanLSPCheck {
                     "show the Lean hover")
         try require(try await session.documentSymbols().contains { $0.name == "retain" }, "list proof declarations")
         let endOfName = use.location + "tripleIt".utf16.count
-        let completions = try await session.completion(at: endOfName)
-        try require(completions.items.contains { $0.label == "tripleIt" }, "complete a declaration from the current file")
+        let editor = document.editor
+        document.window.makeFirstResponder(editor)
+        editor.setSelectedRange(NSRange(location: endOfName, length: 0))
+        editor.complete(nil)
+        try await wait(for: "resolve the type of tripleIt in completion", session: session) {
+            editor.completionLabelsForCheck.first == "tripleIt" && editor.completionDocumentationForCheck?.contains("Nat") == true
+        }
+        let panel = editor.completionListForCheck?.window
+        let type = LanguageServerCheck.descend(panel?.contentView) { $0 is HoverTextView } as? HoverTextView
+        try require(type?.font?.familyName == EditorTextView.defaultFont.familyName, "show the resolved type in the editor font")
+        editor.cancelOperation(nil)
         let signature = try await session.signatureHelp(at: endOfName + 1)
         try require(signature?.signatures.first?.label.contains("x : Nat") == true, "show the pending argument type")
         try await wait(for: "#check output", session: session) {
@@ -94,7 +103,6 @@ enum LeanLSPCheck {
         }
 
         try await checkHighlighting(in: document, text: text)
-        let editor = document.editor
         let end = NSRange(location: ns.length, length: 0)
         editor.insertText("theorem unfinished : False := by\n  skip\n", replacementRange: end)
         let unsavedGoal = (editor.string as NSString).range(of: "skip")

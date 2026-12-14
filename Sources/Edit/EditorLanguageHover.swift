@@ -89,6 +89,7 @@ struct EditorHoverContent: Sendable {
         var indentation = 0
         var isQuote = false
         var isCode = false
+        var isMonospaced = false
         var isRule = false
         var codeLanguage: SyntaxLanguage?
         var codeSpans: [SyntaxSpan] = []
@@ -129,6 +130,10 @@ struct EditorHoverContent: Sendable {
             sections.append(.init(kind: .documentation, content: Self(blocks: Array(details))))
         }
         return sections
+    }
+
+    init(monospaced text: String) {
+        blocks = [Block(isMonospaced: true, runs: [Run(text: text)])]
     }
 
     init(code snippets: [String], language: SyntaxLanguage) {
@@ -378,7 +383,7 @@ struct EditorHoverContent: Sendable {
             }
             let size: CGFloat = block.heading == 1 ? 15 : block.heading != nil ? 14 : 13
             let foreground: NSColor = block.isQuote ? .secondaryLabelColor : .labelColor
-            let baseFont = block.isCode ? EditorTextView.defaultFont : NSFont.systemFont(ofSize: size)
+            let baseFont = block.isCode || block.isMonospaced ? EditorTextView.defaultFont : NSFont.systemFont(ofSize: size)
             let base = [NSAttributedString.Key.font: baseFont,
                         .foregroundColor: foreground, .paragraphStyle: paragraph] as [NSAttributedString.Key: Any]
 

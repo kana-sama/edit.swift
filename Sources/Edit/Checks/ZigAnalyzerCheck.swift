@@ -463,7 +463,9 @@ extension LanguageServerCheck {
                   let cell = table.view(atColumn: 0, row: 0, makeIfNecessary: true),
                   let documentation = editor.completionDocumentationForCheck,
                   let type = documentation.split(whereSeparator: \.isNewline).first else { return false }
-            let rowHasType = cell.subviews.contains { ($0 as? NSTextField)?.stringValue == String(type) }
+            let rowHasType = cell.subviews.compactMap { $0 as? NSTextField }.contains {
+                $0.stringValue == type && $0.font?.familyName == EditorTextView.defaultFont.familyName
+            }
             return type.hasPrefix("fn (") && type.contains("i32") && documentation.contains("Adds two pixel offsets.") &&
                 rowHasType && editor.languageAssistance?.completionDocumentationStartsWithCodeForCheck == true
         }
