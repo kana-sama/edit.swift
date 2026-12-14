@@ -1211,6 +1211,16 @@ enum EditorCheck {
         set(calc, range((calc as NSString).range(of: "y :=").location + 1))
         try key("x", code: 7)
         try expect(editor.string == header + steps + "\n  \n  _ = x  := h\n  _ = yx := i", "align a group below a blank line")
+        let reused = ":= calc enc k m_1 ^^^ enc k m_2\n  _ =  a   := h\n  _ =   bb  := i"
+        set(reused, range((reused as NSString).range(of: ":= i").location))
+        try key(" ", code: 49)
+        try expect(editor.string == ":= calc enc k m_1 ^^^ enc k m_2\n  _ =  a    := h\n  _ =  bb   := i",
+                   "align steps after an initial expression on the assignment line")
+        let inline = "example : a = b := calc a = c := h\n  _ = b := i"
+        set(inline, range((inline as NSString).range(of: "c :=").location + 1))
+        try key("x", code: 7)
+        try expect(editor.string == "example : a = b := calc a = cx := h\n  _                       = b  := i",
+                   "align the first equality after calc without changing the theorem statement")
         let first = "calc f (x := α) = g (y := β) := by rfl\r\n  _ = z := h"
         set(first, range((first as NSString).range(of: "z").location))
         try key("x", code: 7)

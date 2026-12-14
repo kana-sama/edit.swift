@@ -1,6 +1,15 @@
 import Foundation
 
 enum LeanCalcAlignment {
+    // Skip the declaration's := and any equality in its type before parsing the first step.
+    private static func calcBody(in line: String) -> Substring? {
+        guard line.contains("calc"),
+              let header = line.firstMatch(of: /(?:^|:=|\bby[ \t]+)[ \t]*calc(?:[ \t]+|$)/) else { return nil }
+        let prefix = line[..<header.range.lowerBound]
+        guard !prefix.contains("--"), !prefix.contains("/-"), !prefix.contains("\"") else { return nil }
+        return line[header.range.upperBound...]
+    }
+
     private struct Row {
         let indent: NSRange
         let prefix: String
@@ -55,7 +64,8 @@ enum LeanCalcAlignment {
             var quoted = false
             var escaped = false
             var bindings = 0
-            for index in line.indices {
+            let body = calcBody(in: line) ?? line[...]
+            for index in body.indices {
                 let c = line[index]
                 if quoted {
                     if escaped { escaped = false }
@@ -108,10 +118,7 @@ enum LeanCalcAlignment {
         var cursor = line
         var connected = true
         var needsHeader = !current.placeholder
-        func startsCalc(_ source: String) -> Bool {
-            source == "calc" || source.hasPrefix("calc ") || source.hasPrefix("calc\t")
-        }
-        if !startsCalc(updated.trimmingCharacters(in: .whitespaces)) {
+        if calcBody(in: updated as String) == nil {
             while true {
                 guard cursor.start > 0 else { return [] }
                 cursor = LineEditing.line(at: cursor.start - 1, in: text)
@@ -119,9 +126,8 @@ enum LeanCalcAlignment {
                 let first = LineEditing.indentationEnd(in: cursor, text: text)
                 if first == cursor.contentEnd { connected = false; continue }
                 guard !ignored(first) else { return [] }
-                let trimmed = source.trimmingCharacters(in: .whitespaces)
-                if trimmed == "calc" || trimmed.hasSuffix(":= calc") || trimmed.hasSuffix("by calc") { break }
-                if startsCalc(trimmed) {
+                if let body = calcBody(in: source as String) {
+                    if body.isEmpty { break }
                     guard !needsHeader else { return [] }
                     if connected, let row = Row(source, at: cursor.start, settings: settings) { rows.append(row) }
                     break
