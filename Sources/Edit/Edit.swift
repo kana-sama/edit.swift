@@ -97,6 +97,7 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
     var confirmRestartForCheck: ((NSAlert) -> NSApplication.ModalResponse)?
     var receivedExternalOpenForCheck = 0
     var externalOpenIdleForCheck: Bool { externalRequests.isEmpty && !processingExternalRequests }
+    var externalOpenDeferredForCheck: Bool { !externalRequests.isEmpty && !processingExternalRequests }
 #else
     let isAgentCheck = false
 #endif
@@ -378,7 +379,9 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
     }
 
     private func processExternalRequests() {
-        guard receivedInitialSession, !externalRequests.isEmpty, !processingExternalRequests, !isQuitting else { return }
+        // A restored window can reclaim tab selection as AppKit finishes entering full screen.
+        guard receivedInitialSession, enteringFullScreen == nil, pendingFullScreen.isEmpty,
+              !externalRequests.isEmpty, !processingExternalRequests, !isQuitting else { return }
         processingExternalRequests = true
         Task {
             defer { processingExternalRequests = false }
@@ -1424,6 +1427,7 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
             if document.restoreFullScreen() { return }
             enteringFullScreen = nil
         }
+        processExternalRequests()
     }
 
     func recordClosedFile(in document: DocumentWindow) {

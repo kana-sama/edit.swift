@@ -131,7 +131,11 @@ enum StartupRestoreCheck {
                    && document.placement.isFullScreen && document.placement.frame == fastFrame,
                    "the staged native window is hidden and retains its normal frame throughout the transition")
         // The isolated app must never switch the owner's Space. Exercise the failure callback in place.
+        app.application(NSApp, open: [slow])
+        try expect(app.externalOpenDeferredForCheck, "wait for the full-screen transition before opening a file")
         document.windowDidFailToEnterFullScreen(document.window)
+        try await waitFor("resume opening in the regular window after failed entry") { app.externalOpenIdleForCheck }
+        try expect(document.editor.string == "slow document", "open the requested file after failed entry")
         try expect(!document.placement.isFullScreen && document.window.frame == fastFrame
                    && !NSApp.isActive && document.window.alphaValue == 0,
                    "a failed transition leaves the restored regular frame without exposing the test window")
@@ -141,7 +145,30 @@ enum StartupRestoreCheck {
         try await waitFor("another staged fullscreen restore") { frames.first?.window.window.isVisible == true }
         let foreground = frames[0].window
         try expect(foreground.requestedKeyWindowForCheck, "request key status before drawing the restored full-screen controls")
+        app.toggleOpenNewWindowsInTabs(nil)
+        app.observeOpenPresentationForCheck = { document, focus in
+            if focus { document.present() }
+        }
+        defer {
+            app.observeOpenPresentationForCheck = nil
+            app.toggleOpenNewWindowsInTabs(nil)
+        }
+        let target = root.appending(path: "qwe")
+        let launcher = URL(string: "dev-edit-swift://open")!.appending(queryItems: [.init(name: "path", value: target.path)])
+        app.application(NSApp, open: [launcher])
+        try expect(app.externalOpenDeferredForCheck && foreground.window.title.contains("Fast.txt")
+                   && foreground.editor.string == "fast document",
+                   "keep the launcher request queued while restoring the previous full-screen tab")
         try checkFullScreenHeader(foreground)
+        try await waitFor("launcher request after full-screen entry") { app.externalOpenIdleForCheck }
+        guard let opened = app.documents.first(where: { $0.fileURL == FileBuffer.canonicalURL(target) }) else {
+            throw CocoaError(.fileNoSuchFile)
+        }
+        try expect(opened.window.tab.title == "qwe" && opened.editor.string.isEmpty
+                   && foreground.window.tabGroup?.selectedWindow === opened.window
+                   && opened.window.firstResponder === opened.contentResponder,
+                   "select the requested tab and focus its editor after full-screen restoration")
+        opened.window.close()
 
         let background = app.makeDocument(placement: fullscreen.placement)
         background.present(behind: foreground.window)
