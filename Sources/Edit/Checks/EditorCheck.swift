@@ -1178,8 +1178,62 @@ enum EditorCheck {
         set("html", range(4))
         try key("`", code: 50)
         try expect(editor.string == "html``" && editor.selectedRange() == range(5), "pair a JavaScript tagged template delimiter")
-        document.setSyntaxLanguage(previousLanguage)
+        document.setSyntaxLanguage(.lean)
+        let header = "  calc dec k (enc k m)\n"
+        let steps = "  _ =  k ^^^ (k ^^^ m)  := by rw [enc, dec]\n  _ =  m                := by rfl"
+        let later = "\n  \n  _ = x := h\n  _ = y := i"
+        let calc = header + steps + later
+        for (needle, offset) in [("_", 0), ("_ =", 2), ("_ =", 3), (":=", 0), (":=", 2)] {
+            let at = (steps as NSString).range(of: needle, options: .backwards).location + offset
+            let caret = range(header.utf16.count + at)
+            set(calc, caret)
+            try key(" ", code: 49)
+            let replacement = needle.prefix(offset) + " " + needle.dropFirst(offset)
+            let expected = header + steps.replacingOccurrences(of: needle, with: replacement) + later
+            try expect(editor.string == expected && editor.selectedRange() == range(caret.location + 2),
+                       "share spaces around \(needle) within one calc group (\(editor.string))")
+            undo.undo()
+            try expect(editor.string == calc && editor.selectedRange() == caret, "Undo the entire calc edit and caret")
+            undo.redo()
+            try key("\u{7f}", code: 51)
+            try expect(editor.string == calc && editor.selectedRange() == caret, "Backspace restores both calc gaps")
+        }
+        set(calc, range((calc as NSString).range(of: "m                :=").location + 1))
+        try key("x", code: 7)
+        try expect(editor.string == calc.replacingOccurrences(of: "m                :=", with: "mx               :="),
+                   "consume padding before moving a calc column")
+        set(calc, range((calc as NSString).range(of: "(k ^^^ m)").location + 2))
+        try key("x", code: 7)
+        try expect(editor.string == calc.replacingOccurrences(of: "(k ^^^ m)", with: "(kx ^^^ m)")
+            .replacingOccurrences(of: "m                :=", with: "m                 :="), "grow the widest calc expression")
+        try key("\u{7f}", code: 51)
+        try expect(editor.string == calc, "shrink the proof column again")
+        set(calc, range((calc as NSString).range(of: "y :=").location + 1))
+        try key("x", code: 7)
+        try expect(editor.string == header + steps + "\n  \n  _ = x  := h\n  _ = yx := i", "align a group below a blank line")
+        let first = "calc f (x := α) = g (y := β) := by rfl\r\n  _ = z := h"
+        set(first, range((first as NSString).range(of: "z").location))
+        try key("x", code: 7)
+        try expect(editor.string == "calc f (x := α) = g (y := β) := by rfl\r\n  _             = xz         := h",
+                   "align an explicit first equality and skip nested assignments")
+        let pair = "calc\n  x = α := h\n  _ = z := i"
+        set(pair, range((pair as NSString).range(of: "α").upperBound))
+        try key("(", code: 25, shifted: true)
+        try expect(editor.string == "calc\n  x = α() := h\n  _ = z   := i", "align a generated pair in the first expression")
+        try key("\u{7f}", code: 51)
+        try expect(editor.string == pair, "delete the generated pair and its padding")
+        let partial = "calc a\n  _ = b := h\n  _ = xyz :"
+        set(partial, range(partial.utf16.count))
+        try key("=", code: 24)
+        try expect(editor.string == "calc a\n  _ = b   := h\n  _ = xyz :=" &&
+                   editor.selectedRange().location == editor.string.utf16.count, "join a newly completed calc step")
+        let unrelated = "def x := 1\n" + steps
+        let gap = range((unrelated as NSString).range(of: "_ =").upperBound)
+        set(unrelated, gap)
+        try key(" ", code: 49)
+        try expect(editor.string == (unrelated as NSString).replacingCharacters(in: gap, with: " "), "leave rows outside calc alone")
         set("", range(0))
+        document.setSyntaxLanguage(previousLanguage)
         undo.beginUndoGrouping()
         editor.insertText("[", replacementRange: range(NSNotFound))
         editor.breakUndoCoalescing()

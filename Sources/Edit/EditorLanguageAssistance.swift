@@ -813,7 +813,7 @@ final class EditorLanguageAssistance {
 
     private static func apply(_ edits: [EditorTextEdit], selections: [NSRange], named name: String, in editor: EditorTextView) {
         // The replies arrive between input events. Keep AppKit's event group intact for the next keystroke.
-        if editor.applyMultiEdits(edits, selections: selections) { editor.undoManager?.setActionName(name) }
+        if editor.applyTypingEdits(edits, selections: selections) { editor.undoManager?.setActionName(name) }
     }
 
     private func isCurrent(_ state: Context, for operation: Context.Operation, caret: Int) -> Bool {

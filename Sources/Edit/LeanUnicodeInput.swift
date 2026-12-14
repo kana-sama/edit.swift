@@ -95,6 +95,6 @@ extension EditorTextView {
                              selection: NSRange(location: range.location + parts[0].utf16.count, length: 0))
         }
         let plan = MultiCaretEditing.typingPlan(edits)
-        return applyMultiEdits(plan.edits, selections: plan.selections, actionName: "Insert Unicode Symbol")
+        return applyTypingEdits(plan.edits, selections: plan.selections, actionName: "Insert Unicode Symbol")
     }
 }

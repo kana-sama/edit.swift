@@ -441,6 +441,7 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
         let selection = selectedRange()
         if selection.length == 0 {
             let edit = LineEditing.tab(in: text, at: selection.location, settings: indentationSettings, language: syntaxLanguage)
+            if alignLeanCalc(edit) { return }
             replace(edit.range, with: edit.text, coalesce: true)
         } else {
             changeLineIndentation(outdent: false)
@@ -785,6 +786,10 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
         trackLanguageTyping(character, enabled: character != nil && abbreviation == nil) {
             if abbreviation == nil, let delimiter, replacementRange.location == NSNotFound || replacementRange == selectedRange(),
                applyTypedDelimiter(delimiter, to: focusedSelectionGroups?.flatMap { $0 } ?? caretSelections) { return }
+            if syntaxLanguage == .lean, let typed {
+                let range = implicitTyping ? selectedRange() : replacementRange
+                if alignLeanCalc(EditorTextEdit(range: range, text: typed)) { return }
+            }
             if !insertAtCarets(string, replacementRange: replacementRange) {
                 if focusSession != nil { return }
                 if hasSecondarySelections { keepPrimarySelection(nil) }
@@ -833,7 +838,7 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
                 result?.tracksPair == true ? TypingDelimiters.Pair(opening: selection.location - 1, closing: selection.location) : nil
             }
             let pairs = automaticPairs.compactMap { $0.remapped(after: changes) } + inserted
-            applyMultiEdits(plan.edits, selections: plan.selections, actionName: "Type Delimiter", automaticPairsAfter: pairs)
+            applyTypingEdits(plan.edits, selections: plan.selections, actionName: "Type Delimiter", automaticPairsAfter: pairs)
         }
         return true
     }

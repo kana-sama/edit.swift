@@ -48,7 +48,8 @@ extension EditorTextView {
                 indentation[caret] = LineEditing.deleteIndentation(in: source, before: caret.location, settings: indentationSettings)
             }
         }
-        guard word || hasSecondarySelections || groups != nil || !indentation.isEmpty else { return false }
+        let native = !word && !hasSecondarySelections && groups == nil && indentation.isEmpty
+        guard !native || syntaxLanguage == .lean else { return false }
         guard !word || isEditable else { return true }
         let direction: NSTextSelectionNavigation.Direction = backward ? .backward : .forward
         func deletions(at caret: NSRange) -> [NSRange] {
@@ -76,6 +77,10 @@ extension EditorTextView {
             deleteRanges(removals.flatMap { $0 }, selections: carets)
         } else {
             let ranges = caretSelections.flatMap { $0.length == 0 ? deletions(at: $0) : [$0] }
+            if native {
+                guard ranges.count == 1 else { return false }
+                return alignLeanCalc(EditorTextEdit(range: ranges[0], text: ""))
+            }
             deleteRanges(ranges)
         }
         return true
@@ -92,14 +97,14 @@ extension EditorTextView {
         guard ranges.count == carets.count, focusAllowsEdits(ranges) else { return false }
         let edits = MultiCaretEditing.ordered(ranges).map { Replacement(range: $0, text: "") }
         let changes = edits.map { EditorTextChange(range: $0.range, delta: $0.lengthChange) }
-        return applyMultiEdits(edits, selections: MultiCaretEditing.mapped(carets, after: edits),
-                               automaticPairsAfter: automaticPairs.compactMap { $0.remapped(after: changes) })
+        return applyTypingEdits(edits, selections: MultiCaretEditing.mapped(carets, after: edits),
+                                automaticPairsAfter: automaticPairs.compactMap { $0.remapped(after: changes) })
     }
 
     private func deleteRanges(_ ranges: [NSRange], selections: [NSRange]? = nil) {
         let edits = MultiCaretEditing.ordered(MultiCaretEditing.merged(ranges.filter { $0.length > 0 }, joiningAdjacent: true))
             .map { Replacement(range: $0, text: "") }
-        applyMultiEdits(edits, selections: MultiCaretEditing.mapped(selections ?? caretSelections, after: edits))
+        applyTypingEdits(edits, selections: MultiCaretEditing.mapped(selections ?? caretSelections, after: edits))
     }
 
     func editMultipleLines(_ command: LineCommand) -> Bool {
@@ -433,6 +438,16 @@ extension EditorTextView {
         }
         edits.sort { ($0.range.location, $0.range.length) < ($1.range.location, $1.range.length) }
         applyMultiEdits(edits, selections: MultiCaretEditing.mapped(carets, after: edits))
+    }
+
+    @discardableResult
+    func applyTypingEdits(_ edits: [EditorTextEdit], selections: [NSRange], actionName: String? = nil,
+                          automaticPairsAfter: [TypingDelimiters.Pair]? = nil) -> Bool {
+        if syntaxLanguage == .lean, edits.count == 1, selections.count == 1,
+           alignLeanCalc(edits[0], selection: selections[0], actionName: actionName, automaticPairsAfter: automaticPairsAfter) {
+            return true
+        }
+        return applyMultiEdits(edits, selections: selections, actionName: actionName, automaticPairsAfter: automaticPairsAfter)
     }
 
     @discardableResult
