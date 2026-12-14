@@ -1,0 +1,191 @@
+import AppKit
+
+/// The header mirrors the split tree without fetching terminal output or thumbnails.
+@MainActor
+final class PanelSpaceStrip: NSView {
+    struct Space: Equatable {
+        let id: UUID
+        let focus: UUID
+        let frames: [UUID: CGRect]
+    }
+
+    private final class Button: NSButton {
+        let id: UUID
+
+        init(_ id: UUID) {
+            self.id = id
+            super.init(frame: .zero)
+            identifier = .init("Edit.Inspector.Space")
+            title = ""
+            isBordered = false
+        }
+
+        required init?(coder: NSCoder) { nil }
+        override var allowsVibrancy: Bool { false }
+        override var mouseDownCanMoveWindow: Bool { false }
+
+        override func draw(_ dirtyRect: NSRect) {
+            let path = NSBezierPath(roundedRect: bounds.insetBy(dx: 5.5, dy: 3.5), xRadius: 5, yRadius: 5)
+            (isHighlighted ? NSColor.controlAccentColor : .tertiaryLabelColor).setStroke()
+            path.stroke()
+        }
+    }
+
+    var onSelect: ((UUID, PanelSpaceInput) -> Void)?
+    private var spaces: [Space] = []
+    private var selected: UUID?
+    private var buttons: [UUID: Button] = [:]
+    private var cells: [UUID: CALayer] = [:]
+    private let outline = CALayer()
+    private var duration: TimeInterval = 0
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        identifier = .init("Edit.Inspector.SpaceStrip")
+        wantsLayer = true
+        clipsToBounds = true
+        outline.cornerRadius = 5
+        outline.borderWidth = 1.5
+        outline.zPosition = 2
+        layer?.addSublayer(outline)
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    @objc private func choose(_ sender: Button) {
+        onSelect?(sender.id, PanelSpaceInput.current)
+    }
+
+    func update(_ spaces: [Space], selected: UUID?, duration: TimeInterval = 0) {
+        guard spaces != self.spaces || selected != self.selected else { return }
+        self.spaces = spaces
+        self.selected = selected
+        self.duration = duration
+        needsLayout = true
+        if window != nil { layoutSubtreeIfNeeded() }
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        needsLayout = true
+    }
+
+    override func setFrameSize(_ newSize: NSSize) {
+        let resized = newSize != frame.size
+        super.setFrameSize(newSize)
+        if resized { needsLayout = true }
+    }
+
+    override func layout() {
+        super.layout()
+        let count = min(spaces.count, Int(bounds.width / 34))
+        let index = spaces.firstIndex { $0.id == selected } ?? 0
+        let start = min(spaces.count - count, max(0, index - count / 2))
+        let visible = spaces[start..<(start + count)]
+        let width = min(42, floor(bounds.width / CGFloat(max(1, count))))
+        let left = max(bounds.minX, min(bounds.maxX - CGFloat(count) * width,
+            (superview?.superview?.bounds.midX ?? bounds.midX) - frame.minX - CGFloat(count) * width / 2))
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit(); duration = 0 }
+        outline.isHidden = count == 0
+        outline.borderColor = NSColor.controlAccentColor.cgColor
+        var shown = Set<UUID>()
+        for (i, space) in visible.enumerated() {
+            let button = buttons[space.id] ?? Button(space.id)
+            if button.superview == nil {
+                button.target = self
+                button.action = #selector(choose)
+                buttons[space.id] = button
+                addSubview(button)
+            }
+            let name = "Space \(start + i + 1)"
+            button.setAccessibilityLabel(name)
+            button.toolTip = name
+            button.frame = NSRect(x: round(left + CGFloat(i) * width), y: 0, width: width, height: bounds.height)
+            let current = space.id == selected
+            button.state = current ? .on : .off
+            if current { place(outline, in: button.frame.insetBy(dx: 5, dy: 3)) }
+            let area = button.frame.insetBy(dx: 7, dy: 5)
+            for (id, rect) in space.frames {
+                shown.insert(id)
+                let tile = cells[id] ?? CALayer()
+                if tile.superlayer == nil {
+                    cells[id] = tile
+                    tile.zPosition = 1
+                    tile.cornerRadius = 1.4
+                    layer?.addSublayer(tile)
+                }
+                tile.backgroundColor = color(focused: id == space.focus, selection: current ? 1 : 0)
+                let region = rect.applying(CGAffineTransform(translationX: area.minX, y: area.minY)
+                    .scaledBy(x: area.width, y: area.height))
+                place(tile, in: region.insetBy(dx: min(0.75, region.width / 4), dy: min(0.75, region.height / 4)))
+            }
+        }
+        for (id, button) in buttons where !visible.contains(where: { $0.id == id }) {
+            button.removeFromSuperview()
+            buttons[id] = nil
+        }
+        for (id, tile) in cells where !shown.contains(id) {
+            tile.removeFromSuperlayer()
+            cells[id] = nil
+        }
+    }
+
+    private func color(focused: Bool, selection: CGFloat) -> CGColor {
+        let inactive = NSColor.labelColor.withAlphaComponent(focused ? 0.40 : 0.20)
+        let active = NSColor.controlAccentColor.withAlphaComponent(focused ? 0.83 : 0.33)
+        return (inactive.blended(withFraction: selection, of: active) ?? inactive).cgColor
+    }
+
+    private func place(_ layer: CALayer, in rect: CGRect) {
+        let from = layer.frame
+        layer.frame = rect
+        guard duration > 0, from != rect, !from.isEmpty else { return }
+        let position = CABasicAnimation(keyPath: "position")
+        position.fromValue = CGPoint(x: from.midX, y: from.midY)
+        let size = CABasicAnimation(keyPath: "bounds.size")
+        size.fromValue = from.size
+        let change = CAAnimationGroup()
+        change.duration = duration
+        change.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+        change.animations = [position, size]
+        layer.add(change, forKey: "layout")
+    }
+
+    func finishMotion() {
+        outline.removeAnimation(forKey: "layout")
+        for cell in cells.values { cell.removeAnimation(forKey: "layout") }
+    }
+
+    func track(_ id: UUID?, progress: CGFloat, timing: CABasicAnimation? = nil) {
+        let offset = id.flatMap { buttons[$0] }.map { $0.frame.midX - outline.position.x } ?? 0
+        let start = outline.animation(forKey: "slide") == nil ? outline.affineTransform().tx
+            : outline.presentation()?.affineTransform().tx ?? outline.affineTransform().tx
+        outline.removeAnimation(forKey: "slide")
+        outline.setAffineTransform(.init(translationX: offset * progress, y: 0))
+        if let timing, let slide = timing.copy() as? CABasicAnimation {
+            slide.fromValue = start
+            slide.toValue = offset * progress
+            outline.add(slide, forKey: "slide")
+        }
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            for space in spaces where buttons[space.id] != nil {
+                let amount = space.id == selected ? 1 - progress : (space.id == id ? progress : 0)
+                for frame in space.frames.keys {
+                    guard let cell = cells[frame] else { continue }
+                    let before = cell.presentation()?.backgroundColor ?? cell.backgroundColor
+                    cell.removeAnimation(forKey: "tint")
+                    cell.backgroundColor = color(focused: frame == space.focus, selection: amount)
+                    if let timing {
+                        let tint = CABasicAnimation(keyPath: "backgroundColor")
+                        tint.fromValue = before
+                        tint.duration = timing.duration
+                        tint.timingFunction = timing.timingFunction
+                        cell.add(tint, forKey: "tint")
+                    }
+                }
+            }
+        }
+    }
+}

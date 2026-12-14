@@ -32,8 +32,9 @@ final class TerminalPanel: NSObject {
 
     let dock: TerminalDock
     let view = NSView()
+    let spaceStrip = PanelSpaceStrip()
     var onLayoutChange: (() -> Void)?
-    var onLastSpaceClosed: (() -> Void)?
+    var onLastSpaceClosed: ((_ animated: Bool) -> Void)?
     var onRerun: ((TerminalPane, RunTarget) -> Void)?
     private let content = TerminalSlot()
     private let canvas = PanelSpaceCanvas()
@@ -49,6 +50,7 @@ final class TerminalPanel: NSObject {
     private var spaceRecency: [UUID] = []
     private var nextEmptySpace: TerminalSpace?
     private var frameDrag: FrameDrag?
+    private var changingFrames = false
     private var foregroundProcessTask: Task<Void, Never>?
     private var previewTask: Task<Void, Never>?
     private var visible = false
@@ -326,8 +328,10 @@ final class TerminalPanel: NSObject {
 
     private func remember(_ frame: PanelFrame) {
         guard frameDrag == nil, let space = selectedSpace, frame.panel === self, space.frames.contains(frame) else { return }
+        let changed = space.last !== frame
         space.last = frame
         if frame.terminalPane?.isTestOutput == false { space.lastTerminal = frame.id }
+        if changed { updateSpaceStrip() }
     }
 
     private func focus(_ frame: PanelFrame, from input: PanelSpaceInput = .pointer) {
@@ -355,6 +359,7 @@ final class TerminalPanel: NSObject {
             previewTask = nil
             cancelFrameDrag()
             canvas.dismissImmediately()
+            if selectedSpace == nil { content.display(nil) }
             foregroundProcessTask?.cancel()
             foregroundProcessTask = nil
         }
@@ -394,6 +399,8 @@ final class TerminalPanel: NSObject {
         canvas.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(canvas)
         canvas.install(content)
+        canvas.spaceStrip = spaceStrip
+        spaceStrip.onSelect = { [weak self] id, input in self?.chooseSpace(id, from: input) }
         canvas.selectedID = { [weak self] in self?.selectedSpace?.id }
         canvas.makeOverview = { [weak self] reusable, presenting in self?.makeOverview(reusing: reusable, presenting: presenting) }
         canvas.onOverviewPrepared = { [weak self] gallery in self?.prepareThumbnails(in: gallery) }
@@ -545,7 +552,29 @@ final class TerminalPanel: NSObject {
               let index = spaces.firstIndex(where: { $0 === source }) else { return nil }
         let next = index + direction.rawValue
         guard spaces.indices.contains(next) else { return nil }
-        let space = spaces[next]
+        return swipeDestination(from: source, to: spaces[next])
+    }
+
+    private func chooseSpace(_ id: UUID, from input: PanelSpaceInput) {
+        guard visible, frameDrag == nil, view.window?.attachedSheet == nil,
+              let index = spaces.firstIndex(where: { $0.id == id }) else { return }
+        if input == .pointer && canvas.redirectSlide(to: id) { return }
+        canvas.cancelSwipe()
+        canvas.finishPendingMount()
+        let target = spaces[index]
+        if canvas.overview != nil {
+            canvas.close(to: id, from: .keyboard, focus: { self.focus(target.last, from: input) }) {
+                self.select(target)
+            }
+            return
+        }
+        guard let source = selectedSpace, source !== target, let start = spaces.firstIndex(where: { $0 === source }),
+              let destination = swipeDestination(from: source, to: target) else { return }
+        if input == .keyboard { destination.select() }
+        else { canvas.slide(to: destination, direction: start < index ? .next : .previous) }
+    }
+
+    private func swipeDestination(from source: TerminalSpace, to space: TerminalSpace) -> PanelSpaceCanvas.SwipeDestination? {
         guard space.root.superview == nil else { return nil }
         return .init(id: space.id, layout: space.root, spaceCount: spaces.count, focusHeader: space.last.header) { [weak self, weak source, weak space] in
             guard let self, let space, selectedSpace === source, spaces.contains(where: { $0 === space }) else { return }
@@ -618,7 +647,18 @@ final class TerminalPanel: NSObject {
         }
     }
 
+    fileprivate func updateSpaceStrip(duration: TimeInterval = 0) {
+        guard !changingFrames else { return }
+        let diagrams = spaces.map { space in
+            var frames: [UUID: CGRect] = [:]
+            space.root.mapFrames(in: CGRect(x: 0, y: 0, width: 1, height: 1), into: &frames)
+            return PanelSpaceStrip.Space(id: space.id, focus: space.last.id, frames: frames)
+        }
+        spaceStrip.update(diagrams, selected: selectedSpace?.id, duration: duration)
+    }
+
     private func refreshOverview() {
+        updateSpaceStrip()
         for space in spaces {
             let frames = space.frames
             if let expansion = space.expansion,
@@ -900,15 +940,25 @@ final class TerminalPanel: NSObject {
         alert.beginSheetModal(for: window) { completion($0 == .alertSecondButtonReturn) }
     }
 
-    private func delete(_ space: TerminalSpace) {
+    private func delete(_ space: TerminalSpace, closingFrame: Bool = false) {
         cancelFrameDrag()
         guard let index = spaces.firstIndex(where: { $0 === space }) else { return }
-        if spaces.count == 1 { onLastSpaceClosed?() }
+        var closingImage: NSImage?
+        if spaces.count == 1 {
+            if closingFrame && canAnimateFrameChange {
+                closingImage = captureSpace(space, maxSize: canvas.bounds.size)
+            }
+            onLastSpaceClosed?(closingImage != nil)
+        }
         space.frames.forEach(dispose)
         spaces.remove(at: index)
         spaceRecency.removeAll { $0 == space.id }
         if space === selectedSpace {
             select(spaces.first { $0.id == spaceRecency.last } ?? spaces.last)
+            if let closingImage, visible {
+                // Keep the outgoing layout on the native inspector until it has slid offscreen.
+                content.display(NSImageView(image: closingImage))
+            }
         } else {
             updatePresentedFrames()
             refreshOverview()
@@ -1048,22 +1098,89 @@ final class TerminalPanel: NSObject {
 
     private func perform(_ action: PanelFrameAction, on frame: PanelFrame) {
         guard let space = selectedSpace, space.frames.contains(frame), view.window?.attachedSheet == nil else { return }
+        canvas.finishFrameSlide()
         switch action {
         case .splitRight: focus(split(frame, direction: .right))
         case .splitDown: focus(split(frame, direction: .down))
-        case .expand: toggleExpansion(frame, in: space)
-        case .close:
-            if space.frames.count == 1 {
-                delete(space)
-            } else {
-                dispose(frame)
-                detach(frame, from: space)
-                updatePresentedFrames()
-                refreshOverview()
-                onLayoutChange?()
+        case .expand, .close:
+            withFrameSlide(in: space, moving: action == .expand ? frame : nil) {
+                if action == .expand {
+                    toggleExpansion(frame, in: space)
+                    return
+                }
+                if space.frames.count == 1 {
+                    delete(space, closingFrame: true)
+                } else {
+                    dispose(frame)
+                    detach(frame, from: space)
+                    updatePresentedFrames()
+                    refreshOverview()
+                    onLayoutChange?()
+                }
+                focusPanel()
             }
-            focusPanel()
         }
+    }
+
+    func finishClickTransition() { canvas.finishClickTransition() }
+
+    private var canAnimateFrameChange: Bool {
+        visible && canvas.window?.isVisible == true && !canvas.isTransitioning && canvas.overview == nil &&
+            PanelSpaceInput.current == .pointer && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+    }
+
+    private func withFrameSlide(in source: TerminalSpace, moving frame: PanelFrame?, change: () -> Void) {
+        guard canAnimateFrameChange, let window = canvas.window,
+              frame != nil || spaces.count > 1 || source.frames.count > 1,
+              let outgoing = slideLayout(source) else { change(); return }
+        let order = spaces.map(\.id)
+        let home = source.expansion.flatMap { origin in
+            spaces.first { origin.frame == frame?.id && $0.id == origin.source }
+        }
+        let incoming = home.flatMap(slideLayout) ?? [:]
+        changingFrames = true
+        change()
+        changingFrames = false
+        guard let target = selectedSpace, let destination = slideLayout(target) else {
+            updateSpaceStrip()
+            return
+        }
+        let remaining = source !== target && spaces.contains(where: { $0 === source }) ? slideLayout(source) : nil
+        let distance: CGFloat
+        if source === target { distance = 0 }
+        else {
+            let next = (order.firstIndex(of: target.id) ?? order.count) > (order.firstIndex(of: source.id) ?? 0)
+            distance = canvas.slideDistance(spaceCount: max(spaces.count, order.count)) * (next ? 1 : -1)
+        }
+        let slide = PanelFrameSlide(bounds: canvas.bounds, scale: window.backingScaleFactor, distance: distance,
+                                    actor: frame?.id, returning: home != nil)
+        canvas.slideFrames(slide) {
+            updateSpaceStrip(duration: slide.duration)
+            slide.play(outgoing: outgoing, remaining: remaining ?? [:], incoming: incoming, destination: destination)
+        }
+    }
+
+    private func slideLayout(_ space: TerminalSpace) -> PanelFrameSlide.Layout? {
+        let stage = space.root.superview == nil
+        if stage {
+            space.root.frame = canvas.bounds
+            canvas.addSubview(space.root, positioned: .below, relativeTo: nil)
+            prepareDeviceViews(in: space)
+        }
+        let release = stage ? space.last.header.holdFocusAppearance() : nil
+        defer {
+            release?()
+            if stage { space.root.removeFromSuperview() }
+        }
+        space.root.layoutSubtreeIfNeeded()
+        var layout = PanelFrameSlide.Layout()
+        for frame in space.frames {
+            let terminals: [NSView] = frame.terminalPane.map { [$0.terminal] } ?? []
+            guard let image = PanelThumbnail.capture(frame, maxSize: frame.bounds.size, terminalViewports: terminals),
+                  let pixels = (image.representations.first as? NSBitmapImageRep)?.cgImage else { return nil }
+            layout[frame.id] = .init(rect: canvas.convert(frame.bounds, from: frame), pixels: pixels)
+        }
+        return layout
     }
 
     private func toggleExpansion(_ frame: PanelFrame, in space: TerminalSpace) {
@@ -1107,7 +1224,9 @@ final class TerminalPanel: NSObject {
                                         reusedDirectory: empty?.last.startDirectory)
             detach(frame, from: space)
             let destination = empty ?? TerminalSpace(frame)
-            if empty == nil { spaces.append(destination) }
+            if empty == nil, let index = spaces.firstIndex(where: { $0 === space }) {
+                spaces.insert(destination, at: index + 1)
+            }
             destination.root.display(frame)
             destination.last = frame
             destination.expansion = origin
@@ -1359,6 +1478,18 @@ private final class TerminalSlot: NSView {
         return split?.previewLayout(for: leaf)
     }
 
+    func mapFrames(in rect: CGRect, into frames: inout [UUID: CGRect]) {
+        if let frame = content as? PanelFrame {
+            frames[frame.id] = rect
+        } else if let split {
+            let edge: CGRectEdge = split.isVertical ? .minXEdge : (split.isFlipped ? .maxYEdge : .minYEdge)
+            let length = split.isVertical ? rect.width : rect.height
+            let (a, b) = rect.divided(atDistance: length * split.firstFraction, from: edge)
+            split.first.mapFrames(in: a, into: &frames)
+            split.second.mapFrames(in: b, into: &frames)
+        }
+    }
+
     // Find the surviving sibling subtree even if the owner has rearranged the source.
     func enclosing(_ ids: [UUID]) -> TerminalSlot {
         let surviving = Set(frames.map(\.id)).intersection(ids)
@@ -1476,6 +1607,7 @@ private final class TerminalSplitView: NSSplitView, NSSplitViewDelegate {
         dragRange = nil
         if moved, let frame = first.frames.first, let panel = frame.panel {
             panel.invalidateThumbnail(containing: frame)
+            panel.updateSpaceStrip()
             panel.onLayoutChange?()
         }
     }

@@ -672,6 +672,7 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
 
     func handleTerminalKey(_ event: NSEvent) -> Bool {
         guard !app.isQuitting, window.attachedSheet == nil else { return false }
+        terminalPanel?.finishClickTransition()
         let responder = window.firstResponder
         let focused = panel(containing: responder)
         let terminal = focused?.containsTerminalResponder(responder) == true ? focused : nil
@@ -921,8 +922,9 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
                                   restoredState: saved?.panel, liveTerminals: liveTerminals, leanInfoview: leanInfoview.model,
                                   playdateSession: { [unowned self] in sharedPlaydateSession() })
         terminalPanel = panel
+        titleBar.rightHeader?.spaceStrip = panel.spaceStrip
         panel.onLayoutChange = { [weak self] in self?.scheduleWorkspacePanelSave() }
-        panel.onLastSpaceClosed = { [weak self] in self?.hidePanel() }
+        panel.onLastSpaceClosed = { [weak self] animated in self?.hidePanel(animated: animated) }
         panel.onRerun = { [weak self] pane, target in self?.startRun(target, rerunningIn: pane) }
         if let game = saved?.playdateGame ?? saved?.panel.playdateGame { sharedPlaydateSession().select(game) }
         return panel
@@ -1044,6 +1046,7 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
     }
 
     private func detachRightPanel() {
+        titleBar.rightHeader?.spaceStrip = nil
         inspectorTransition += 1
         clearCollapsingFrameFocus?()
         clearCollapsingFrameFocus = nil

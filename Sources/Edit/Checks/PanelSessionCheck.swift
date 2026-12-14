@@ -10,6 +10,7 @@ enum PanelSessionCheck {
     }
 
     static func run(in app: Edit, captureOverview: (NSWindow) throws -> Void = { _ in }) async throws {
+        try await checkSpaceStrip(in: app)
         try await PanelSpaceSwipeCheck.run(in: app)
         try PanelSpaceOverviewCheck.run()
         try await PanelSpaceZoomCheck.run()
@@ -432,6 +433,93 @@ enum PanelSessionCheck {
             if let match = find(identifier, in: child) { return match }
         }
         return nil
+    }
+
+    private static func checkSpaceStrip(in app: Edit) async throws {
+        let document = app.makeDocument()
+        let window = document.window
+        defer { window.close() }
+        window.setFrame(NSRect(x: -12_000, y: -12_000, width: 1080, height: 690), display: false)
+        let id = UUID()
+        let nested = TerminalLayoutState.split(direction: .right, firstFraction: 0.4,
+            first: .frame(id: UUID(), content: .empty, directory: nil),
+            second: .frame(id: UUID(), content: .empty, directory: nil))
+        let layout = TerminalLayoutState.split(direction: .down, firstFraction: 0.36,
+            first: .frame(id: id, content: .tests, directory: nil), second: nested)
+        let first = TerminalSpaceState(id: UUID(), name: "", layout: layout, lastPane: id)
+        let other = UUID()
+        let next = TerminalSpaceState(id: UUID(), name: "", layout: .frame(id: other, content: .tests, directory: nil), lastPane: other)
+        let state = TerminalPanelState(dock: .right, spaces: [first, next], selectedSpace: first.id, nextSpaceNumber: 3)
+        document.restoreTerminal(.init(panel: state, sizes: .init(), isVisible: true, wasFocused: true))
+        window.orderBack(nil)
+        try resizeInspector(in: window, to: 390)
+        guard window.alphaValue == 0, window.ignoresMouseEvents, !NSApp.isActive,
+              let frame = window.focusedPanelFrame, let panel = frame.panel,
+              let canvas = find("Edit.Panel.Canvas", in: panel.view) as? PanelSpaceCanvas,
+              let strip = document.titleBar.rightHeader?.spaceStrip else { throw Failure("Prepare the isolated space strip.") }
+        let animated = !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        func settle() async throws {
+            let end = ContinuousClock.now + .seconds(2)
+            while canvas.isTransitioning {
+                guard ContinuousClock.now < end else { throw Failure("Finish the inspector transition.") }
+                try await Task.sleep(for: .milliseconds(8))
+            }
+            window.layoutIfNeeded()
+        }
+        func clickSpace(_ number: Int) throws {
+            guard let button = strip.subviews.compactMap({ $0 as? NSButton }).first(where: { $0.toolTip == "Space \(number)" }),
+                  button.visibleRect.contains(button.bounds.insetBy(dx: 5, dy: 3)) else {
+                let buttons = strip.subviews.map { "\($0.toolTip ?? "?") \($0.frame) visible \($0.visibleRect)" }
+                throw Failure("Expose diagram \(number) in \(strip.frame) with \(buttons).")
+            }
+            let rect = button.convert(button.bounds, to: nil)
+            let point = NSPoint(x: rect.midX, y: rect.midY)
+            guard window.contentView?.superview?.hitTest(point) === button else { throw Failure("Hit diagram \(number) at \(point).") }
+            try TerminalCheck.click(at: point, in: window)
+        }
+        try clickSpace(2)
+        guard !animated || canvas.stagedSwipeID == next.id && (canvas.swipeDestinationOffsetForCheck ?? 0) > 0,
+              canvas.zoomPlaneForCheck == nil else { throw Failure("Slide the second live layout in from the right.") }
+        try await settle()
+        guard window.focusedPanelFrame?.id == other else { throw Failure("Focus the space selected in the header.") }
+        try clickSpace(1)
+        try clickSpace(2)
+        try await settle()
+        guard window.focusedPanelFrame?.id == other else { throw Failure("Reverse a click without committing the staged space.") }
+        try clickSpace(1)
+        try await settle()
+        let start = frame.convert(frame.bounds, to: canvas)
+        try press("Edit.Panel.FrameExpand", in: frame.header)
+        let expanded = panel.snapshot(.layout)
+        guard expanded.spaces.count == 3, expanded.spaces[1].id == expanded.selectedSpace,
+              expanded.spaces[0].layout == nested, window.focusedPanelFrame === frame,
+              strip.subviews.count == 3 else { throw Failure("Insert the expanded frame beside its original space.") }
+        if animated {
+            guard let actor = canvas.frameSlide?.view.layer?.sublayers?.first(where: { $0.name == id.uuidString }),
+                  let path = actor.animation(forKey: "position") as? CAKeyframeAnimation,
+                  let positions = path.values as? [CGPoint], positions.first?.x == start.midX,
+                  positions.contains(where: { $0.x > start.midX + 10 }), positions.last?.x == canvas.bounds.midX,
+                  actor.affineTransform().isIdentity else { throw Failure("Carry the frame across the gap without scaling its text.") }
+        }
+        try await settle()
+        try press("Edit.Panel.FrameExpand", in: frame.header)
+        guard !animated || canvas.frameSlide != nil else { throw Failure("Animate the reverse trip.") }
+        panel.finishClickTransition()
+        guard !canvas.isTransitioning, panel.snapshot(.layout).spaces.first?.layout == layout,
+              window.focusedPanelFrame === frame else { throw Failure("Finish the return with the original focus and proportions.") }
+        try press("Edit.Panel.FrameClose", in: frame.header)
+        guard !animated || canvas.frameSlide != nil, panel.snapshot(.layout).spaces.first?.layout == nested else {
+            throw Failure("Close locally and reflow the nested sibling.")
+        }
+        try await settle()
+        try clickSpace(2)
+        try await settle()
+        guard let last = window.focusedPanelFrame, last.id == other else { throw Failure("Select the remaining Tests space.") }
+        try press("Edit.Panel.FrameClose", in: last.header)
+        guard panel.snapshot(.layout).selectedSpace == first.id, !animated || canvas.frameSlide != nil else {
+            throw Failure("Slide back to the previous space when closing the only frame.")
+        }
+        try await settle()
     }
 
     static func resizeInspector(in window: NSWindow, to width: CGFloat) throws {

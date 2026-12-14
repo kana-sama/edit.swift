@@ -868,6 +868,13 @@ private final class ProjectButton: NSButton {
 final class PanelToolbarControls: NSView {
     let toggle: NSButton
     let content: NSView
+    var spaceStrip: PanelSpaceStrip? {
+        didSet {
+            oldValue?.removeFromSuperview()
+            if let spaceStrip { clip.addSubview(spaceStrip) }
+            needsLayout = true
+        }
+    }
     private let clip = NSView()
     private let leading: Bool
     // Native toolbar slots leave five points on either side of an icon button.
@@ -928,6 +935,11 @@ final class PanelToolbarControls: NSView {
             var inset: CGFloat = 0
             if let gap, start < gap.upperBound && start + size.width > gap.lowerBound { inset = gap.upperBound - start }
             content.frame = NSRect(x: inset, y: clip.bounds.midY - size.height / 2, width: size.width, height: size.height)
+            if let spaceStrip {
+                var left = content.frame.maxX + 4
+                if let gap, start + left < gap.upperBound { left = gap.upperBound - start }
+                spaceStrip.frame = NSRect(x: left, y: 0, width: max(0, clip.bounds.width - left), height: clip.bounds.height)
+            }
         }
     }
 }

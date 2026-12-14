@@ -859,7 +859,7 @@ enum TerminalCheck {
         let tracking = EditApplication.ClickCursorTracking(currentCursor: { cursorImages.last ?? .iBeam },
                                                             setCursor: { cursorImages.append($0) })
         defer { tracking.end() }
-        for id in ["Edit.Panel.ToggleLeft", "Edit.Panel.ToggleRight"] {
+        for id in ["Edit.Panel.ToggleLeft", "Edit.Panel.ToggleRight", "Edit.Inspector.Space"] {
             let button = try panelToggle(id, in: window)
             let frame = windowPosition(of: button)
             for x in [frame.minX + 2, frame.midX, frame.maxX - 2] {
@@ -882,9 +882,10 @@ enum TerminalCheck {
                            "show one pointing hand on first hover and keep it across titlebar buttons")
             }
         }
-        let inspector = try require((window.contentViewController as? NSSplitViewController)?.splitViewItems.last?.viewController.view, "find the right panel")
+        let diagram = try panelToggle("Edit.Inspector.Space", in: window)
         let button = try panelToggle("Edit.Panel.ToggleRight", in: window)
-        let freeHeader = NSPoint(x: windowPosition(of: inspector).midX, y: windowPosition(of: button).midY)
+        let freeHeader = NSPoint(x: (windowPosition(of: diagram).maxX + windowPosition(of: button).minX) / 2,
+                                 y: windowPosition(of: button).midY)
         let row = try require(window.documentHeader?.row, "find the title row")
         try expect(windowPosition(of: row).contains(freeHeader) && row.trackingAreas.contains { area in
             area.owner === window && area.options.contains([.cursorUpdate, .inVisibleRect])
