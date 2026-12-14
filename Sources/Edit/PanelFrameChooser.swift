@@ -6,8 +6,7 @@ extension PanelFrameKind {
         switch self {
         case .empty: "rectangle.dashed"
         case .terminal: "terminal"
-        case .preview: "gamecontroller"
-        case .log: "list.bullet.rectangle"
+        case .preview, .legacyLog: "gamecontroller"
         case .tests: "testtube.2"
         case .leanInfoview: "function"
         }
@@ -16,7 +15,7 @@ extension PanelFrameKind {
 
 @MainActor
 final class PanelFrameChooser: NSView, PanelFocusRingHost {
-    private let buttons = PanelFrameKind.allCases.filter { $0 != .empty }.map { ContentButton($0) }
+    private let buttons = PanelFrameKind.choices.map { ContentButton($0) }
     private let compact = CompactButton(frame: .zero, pullsDown: true)
     private let focusRing = PanelFocusRing()
     private var showsKeyboardFocus = false

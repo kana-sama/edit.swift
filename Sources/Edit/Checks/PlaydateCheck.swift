@@ -46,11 +46,10 @@ enum PlaydateCheck {
         guard let shell = document.window.firstResponder as? LocalProcessTerminalView,
               let frame = find(PanelFrameView.self, in: host, where: { shell.isDescendant(of: $0) }),
               let panel = frame.panel else { throw Failure("Open a terminal in its frame.") }
-        try split("Split Right", choosing: .preview, in: panel)
+        try split("Split Down", choosing: .preview, in: panel)
         document.window.makeFirstResponder(shell)
-        try split("Split Down", choosing: .log, in: panel)
         guard let preview = find(PlaydatePreviewView.self, in: panel.view),
-              let logs = find(NSTextView.self, in: panel.view, where: { $0.accessibilityLabel() == "Playdate device logs" }),
+              let logs = find(NSTextView.self, in: preview, where: { $0.accessibilityLabel() == "Playdate device logs" }),
               let session = document.playdateSession, shell.window === document.window else {
             throw Failure("Show a terminal, preview and log together in the same space.")
         }
@@ -83,11 +82,15 @@ enum PlaydateCheck {
             document.closeTerminalSessions()
             document.setFolder(nil)
         }
+        document.window.setContentSize(NSSize(width: 1000, height: 850))
+        document.window.showPanelControlFocusForCheck = true
+        defer { document.window.showPanelControlFocusForCheck = false }
         let layout = try open(in: document)
+        try PanelSessionCheck.resizeInspector(in: document.window, to: 418)
         layout.shell.suspendsRenderingWhenNotVisible = false
         try PanelFramePresentationCheck.run(in: document, responder: layout.preview)
         try PanelFramePresentationCheck.run(in: document, responder: layout.logs)
-        try await wait("Start the shell beside both device frames.", timeout: .seconds(8)) { layout.shell.process.running }
+        try await wait("Start the shell beside the combined preview.", timeout: .seconds(8)) { layout.shell.process.running }
         let pid = layout.shell.process.shellPid
         layout.session.select(path)
         guard layout.preview.gameTitle == "build/Orbit.pdx" else { throw Failure("Show the selected project-relative path.") }
@@ -97,7 +100,7 @@ enum PlaydateCheck {
         let exposed = editor.convert(editor.safeAreaRect, to: nil)
         guard !document.isPanelVisible(.right), exposed.maxX >= document.window.contentLayoutRect.maxX - 2,
               layout.shell.process.running, layout.shell.process.shellPid == pid else {
-            throw Failure("Hide all three frames while keeping the shell alive.")
+            throw Failure("Hide both frames while keeping the shell alive.")
         }
         layout.session.device.onLog?("Display ready")
         document.togglePanel(layout.panel.dock)
@@ -122,6 +125,22 @@ enum PlaydateCheck {
         layout.session.device.onFrame?(pixels)
         layout.preview.setStatus(.init(message: "Running Orbit.pdx", activity: .ready), ready: true, canRestart: true)
         document.window.layoutIfNeeded()
+        guard let frame = PanelFrameView.containing(layout.preview),
+              let light = PanelSessionCheck.find("Edit.Panel.FrameExpand", in: frame.header),
+              let folder = PanelSessionCheck.find("Edit.Playdate.ChooseGame", in: frame.header),
+              let hover = NSEvent.enterExitEvent(with: .mouseEntered,
+                  location: light.convert(NSPoint(x: light.bounds.midX, y: light.bounds.midY), to: nil),
+                  modifierFlags: [], timestamp: 0, windowNumber: document.window.windowNumber, context: nil,
+                  eventNumber: 0, trackingNumber: 0, userData: nil) else {
+            throw Failure("Find the Playdate frame controls.")
+        }
+        let before = folder.frame
+        frame.header.mouseEntered(with: hover)
+        guard let split = PanelSessionCheck.find("Edit.Panel.FrameSplitDown", in: frame.header),
+              !split.isHidden, split.frame.maxX <= folder.frame.minX, folder.frame == before,
+              document.window.focusedPanelFrame === frame else {
+            throw Failure("Keep the folder button and focus in place while revealing the split controls.")
+        }
         layout.shell.needsDisplay = true
         document.window.contentView?.displayIfNeeded()
         CATransaction.flush()

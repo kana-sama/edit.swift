@@ -112,11 +112,11 @@ enum PanelSessionCheck {
               !choice.isHiddenOrHasHiddenAncestor else {
             throw Failure("Execute Split Frame Down in the selected preview while the shell keeps its own space and layout.")
         }
-        try fill(.log, in: document)
+        try fill(.tests, in: document)
         document.playdateSession?.device.onLog?("Building First.pdx")
         document.playdateSession?.device.onFrame?(Data(repeating: 0xAA, count: 12_000))
         let overview = try openOverview(in: host)
-        guard case let .split(.down, fraction, .frame(.preview, title, _, image), .frame(.log, _, lines, _)) = overview.spaces[1].layout,
+        guard case let .split(.down, fraction, .frame(.preview, title, lines, image), .frame(.tests, _, _, _)) = overview.spaces[1].layout,
               (0..<1).contains(fraction), title == game.lastPathComponent, image?.width == 400, lines.contains("Building First.pdx") else {
             throw Failure("Show the actual screen above its log in the space miniature.")
         }
@@ -165,7 +165,7 @@ enum PanelSessionCheck {
         window.ignoresMouseEvents = true
         window.contentView = frame
         defer { window.close() }
-        let kinds = PanelFrameKind.allCases.filter { $0 != .empty }
+        let kinds = PanelFrameKind.choices
         let buttons = try kinds.map { kind -> NSButton in
             guard let button = find("Edit.Panel.Choose.\(kind.rawValue)", in: frame) as? NSButton,
                   button.title == kind.title, button.image != nil, button.imagePosition == .imageAbove,
@@ -180,7 +180,7 @@ enum PanelSessionCheck {
         }
         var chosen: PanelFrameKind?
         frame.onChoose = { chosen = $0 }
-        for (width, height, rows) in [(800, 110, 1), (800, 200, 2), (310, 200, 2), (180, 280, 3), (160, 420, 5)] {
+        for (width, height, rows) in [(800, 110, 1), (800, 200, 2), (310, 200, 2), (180, 280, 2), (130, 420, 4)] {
             window.setContentSize(NSSize(width: width, height: height))
             window.layoutIfNeeded()
             let rects = buttons.map { $0.convert($0.bounds, to: frame) }
@@ -208,7 +208,7 @@ enum PanelSessionCheck {
         try activate(buttons[1])
         guard chosen == kinds[1] else { throw Failure("Open the selected frame type.") }
 
-        for (width, height) in [(72, 48), (72, 32), (150, 32), (400, 32)] {
+        for (width, height) in [(72, 60), (72, 32), (150, 32), (400, 32)] {
             window.setContentSize(NSSize(width: width, height: height))
             window.layoutIfNeeded()
             let rect = compact.convert(compact.bounds, to: frame)
@@ -394,9 +394,27 @@ enum PanelSessionCheck {
               restored.spaces.count == 2, restored.spaces[0].id == space, restored.selectedSpace == restored.spaces[1].id,
               case .pane(let shell) = restored.spaces[0].layout, shell.id == pane, shell.workingDirectory == directory,
               shell.transcript.contains("Legacy output"), shell.pointSize == 15,
-              case let .split(.down, _, .frame(_, first, _), .frame(_, second, _)) = restored.spaces[1].layout,
-              first == .preview, second == .log else {
+              case .frame(_, .preview, _) = restored.spaces[1].layout else {
             throw Failure("Migrate an existing right-docked Playdate session, its selected game and its hidden terminal history.")
+        }
+
+        let preview = UUID(), log = UUID(), standalone = UUID()
+        let combined = TerminalLayoutState.split(direction: .down, firstFraction: 0.6,
+            first: .frame(id: preview, content: .preview, directory: nil),
+            second: .frame(id: log, content: .legacyLog, directory: nil))
+        let oldSpaces = [
+            TerminalSpaceState(id: UUID(), name: "", layout: combined, lastPane: log),
+            TerminalSpaceState(id: UUID(), name: "", layout: .frame(id: standalone, content: .legacyLog, directory: nil), lastPane: standalone),
+        ]
+        let old = TerminalPanelState(dock: .right, spaces: oldSpaces, selectedSpace: oldSpaces[0].id, nextSpaceNumber: 3)
+        let previous = app.makeDocument()
+        defer { previous.window.close() }
+        previous.restoreTerminal(.init(panel: old, sizes: .init(), isVisible: true, wasFocused: true))
+        let merged = try saved(.right, in: previous)
+        guard merged.spaces.count == 2, merged.spaces[0].lastPane == preview,
+              case .frame(preview, .preview, _) = merged.spaces[0].layout,
+              case .frame(standalone, .preview, _) = merged.spaces[1].layout else {
+            throw Failure("Merge the old log with its preview and upgrade a log-only space in place.")
         }
     }
 
@@ -479,6 +497,9 @@ enum PanelSessionCheck {
             PlaydatePreviewView.integerScaling = original
             if savedSetting == nil { UserDefaults.standard.removeObject(forKey: PlaydatePreviewView.scalingPreference) }
         }
+        guard menu.item(withTitle: "Choose Game…")?.action == browse.action else {
+            throw Failure("Keep the game chooser available in the title menu.")
+        }
         guard let scaling = menu.item(withTitle: "Integer Scaling"), scaling.state == (original ? .on : .off),
               let action = scaling.action, NSApp.sendAction(action, to: scaling.target, from: scaling),
               PlaydatePreviewView.integerScaling != original else {
@@ -537,7 +558,7 @@ enum PanelSessionCheck {
               let canvas = find("Edit.Panel.Canvas", in: panel.view) as? PanelSpaceCanvas,
               let original = panel.snapshot().selectedSpace else { throw Failure("Find the panel canvas.") }
         try frameAction("Split Right", in: host)
-        try fill(.log, in: document)
+        try fill(.preview, in: document)
         window.layoutIfNeeded()
         // The fixture window is unordered. Let SwiftTerm publish frames exactly as it does in a visible window.
         terminal.suspendsRenderingWhenNotVisible = false

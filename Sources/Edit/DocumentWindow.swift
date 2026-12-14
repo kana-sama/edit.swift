@@ -38,6 +38,7 @@ extension EditorDocumentWindow {
         }
         onKeyStatusChange = { [weak self] key in
             if !key { panelSwipe.reset() }
+            self?.focusedPanelFrame?.header.refreshFocusRing()
             PanelFocusRing.host(for: self?.firstResponder)?.refreshFocusRing()
         }
         responderWillChange = { [weak self] responder in

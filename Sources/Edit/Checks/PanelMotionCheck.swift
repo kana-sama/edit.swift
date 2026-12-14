@@ -33,7 +33,7 @@ final class PanelMotionCheck: NSObject {
             let shell = UUID()
             let layout = TerminalLayoutState.split(direction: .down, firstFraction: 0.55,
                 first: .frame(id: shell, content: .terminal, directory: nil),
-                second: .frame(id: UUID(), content: .log, directory: nil))
+                second: .frame(id: UUID(), content: .preview, directory: nil))
             return TerminalSpaceState(id: UUID(), name: "", layout: layout, lastPane: shell)
         }
         let state = TerminalPanelState(dock: .right, spaces: spaces, selectedSpace: spaces[0].id, nextSpaceNumber: 7)

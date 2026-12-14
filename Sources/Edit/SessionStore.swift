@@ -93,9 +93,7 @@ struct DocumentTerminalState: Codable, Sendable, Equatable {
             var entrySelection = entry.panel.selectedSpace
             if entry.panel.mode == .playdate {
                 let preview = UUID()
-                let layout = TerminalLayoutState.split(direction: .down, firstFraction: 0.5,
-                    first: .frame(id: preview, content: .preview, directory: nil),
-                    second: .frame(id: UUID(), content: .log, directory: nil))
+                let layout = TerminalLayoutState.frame(id: preview, content: .preview, directory: nil)
                 let device = TerminalSpaceState(id: UUID(), name: "", layout: layout, lastPane: preview)
                 spaces.append(device)
                 entrySelection = device.id

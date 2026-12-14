@@ -30,7 +30,7 @@ class PanelFrameView: NSView {
     var onFocus: (() -> Void)?
     var onContentFocus: (() -> Void)?
     var onAction: ((PanelFrameAction) -> Void)?
-    var onMenu: ((NSMenu, Set<PanelFrameAction>) -> Void)?
+    var onMenu: ((NSMenu) -> Void)?
 
     init(id: UUID) {
         self.id = id
@@ -67,13 +67,6 @@ class PanelFrameView: NSView {
         setAccessibilityLabel(title)
     }
 
-    override func draw(_ dirtyRect: NSRect) {
-        if kind == .preview {
-            PlaydatePreviewView.caseColor.setFill()
-            dirtyRect.fill()
-        }
-    }
-
     static func containing(_ responder: NSResponder?) -> PanelFrameView? {
         var view = PanelFocusRing.responderView(responder)
         while let current = view {
@@ -96,12 +89,12 @@ class PanelFrameView: NSView {
 
     override func layout() {
         super.layout()
-        let height = min(22, bounds.height)
+        let height = min(31, bounds.height)
         header.frame = NSRect(x: 0, y: bounds.height - height, width: bounds.width, height: height)
         topBorder.frame = bounds.divided(atDistance: PanelFrameBorder.width, from: .maxYEdge).slice
         let area = NSRect(x: 0, y: 0, width: bounds.width, height: header.frame.minY)
         body?.frame = area
-        let headerArea = NSRect(x: 4, y: header.frame.minY, width: max(0, header.leadingWidth - 10), height: height)
+        let headerArea = header.chooserArea.offsetBy(dx: 0, dy: header.frame.minY)
         let usesHeader = !chooser.isHidden && chooser.arrange(in: area, headerArea: headerArea)
         header.setTitleHidden(usesHeader)
     }

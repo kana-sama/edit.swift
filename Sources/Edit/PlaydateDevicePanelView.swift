@@ -2,27 +2,14 @@ import AppKit
 import Carbon
 
 @MainActor
-class PlaydateDevicePanelView: NSView {
-    enum Kind { case preview, log }
-    let kind: Kind
-
-    init(kind: Kind) {
-        self.kind = kind
-        super.init(frame: .zero)
-    }
-
-    required init?(coder: NSCoder) { nil }
-
-    func focusControls() { window?.makeFirstResponder(self) }
-}
-
-@MainActor
-final class PlaydatePreviewView: PlaydateDevicePanelView, NSOpenSavePanelDelegate {
+final class PlaydatePreviewView: NSView, NSOpenSavePanelDelegate {
     static let caseColor = NSColor(srgbRed: 1, green: 0.77, blue: 0.18, alpha: 1)
     static let bezelColor = NSColor(srgbRed: 38 / 255, green: 36 / 255, blue: 32 / 255, alpha: 1)
     private static let bezelWidth: CGFloat = 5
     private static let bezelRadius: CGFloat = 5
     private static let lcdLight: [UInt8] = [214, 212, 204]
+    static let lcdColor = NSColor(srgbRed: CGFloat(lcdLight[0]) / 255, green: CGFloat(lcdLight[1]) / 255,
+                                  blue: CGFloat(lcdLight[2]) / 255, alpha: 1)
     static let framebufferColorSpace = CGColorSpace(indexedBaseSpace: CGColorSpace(name: CGColorSpace.sRGB)!,
                                                     last: 1, colorTable: [49, 47, 42] + lcdLight)!
     static let scalingPreference = "playdate.preview.integerScaling"
@@ -49,6 +36,8 @@ final class PlaydatePreviewView: PlaydateDevicePanelView, NSOpenSavePanelDelegat
         return (selectedGame.path as NSString).abbreviatingWithTildeInPath
     }
 
+    let log: PlaydateLogView
+    private let housing = NSView()
     private let bezel = NSView()
     private let lcd = LCDView()
     private let indicator = NSImageView()
@@ -64,11 +53,18 @@ final class PlaydatePreviewView: PlaydateDevicePanelView, NSOpenSavePanelDelegat
 
     override var acceptsFirstResponder: Bool { true }
 
-    init() {
-        super.init(kind: .preview)
+    func focusControls() { window?.makeFirstResponder(self) }
+
+    init(storage: NSTextStorage) {
+        log = PlaydateLogView(storage: storage)
+        super.init(frame: .zero)
         identifier = .init("Edit.Playdate.Preview")
         wantsLayer = true
-        layer?.backgroundColor = Self.caseColor.cgColor
+        clipsToBounds = true
+        housing.wantsLayer = true
+        housing.layer?.backgroundColor = Self.caseColor.cgColor
+        addSubview(housing)
+        addSubview(log)
         bezel.wantsLayer = true
         bezel.layer?.backgroundColor = Self.bezelColor.cgColor
         bezel.layer?.cornerRadius = Self.bezelRadius
@@ -127,8 +123,18 @@ final class PlaydatePreviewView: PlaydateDevicePanelView, NSOpenSavePanelDelegat
         let fit = max(0, min((bounds.width - 2 * inset) / 400, (bounds.height - 2 * inset) / 240)) * backing
         let scale = (usesIntegerScaling && fit >= 1 ? floor(fit) : fit) / backing
         let size = NSSize(width: 400 * scale, height: 240 * scale)
+        let spare = bounds.height - size.height - 2 * inset
+        let logHeight = spare >= 24 ? floor(spare * backing) / backing : 0
+        let (console, device) = bounds.divided(atDistance: logHeight, from: .minYEdge)
+        housing.frame = device
+        if console.isEmpty && !log.isHidden {
+            log.didHide()
+            if let responder = window?.firstResponder as? NSView, responder.isDescendant(of: log) { focusControls() }
+        }
+        log.isHidden = console.isEmpty
+        log.frame = console
         let screen = CGRect(x: ((bounds.midX - size.width / 2) * backing).rounded() / backing,
-                            y: ((bounds.midY - size.height / 2) * backing).rounded() / backing,
+                            y: ((device.midY - size.height / 2) * backing).rounded() / backing,
                             width: size.width, height: size.height)
         if lcd.frame != screen {
             lcd.frame = screen
@@ -139,7 +145,7 @@ final class PlaydatePreviewView: PlaydateDevicePanelView, NSOpenSavePanelDelegat
         let text = status.frame(forAlignmentRect: NSRect(origin: .zero, size: status.intrinsicContentSize)).size
         let width = min(text.width + 10, max(0, bounds.width - 8))
         let height = min(text.height + 4, max(0, bounds.height - 8))
-        statusBadge.frame = NSRect(x: bounds.maxX - width - 4, y: bounds.minY + 4, width: width, height: height)
+        statusBadge.frame = NSRect(x: bounds.maxX - width - 4, y: device.minY + 4, width: width, height: height)
         status.frame = statusBadge.bounds.insetBy(dx: min(5, width / 2), dy: min(2, height / 2))
     }
 
@@ -266,7 +272,7 @@ final class PlaydatePreviewView: PlaydateDevicePanelView, NSOpenSavePanelDelegat
     }
 
     override func keyDown(with event: NSEvent) {
-        guard ready, event.modifierFlags.intersection([.command, .control, .option]).isEmpty,
+        guard window?.firstResponder === self, ready, event.modifierFlags.intersection([.command, .control, .option]).isEmpty,
               let key = mappedKey(event.keyCode) else { super.keyDown(with: event); return }
         if !event.isARepeat, held.insert(key).inserted { onButton?(key, true) }
     }
@@ -327,8 +333,7 @@ final class PlaydatePreviewView: PlaydateDevicePanelView, NSOpenSavePanelDelegat
             pixels.actions = ["bounds": NSNull(), "position": NSNull(), "contents": NSNull()]
             pixels.magnificationFilter = .nearest
             pixels.minificationFilter = .nearest
-            pixels.backgroundColor = NSColor(srgbRed: CGFloat(lcdLight[0]) / 255, green: CGFloat(lcdLight[1]) / 255,
-                                             blue: CGFloat(lcdLight[2]) / 255, alpha: 1).cgColor
+            pixels.backgroundColor = lcdColor.cgColor
             layer?.addSublayer(pixels)
         }
 
@@ -345,7 +350,7 @@ final class PlaydatePreviewView: PlaydateDevicePanelView, NSOpenSavePanelDelegat
 }
 
 @MainActor
-final class PlaydateLogView: PlaydateDevicePanelView {
+final class PlaydateLogView: NSView {
     private let logs = NSScrollView()
     private let transcript: NSTextView
     private let manager = NSLayoutManager()
@@ -360,7 +365,7 @@ final class PlaydateLogView: PlaydateDevicePanelView {
         manager.addTextContainer(container)
         storage.addLayoutManager(manager)
         transcript = NSTextView(frame: .zero, textContainer: container)
-        super.init(kind: .log)
+        super.init(frame: .zero)
         identifier = .init("Edit.Playdate.Log")
         logs.hasVerticalScroller = true
         logs.autohidesScrollers = true
@@ -389,22 +394,23 @@ final class PlaydateLogView: PlaydateDevicePanelView {
 
     override func layout() {
         super.layout()
+        let follow = logs.frame.isEmpty ? followWhenShown : followsOutput
         logs.frame = bounds
+        if follow && !bounds.isEmpty { transcript.scrollRangeToVisible(NSRange(location: storage.length, length: 0)) }
         placeholder.frame = NSRect(x: 10, y: max(0, bounds.maxY - 22), width: max(0, bounds.width - 20), height: 18)
     }
 
     var followsOutput: Bool {
-        logs.documentVisibleRect.maxY >= transcript.bounds.maxY - 2 && transcript.selectedRange().length == 0
+        logs.frame.isEmpty ? followWhenShown : logs.documentVisibleRect.maxY >= transcript.bounds.maxY - 2 && transcript.selectedRange().length == 0
     }
 
     func didAppend(follow: Bool) {
         placeholder.isHidden = storage.length > 0
-        if follow { transcript.scrollRangeToVisible(NSRange(location: storage.length, length: 0)) }
+        if follow && !bounds.isEmpty { transcript.scrollRangeToVisible(NSRange(location: storage.length, length: 0)) }
     }
 
     func didHide() { followWhenShown = followsOutput }
 
     func didShow() { didAppend(follow: followWhenShown) }
 
-    override func focusControls() { window?.makeFirstResponder(transcript) }
 }

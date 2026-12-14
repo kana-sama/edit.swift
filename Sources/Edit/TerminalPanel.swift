@@ -123,16 +123,24 @@ final class TerminalPanel: NSObject {
         TerminalPanelState(dock: dock, spaces: spaces.enumerated().compactMap { index, space in
             guard let layout = space.root.snapshot(contents) else { return nil }
             return TerminalSpaceState(id: space.id, name: "Space \(index + 1)", layout: layout, lastPane: space.last.id,
-                                      lastTerminal: space.lastTerminal)
+                                      lastTerminal: space.lastTerminal, expansion: space.expansion)
         }, selectedSpace: selectedSpace?.id, nextSpaceNumber: spaces.count + 1, spaceRecency: spaceRecency)
     }
 
     private func restore(_ state: TerminalPanelState) {
         for saved in state.spaces {
-            let view = restoreLayout(saved.layout)
+            // Keep a log-only space useful, but remove redundant log leaves beside a preview.
+            let preview = saved.layout.firstFrame(of: .preview) ?? saved.layout.firstFrame(of: .legacyLog)
+            guard let view = restoreLayout(saved.layout, preview: preview) else { continue }
             let space = TerminalSpace(id: saved.id, layout: view, selected: saved.lastPane)
+            if !space.frames.contains(where: { $0.id == saved.lastPane }),
+               let merged = space.frames.first(where: { $0.id == preview }) { space.last = merged }
             space.lastTerminal = saved.lastTerminal
             spaces.append(space)
+        }
+        // Content can refresh frame actions during restore, before the source space exists.
+        for saved in state.spaces where saved.expansion != nil {
+            spaces.first { $0.id == saved.id }?.expansion = saved.expansion
         }
         let ids = Set(spaces.map(\.id))
         spaceRecency = state.spaceRecency?.filter { ids.contains($0) } ?? []
@@ -141,18 +149,13 @@ final class TerminalPanel: NSObject {
         if state.mode == .playdate {
             let preview = makeFrame()
             fill(preview, with: .preview)
-            let logs = makeFrame()
-            fill(logs, with: .log)
-            let split = TerminalSplitView(frame: .zero, direction: .down)
-            split.first.display(preview)
-            split.second.display(logs)
-            let space = TerminalSpace(id: UUID(), layout: split, selected: preview.id)
+            let space = TerminalSpace(preview)
             spaces.append(space)
             select(space)
         }
     }
 
-    private func restoreLayout(_ layout: TerminalLayoutState) -> NSView {
+    private func restoreLayout(_ layout: TerminalLayoutState, preview: UUID?) -> NSView? {
         switch layout {
         case .pane(let state):
             let frame = makeFrame(id: state.id, directory: state.workingDirectory)
@@ -162,13 +165,17 @@ final class TerminalPanel: NSObject {
             }
             return frame
         case let .frame(id, kind, directory):
+            if kind == .legacyLog && id != preview { return nil }
             let frame = makeFrame(id: id, directory: directory)
             if kind != .empty { fill(frame, with: kind) }
             return frame
         case let .split(direction, fraction, first, second):
+            let a = restoreLayout(first, preview: preview)
+            let b = restoreLayout(second, preview: preview)
+            guard let a, let b else { return a ?? b }
             let split = TerminalSplitView(frame: .zero, direction: direction, firstFraction: fraction)
-            split.first.display(restoreLayout(first))
-            split.second.display(restoreLayout(second))
+            split.first.display(a)
+            split.second.display(b)
             return split
         }
     }
@@ -438,9 +445,9 @@ final class TerminalPanel: NSObject {
             guard let frame else { return }
             frame.panel?.perform(action, on: frame)
         }
-        frame.onMenu = { [weak frame] menu, visibleActions in
+        frame.onMenu = { [weak frame] menu in
             guard let frame else { return }
-            frame.panel?.populate(menu, for: frame, excluding: visibleActions)
+            frame.panel?.populate(menu, for: frame)
         }
         return frame
     }
@@ -451,16 +458,14 @@ final class TerminalPanel: NSObject {
         case .empty: frame.display(nil, kind: .empty, title: kind.title)
         case .leanInfoview: frame.display(LeanInfoviewView(model: leanInfoview), kind: kind, title: kind.title)
         case .terminal, .tests: installTerminal(in: frame, isTestOutput: kind == .tests)
-        case .preview, .log:
-            let body = playdateSession().makeView(for: kind == .preview ? .preview : .log)
-            frame.display(body, kind: kind, title: kind.title)
-            if let preview = body as? PlaydatePreviewView {
-                preview.onGameTitleChange = { [weak frame, weak preview] in
-                    guard let frame, let preview, frame.body === preview else { return }
-                    frame.updateTitle(preview.gameTitle, fullPath: preview.gamePath)
-                }
-                preview.onGameTitleChange?()
+        case .preview, .legacyLog:
+            let preview = playdateSession().makeView()
+            frame.display(preview, kind: .preview, title: preview.gameTitle)
+            preview.onGameTitleChange = { [weak frame, weak preview] in
+                guard let frame, let preview, frame.body === preview else { return }
+                frame.updateTitle(preview.gameTitle, fullPath: preview.gamePath)
             }
+            preview.onGameTitleChange?()
         }
         updatePresentedFrames()
         refreshOverview()
@@ -571,7 +576,6 @@ final class TerminalPanel: NSObject {
             }
             switch frame.kind {
             case .preview: return .preview(frame.id, playdateSession().previewRevision, PlaydatePreviewView.integerScaling)
-            case .log: return .device(frame.id, playdateSession().logRevision)
             case .leanInfoview: return .lean(frame.id, frame.leanView?.revision ?? 0)
             default: return .empty(frame.id)
             }
@@ -589,11 +593,9 @@ final class TerminalPanel: NSObject {
             case .preview:
                 let session = playdateSession()
                 return .frame(kind: .preview, title: (frame.body as? PlaydatePreviewView)?.gameTitle ?? frame.kind.title,
-                              image: session.latestFrame)
+                              lines: session.overviewLogLines, image: session.latestFrame)
             case .leanInfoview:
                 return .frame(kind: frame.kind, title: frame.kind.title, lines: frame.leanView?.previewLines ?? [])
-            case .log:
-                return .frame(kind: .log, title: frame.kind.title, lines: playdateSession().overviewLogLines)
             default:
                 return .frame(kind: frame.kind, title: frame.kind.title)
             }
@@ -617,6 +619,17 @@ final class TerminalPanel: NSObject {
     }
 
     private func refreshOverview() {
+        for space in spaces {
+            let frames = space.frames
+            if let expansion = space.expansion,
+               !spaces.contains(where: { $0.id == expansion.source && $0 !== space }) ||
+               !frames.contains(where: { $0.id == expansion.frame }) {
+                space.expansion = nil
+            }
+            for frame in frames {
+                frame.header.setExpansion(available: frames.count > 1, expanded: space.expansion?.frame == frame.id)
+            }
+        }
         guard let gallery = canvas.overview else {
             if visible { canvas.prepareOverviewWhenIdle() }
             return
@@ -903,7 +916,7 @@ final class TerminalPanel: NSObject {
         }
     }
 
-    private func populate(_ menu: NSMenu, for frame: PanelFrame, excluding visible: Set<PanelFrameAction>) {
+    private func populate(_ menu: NSMenu, for frame: PanelFrame) {
         func item(_ title: String, _ action: Selector, symbol: String? = nil) -> NSMenuItem {
             let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
             item.target = self
@@ -917,17 +930,12 @@ final class TerminalPanel: NSObject {
             entry.tag = action.rawValue
             return entry
         }
-        if !visible.contains(.splitRight), !visible.contains(.splitDown) {
-            menu.addItem(PanelFrameAction.splitRow(right: frameAction(.splitRight), down: frameAction(.splitDown)))
-        } else if !visible.contains(.splitDown) {
-            menu.addItem(frameAction(.splitDown))
+        menu.addItem(PanelFrameAction.splitRow(right: frameAction(.splitRight), down: frameAction(.splitDown)))
+        if let special = frame.header.specialMenuItem {
+            menu.addItem(special)
+            if frame.deviceView == nil { menu.addItem(.separator()) }
         }
-        if let preview = frame.body as? PlaydatePreviewView {
-            if !frame.header.showsGameButton {
-                let choose = item("Choose Game…", #selector(PlaydatePreviewView.chooseGame), symbol: "folder")
-                choose.target = preview
-                menu.addItem(choose)
-            }
+        if let preview = frame.deviceView {
             let scaling = item("Integer Scaling", #selector(togglePlaydateScaling(_:)))
             scaling.state = PlaydatePreviewView.integerScaling ? .on : .off
             menu.addItem(scaling)
@@ -947,7 +955,7 @@ final class TerminalPanel: NSObject {
             menu.addItem(.separator())
         }
         let types = NSMenu()
-        for kind in PanelFrameKind.allCases where kind != .empty {
+        for kind in PanelFrameKind.choices {
             let choice = item(kind.title, #selector(changeFrameType(_:)), symbol: kind.symbolName)
             choice.identifier = .init(kind.rawValue)
             choice.state = kind == frame.kind ? .on : .off
@@ -971,10 +979,16 @@ final class TerminalPanel: NSObject {
         destinations.addItem(item("New Space", #selector(moveToNewSpace(_:)), symbol: "plus"))
         move.submenu = destinations
         menu.addItem(move)
-        if !visible.contains(.close) {
-            menu.addItem(.separator())
-            menu.addItem(frameAction(.close))
+        if frame.header.canExpand {
+            let expand = frameAction(.expand)
+            if frame.header.expanded {
+                expand.title = "Return Frame to Previous Space"
+                expand.image = NSImage(systemSymbolName: "arrow.down.right.and.arrow.up.left", accessibilityDescription: nil)
+            }
+            menu.addItem(expand)
         }
+        menu.addItem(.separator())
+        menu.addItem(frameAction(.close))
     }
 
     @objc private func togglePlaydateScaling(_ item: NSMenuItem) {
@@ -1037,6 +1051,7 @@ final class TerminalPanel: NSObject {
         switch action {
         case .splitRight: focus(split(frame, direction: .right))
         case .splitDown: focus(split(frame, direction: .down))
+        case .expand: toggleExpansion(frame, in: space)
         case .close:
             if space.frames.count == 1 {
                 delete(space)
@@ -1051,9 +1066,61 @@ final class TerminalPanel: NSObject {
         }
     }
 
+    private func toggleExpansion(_ frame: PanelFrame, in space: TerminalSpace) {
+        cancelFrameDrag()
+        if let origin = space.expansion, origin.frame == frame.id,
+           let source = spaces.first(where: { $0.id == origin.source && $0 !== space }) {
+            let slot = source.root.enclosing(origin.sibling)
+            guard let sibling = slot.content else { return }
+            if space.frames.count > 1 {
+                detach(frame, from: space)
+            } else if let empty = origin.reusedEmptyFrame {
+                space.expansion = nil
+                space.lastTerminal = nil
+                space.last = makeFrame(id: empty, directory: origin.reusedDirectory)
+                space.root.display(space.last)
+                space.thumbnail = nil
+            } else {
+                space.root.display(nil)
+                spaces.removeAll { $0 === space }
+                spaceRecency.removeAll { $0 == space.id }
+            }
+            let split = TerminalSplitView(frame: slot.bounds, direction: origin.direction, firstFraction: origin.fraction)
+            slot.display(split)
+            split.first.display(origin.wasFirst ? frame : sibling)
+            split.second.display(origin.wasFirst ? sibling : frame)
+            split.adjustSubviews()
+            source.last = frame
+            source.thumbnail = nil
+            select(source)
+        } else {
+            guard let slot = frame.superview as? TerminalSlot, let split = slot.superview as? TerminalSplitView else { return }
+            let first = slot === split.first
+            let sibling = first ? split.second : split.first
+            let empty = spaces.first { candidate in
+                candidate !== space && candidate.root.content === candidate.last && candidate.last.kind == .empty &&
+                    candidate.expansion == nil && !spaces.contains { $0.expansion?.source == candidate.id }
+            }
+            let origin = FrameExpansion(frame: frame.id, source: space.id, sibling: sibling.frames.map(\.id),
+                                        direction: split.direction, fraction: split.firstFraction,
+                                        wasFirst: first, reusedEmptyFrame: empty?.last.id,
+                                        reusedDirectory: empty?.last.startDirectory)
+            detach(frame, from: space)
+            let destination = empty ?? TerminalSpace(frame)
+            if empty == nil { spaces.append(destination) }
+            destination.root.display(frame)
+            destination.last = frame
+            destination.expansion = origin
+            destination.thumbnail = nil
+            select(destination)
+        }
+        focus(frame)
+    }
+
     private func detach(_ frame: PanelFrame, from space: TerminalSpace) {
         cancelFrameDrag()
         space.thumbnail = nil
+        if space.expansion?.frame == frame.id { space.expansion = nil }
         if space.frames.count == 1 {
             let empty = makeFrame()
             space.root.display(empty)
@@ -1177,7 +1244,7 @@ private final class PanelFrame: PanelFrameView {
     var startDirectory: URL?
     var terminalPane: TerminalPane? { body as? TerminalPane }
     var leanView: LeanInfoviewView? { body as? LeanInfoviewView }
-    var deviceView: PlaydateDevicePanelView? { body as? PlaydateDevicePanelView }
+    var deviceView: PlaydatePreviewView? { body as? PlaydatePreviewView }
     func snapshot(_ contents: TerminalSnapshotContents) -> TerminalLayoutState {
         if let terminalPane, contents != .layout || terminalPane.restartsRunningCommand {
             return .pane(terminalPane.snapshot(includingHistory: contents == .session || contents == .leavingFolder,
@@ -1191,7 +1258,6 @@ private struct SpacePreviewRevision: Equatable {
     enum Content: Equatable {
         case terminal(UUID, String, Int, CGFloat, Double)
         case preview(UUID, UInt64, Bool)
-        case device(UUID, UInt64)
         case lean(UUID, Int)
         case empty(UUID)
     }
@@ -1209,6 +1275,7 @@ private final class TerminalSpace {
     let root = TerminalSlot()
     var last: PanelFrame
     var lastTerminal: UUID?
+    var expansion: FrameExpansion?
     var frames: [PanelFrame] { root.frames }
 
     var leanFrame: PanelFrame? { frames.first { $0.kind == .leanInfoview } }
@@ -1292,6 +1359,19 @@ private final class TerminalSlot: NSView {
         return split?.previewLayout(for: leaf)
     }
 
+    // Find the surviving sibling subtree even if the owner has rearranged the source.
+    func enclosing(_ ids: [UUID]) -> TerminalSlot {
+        let surviving = Set(frames.map(\.id)).intersection(ids)
+        guard !surviving.isEmpty else { return self }
+        var slot = self
+        while let split = slot.split {
+            let left = surviving.intersection(split.first.frames.map(\.id))
+            if !left.isEmpty && left != surviving { break }
+            slot = left.isEmpty ? split.second : split.first
+        }
+        return slot
+    }
+
     func removePane() {
         display(nil)
         guard let split = superview as? TerminalSplitView, let parent = split.superview as? TerminalSlot else { return }
@@ -1306,8 +1386,8 @@ private final class TerminalSlot: NSView {
 private final class TerminalSplitView: NSSplitView, NSSplitViewDelegate {
     let first = TerminalSlot()
     let second = TerminalSlot()
-    private let direction: TerminalSplitDirection
-    private var firstFraction: CGFloat
+    let direction: TerminalSplitDirection
+    private(set) var firstFraction: CGFloat
     private var minimumLength: CGFloat { isVertical ? 72 : 32 }
     private enum FixedSide {
         case first(CGFloat), second(CGFloat)

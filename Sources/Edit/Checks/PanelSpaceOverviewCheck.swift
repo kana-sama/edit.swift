@@ -22,10 +22,10 @@ enum PanelSpaceOverviewCheck {
                          CGRect(x: 45, y: 27, width: 3, height: 3)])
             guard let image = bitmap.makeImage() else { throw Failure("Read the sample LCD pixels.") }
             return PanelSpacePreview(id: ids[0], layout: .split(direction: .right, firstFraction: 0.36,
-                first: .frame(kind: .preview, title: "Pong", image: image),
+                first: .frame(kind: .preview, title: "Pong", lines: ["Game started"], image: image),
                 second: .split(direction: .down, firstFraction: 0.62,
                                first: .frame(kind: .terminal, title: "make", lines: ["Compiling game.c", "Linking Pong.pdx"]),
-                               second: .frame(kind: .log, title: "Playdate Log", lines: ["Game started"]))))
+                               second: .frame(kind: .tests, title: "Tests", lines: ["Tests passed"]))))
         }
         var spaces = try [device(),
                           PanelSpacePreview(id: ids[1], layout: .frame(kind: .terminal, title: "edit.swift", lines: ["$ jj status", "Working copy is clean"])),

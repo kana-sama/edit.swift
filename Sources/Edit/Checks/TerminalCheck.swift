@@ -59,6 +59,7 @@ enum TerminalCheck {
         try expect(document.handleTerminalKey(toggle) && window.firstResponder === terminal,
                    "recover the same terminal when reopening")
 
+        window.showPanelControlFocusForCheck = true
         let rightPanel = panel
         let controller = try panelController(in: rightPanel)
         try PanelFramePresentationCheck.run(in: document, responder: terminal)
@@ -79,6 +80,7 @@ enum TerminalCheck {
         try checkSharedDivider(outer)
         try checkSharedDivider(inner)
         try checkFocusedHeaders(in: document, terminals: [terminal, right, below])
+        window.showPanelControlFocusForCheck = false
         try checkSharedDivider(outer)
         try checkSharedDivider(inner)
         try PanelFramePresentationCheck.checkResize(in: document, outer: outer, inner: inner, responder: below)
@@ -932,6 +934,11 @@ enum TerminalCheck {
                 let difference = PanelFramePresentationCheck.distance(color, resting[index])
                 try expect(index == focused ? difference > 0.1 : difference < 0.05,
                            "emphasize only the focused frame's header")
+                let red = try PanelFramePresentationCheck.headerColor(of: pane, button: "Edit.Panel.FrameClose")
+                let green = try PanelFramePresentationCheck.headerColor(of: pane, button: "Edit.Panel.FrameExpand")
+                try expect(index == focused ? red.redComponent > red.greenComponent + 0.3 && green.greenComponent > green.redComponent + 0.3
+                           : PanelFramePresentationCheck.distance(red, green) < 0.05,
+                           "color the two traffic lights only in the focused terminal")
             }
             try expect(terminals.map { windowPosition(of: $0) } == frames &&
                        terminals.map { $0.terminalInputStateSnapshot()?.dimensions } == grids,
@@ -1221,25 +1228,32 @@ enum TerminalCheck {
                    "show the original terminal with its transcript in the other space")
         let frame = try require(PanelFrameView.containing(shell), "find the moved terminal frame")
         let header = frame.header
-        let icon = try require(header.subviews.compactMap { $0 as? NSImageView }.first, "find the frame's type icon")
-        let pixels = try require(icon.image?.tiffRepresentation, "render the terminal symbol")
+        let icon = try require(view("Edit.Panel.FrameMenu", in: header) as? NSButton, "find the frame type button")
+        let close = try require(view("Edit.Panel.FrameClose", in: header) as? NSButton, "find the direct close button")
+        let expand = try require(view("Edit.Panel.FrameExpand", in: header) as? NSButton, "find the expand button")
+        let split = try require(PanelSessionCheck.find("Edit.Panel.FrameSplitRight", in: header) as? NSButton, "find the split button")
+        let pin = header.commandPin.frame
+        try expect(close.frame.maxX <= expand.frame.minX && expand.frame.maxX <= icon.frame.minX &&
+                   split.isHidden && !expand.isEnabled, "put traffic lights before the type, with a single frame already expanded")
         let position = NSPoint(x: icon.bounds.midX, y: icon.bounds.midY)
         let hover = try require(NSEvent.enterExitEvent(with: .mouseEntered, location: icon.convert(position, to: nil),
             modifierFlags: [], timestamp: 0, windowNumber: document.window.windowNumber, context: nil,
             eventNumber: 0, trackingNumber: 0, userData: nil), "enter the frame header")
         header.mouseEntered(with: hover)
-        try expect(!icon.isHidden && icon.image?.tiffRepresentation == pixels &&
-                   header.hitTest(icon.convert(position, to: header.superview)) === header,
-                   "keep the terminal icon visible and draggable while the pointer is over it")
-        let overflow = try actions(in: frame)
-        let promoted = ["Split Right", "Split Down", "Close Frame"]
-        try expect(promoted.allSatisfy { PanelSessionCheck.menuCommand($0, in: overflow) == nil },
-                   "keep direct header actions out of the wide frame's overflow")
+        try expect(!icon.isHidden && icon.image != nil && header.hitTest(icon.convert(position, to: header.superview)) === icon &&
+                   !split.isHidden && split.frame.maxX <= pin.minX && pin == header.commandPin.frame,
+                   "reveal split controls without moving the type or shell action")
+        let promoted = ["Split Right", "Split Down", "Restart Running Command on Reopen", "Close Frame"]
+        document.focusContent()
+        let priorFocus = document.window.firstResponder
         let click = try require(NSEvent.mouseEvent(with: .rightMouseDown, location: hover.locationInWindow,
             modifierFlags: [], timestamp: 0, windowNumber: document.window.windowNumber, context: nil,
             eventNumber: 0, clickCount: 1, pressure: 1), "secondary-click the frame title")
         let context = try require(header.menu(for: click), "find the frame context menu")
         context.delegate?.menuNeedsUpdate?(context)
+        try expect(document.window.firstResponder === priorFocus && icon.menu === context &&
+                   context.item(withTitle: "Frame Type")?.submenu?.item(withTitle: "Playdate Log") == nil,
+                   "open the same complete menu without stealing keyboard focus or offering a separate log")
         let row = try require(context.item(withTitle: "Split Frame")?.submenu, "show a native inline split row")
         try expect(row.presentationStyle == .palette && row.items.map(\.title) == ["Split Right", "Split Down"] &&
                    row.items.allSatisfy { $0.image != nil && $0.toolTip == $0.title }, "show both split directions as labeled symbols")
@@ -1253,28 +1267,45 @@ enum TerminalCheck {
         inspectorSplit.splitView.setPosition(inspectorSplit.splitView.bounds.width - 600, ofDividerAt: inspectorSplit.splitViewItems.count - 2)
         document.window.layoutIfNeeded()
         let originalSplit = outer.arrangedSubviews[0].frame.maxX
-        let close = try require(view("Edit.Panel.FrameClose", in: header) as? NSButton, "find the direct close button")
-        try expect(document.window.makeFirstResponder(close), "focus a visible header control")
-        for (position, expected) in [(CGFloat(72), promoted), (175, ["Split Right", "Split Down"]),
-                                     (200, ["Split Down"]), (originalSplit, [])] {
+        try expect(expand.isEnabled && document.window.makeFirstResponder(expand), "focus the expand button in a split")
+        for position in [CGFloat(72), 175, 200, originalSplit] {
             outer.setPosition(position, ofDividerAt: 0)
             document.window.layoutIfNeeded()
             let menu = try actions(in: header)
-            try expect(!header.commandPin.isHidden && header.bounds.contains(header.commandPin.frame),
-                       "keep the command pin directly accessible in a narrow shell frame")
-            let hidden = promoted.filter { PanelSessionCheck.menuCommand($0, in: menu) != nil }
-            try expect(hidden == expected,
-                       "move only the actions that cannot fit into the overflow at \(position) points")
-            if hidden == promoted {
-                try expect(document.window.firstResponder === view("Edit.Panel.FrameMenu", in: header),
-                           "keep keyboard access to an action when its button disappears")
+            try expect(!header.commandPin.isHidden && header.bounds.contains(header.commandPin.frame) &&
+                       !icon.isHidden && !icon.frame.intersects(header.commandPin.frame) && !icon.frame.intersects(close.frame),
+                       "keep type menu, close and command pin accessible in a narrow shell frame")
+            try expect(promoted.allSatisfy { PanelSessionCheck.menuCommand($0, in: menu) != nil } &&
+                       menu.item(withTitle: "Expand Frame") != nil, "keep all actions in the menu at every width")
+            if position == 72 {
+                try expect(expand.isHidden && document.window.firstResponder === icon,
+                           "move keyboard focus to the type menu if the green button no longer fits")
             }
         }
+        let controller = try panelController(in: host)
+        let beforeExpansion = controller.snapshot(.layout)
+        shell.feed(text: "\r\nExpandMarker\r\n")
+        let pid = shell.process.shellPid
+        try activate(expand)
+        document.window.layoutIfNeeded()
+        let expanded = controller.snapshot(.layout)
+        try expect(expanded.spaces.count == 2 && expanded.selectedSpace == beforeExpansion.spaces[0].id,
+                   "reuse the original empty space when expanding")
+        try expect(shell.window === document.window && right.window == nil && header.expanded &&
+                   shell.process.shellPid == pid && containsText("ExpandMarker", in: shell),
+                   "keep the same live shell and output in the expanded frame")
+        try activate(expand)
+        let returned = controller.snapshot(.layout)
+        try expect(returned.spaces.map(\.layout) == beforeExpansion.spaces.map(\.layout) &&
+                   returned.selectedSpace == beforeExpansion.selectedSpace && right.window === document.window &&
+                   document.window.firstResponder === shell && !header.expanded, "restore the split and the original empty space")
+        let restoredSplit = try require(view("Edit.Terminal.Split", in: host) as? NSSplitView, "find the restored split")
         right.focusChooser()
+        header.mouseEntered(with: hover)
         try press("Edit.Panel.FrameSplitDown", in: header)
         document.window.layoutIfNeeded()
         let lower = try require(PanelFrameView.containing(document.window.firstResponder), "focus the new lower frame")
-        try expect(right.isDescendant(of: outer.arrangedSubviews[1]) && lower.isDescendant(of: outer.arrangedSubviews[0]),
+        try expect(right.isDescendant(of: restoredSplit.arrangedSubviews[1]) && lower.isDescendant(of: restoredSplit.arrangedSubviews[0]),
                    "split the clicked terminal even while its right sibling is focused")
         right.focusChooser()
         try press("Edit.Panel.FrameClose", in: lower.header)

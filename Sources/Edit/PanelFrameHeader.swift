@@ -1,13 +1,13 @@
 import AppKit
 
-enum PanelFrameAction: Int, CaseIterable {
-    // The raw value is the number of free button slots needed to show this action.
-    case splitRight = 2, splitDown = 3, close = 1
+enum PanelFrameAction: Int {
+    case splitRight, splitDown, close, expand
 
     var presentation: (title: String, symbol: String, identifier: String) {
         switch self {
         case .splitRight: ("Split Right", "rectangle.split.2x1", "Edit.Panel.FrameSplitRight")
         case .splitDown: ("Split Down", "rectangle.split.1x2", "Edit.Panel.FrameSplitDown")
+        case .expand: ("Expand Frame", "arrow.up.left.and.arrow.down.right", "Edit.Panel.FrameExpand")
         case .close: ("Close Frame", "xmark", "Edit.Panel.FrameClose")
         }
     }
@@ -43,23 +43,47 @@ final class PanelFrameHeader: NSView, PanelFocusRingHost, NSDraggingSource, NSMe
         let focused = previewFocus ?? (isFocused || focusHolds > 0)
         guard focused != showsFocus else { return }
         showsFocus = focused
-        let color: NSColor = showsFocus ? .labelColor : .secondaryLabelColor
-        icon.contentTintColor = color
-        title.textColor = color
+        updateAppearance()
+    }
+
+    private func updateAppearance() {
+        let preview = kind == .preview
+        let filled = showsFocus && (preview || kind == .terminal)
+        options.image = NSImage(systemSymbolName: kind.symbolName + (filled ? ".fill" : ""), accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(pointSize: 13, weight: .medium))
+        options.contentTintColor = preview ? .labelColor : (showsFocus ? .controlAccentColor : .secondaryLabelColor)
+        title.textColor = preview || showsFocus ? .labelColor : .labelColor.withAlphaComponent(0.7)
+        close.needsDisplay = true
+        expand.needsDisplay = true
         needsDisplay = true
     }
 
-    private let icon = NSImageView()
     private let title = NSTextField(labelWithString: "")
-    private let options = NSButton()
+    private let options = TypeButton()
+    private let close = Light()
+    private let expand = Light()
+    private let splitRight = NSButton()
+    private let splitDown = NSButton()
     private let chooseGame = NSButton()
     private let rerun = NSButton()
     let commandPin = NSButton()
     private static let commandPinTitle = "Restart Running Command on Reopen"
-    private let buttons = PanelFrameAction.allCases.map { (action: $0, button: NSButton()) }
     private let focusRing = PanelFocusRing()
-    private static let buttonWidth: CGFloat = 24
-    private static let trailingInset: CGFloat = 2
+    private var hovered = false
+    private var overLights = false
+    private(set) var expanded = false
+    var canExpand: Bool { expand.isEnabled }
+
+    func setExpansion(available: Bool, expanded: Bool) {
+        guard self.expanded != expanded || expand.isEnabled != (available || expanded) else { return }
+        self.expanded = expanded
+        expand.isEnabled = available || expanded
+        let name = expanded ? "Return Frame to Previous Space" : PanelFrameAction.expand.presentation.title
+        expand.toolTip = name
+        expand.setAccessibilityLabel(name)
+        expand.needsDisplay = true
+    }
+
     private var kind: PanelFrameKind = .empty
     private var down: NSEvent?
     private weak var dragOrigin: TerminalPanel?
@@ -68,15 +92,21 @@ final class PanelFrameHeader: NSView, PanelFocusRingHost, NSDraggingSource, NSMe
         super.init(frame: frame)
         identifier = .init("Edit.Panel.FrameHeader")
         wantsLayer = true
-        icon.imageScaling = .scaleNone
-        icon.contentTintColor = .secondaryLabelColor
-        icon.setAccessibilityElement(false)
-        addSubview(icon)
-        title.font = .systemFont(ofSize: NSFont.smallSystemFontSize, weight: .medium)
+        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .mouseMoved, .activeInKeyWindow, .inVisibleRect],
+                                       owner: self))
+        title.font = .systemFont(ofSize: 13, weight: .semibold)
         title.lineBreakMode = .byTruncatingTail
         title.textColor = .secondaryLabelColor
         title.setAccessibilityElement(false)
         addSubview(title)
+        for (action, button) in [(PanelFrameAction.close, close), (.expand, expand), (.splitRight, splitRight), (.splitDown, splitDown)] {
+            let item = action.presentation
+            configure(button, title: item.title, symbol: item.symbol, identifier: item.identifier, action: #selector(performAction(_:)))
+            button.tag = action.rawValue
+        }
+        configure(options, title: "Frame Actions", symbol: kind.symbolName, identifier: "Edit.Panel.FrameMenu", action: #selector(showMenu))
+        options.menu = NSMenu()
+        options.menu?.delegate = self
         configure(chooseGame, title: "Choose Playdate Game…", symbol: "folder", identifier: "Edit.Playdate.ChooseGame", action: #selector(browseGame))
         chooseGame.isHidden = true
         configure(rerun, title: "Rerun Last Test", symbol: "arrow.clockwise", identifier: "Edit.Tests.Rerun", action: #selector(rerunLast))
@@ -88,14 +118,7 @@ final class PanelFrameHeader: NSView, PanelFocusRingHost, NSDraggingSource, NSMe
         commandPin.alternateImage = NSImage(systemSymbolName: "pin.fill", accessibilityDescription: nil)?
             .withSymbolConfiguration(.init(pointSize: 12, weight: .regular).applying(.init(paletteColors: [.controlAccentColor])))
         commandPin.isHidden = true
-        for (action, button) in buttons {
-            let item = action.presentation
-            configure(button, title: item.title, symbol: item.symbol, identifier: item.identifier, action: #selector(performAction(_:)))
-            button.tag = action.rawValue
-        }
-        configure(options, title: "Frame Actions", symbol: "ellipsis.circle", identifier: "Edit.Panel.FrameMenu", action: #selector(showMenu))
-        options.menu = NSMenu()
-        options.menu?.delegate = self
+        updateAppearance()
     }
 
     required init?(coder: NSCoder) { nil }
@@ -118,28 +141,53 @@ final class PanelFrameHeader: NSView, PanelFocusRingHost, NSDraggingSource, NSMe
     }
 
     func update(kind: PanelFrameKind, title: String, fullPath: String?) {
-        if self.kind != kind || icon.image == nil {
+        if self.kind != kind {
             self.kind = kind
+            for button in [chooseGame, rerun, commandPin] { button.isHidden = button !== special }
             appearance = kind == .preview ? NSAppearance(named: .aqua) : nil
             self.title.lineBreakMode = kind == .preview ? .byTruncatingMiddle : .byTruncatingTail
-            icon.image = NSImage(systemSymbolName: kind.symbolName, accessibilityDescription: nil)?
-                .withSymbolConfiguration(.init(pointSize: 11, weight: .medium))
-            needsDisplay = true
+            updateAppearance()
             needsLayout = true
         }
         if self.title.stringValue != title { self.title.stringValue = title }
         toolTip = "\(fullPath ?? title) — Drag to move frame"
     }
 
-    func setTitleHidden(_ hidden: Bool) {
-        icon.isHidden = hidden
-        title.isHidden = hidden || bounds.width < 86
+    private var special: NSButton? {
+        switch kind {
+        case .terminal: commandPin
+        case .tests: rerun
+        case .preview: chooseGame
+        default: nil
+        }
     }
 
-    var showsGameButton: Bool { kind == .preview && bounds.width >= Self.trailingInset + 2 * Self.buttonWidth }
+    var specialMenuItem: NSMenuItem? {
+        guard let button = special, let label = button.accessibilityLabel() else { return nil }
+        let item = NSMenuItem(title: button === chooseGame ? "Choose Game…" : label,
+                              action: button.isEnabled ? button.action : nil, keyEquivalent: "")
+        item.target = button.target
+        item.image = button.image
+        item.isEnabled = button.isEnabled
+        if button === commandPin { item.state = button.state }
+        return item
+    }
 
-    private var fixedButtonsWidth: CGFloat {
-        Self.buttonWidth * (showsGameButton || kind == .tests || kind == .terminal ? 2 : 1)
+    private var compact: Bool { bounds.width < 110 }
+    private var showsSplits: Bool {
+        (hovered || window?.firstResponder === splitRight || window?.firstResponder === splitDown) && bounds.width >= 218
+    }
+    private var actionsStart: CGFloat {
+        bounds.width - (compact ? 0 : 6) - (special == nil ? 0 : compact ? 24 : 26)
+    }
+
+    var chooserArea: NSRect {
+        let start: CGFloat = compact ? 48 : 79
+        return NSRect(x: start, y: 0, width: max(0, actionsStart - start - (bounds.width >= 218 ? 52 : 0)), height: bounds.height)
+    }
+
+    func setTitleHidden(_ hidden: Bool) {
+        title.isHidden = hidden || compact
     }
 
     func setCommandPin(pinned: Bool, available: Bool) {
@@ -157,48 +205,52 @@ final class PanelFrameHeader: NSView, PanelFocusRingHost, NSDraggingSource, NSMe
         rerun.isEnabled = enabled
     }
 
-    private var availableSlots: Int {
-        // Reserve the leading part for the type, title and drag target. In a shallow
-        // empty frame the same space holds the content chooser.
-        let space = max(0, bounds.width - Self.trailingInset - fixedButtonsWidth - 88)
-        return Int(min(CGFloat(buttons.count), space / Self.buttonWidth))
-    }
-
-    var leadingWidth: CGFloat {
-        max(0, bounds.width - Self.trailingInset - fixedButtonsWidth - Self.buttonWidth * CGFloat(availableSlots))
-    }
-
     override func layout() {
         super.layout()
-        defer { refreshFocusRing() }
-        let slots = availableSlots
-        var x = leadingWidth
-        chooseGame.isHidden = !showsGameButton
-        rerun.isHidden = kind != .tests
-        commandPin.isHidden = kind != .terminal
-        for button in [chooseGame, rerun, commandPin] where !button.isHidden {
-            button.frame = NSRect(x: x, y: 0, width: Self.buttonWidth, height: bounds.height)
-            x += Self.buttonWidth
+        let height = bounds.height
+        let step: CGFloat = compact ? 24 : 26
+        let start = actionsStart
+        let splits = showsSplits
+        let iconX: CGFloat = compact ? 24 : 52
+        options.frame = NSRect(x: iconX, y: 0, width: step, height: height)
+        let titleEnd = start - (splits ? 52 : 0)
+        title.frame = NSRect(x: options.frame.maxX + 1, y: floor((height - 17) / 2),
+                             width: max(0, titleEnd - options.frame.maxX - 4), height: 17)
+        close.frame = NSRect(x: compact ? 0 : 9.5, y: 0, width: compact ? 24 : 20, height: height)
+        expand.frame = NSRect(x: close.frame.maxX, y: 0, width: 20, height: height)
+        for (button, hide) in [(expand, compact), (splitRight, !splits), (splitDown, !splits)] {
+            if hide, window?.firstResponder === button { window?.makeFirstResponder(options) }
+            button.isHidden = hide
         }
-        for (action, button) in buttons {
-            let hidden = action.rawValue > slots
-            if button.isHidden != hidden {
-                if hidden, window?.firstResponder === button { window?.makeFirstResponder(options) }
-                button.isHidden = hidden
-            }
-            if !hidden {
-                button.frame = NSRect(x: x, y: 0, width: Self.buttonWidth, height: bounds.height)
-                x += Self.buttonWidth
-            }
+        splitRight.frame = NSRect(x: start - 52, y: 0, width: 26, height: height)
+        splitDown.frame = NSRect(x: start - 26, y: 0, width: 26, height: height)
+        special?.frame = NSRect(x: start, y: 0, width: step, height: height)
+        refreshFocusRing()
+        needsDisplay = true
+    }
+
+    override func mouseEntered(with event: NSEvent) { updateHover(event) }
+    override func mouseMoved(with event: NSEvent) { updateHover(event) }
+    override func mouseExited(with event: NSEvent) { updateHover(nil) }
+
+    private func updateHover(_ event: NSEvent?) {
+        if hovered != (event != nil) {
+            hovered = event != nil
+            needsLayout = true
+            layoutSubtreeIfNeeded()
         }
-        options.frame = NSRect(x: x, y: 0, width: min(Self.buttonWidth, bounds.width), height: bounds.height)
-        // Draw the unscaled symbol on the same optical center as the native button glyphs.
-        icon.frame = NSRect(x: 3, y: 0.5, width: min(22, max(0, leadingWidth - 3)), height: bounds.height)
-        title.frame = NSRect(x: 24, y: floor((bounds.height - 16) / 2), width: max(0, leadingWidth - 26), height: 16)
+        let point = event.map { convert($0.locationInWindow, from: nil) }
+        let inside = point.map { close.frame.contains($0) || (!expand.isHidden && expand.frame.contains($0)) } ?? false
+        if overLights != inside {
+            overLights = inside
+            close.needsDisplay = true
+            expand.needsDisplay = true
+        }
     }
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
+        if window == nil { updateHover(nil) }
         refreshFocusRing()
     }
 
@@ -208,6 +260,9 @@ final class PanelFrameHeader: NSView, PanelFocusRingHost, NSDraggingSource, NSMe
     }
 
     func refreshFocusRing() {
+        close.needsDisplay = true
+        expand.needsDisplay = true
+        if splitRight.isHidden == showsSplits { needsLayout = true }
         let button = PanelFocusRing.focusedView(in: window) as? NSButton
         let rect = button?.superview === self ? button?.frame.insetBy(dx: 2, dy: 2) : nil
         focusRing.update(in: self, rect: rect, radius: 5)
@@ -219,7 +274,7 @@ final class PanelFrameHeader: NSView, PanelFocusRingHost, NSDraggingSource, NSMe
 
     override func hitTest(_ point: NSPoint) -> NSView? {
         let hit = super.hitTest(point)
-        return hit === title || hit === icon ? self : hit
+        return hit === title ? self : hit
     }
 
     @objc private func performAction(_ sender: NSButton) {
@@ -234,28 +289,80 @@ final class PanelFrameHeader: NSView, PanelFocusRingHost, NSDraggingSource, NSMe
     @objc private func toggleCommandRestoration() { (owner?.body as? TerminalPane)?.toggleCommandRestoration() }
 
     override func draw(_ dirtyRect: NSRect) {
-        NSColor.labelColor.withAlphaComponent(showsFocus ? 0.17 : 0.035).setFill()
-        bounds.fill()
-        NSColor.separatorColor.setFill()
-        NSRect(x: 0, y: 0, width: bounds.width, height: 1 / (window?.backingScaleFactor ?? 1)).fill()
+        let preview = kind == .preview
+        if preview {
+            PlaydatePreviewView.caseColor.setFill()
+            bounds.fill()
+        }
+        if showsFocus {
+            let tint = preview ? NSColor.black : .controlAccentColor
+            let dark = effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+            tint.withAlphaComponent(dark ? 0.19 : 0.14).setFill()
+            NSBezierPath(roundedRect: bounds.insetBy(dx: 6, dy: 3), xRadius: 8, yRadius: 8).fill()
+        }
+        if !splitDown.isHidden, special != nil {
+            NSColor.separatorColor.setFill()
+            NSRect(x: actionsStart, y: bounds.midY - 6, width: 1 / (window?.backingScaleFactor ?? 1), height: 12).fill()
+        }
     }
 
     @objc private func showMenu() {
-        owner?.onFocus?()
-        options.menu?.popUp(positioning: nil, at: NSPoint(x: options.bounds.minX, y: options.bounds.minY), in: options)
+        options.menu?.popUp(positioning: nil, at: .zero, in: options)
     }
 
-    override func menu(for event: NSEvent) -> NSMenu? {
-        owner?.onFocus?()
-        let menu = NSMenu()
-        menu.delegate = self
-        return menu
-    }
+    override func menu(for event: NSEvent) -> NSMenu? { options.menu }
 
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
-        let visible = menu === options.menu ? Set(buttons.compactMap { $0.button.isHidden ? nil : $0.action }) : []
-        owner?.onMenu?(menu, visible)
+        owner?.onMenu?(menu)
+    }
+
+    // Keep the type symbol keyboard-accessible and let a drag start anywhere on it.
+    private final class TypeButton: NSButton {
+        override func mouseDown(with event: NSEvent) { superview?.mouseDown(with: event) }
+        override func mouseDragged(with event: NSEvent) { superview?.mouseDragged(with: event) }
+        override func mouseUp(with event: NSEvent) { superview?.mouseUp(with: event) }
+    }
+
+    private final class Light: NSButton {
+        override func draw(_ dirtyRect: NSRect) {
+            guard let header = superview as? PanelFrameHeader else { return }
+            let isClose = self === header.close
+            let active = (window as? EditorDocumentWindow)?.showsPanelControlFocus ?? (window?.isKeyWindow == true)
+            let colored = isEnabled && header.isFocused && header.showsFocus && active
+            let tint: NSColor = colored ? (isClose ? .systemRed : .systemGreen) : .labelColor
+            let hover = header.overLights && isEnabled
+            let circle = NSBezierPath(ovalIn: NSRect(x: bounds.midX - 6.25, y: bounds.midY - 6.25, width: 12.5, height: 12.5))
+            tint.withAlphaComponent(colored ? 1 : hover ? 0.32 : 0.19).setFill()
+            circle.fill()
+            NSColor.black.withAlphaComponent(isHighlighted ? 0.26 : 0.12).setStroke()
+            circle.lineWidth = 0.5
+            circle.stroke()
+            if isHighlighted {
+                NSColor.black.withAlphaComponent(0.18).setFill()
+                circle.fill()
+            }
+            guard hover else { return }
+            let path = NSBezierPath()
+            for sign: CGFloat in [-1, 1] {
+                let x = bounds.midX, y = bounds.midY
+                if isClose {
+                    path.move(to: NSPoint(x: x - 2.6, y: y - 2.6 * sign))
+                    path.line(to: NSPoint(x: x + 2.6, y: y + 2.6 * sign))
+                } else {
+                    let a = (header.expanded ? 0.5 : 3) * sign
+                    let b = (header.expanded ? 4 : -1) * sign
+                    path.move(to: NSPoint(x: x + a, y: y - a))
+                    path.line(to: NSPoint(x: x + b, y: y - a))
+                    path.line(to: NSPoint(x: x + a, y: y - b))
+                    path.close()
+                }
+            }
+            (colored ? NSColor.black.withAlphaComponent(0.62) : .labelColor).set()
+            path.lineWidth = 1.2
+            path.lineCapStyle = .round
+            if isClose { path.stroke() } else { path.fill() }
+        }
     }
 
     override func mouseDown(with event: NSEvent) {
@@ -263,8 +370,13 @@ final class PanelFrameHeader: NSView, PanelFocusRingHost, NSDraggingSource, NSMe
     }
 
     override func mouseUp(with event: NSEvent) {
-        if down != nil { owner?.onFocus?() }
-        down = nil
+        guard let down else { return }
+        self.down = nil
+        if options.frame.contains(convert(down.locationInWindow, from: nil)) {
+            if options.frame.contains(convert(event.locationInWindow, from: nil)) { showMenu() }
+        } else {
+            owner?.onFocus?()
+        }
     }
 
     override func mouseDragged(with event: NSEvent) {

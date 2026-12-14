@@ -54,24 +54,43 @@ struct PanelSpacePreview {
             NSGraphicsContext.saveGraphicsState()
             defer { NSGraphicsContext.restoreGraphicsState() }
             NSBezierPath(rect: rect).addClip()
-            if kind == .preview {
-                PlaydatePreviewView.caseColor.setFill()
-                rect.fill()
-            }
             let ink: NSColor = switch kind {
             case .empty: .secondaryLabelColor
-            case .preview: .black.withAlphaComponent(0.75)
-            case .log: .systemTeal
+            case .preview, .legacyLog: .black.withAlphaComponent(0.75)
             case .tests: .systemPurple
             case .leanInfoview: .systemBlue
             case .terminal: .labelColor
             }
 
             let inside = rect.insetBy(dx: 4, dy: 3)
+            let hasBody = (!lines.isEmpty || kind == .preview) && inside.height >= 26 && inside.width >= 28
+            var body = NSRect(x: inside.minX, y: inside.minY + 14, width: inside.width, height: inside.height - 14)
+            if kind == .preview {
+                // Fit the LCD first, just as the live preview does.
+                let height = min(body.height, (body.width - 4) * 0.6 + 4)
+                let console = hasBody && body.height - height >= 14 ? body.height - height : 0
+                PlaydatePreviewView.caseColor.setFill()
+                rect.divided(atDistance: console, from: .maxYEdge).remainder.fill()
+                if hasBody {
+                    let screen = body.divided(atDistance: body.height - console, from: .minYEdge)
+                    let box = aspectFit(NSSize(width: 400, height: 240), inside: screen.slice.insetBy(dx: 2, dy: 2))
+                    PlaydatePreviewView.bezelColor.setFill()
+                    NSBezierPath(roundedRect: box.insetBy(dx: -2, dy: -2), xRadius: 2, yRadius: 2).fill()
+                    if let image {
+                        NSGraphicsContext.current?.imageInterpolation = .none
+                        NSImage(cgImage: image, size: box.size).draw(in: box, from: .zero, operation: .sourceOver,
+                                                                   fraction: 1, respectFlipped: true, hints: nil)
+                    } else {
+                        PlaydatePreviewView.lcdColor.setFill()
+                        box.fill()
+                    }
+                    body = screen.remainder.offsetBy(dx: 0, dy: 4)
+                    body.size.height = max(0, body.height - 4)
+                }
+            }
             guard inside.width >= 6, inside.height >= 6 else { return }
             let symbol = NSImage(systemSymbolName: kind.symbolName, accessibilityDescription: nil)?
                 .withSymbolConfiguration(.init(paletteColors: [ink]))
-            let hasBody = (!lines.isEmpty || image != nil) && inside.height >= 26 && inside.width >= 28
             let showTitle = inside.width >= 32 && inside.height >= 12
             let iconSize = min(hasBody ? 10 : 15, inside.height, inside.width)
             var iconBox = NSRect(x: inside.midX - iconSize / 2, y: inside.midY - iconSize / 2,
@@ -99,29 +118,15 @@ struct PanelSpacePreview {
                     .foregroundColor: kind == .preview || kind == .empty ? ink : NSColor.labelColor, .paragraphStyle: paragraph,
                 ])
             }
-            guard hasBody else { return }
-            let body = NSRect(x: inside.minX, y: inside.minY + 14, width: inside.width, height: inside.height - 14)
-            if let image {
-                let preview = NSImage(cgImage: image, size: NSSize(width: image.width, height: image.height))
-                let bezelWidth: CGFloat = kind == .preview ? 2 : 0
-                let box = aspectFit(preview.size, inside: body.insetBy(dx: bezelWidth, dy: bezelWidth))
-                if kind == .preview {
-                    PlaydatePreviewView.bezelColor.setFill()
-                    let bezel = box.insetBy(dx: -bezelWidth, dy: -bezelWidth)
-                    NSBezierPath(roundedRect: bezel, xRadius: bezelWidth, yRadius: bezelWidth).fill()
-                }
-                NSGraphicsContext.current?.imageInterpolation = .none
-                preview.draw(in: box, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
-            } else {
-                let font = MonospaceFont.regular.at(8)
-                paragraph.alignment = .left
-                let attributes: [NSAttributedString.Key: Any] = [
-                    .font: font, .foregroundColor: NSColor.secondaryLabelColor, .paragraphStyle: paragraph,
-                ]
-                for (index, line) in lines.suffix(max(0, Int(body.height / 10))).enumerated() {
-                    let box = NSRect(x: body.minX, y: body.minY + CGFloat(index) * 10, width: body.width, height: 11)
-                    (line as NSString).draw(in: box, withAttributes: attributes)
-                }
+            guard hasBody, !lines.isEmpty else { return }
+            let font = MonospaceFont.regular.at(8)
+            paragraph.alignment = .left
+            let attributes: [NSAttributedString.Key: Any] = [
+                .font: font, .foregroundColor: NSColor.secondaryLabelColor, .paragraphStyle: paragraph,
+            ]
+            for (index, line) in lines.suffix(max(0, Int(body.height / 10))).enumerated() {
+                let box = NSRect(x: body.minX, y: body.minY + CGFloat(index) * 10, width: body.width, height: 11)
+                (line as NSString).draw(in: box, withAttributes: attributes)
             }
         }
     }

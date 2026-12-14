@@ -201,11 +201,15 @@ enum PanelFramePresentationCheck {
         }
     }
 
-    static func headerColor(of frame: PanelFrameView) throws -> NSColor {
+    static func headerColor(of frame: PanelFrameView, button: String? = nil) throws -> NSColor {
         let header = frame.header
-        // The center can move onto a toolbar button as the title yields room during resize.
-        let rect = NSRect(x: header.bounds.minX + 1, y: header.bounds.midY, width: 1, height: 1)
-        guard header.bounds.contains(rect), !header.subviews.contains(where: { !$0.isHidden && $0.frame.intersects(rect) }) else {
+        var rect = NSRect(x: header.bounds.minX + 8, y: header.bounds.midY, width: 1, height: 1)
+        if let button {
+            guard let light = header.subviews.first(where: { $0.identifier?.rawValue == button && !$0.isHidden }) else {
+                throw Failure("Find the visible traffic light.")
+            }
+            rect.origin.x = light.frame.midX
+        } else if !header.bounds.contains(rect) || header.subviews.contains(where: { !$0.isHidden && $0.frame.intersects(rect) }) {
             throw Failure("Sample the unobstructed background of the frame header.")
         }
         guard let bitmap = header.bitmapImageRepForCachingDisplay(in: rect) else {

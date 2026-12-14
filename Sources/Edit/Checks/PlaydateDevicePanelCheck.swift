@@ -15,18 +15,12 @@ enum PlaydateDevicePanelCheck {
         try Data().write(to: file)
         let device = PlaydateDevice(availablePorts: { [] })
         let session = PlaydatePanelSession(device: device, directory: directory)
-        guard let panel = session.makeView(for: .preview) as? PlaydatePreviewView else {
-            throw Failure("Create the preview frame")
-        }
-        let log = session.makeView(for: .log)
-        log.frame = NSRect(x: 0, y: 0, width: 240, height: 180)
+        let panel = session.makeView()
+        let log = panel.log
         host.addSubview(panel)
-        host.addSubview(log)
         session.setPresented(panel, true)
-        session.setPresented(log, true)
         defer {
             session.close()
-            log.removeFromSuperview()
             panel.removeFromSuperview()
             window.makeFirstResponder(originalResponder)
         }
@@ -38,7 +32,7 @@ enum PlaydateDevicePanelCheck {
               let indicator = views.compactMap({ $0 as? NSImageView }).first(where: { $0.identifier?.rawValue == "Edit.Playdate.Activity" }),
               let logs = descendants(log).compactMap({ $0 as? NSTextView }).first(where: { $0.accessibilityLabel() == "Playdate device logs" }),
               let lcd = views.first(where: { $0.identifier?.rawValue == "Edit.Playdate.LCD" }) else {
-            throw Failure("Give the preview body to the LCD and leave the transcript in its own frame")
+            throw Failure("Include a selectable transcript in the preview")
         }
         guard !indicator.isHidden, indicator.image != nil, !status.isHiddenOrHasHiddenAncestor else {
             throw Failure("Show the disconnected state on the LCD")
@@ -78,12 +72,20 @@ enum PlaydateDevicePanelCheck {
                 guard panel.bounds.contains(lcd.frame), abs(lcd.frame.width * backing - 400 * scale) < 0.01,
                       abs(lcd.frame.height * backing - 240 * scale) < 0.01,
                       lcd.frame.contains(indicator.frame) else { throw Failure("Fit the display at \(size) using the selected scaling") }
+                let spare = size.height - lcd.frame.height - 18
+                guard spare < 24 ? log.isHidden :
+                        !log.isHidden && log.frame.minY == 0 && abs(log.frame.height - spare) < 1 &&
+                        abs(lcd.frame.minY - log.frame.maxY - 9) < 1 && log.frame.width == size.width else {
+                    throw Failure("Use only spare height below the LCD for the embedded log at \(size).")
+                }
             }
         }
+        panel.setFrameSize(NSSize(width: 400, height: 430))
+        panel.layoutSubtreeIfNeeded()
         guard UserDefaults.standard.object(forKey: key) as? Bool == false else { throw Failure("Persist the selected LCD scaling") }
         log.layoutSubtreeIfNeeded()
         guard let scroll = logs.enclosingScrollView, log.bounds == log.convert(scroll.bounds, from: scroll) else {
-            throw Failure("Let the log scroll throughout its own frame")
+            throw Failure("Let the log scroll independently below the LCD")
         }
         let row = [UInt8](repeating: 0, count: 25) + [UInt8](repeating: 255, count: 25)
         let pattern = Data((0..<240).flatMap { _ in row })
@@ -149,8 +151,8 @@ enum PlaydateDevicePanelCheck {
             throw Failure("Keep recent game output readable and bounded")
         }
 
-        let other = session.makeView(for: .log)
-        guard let otherText = descendants(other).compactMap({ $0 as? NSTextView }).first,
+        let other = session.makeView()
+        guard let otherText = descendants(other.log).compactMap({ $0 as? NSTextView }).first,
               otherText.string == logs.string else { throw Failure("Restore earlier output into a second log") }
         logs.setSelectedRange(NSRange(location: 2, length: 3))
         device.onLog?("next line")
@@ -159,7 +161,7 @@ enum PlaydateDevicePanelCheck {
             throw Failure("Keep each log selection independent while appending shared output")
         }
 
-        let anotherPreview = session.makeView(for: .preview)
+        let anotherPreview = other
         guard let otherLCD = descendants(anotherPreview).first(where: { $0.identifier?.rawValue == "Edit.Playdate.LCD" }),
               let lastImage = otherLCD.layer?.sublayers?.first?.contents as? NSObject,
               lastImage === image else { throw Failure("Open a preview with the last complete device frame") }

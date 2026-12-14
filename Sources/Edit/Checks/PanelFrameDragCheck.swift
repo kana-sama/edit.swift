@@ -29,6 +29,26 @@ enum PanelFrameDragCheck {
               let source = all.first(where: { $0.id == ids[2] }), let panel = source.panel else {
             throw Failure("Restore the three-frame fixture.")
         }
+        try PanelSessionCheck.press("Edit.Panel.FrameExpand", in: source.header)
+        let saved = try JSONEncoder().encode(panel.snapshot())
+        let expanded = try JSONDecoder().decode(TerminalPanelState.self, from: saved)
+        guard expanded.spaces.count == 2, expanded.spaces.first?.layout == nested,
+              expanded.selectedSpace == expanded.spaces.last?.id, source.header.expanded else {
+            throw Failure("Expand into a new space, leaving the nested rows intact.")
+        }
+        let reopened = app.makeDocument()
+        defer { reopened.window.close() }
+        reopened.restoreTerminal(.init(panel: expanded, sizes: .init(), isVisible: true, wasFocused: true))
+        guard let restored = reopened.window.focusedPanelFrame, restored.id == source.id, restored.header.expanded else {
+            throw Failure("Reopen the expanded frame with a return destination.")
+        }
+        try PanelSessionCheck.press("Edit.Panel.FrameExpand", in: restored.header)
+        guard let returned = restored.panel?.snapshot(), returned.spaces.count == 1,
+              returned.selectedSpace == space.id, returned.spaces.first?.layout == original else {
+            throw Failure("Return to the same side and divider proportions after reopening.")
+        }
+        try PanelSessionCheck.press("Edit.Panel.FrameExpand", in: source.header)
+        window.layoutIfNeeded()
         let rects = [first, second, source].map { $0.convert($0.bounds, to: nil) }
         source.focusChooser()
         let focus = window.firstResponder
