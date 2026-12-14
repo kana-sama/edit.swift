@@ -136,6 +136,11 @@ enum PanelSpaceSwipeCheck {
               panel.snapshot().selectedSpace == ids[0], !canvas.isTransitioning else {
             throw Failure("Scroll the wide terminal without sliding its panel. Began routed: \(began), changed routed: \(changed), terminal offset: \(scroll.contentView.bounds.minX), panel offset: \(layer.affineTransform().tx).")
         }
+        window.showPanelControlFocusForCheck = true
+        func redLight(_ frame: PanelFrameView) throws -> Bool {
+            let color = try PanelFramePresentationCheck.headerColor(of: frame, button: "Edit.Panel.FrameClose")
+            return color.redComponent > color.greenComponent + 0.3
+        }
         let header = firstFrame.header
         let headerPoint = header.convert(NSPoint(x: header.bounds.midX, y: header.bounds.midY), to: nil)
         try wheel(phase: .began, at: headerPoint)
@@ -149,14 +154,17 @@ enum PanelSpaceSwipeCheck {
             guard tests.header.showsFocus, !tests.header.isFocused, header.showsFocus else {
                 throw Failure("Show the landing frame on the first incoming frame while the terminal keeps focus.")
             }
+            guard try redLight(firstFrame), try redLight(tests) else {
+                throw Failure("Keep both visually active headers' close lights red from the first swipe frame.")
+            }
             document.focusContent()
-            guard !tests.header.showsFocus, !header.showsFocus else { throw Failure("Follow focus leaving during a held swipe.") }
+            guard !tests.header.showsFocus, !header.showsFocus, try !redLight(tests) else { throw Failure("Follow focus leaving during a held swipe.") }
             guard window.makeFirstResponder(terminal), tests.header.showsFocus else { throw Failure("Restore the swipe preview with terminal focus.") }
             firstSwipeGap = try checkSwipeEdges(in: canvas, toward: .next, color: dividerColor)
         }
         try wheel(phase: .cancelled)
         try await settle()
-        guard tests.window == nil, !tests.header.showsFocus, window.focusedPanelFrame === firstFrame else {
+        guard tests.window == nil, !tests.header.showsFocus, window.focusedPanelFrame === firstFrame, try redLight(firstFrame) else {
             throw Failure("Return to the original layout and focus after cancellation.")
         }
 
@@ -164,7 +172,7 @@ enum PanelSpaceSwipeCheck {
         try wheel(phase: .ended)
         if !reduceMotion, panel.snapshot().selectedSpace != ids[0] { throw Failure("Keep selection until the handoff.") }
         if !reduceMotion {
-            guard let incoming = canvas.swipeDestinationOffsetForCheck,
+            guard try redLight(tests), let incoming = canvas.swipeDestinationOffsetForCheck,
                   (layer.animation(forKey: "spaceSwipe") as? CABasicAnimation)?.toValue as? CGFloat == -incoming else {
                 throw Failure("Settle with the staged layout exactly filling the panel.")
             }
@@ -173,9 +181,11 @@ enum PanelSpaceSwipeCheck {
         try wheel(momentum: .end)
         try await settle()
         guard panel.snapshot().selectedSpace == ids[1], peer.snapshot().selectedSpace == peerIDs[1],
-              window.focusedPanelFrame === tests, tests.header.showsFocus, !header.showsFocus, tests.window === window, firstFrame.window == nil else {
+              window.focusedPanelFrame === tests, tests.header.showsFocus, !header.showsFocus, try redLight(tests),
+              tests.window === window, firstFrame.window == nil else {
             throw Failure("Land on the same Tests layout and focus it, exactly one space away.")
         }
+        window.showPanelControlFocusForCheck = false
 
         try wheel(-150, phase: .began)
         try wheel(phase: .ended)

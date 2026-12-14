@@ -255,6 +255,7 @@ enum PanelPreviewFreshnessCheck {
         defer { window.close() }
         window.setContentSize(NSSize(width: 930, height: 710))
         window.appearance = NSAppearance(named: .darkAqua)
+        window.showPanelControlFocusForCheck = true
         document.togglePanel(.right)
         let host = try PanelSessionCheck.panelView(.right, in: window)
         try PanelSessionCheck.fill(.terminal, in: document)
@@ -268,9 +269,10 @@ enum PanelPreviewFreshnessCheck {
         guard let tests = window.firstResponder as? LocalProcessTerminalView else {
             throw Failure(description: "Create the Tests terminal below the shell.")
         }
-        guard let shellHeader = PanelFrameView.containing(shell)?.header, let testsHeader = PanelFrameView.containing(tests)?.header else {
+        guard let shellHeader = PanelFrameView.containing(shell)?.header, let testsFrame = PanelFrameView.containing(tests) else {
             throw Failure(description: "Find the two terminal frame headers.")
         }
+        let testsHeader = testsFrame.header
         window.setFrameOrigin(NSPoint(x: -10_000, y: -10_000))
         window.orderBack(nil)
         guard window.isVisible, window.alphaValue == 0, window.ignoresMouseEvents else {
@@ -305,11 +307,30 @@ enum PanelPreviewFreshnessCheck {
             return sourceSamples.allSatisfy { $0 > 15 }
         }
         let center = NSPoint(x: canvas.bounds.midX, y: canvas.bounds.midY)
-        func headerOpacity(_ header: PanelFrameHeader, in bitmap: NSBitmapImageRep) -> CGFloat {
-            let rect = canvas.convert(header.bounds, from: header)
+        func sample(_ view: NSView, in bitmap: NSBitmapImageRep) -> NSColor? {
+            let rect = canvas.convert(view.bounds, from: view)
             let x = Int(rect.midX / canvas.bounds.width * CGFloat(bitmap.pixelsWide))
             let y = Int((canvas.bounds.maxY - rect.midY) / canvas.bounds.height * CGFloat(bitmap.pixelsHigh))
-            return bitmap.colorAt(x: x, y: y)?.alphaComponent ?? 0
+            return bitmap.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB)
+        }
+        // Use the same bitmap format for the live reference and the overview.
+        guard let live = PanelThumbnail.capture(canvas, maxSize: canvas.bounds.size)?.representations.first as? NSBitmapImageRep,
+              let close = PanelSessionCheck.find("Edit.Panel.FrameClose", in: testsHeader),
+              let expand = PanelSessionCheck.find("Edit.Panel.FrameExpand", in: testsHeader),
+              let red = sample(close, in: live), let greenLight = sample(expand, in: live),
+              red.redComponent > red.greenComponent + 0.3, greenLight.greenComponent > greenLight.redComponent + 0.3 else {
+            throw Failure(description: "Find the red and green lights on the focused Tests frame.")
+        }
+        func checkPreview(_ bitmap: NSBitmapImageRep) throws {
+            guard let active = sample(testsHeader, in: bitmap), let inactive = sample(shellHeader, in: bitmap),
+                  active.alphaComponent > inactive.alphaComponent + 0.06 else {
+                throw Failure(description: "Keep the last focused header emphasized in the overview.")
+            }
+            guard let closeColor = sample(close, in: bitmap), let expandColor = sample(expand, in: bitmap),
+                  PanelFramePresentationCheck.distance(closeColor, red) < 0.05,
+                  PanelFramePresentationCheck.distance(expandColor, greenLight) < 0.05 else {
+                throw Failure(description: "Preserve both live traffic light colors in the pinch image.")
+            }
         }
         let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         for pinching in [false, true] {
@@ -320,10 +341,7 @@ enum PanelPreviewFreshnessCheck {
                     guard !testsHeader.isFocused, let held = canvas.zoomBitmapForCheck else {
                         throw Failure(description: "Give the overview input while the inward pinch is held.")
                     }
-                    let bitmap = NSBitmapImageRep(cgImage: held)
-                    guard headerOpacity(testsHeader, in: bitmap) > headerOpacity(shellHeader, in: bitmap) + 0.06 else {
-                        throw Failure(description: "Paint the emphasized Tests header during the held pinch.")
-                    }
+                    try checkPreview(NSBitmapImageRep(cgImage: held))
                 }
                 canvas.magnify(state: .ended, amount: -0.38, at: center)
             } else {
@@ -341,16 +359,17 @@ enum PanelPreviewFreshnessCheck {
                 throw Failure(description: "Keep both horizontally scrolled terminals' glyphs in the first overview frame (samples \(samples)).")
             }
             guard let snapshot = gallery.spaces.first(where: { $0.id == selected })?.snapshot?.representations.first as? NSBitmapImageRep,
-                  headerOpacity(testsHeader, in: snapshot) > headerOpacity(shellHeader, in: snapshot) + 0.06,
                   !testsHeader.isFocused else {
                 throw Failure(description: "Paint the last focused frame in the snapshot while the gallery owns keyboard focus.")
             }
+            try checkPreview(snapshot)
             if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
                let tile = gallery.thumbnailRect(for: selected, in: canvas) {
                 let point = NSPoint(x: tile.midX, y: tile.midY)
                 canvas.magnify(state: .began, amount: 0, at: point)
                 canvas.magnify(state: .changed, amount: 0.15, at: point)
-                guard testsHeader.showsFocus, !testsHeader.isFocused else {
+                let light = try PanelFramePresentationCheck.headerColor(of: testsFrame, button: "Edit.Panel.FrameExpand")
+                guard testsHeader.showsFocus, !testsHeader.isFocused, light.greenComponent > light.redComponent + 0.3 else {
                     throw Failure(description: "Emphasize the same frame during the expansion before giving it keyboard focus.")
                 }
                 canvas.magnify(state: .cancelled, amount: 0.15, at: point)

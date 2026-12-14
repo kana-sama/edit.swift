@@ -329,7 +329,7 @@ final class PanelFrameHeader: NSView, PanelFocusRingHost, NSDraggingSource, NSMe
             guard let header = superview as? PanelFrameHeader else { return }
             let isClose = self === header.close
             let active = (window as? EditorDocumentWindow)?.showsPanelControlFocus ?? (window?.isKeyWindow == true)
-            let colored = isEnabled && header.isFocused && header.showsFocus && active
+            let colored = isEnabled && header.showsFocus && active
             let tint: NSColor = colored ? (isClose ? .systemRed : .systemGreen) : .labelColor
             let hover = header.overLights && isEnabled
             let circle = NSBezierPath(ovalIn: NSRect(x: bounds.midX - 6.25, y: bounds.midY - 6.25, width: 12.5, height: 12.5))
