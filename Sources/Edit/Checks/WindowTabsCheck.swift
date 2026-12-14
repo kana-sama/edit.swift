@@ -9,6 +9,8 @@ enum WindowTabsCheck {
 
     static func run(_ app: Edit, initial: DocumentWindow, path: String?) async throws {
         try checkPanelLayouts(in: app)
+        try await checkDetachedClose(in: app, selected: false)
+        try await checkDetachedClose(in: app, selected: true)
         try await checkRecentWorktree(in: app)
         try checkPreference(in: app, initial: initial)
         let docs = [initial, app.makeDocument(), app.makeDocument()]
@@ -180,6 +182,71 @@ enum WindowTabsCheck {
         // Install the full-screen controller probe only after exercising
         // normal window ordering and session restoration.
         try await CameraHeaderCheck.run(in: app, path: path)
+    }
+
+    private static func checkDetachedClose(in app: Edit, selected: Bool) async throws {
+        let a = app.makeDocument().window, b = app.makeDocument().window
+        defer {
+            for w in [a, b] where app.documents.contains(where: { $0.window === w }) { w.close() }
+        }
+        for w in [a, b] {
+            w.animationBehavior = .none
+            w.setFrame(NSRect(x: -12000, y: -12000, width: 1000, height: 400), display: false)
+        }
+        a.addTabbedWindow(b, ordered: .above)
+        a.tabGroup?.selectedWindow = a
+        a.layoutIfNeeded()
+        guard let tabs = a.tabAccessory?.view else { throw Failure("Find the native tab strip") }
+
+        // Move the live accessory to a separate host as AppKit does on full-screen reveal.
+        let host = NSWindow(contentRect: NSRect(x: -12000, y: -12000, width: tabs.frame.width, height: 40),
+                            styleMask: .borderless, backing: .buffered, defer: false)
+        host.alphaValue = 0
+        host.ignoresMouseEvents = true
+        host.isReleasedWhenClosed = false
+        defer { host.close() }
+        tabs.removeFromSuperview()
+        host.contentView = tabs
+        host.orderBack(nil)
+        try await Task.sleep(for: .milliseconds(300))
+        func buttons(_ view: NSView) -> [NSButton] {
+            if let button = view as? NSButton, button.action == NSSelectorFromString("_closeButtonClicked:") {
+                return [button]
+            }
+            return view.subviews.flatMap { buttons($0) }
+        }
+        let closes = buttons(tabs).sorted { $0.convert($0.bounds, to: nil).minX < $1.convert($1.bounds, to: nil).minX }
+        guard closes.count == 2 else { throw Failure("Find both native close buttons") }
+        let close = closes[selected ? 0 : 1]
+        // Model hover with the button's own press recognizer missing the click.
+        guard let tab = close.target as? NSView, tab.responds(to: NSSelectorFromString("setShowingCloseButton:")) else {
+            throw Failure("Reveal the native close button")
+        }
+        tab.setValue(true, forKey: "showingCloseButton")
+        close.alphaValue = 1
+        close.gestureRecognizers.forEach { $0.isEnabled = false }
+        let frame = close.convert(close.bounds, to: nil)
+        let point = NSPoint(x: frame.midX, y: frame.midY)
+        func click(release: NSPoint) {
+            func mouse(_ type: NSEvent.EventType, _ location: NSPoint) -> NSEvent {
+                NSEvent.mouseEvent(with: type, location: location, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                   windowNumber: host.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 0.5)!
+            }
+            NSApp.postEvent(mouse(.leftMouseUp, release), atStart: true)
+            NSApp.sendEvent(mouse(.leftMouseDown, point))
+            if let up = NSApp.nextEvent(matching: .leftMouseUp, until: .distantPast, inMode: .default, dequeue: true) {
+                NSApp.sendEvent(up)
+            }
+        }
+        click(release: NSPoint(x: frame.maxX + 10, y: point.y))
+        guard a.tabGroup?.windows == [a, b], a.tabGroup?.selectedWindow === a else {
+            throw Failure("Releasing outside Close must neither close nor select the tab")
+        }
+        click(release: point)
+        let survivor = selected ? b : a
+        guard survivor.tabGroup?.windows == [survivor], !app.documents.contains(where: { $0.window === (selected ? a : b) }) else {
+            throw Failure("Close the clicked \(selected ? "selected" : "background") tab in the detached strip")
+        }
     }
 
     private static func checkPanelLayouts(in app: Edit) throws {

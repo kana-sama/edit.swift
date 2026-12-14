@@ -463,6 +463,16 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
 
         // AppKit can host the fullscreen toolbar in a different window from the document.
         for document in documents {
+            // In the detached strip the tab's selection gesture can win even over
+            // a visible close button. Track that button and keep its native action.
+            if primary, window !== document.window,
+               let tabs = document.window.tabAccessory?.view, tabs.window === window,
+               let button = window.contentView?.superview?.hitTest(event.locationInWindow) as? NSButton,
+               button.isDescendant(of: tabs), button.action == NSSelectorFromString("_closeButtonClicked:"),
+               button.isEnabled, button.alphaValue > 0 {
+                button.trackClickInBounds(with: event)
+                return nil
+            }
             let handled = primary
                 ? document.titleBar.handlePrimaryClick(at: event.locationInWindow, in: window)
                 : document.titleBar.handleSecondaryClick(at: event.locationInWindow, in: window)
