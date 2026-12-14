@@ -18,7 +18,7 @@ Drag files and folders between folders in Edit, or use Option to copy them. Drop
 
 Undo and Redo check that the operation still refers to the same file, folder, or symbolic link. An item that has taken the original item's place stays where it is, and Worktree reports the conflict. A file saved by Edit after a rename remains associated with that rename in history.
 
-Below the file tree, show a separate [Scratches outline](../scratch-files/spec.md#project-scratches-in-worktree) for the active project. Each section scrolls and collapses independently. Creation keeps provisional file and folder rows in the upper tree. Turn off **Show Scratches** to use the full sidebar for files. A folderless Worktree offers global scratches.
+When **Show Scratches** is on and the active project has scratches, show a separate [Scratches outline](../scratch-files/spec.md#project-scratches-in-worktree) below the file tree. Otherwise, project files fill the sidebar without section headers or a divider. Each section scrolls and collapses independently. Creation keeps provisional file and folder rows in the upper tree. A folderless Worktree offers global scratches.
 
 ## Acceptance
 

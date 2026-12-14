@@ -152,6 +152,7 @@ final class SidebarFileTree: NSObject, NSOutlineViewDataSource, NSOutlineViewDel
     var showsHidden: Bool { worktreeSource?.showsHidden == true }
     weak var otherTree: SidebarFileTree?
     var revealForEditing: (() -> Void)?
+    var onEmptinessChanged: (() -> Void)?
     var onDiscardSourceControlFile: ((SourceControlFileRestore) -> Void)?
 
     init(document: DocumentWindow, app: Edit, mode: Mode) {
@@ -550,6 +551,7 @@ final class SidebarFileTree: NSObject, NSOutlineViewDataSource, NSOutlineViewDel
             }
         }
 
+        let wasEmpty = tree.numberOfRows == 0
         reloading = true
         tree.reloadData()
         if let root {
@@ -559,6 +561,7 @@ final class SidebarFileTree: NSObject, NSOutlineViewDataSource, NSOutlineViewDel
         if let outside { restoreExpansion(from: outside) }
         reloading = false
         restoreSelection(selection)
+        if wasEmpty != (tree.numberOfRows == 0) { onEmptinessChanged?() }
         revealPendingItem()
         reselectRestoredItems()
     }
@@ -957,9 +960,10 @@ final class SidebarFileTree: NSObject, NSOutlineViewDataSource, NSOutlineViewDel
     }
 
     private func beginNameEdit(_ request: NameRequest, entry: Item, draftParent: Item? = nil) {
-        revealForEditing?()
-        guard isActive, let root, nameEdit?.submitting != true else { return }
+        guard let root, nameEdit?.submitting != true else { return }
         if let nameEdit { finishNameEdit(nameEdit) }
+        revealForEditing?()
+        guard isActive else { return }
         if let draftParent, draftParent !== root {
             tree.setFolderExpanded(draftParent, expanded: true, animated: false)
         }

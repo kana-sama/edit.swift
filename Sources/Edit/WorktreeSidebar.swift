@@ -31,6 +31,7 @@ final class WorktreeSidebar: NSObject {
         scratches.otherTree = files
         files.revealForEditing = { [weak self] in self?.revealFiles() }
         scratches.revealForEditing = { [weak self] in self?.revealScratches() }
+        scratches.onEmptinessChanged = { [weak self] in self?.updateSections() }
         fileToggle.configure("Worktree", target: self, action: #selector(toggleFiles))
         scratchToggle.configure("Scratches", target: self, action: #selector(toggleScratches))
         updateProject()
@@ -56,10 +57,10 @@ final class WorktreeSidebar: NSObject {
         scratches.setActive(active && panes.showsBottom)
     }
 
-    func setShowsScratches(_ show: Bool) {
+    func setShowsScratches(_ show: Bool, revealingScratch: Bool = false) {
         showsScratches = show
         if show { panes.bottomExpanded = true }
-        updateSections()
+        updateSections(revealingScratch: revealingScratch)
         document.sidebar.updateSidebarMenu()
     }
 
@@ -70,8 +71,8 @@ final class WorktreeSidebar: NSObject {
     }
 
     func revealScratches() {
-        guard document.folderURL != nil, !showsScratches || !panes.bottomExpanded else { return }
-        setShowsScratches(true)
+        guard document.folderURL != nil, !panes.showsBottom else { return }
+        setShowsScratches(true, revealingScratch: true)
     }
 
     @objc private func toggleFiles() {
@@ -84,8 +85,9 @@ final class WorktreeSidebar: NSObject {
         updateSections()
     }
 
-    private func updateSections() {
-        panes.singlePane = document.folderURL == nil ? .bottom : (showsScratches ? nil : .top)
+    private func updateSections(revealingScratch: Bool = false) {
+        let split = showsScratches && (revealingScratch || scratches.outline.numberOfRows > 0)
+        panes.singlePane = document.folderURL == nil ? .bottom : (split ? nil : .top)
         fileToggle.setExpanded(panes.topExpanded)
         scratchToggle.setExpanded(panes.bottomExpanded)
         updateActivity()

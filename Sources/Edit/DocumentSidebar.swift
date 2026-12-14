@@ -394,8 +394,8 @@ final class DocumentSidebar: NSObject, NSMenuDelegate {
     func revealScratchForRename(_ file: ScratchFile) {
         let panel = ensureWorktree()
         if file.folderPath == ScratchStore.folderPath(for: document.folderURL) {
-            panel.revealScratches()
             showWorktree(focus: false)
+            panel.revealScratches()
             document.window.makeFirstResponder(panel.scratches.outline)
             panel.scratches.renameScratchWhenRevealed(file.id)
         } else {

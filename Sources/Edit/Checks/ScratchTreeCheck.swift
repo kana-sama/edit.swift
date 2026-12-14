@@ -147,6 +147,19 @@ enum ScratchTreeCheck {
         try await waitFor("moving removes source rows and publishes them in the destination only") {
             row(named: members[0].name, in: tree) == nil && row(named: members[0].name, in: destTree) != nil
         }
+        try expect(panel.scratches.view.isHidden && window.window.firstResponder === files,
+                   "moving the last scratch returns focus to project files")
+        let sidebarMenu = options.menu
+        for _ in 0..<2 { sidebarMenu.performActionForItem(at: sidebarMenu.indexOfItem(withTitle: "Show Scratches")) }
+        try expect(sidebarMenu.item(withTitle: "Show Scratches")?.state == .on && panel.files.view.frame == panel.panes.bounds,
+                   "enabling Scratches leaves the empty section hidden")
+        sidebarMenu.performActionForItem(at: sidebarMenu.indexOfItem(withTitle: "New Scratch…"))
+        let draft = try require(window.window.firstResponder as? NSTextView, "edit the first scratch inline")
+        try expect(draft.isFieldEditor && !tree.isHiddenOrHasHiddenAncestor && tree.numberOfRows == 1,
+                   "show the provisional first scratch")
+        draft.doCommand(by: #selector(NSResponder.cancelOperation(_:)))
+        try expect(panel.scratches.view.isHidden && window.window.firstResponder === files,
+                   "cancelling the first scratch restores the full file tree")
         let movedRow = try require(row(named: members[0].name, in: destTree), "the moved scratch can be renamed")
         try click(movedRow, in: destTree)
         try await waitFor("the destination opens the moved scratch") { other.scratchFile?.id == members[0].id }
@@ -297,25 +310,35 @@ enum ScratchTreeCheck {
         browser.update(folder: folder, currentFile: nil)
         panel.setActive(true)
         let tree = browser.outline
+        let top = try disclosure("Worktree", in: panel)
+        let bottom = try disclosure("Scratches", in: panel)
+        let divider = try require(panel.panes.subviews.compactMap { $0 as? SidebarDivider }.first, "find the divider")
+        func filesOnly() -> Bool {
+            top.isHiddenOrHasHiddenAncestor && bottom.isHiddenOrHasHiddenAncestor && divider.isHidden &&
+                panel.scratches.view.isHidden && browser.view.frame == panel.panes.bounds
+        }
+        try expect(filesOnly(), "omit both headers and the divider while waiting for the first scratch list")
         try await waitFor("show the project before its first scratch result") { row(named: "Branch", in: tree) != nil }
         let branchRow = try require(row(named: "Branch", in: tree), "the first folder can expand")
         browser.toggleFolder(at: branchRow, animated: true)
         try await waitFor("begin the first disclosure with the scratch result still pending") { row(named: "Child.txt", in: tree) != nil }
         let reloads = browser.fullReloadCountForCheck
         panel.scratches.updateScratches([], current: nil)
-        try expect(browser.fullReloadCountForCheck == reloads && row(named: "Child.txt", in: tree) != nil &&
+        try expect(filesOnly() && browser.fullReloadCountForCheck == reloads && row(named: "Child.txt", in: tree) != nil &&
                    row(named: "Scratches", in: tree) == nil, "a delayed empty group preserves the native outline during disclosure")
 
         let path = ScratchStore.folderPath(for: folder)
         let first = ScratchFile(name: "First.txt", folderPath: path)
         panel.scratches.updateScratches([first], current: nil)
         let scratchTree = panel.scratches.outline
+        try expect(!top.isHiddenOrHasHiddenAncestor && !bottom.isHiddenOrHasHiddenAncestor && !divider.isHidden &&
+                   row(named: first.name, in: scratchTree) != nil, "show both headers and the divider with the first scratch")
         let second = ScratchFile(name: "Second.txt", folderPath: path)
         panel.scratches.updateScratches([first, second], current: nil)
         try expect(browser.fullReloadCountForCheck == reloads && row(named: second.name, in: scratchTree) != nil &&
                    row(named: "Child.txt", in: tree) != nil, "refresh only the scratch outline")
         panel.scratches.updateScratches([], current: nil)
-        try expect(scratchTree.numberOfRows == 0 && browser.fullReloadCountForCheck == reloads &&
+        try expect(filesOnly() && scratchTree.numberOfRows == 0 && browser.fullReloadCountForCheck == reloads &&
                    row(named: "Child.txt", in: tree) != nil, "keep the open branch after removing the last scratch")
     }
 
