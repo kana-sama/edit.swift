@@ -13,6 +13,7 @@ final class FullScreenWindowControls: NSObject {
     private static let kinds: [NSWindow.ButtonType] = [.closeButton, .miniaturizeButton, .zoomButton]
     private var originals: [NSButton] = []
     private var strip: DetachedStrip?
+    private(set) weak var tabBackground: NSView?
     private var group: WindowButtonGroup?
     private var synchronizing = false
     private var extent: CGFloat = 80
@@ -74,6 +75,7 @@ final class FullScreenWindowControls: NSObject {
     }
 
     private func detach() {
+        tabBackground?.removeFromSuperview()
         stopObserving()
         window.headerButtons = []
         group?.removeFromSuperview()
@@ -93,14 +95,40 @@ final class FullScreenWindowControls: NSObject {
         autoHidesToolbar && window.tabAccessory != nil && (phase == .fullScreen || window.styleMask.contains(.fullScreen))
     }
 
+    // AppKit moves the titlebar into a transparent window for the reveal.
+    // Back the entire moving row, including the area outside the tab accessory.
+    private func updateTabBackground() {
+        guard tabsOverlayHeader, let tabs = window.tabAccessory?.view, let host = tabs.window,
+              let container = window.standardWindowButton(.zoomButton).flatMap({ tabs.ancestorShared(with: $0) })
+                ?? (host !== window ? host.contentView : nil) else {
+            tabBackground?.removeFromSuperview()
+            return
+        }
+        let band = tabs.convert(tabs.bounds, to: container)
+        let frame = NSRect(x: container.bounds.minX, y: band.minY, width: container.bounds.width, height: band.height)
+        if tabBackground?.superview !== container {
+            tabBackground?.removeFromSuperview()
+            let background = TabBackground(frame: frame)
+            background.autoresizingMask = [.width]
+            background.clipsToBounds = true
+            container.addSubview(background, positioned: .below, relativeTo: nil)
+            tabBackground = background
+        } else if tabBackground?.frame != frame {
+            tabBackground?.frame = frame
+        }
+        tabBackground?.isHidden = tabs.isHidden
+    }
+
     // AppKit can move the controls before didEnter, replace the strip while
     // showing the menu bar, or return our inline buttons from a later lookup.
     func synchronizeFrame(sources: [NSButton]? = nil) {
         guard !synchronizing else { return }
         if window.tabAccessory != nil {
             if group != nil || strip != nil { detach() }
+            updateTabBackground()
             return
         }
+        tabBackground?.removeFromSuperview()
         guard phase != .windowed else { return }
         synchronizing = true
         defer { synchronizing = false }
@@ -307,6 +335,16 @@ final class FullScreenWindowControls: NSObject {
            row.bounds.contains(row.convert(window.mouseLocationOutsideOfEventStream, from: nil)) {
             (NSApp as? EditApplication)?.updatePointerCursor(in: window)
         }
+    }
+}
+
+private final class TabBackground: NSView {
+    override var isOpaque: Bool { true }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    override func draw(_ dirtyRect: NSRect) {
+        NSColor.windowBackgroundColor.withAlphaComponent(1).setFill()
+        bounds.fill()
     }
 }
 

@@ -39,6 +39,14 @@ enum WindowTabsCheck {
             guard !NSApp.isActive, w.ignoresMouseEvents, w.alphaValue == 0,
                   w.titlebarAppearsTransparent == !overlay, frame(row).minY == w.frame.height - top, frame(row.glass).height == top,
                   d.scrollView.contentInsets.top == top else { throw Failure("Bad insets at " + stage) }
+            let background = d.titleBar.windowControls.tabBackground
+            if overlay, let tab, !tab.isHidden {
+                guard let background, background.isOpaque, !background.isHiddenOrHasHiddenAncestor,
+                      frame(background) == frame(row),
+                      background.hitTest(.zero) == nil else { throw Failure("Back the buttons and tabs at " + stage) }
+            } else if let background, background.superview != nil, !background.isHidden {
+                throw Failure("Uncover the document header at " + stage)
+            }
             if tabs {
                 let button = w.standardWindowButton(.zoomButton)
                 let zoom = frame(button)
@@ -62,6 +70,21 @@ enum WindowTabsCheck {
         a.tabGroup?.selectedWindow = a
         try await Task.sleep(for: .milliseconds(350))
         try report("merged", initial)
+        initial.windowWillEnterFullScreen(.init(name: NSWindow.willEnterFullScreenNotification, object: a))
+        initial.windowDidEnterFullScreen(.init(name: NSWindow.didEnterFullScreenNotification, object: a))
+        try report("overlay", initial, overlay: true)
+        guard let background = initial.titleBar.windowControls.tabBackground,
+              let bitmap = background.bitmapImageRepForCachingDisplay(in: background.bounds) else {
+            throw Failure("Capture the full-screen tab background")
+        }
+        background.cacheDisplay(in: background.bounds, to: bitmap)
+        for x in [1, bitmap.pixelsWide / 2, bitmap.pixelsWide - 2] {
+            guard bitmap.colorAt(x: x, y: bitmap.pixelsHigh / 2)?.alphaComponent == 1 else {
+                throw Failure("The document shows through the full-screen tab background")
+            }
+        }
+        initial.windowWillExitFullScreen(.init(name: NSWindow.willExitFullScreenNotification, object: a))
+        initial.windowDidExitFullScreen(.init(name: NSWindow.didExitFullScreenNotification, object: a))
         a.setFrame(NSRect(x: -12000, y: -12000, width: 660, height: 255), display: false)
         try report("narrow", initial)
         a.setFrame(bounds, display: false)
