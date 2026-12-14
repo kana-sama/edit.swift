@@ -10,9 +10,85 @@ enum CameraHeaderCheck {
 
     static func run(in app: Edit, path: String?) async throws {
         try checkCameraTileFit()
+        try await checkSingleTab(in: app)
         try await checkCameraTabFrames(in: app)
         try checkCameraMenuHide()
         try await checkNotch(in: app, path: path)
+    }
+
+    private static func checkSingleTab(in app: Edit) async throws {
+        let d = app.makeDocument()
+        let w = d.window
+        defer { w.close() }
+        w.animationBehavior = .none
+        let display = NSRect(x: -12000, y: -12000, width: 1470, height: 956)
+        w.setFrame(display, display: false)
+        w.simulatedFullScreenDisplay = display
+        d.windowWillEnterFullScreen(.init(name: NSWindow.willEnterFullScreenNotification, object: w))
+        d.windowDidEnterFullScreen(.init(name: NSWindow.didEnterFullScreenNotification, object: w))
+        w.layoutIfNeeded()
+        let position = d.scrollView.contentView.bounds.origin.y
+        let separate = app.makeDocument()
+        defer { separate.window.close() }
+        guard separate.window.tabGroup?.isTabBarVisible == false else {
+            throw Failure("Keep the single-tab reveal local to the full-screen group")
+        }
+        for stage in ["entry", "sidebar", "both", "closed"] {
+            switch stage {
+            case "sidebar": d.toggleSidebarFocus(.worktree)
+            case "both": d.togglePanel(.right)
+            case "closed":
+                w.newWindowForTab(nil)
+                guard let other = app.documents.last, other !== d, w.tabGroup?.windows.count == 2 else {
+                    throw Failure("Add a second tab from the single-tab overlay")
+                }
+                other.window.close()
+                try await Task.sleep(for: .milliseconds(100))
+            default: break
+            }
+            d.windowDidUpdate(.init(name: NSWindow.didUpdateNotification, object: w))
+            try checkSingleTabOverlay(d, stage)
+            guard d.scrollView.contentView.bounds.origin.y == position else {
+                throw Failure("Scrolled at \(stage) from \(position) to \(d.scrollView.contentView.bounds.origin.y)")
+            }
+        }
+        d.windowWillExitFullScreen(.init(name: NSWindow.willExitFullScreenNotification, object: w))
+        w.simulatedFullScreenDisplay = nil
+        d.windowDidExitFullScreen(.init(name: NSWindow.didExitFullScreenNotification, object: w))
+        guard w.tabAccessory == nil, w.tabGroup?.isTabBarVisible == false,
+              d.titleBar.windowControls.tabBackground?.superview == nil, d.scrollView.contentInsets.top == 40 else {
+            throw Failure("Return to a single windowed header")
+        }
+    }
+
+    private static func checkSingleTabOverlay(_ d: DocumentWindow, _ stage: String) throws {
+        let w = d.window
+        w.layoutIfNeeded()
+        func rect(_ view: NSView?) -> NSRect { view.map { $0.convert($0.bounds, to: nil) } ?? .zero }
+        guard w.tabGroup?.windows == [w], w.tabGroup?.isTabBarVisible == true,
+              let bar = w.tabAccessory?.view.subviews.first, bar.window === w,
+              let zoom = w.standardWindowButton(.zoomButton),
+              let fill = d.titleBar.windowControls.tabBackground, fill.window === w,
+              !fill.isHiddenOrHasHiddenAncestor, fill.isOpaque,
+              rect(fill).minX == 0, rect(fill).maxX == w.frame.width,
+              rect(fill).contains(rect(zoom)), rect(fill).contains(rect(bar)),
+              rect(bar).minX == rect(zoom).maxX, rect(bar).maxX == w.frame.width,
+              rect(d.titleBar.row).height == 33, rect(d.titleBar.row).maxY == w.frame.height,
+              // The fixture keeps its 40-point titled frame instead of entering a Space.
+              d.scrollView.contentInsets.top == 40 else {
+            throw Failure("Show one native tab over a full-width background at " + stage)
+        }
+        // Sample the composed strip outside the rounded tab and traffic lights.
+        guard let strip = fill.superview, let bitmap = strip.bitmapImageRepForCachingDisplay(in: fill.frame) else {
+            throw Failure("Capture tab strip at " + stage)
+        }
+        strip.cacheDisplay(in: fill.frame, to: bitmap)
+        let y = Int(2 * w.backingScaleFactor)
+        let center = bitmap.colorAt(x: bitmap.pixelsWide / 2, y: y)
+        guard center?.alphaComponent == 1, bitmap.colorAt(x: 40, y: y) == center,
+              bitmap.colorAt(x: bitmap.pixelsWide - 80, y: y) == center else {
+            throw Failure("Keep one opaque background across the tab strip at " + stage)
+        }
     }
 
     private static func checkCameraTileFit() throws {
@@ -128,6 +204,8 @@ enum CameraHeaderCheck {
             }
         }
         b.close()
+        docs[0].windowDidUpdate(.init(name: NSWindow.didUpdateNotification, object: a))
+        try checkSingleTabOverlay(docs[0], "merged group reduced to one")
         try reshape(a, display, safe)
         try check(docs[0])
         NotificationCenter.default.post(name: NSWindow.willExitFullScreenNotification, object: a)

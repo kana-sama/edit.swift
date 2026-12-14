@@ -92,32 +92,42 @@ final class FullScreenWindowControls: NSObject {
     // A permanently visible system toolbar must keep its own row.
     var autoHidesToolbar = true
     var tabsOverlayHeader: Bool {
-        window.tabAccessory != nil && (window.usesCameraBand ||
-            (autoHidesToolbar && (phase == .fullScreen || window.styleMask.contains(.fullScreen))))
+        window.usesCameraBand || (window.tabAccessory != nil && autoHidesToolbar &&
+            (phase == .fullScreen || window.styleMask.contains(.fullScreen)))
     }
 
     // AppKit moves the titlebar into a transparent window for the reveal.
     // Back the entire moving row, including the area outside the tab accessory.
     private func updateTabBackground() {
-        guard tabsOverlayHeader, let tabs = window.tabAccessory?.view, let host = tabs.window,
-              let container = window.standardWindowButton(.zoomButton).flatMap({ tabs.ancestorShared(with: $0) })
+        let zoom = window.standardWindowButton(.zoomButton)
+        let tabs = window.tabAccessory?.view
+        // The detached strip can outlive the accessory during a tab close.
+        // Keep the backing attached to the controls across that gap.
+        guard tabsOverlayHeader, let foreground = tabs?.window != nil ? tabs : zoom,
+              let host = foreground.window,
+              let container = zoom.flatMap({ tabs?.ancestorShared(with: $0) })
                 ?? (host !== window ? host.contentView : nil) else {
             tabBackground?.removeFromSuperview()
             return
         }
-        let band = tabs.convert(tabs.bounds, to: container)
+        let band = foreground === tabs ? foreground.convert(foreground.bounds, to: container) : container.bounds
         let frame = NSRect(x: container.bounds.minX, y: band.minY, width: container.bounds.width, height: band.height)
         if tabBackground?.superview !== container {
             tabBackground?.removeFromSuperview()
             let background = TabBackground(frame: frame)
             background.autoresizingMask = [.width]
             background.clipsToBounds = true
-            container.addSubview(background, positioned: .below, relativeTo: nil)
+            // Cover the system sidebar materials but leave all controls above the fill.
+            let buttons = Self.kinds.compactMap { window.standardWindowButton($0) }
+            let firstControl = container.subviews.first { child in
+                foreground.isDescendant(of: child) || buttons.contains { $0.isDescendant(of: child) }
+            }
+            container.addSubview(background, positioned: .below, relativeTo: firstControl)
             tabBackground = background
         } else if tabBackground?.frame != frame {
             tabBackground?.frame = frame
         }
-        tabBackground?.isHidden = tabs.isHidden
+        tabBackground?.isHidden = foreground.isHidden
     }
 
     // AppKit can move the controls before didEnter, replace the strip while

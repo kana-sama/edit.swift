@@ -17,7 +17,7 @@ public final class EditorDocumentWindow: NotchWindow {
 
     public override func addTitlebarAccessoryViewController(_ child: NSTitlebarAccessoryViewController) {
         guard child === previousTabAccessory || child.layoutAttribute == .bottom,
-              (tabGroup?.windows.count ?? 0) > 1 else {
+              usesCameraBand || (tabGroup?.windows.count ?? 0) > 1 else {
             super.addTitlebarAccessoryViewController(child)
             return
         }
@@ -46,7 +46,20 @@ public final class EditorDocumentWindow: NotchWindow {
     }
 
     private func checkTabs() {
-        if (tabGroup?.windows.count ?? 0) < 2 { clearTabs() }
+        if tabGroup?.isTabBarVisible != true { clearTabs() }
+        updateSingleTabBar()
+    }
+
+    // toggleTabBar persists a preference for every future Edit window.
+    // Only change this group's presentation while it occupies the camera band.
+    public func updateSingleTabBar() {
+        let show = usesCameraBand
+        guard show || tabAccessory != nil,
+              let group = tabGroup, group.windows.count == 1, group.windows.first === self,
+              group.isTabBarVisible != show,
+              let setter = class_getInstanceMethod(type(of: group), NSSelectorFromString("setTabBarVisible:")),
+              let types = method_getTypeEncoding(setter), String(cString: types) == "v20@0:8B16" else { return }
+        group.setValue(show, forKey: "tabBarVisible")
     }
 
     private func clearTabs() {

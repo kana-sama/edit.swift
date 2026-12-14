@@ -239,6 +239,7 @@ final class DocumentTitleBar: NSObject {
     func updateTabLayout() {
         let window = document.window
         window.synchronizeCameraFrame()
+        if !document.isChangingFullScreen { window.updateSingleTabBar() }
         window.sizeTabAccessory()
         if laidOutBand != window.cameraBandHeight {
             window.cameraTabsChanged()
@@ -265,6 +266,7 @@ final class DocumentTitleBar: NSObject {
 
     func fullScreenTransitionDidFinish() {
         let window = document.window
+        window.updateSingleTabBar()
         if !window.styleMask.contains(.fullScreen), window.styleMask.contains(.titled) {
             if window.toolbar !== toolbar { window.toolbar = toolbar }
             if !toolbar.isVisible { toolbar.isVisible = true }

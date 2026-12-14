@@ -24,7 +24,7 @@ Apply the native background blur directly above the live document in the same pa
 
 ## Camera area in full screen
 
-On a display with a camera cutout and an automatically hidden menu, use the areas on either side of the camera for the glass header. Match the height of the top inset, leaving eight points clear on each side of the cutout. Keep the content, glass, scroll position and header stationary when the system menu and native window controls appear over them. Reveal the tabs with those controls when the group has multiple windows.
+On a display with a camera cutout and an automatically hidden menu, use the areas on either side of the camera for the glass header. Match the height of the top inset, leaving eight points clear on each side of the cutout. Keep the content, glass, scroll position and header stationary when the system menu and native window controls appear over them. Reveal the [native tab bar](../window-tabs/spec.md#header) with those controls even when only one document is open.
 
 Keep the selected tab at the top edge throughout tab switches and closes, including the transition to a single tab. Carry the menu state and fade across tab switches. Hide the detached toolbar and its hit targets as soon as the menu or toolbar starts hiding. A replacement toolbar must not flash or restart a reveal. A new visit to the edge or keyboard menu navigation may reveal it again. Honor Reduce Motion.
 
