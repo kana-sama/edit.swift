@@ -8,6 +8,14 @@ Match the corresponding interaction in the current macOS system app by default. 
 - For opening files and confirming unsaved changes, use the system file panel and document sheet conventions. Reserve modal confirmation for actions that require a separate decision.
 - For sidebars and menus, follow native placement, keyboard navigation, glass materials, and active and inactive selection states. Search and Worktree leave 10 points of space below the last row at the bottom of their scroll areas.
 
+## Motion and input
+
+Choose motion by how the user invoked the action. Apply every keyboard action immediately, without animation. This includes shortcuts, Command Mode, keyboard menu navigation and keyboard activation of a focused button. If a result takes time to prepare, show it without a transition as soon as it is ready.
+
+During a gesture, keep the UI under the user's fingers. A pinch tracks their spread and a swipe tracks their movement, including pauses and reversals. On release, settle smoothly from the current position to the destination or back to the starting point on cancellation.
+
+Animate button clicks to show what changed and where. For example, clicking a [panel toggle](features/panel-spaces/spec.md#showing-panels) slides the panel in or out from its edge. Honor Reduce Motion. When the same action has several entry points, verify the first frame for keyboard input and the intermediate frames for gestures and clicks.
+
 ## Document header
 
 Use one compact glass header in the document split view in every presentation. Keep its controls in the same row in a window and in full screen. In full screen, reveal the standard window buttons at the leading edge of that row when the pointer reaches the top of the screen. A [tab group](features/window-tabs/spec.md#header) reveals the system titlebar with its buttons and tabs over the row instead. The source editor, rendered Markdown, file previews, and historical revisions all scroll under the same header. Wherever content passes beneath it, that content must remain visible through the glass. Use the same scroll-edge treatment when the visible surface changes. Use AppKit’s safe area and automatic scroll insets to place the initial content below the header and let it pass underneath during scrolling. Let the editor’s scroll view extend behind the native sidebar.
@@ -34,7 +42,7 @@ Reuse the same card for the same object wherever it is described. The Jujutsu gr
 
 ## Mode selectors
 
-Use the shared mode selector for related, mutually exclusive text options in the document header and in sidebars. Give the options a single rounded-rectangle track. Make every enabled segment clickable across its full surface, including the padding around its label. Slide the highlight within the track from its current position to the new segment with a short, gently damped spring. Keep the selection paired with the visible content while a mode is preparing. Move the highlight immediately when Reduce Motion is enabled. Keep pointer, keyboard, and accessibility behavior consistent across placements. Match adjacent toggles to the track's compact corner radius.
+Use the shared mode selector for related, mutually exclusive text options in the document header and in sidebars. Give the options a single rounded-rectangle track. Make every enabled segment clickable across its full surface, including the padding around its label. On click, slide the highlight within the track from its current position to the new segment with a short, gently damped spring. Keep the selection paired with the visible content while a mode is preparing. Move the highlight immediately for keyboard input or when Reduce Motion is enabled. Keep pointer, keyboard, and accessibility behavior consistent across placements. Match adjacent toggles to the track's compact corner radius.
 
 ## Sidebar file trees
 
