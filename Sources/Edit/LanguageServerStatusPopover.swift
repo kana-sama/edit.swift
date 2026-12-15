@@ -293,21 +293,21 @@ final class LanguageServerStatusPopover: NSObject, NSPopoverDelegate {
                 checks[release] = Task { [weak self] in
                     guard !Task.isCancelled else { return }
 #if EDIT_AGENT_CHECKS
-                    let version = await self?.checkReleaseForTesting?(release)
+                    let location = await self?.checkReleaseForTesting?(release)
 #else
-                    let version = await release.check()
+                    let location = await release.latestRelease()
 #endif
+                    guard let location, !Task.isCancelled else { return }
+                    let local = await release.installedVersion()
                     guard let self, !Task.isCancelled else { return }
-                    updates[release] = version
+                    updates[release] = release.notice(at: location, installed: local)
                     refreshNotices()
                 }
             }
         }
         let rows: [(String, Bool)] = statuses.compactMap { status in
             if case .notInstalled(let reason) = status.state { return (reason, false) }
-            guard let release = status.release, let latest = updates[release] else { return nil }
-            let name = status.server == .lean ? "Lean" : status.server.name
-            let text = "\(name) \(latest) is available. You’re using \(release.version)."
+            guard let release = status.release, let text = updates[release] else { return nil }
             return dismissed.contains(text) ? nil : (text, true)
         }
         let strings = rows.map { $0.0 }
@@ -380,7 +380,7 @@ final class LanguageServerStatusPopover: NSObject, NSPopoverDelegate {
     }
 
 #if EDIT_AGENT_CHECKS
-    var checkReleaseForTesting: ((LanguageServerRelease) async -> String?)?
+    var checkReleaseForTesting: ((LanguageServerRelease) async -> URL?)?
     var contentForCheck: NSView {
         sizeContent()
         return scroll

@@ -14,27 +14,34 @@ struct LanguageServerLaunch: Sendable {
         init(_ reason: String) { self.reason = reason }
     }
 
-    @concurrent static func resolve(_ server: LanguageServer, in root: URL, openedFolder: URL?,
-                                    environment: [String: String]) async throws -> Self? {
-        try Task.checkCancellation()
+    static func toolEnvironment(for server: LanguageServer, from environment: [String: String]) -> [String: String] {
         var environment = environment
         environment["MISE_AUTO_INSTALL"] = "false"
         environment["MISE_NOT_FOUND_AUTO_INSTALL"] = "false"
         environment["MISE_OFFLINE"] = "true"
         environment["RUSTUP_AUTO_INSTALL"] = "0"
         if server == .solidity { environment["FOUNDRY_OFFLINE"] = "true" }
+        return environment
+    }
+
+    @concurrent static func resolve(_ server: LanguageServer, in root: URL, openedFolder: URL?,
+                                    environment: [String: String]) async throws -> Self? {
+        try Task.checkCancellation()
+        let environment = toolEnvironment(for: server, from: environment)
         let command = server.command(in: root)
-        if server.handles(.zig), let openedFolder,
-           let executable = try FolderSettings(folder: openedFolder).zigExecutable(for: server) {
-            return Self(executable: executable, arguments: command.arguments, environment: environment, pinned: true)
-        }
         let path = environment["PATH"] ?? ""
         let executable = ShellEnvironment.executable(in: path, named: command.name)
         var markers = [".tool-versions", "mise.toml", ".mise.toml"]
-        if server.handles(.zig) { markers += [".zigversion", ".zig-version", ".zls-version", ".zig-analyzer-version"] }
+        if server.handles(.zig) { markers += [".zigversion", ".zig-version", ".\(server.executable)-version"] }
+        if server == .sourceKit { markers.append(".swift-version") }
+        if server == .solidity { markers += [".foundry-version", ".forge-version"] }
         if server == .odin { markers += [".odin-version", ".ols-version"] }
         let pinned = [root, openedFolder].compactMap { $0 }.contains { directory in
             markers.contains { FileManager.default.fileExists(atPath: directory.appending(path: $0).path) }
+        }
+        if server.handles(.zig), let openedFolder,
+           let executable = try FolderSettings(folder: openedFolder).zigExecutable(for: server) {
+            return Self(executable: executable, arguments: command.arguments, environment: environment, pinned: pinned)
         }
         if server == .lean {
             var launch = try await lean(in: root, executable: executable, command: command, environment: environment)
@@ -51,7 +58,7 @@ struct LanguageServerLaunch: Sendable {
            result.status == 0, let output = String(data: result.stdout, encoding: .utf8) {
             let path = output.trimmingCharacters(in: .whitespacesAndNewlines)
             if path.hasPrefix("/"), FileManager.default.isExecutableFile(atPath: path) {
-                return Self(executable: URL(filePath: path), arguments: command.arguments, environment: environment)
+                return Self(executable: URL(filePath: path), arguments: command.arguments, environment: environment, pinned: pinned)
             }
         }
         return nil

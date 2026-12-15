@@ -8,7 +8,9 @@ Edit integrates the system's language tools. Never install, upgrade or manage a 
 
 Honor project pins. Report the missing tool or required version in the language server popover and leave the server stopped until the user retries. Never silently substitute a different version for a pinned tool. For unpinned projects, use an installed local version. Keep ordinary editing available without a server.
 
-Opening the language server popover may check for newer stable versions of unpinned tools with a known release source and a comparable installed version. Request only the release number via an HTTPS HEAD request to the public release channel. Never follow the redirect, download release contents, send project data or use credentials. Keep update checks independent of server startup. Silently skip unavailable, ambiguous or development versions. Show a dismissible notice with both versions inside the popover only. Drop stale responses when the popover closes or its servers change. Offer no installation action.
+Opening the language server popover checks the latest upstream release for each running, unpinned server, including local builds and forks. Selecting a binary by path alone does not pin its version. Read only the tag from the HTTPS HEAD response for the upstream release channel. Never follow the redirect, download release contents, send project data or use credentials. Keep checks independent of server startup, ignore network errors and drop stale responses when the popover closes or its servers change.
+
+Compare version numbers without local build suffixes and retain the full local version in the notice. Use SourceKit-LSP’s Swift release tags, OLS monthly releases and the installed Forge version for Foundry. Use the running server’s version or query the selected installation locally on demand. If the base release is unknown, show the upstream tag and any local build identifier without claiming that the fork is behind. A date in an OLS development build records when it was built. Show dismissible notices only in the popover, without installation or rebase actions.
 
 ## Server discovery and session
 

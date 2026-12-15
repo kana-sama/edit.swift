@@ -535,7 +535,9 @@ final class LanguageServerSession {
             let (capabilities, version) = try await connection.start()
             guard !Task.isCancelled, self.generation == generation, self.connection === connection else { return }
             self.capabilities = capabilities
-            if !launch.pinned { release = LanguageServerRelease(server, version: launch.version ?? version) }
+            if !launch.pinned {
+                release = LanguageServerRelease(server: server, version: launch.version ?? version, executable: launch.executable)
+            }
             indexMonitor = FileSystemEvents(directory: root) { [weak self] events in
                 guard let self, self.generation == generation else { return }
                 if server == .lean, events.contains(where: { $0.path == root.appending(path: "lean-toolchain").path }) {

@@ -444,6 +444,12 @@ enum LanguageServerCheck {
         try await wait("recover using the corrected absolute zls_path") {
             zls.supportsDefinition && files.fileExists(atPath: marker.path)
         }
+        try expect(zls.release != nil, "a custom executable path still receives upstream notices")
+        let pin = project.appending(path: ".zls-version")
+        try Data("0.17.0".utf8).write(to: pin)
+        lsp.perform(.restart, for: .zls)
+        try await wait("skip upstream checks when the ZLS version is pinned") { zls.supportsDefinition && zls.release == nil }
+        try files.removeItem(at: pin)
         try files.removeItem(at: marker)
         try Data("{}".utf8).write(to: config, options: .atomic)
         lsp.perform(.restart, for: .zls)
@@ -489,14 +495,50 @@ enum LanguageServerCheck {
             popover.close()
         }
 
-        guard let release = LanguageServerRelease(.lean, version: "4.9.0") else { throw Failure("read the installed version") }
-        let tag = URL(string: "https://github.com/leanprover/lean4/releases/tag/")!
-        try expect(release.newerVersion(at: tag.appending(path: "v4.10.0")) == "4.10.0" &&
-                   release.newerVersion(at: tag.appending(path: "v4.8.0")) == nil &&
-                   release.newerVersion(at: tag.appending(path: "v4.10.0-rc1")) == nil,
+        func releaseFor(_ server: LanguageServer, _ version: String?) -> LanguageServerRelease {
+            LanguageServerRelease(server: server, version: version, executable: URL(filePath: "/unused/\(server.executable)"))
+        }
+        func tag(_ release: LanguageServerRelease, _ version: String) -> URL {
+            URL(string: "https://github.com/\(release.repository)/releases/tag/\(version)")!
+        }
+        let release = releaseFor(.lean, "4.9.0")
+        try expect(release.notice(at: tag(release, "v4.10.0"), installed: release.version)?.contains("4.10.0") == true &&
+                   release.notice(at: tag(release, "v4.8.0"), installed: release.version) == nil &&
+                   release.notice(at: tag(release, "v4.10.0-rc1"), installed: release.version) == nil,
                    "compare stable releases numerically")
+        for (server, build, current, next): (LanguageServer, String, String, String) in [
+            (.zls, "0.17.0+fork", "0.17.0", "0.18.0"),
+            (.zigAnalyzer, "0.5.2+15.g0c7a252", "v0.5.2", "v0.5.3"),
+            (.odin, "dev-2026-11", "dev-2026-11", "dev-2026-12"),
+            (.sourceKit, "6.4.2", "swift-6.4.2-RELEASE", "swift-6.5-RELEASE"),
+            (.solidity, "1.10.1-Homebrew", "v1.10.1", "v1.11.0")
+        ] {
+            let tool = releaseFor(server, build)
+            try expect(tool.notice(at: tag(tool, current), installed: build) == nil &&
+                       tool.notice(at: tag(tool, next), installed: build)?.contains(build) == true &&
+                       tool.notice(at: tag(release, "v9.9.9"), installed: build) == nil,
+                       "compare \(server.name) with its own upstream even for locally built versions")
+        }
+        let tools = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: tools, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: tools) }
+        for (server, tool, argument, output, expected): (LanguageServer, String, String, String, String) in [
+            (.odin, "ols", "version", "ols version dev-2026-12-12-c5f52e4", "dev-2026-12-12-c5f52e4"),
+            (.sourceKit, "swiftc", "--version", "Apple Swift version 6.4.2 (swiftlang-6.4.2.1.9)", "6.4.2"),
+            (.solidity, "forge", "--version", "forge Version: 1.10.1-Homebrew", "1.10.1-Homebrew")
+        ] {
+            let binary = tools.appending(path: tool)
+            try "#!/bin/sh\n[ \"$1\" = \"\(argument)\" ] && echo '\(output)'\n".write(to: binary, atomically: true, encoding: .utf8)
+            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: binary.path)
+            let candidate = LanguageServerRelease(server: server, version: server == .solidity ? "0.3.1" : nil,
+                                                  executable: tools.appending(path: server.executable))
+            try expect(await candidate.installedVersion() == expected, "read the local version for \(server.name)")
+        }
         var requests = 0
-        popover.checkReleaseForTesting = { _ in requests += 1; return "4.10.0" }
+        popover.checkReleaseForTesting = { tool in
+            requests += 1
+            return tag(tool, tool.server == .odin ? "dev-2026-11" : "v4.10.0")
+        }
         let ready = LanguageServerStatusPopover.ServerStatus(server: .lean, state: .ready,
                                                              progress: [], enabled: [.stop, .restart], release: release)
         popover.update([ready])
@@ -529,6 +571,13 @@ enum LanguageServerCheck {
         popover.update([.init(server: .lean, state: .ready, progress: [], enabled: [.stop, .restart])])
         await Task.yield()
         try expect(requests == 1 && native.contentSize.height == height, "skip pinned tools and clear the previous notice")
+        let ols = releaseFor(.odin, "dev-2026-12-12-c5f52e4")
+        popover.update([.init(server: .odin, state: .ready, progress: [], enabled: [.stop, .restart], release: ols)])
+        try await wait("show an upstream tag for an OLS fork without guessing the base from the build date") {
+            let notice: NSTextField? = statusView("notice", in: grid)
+            return notice?.stringValue == "OLS upstream release dev-2026-11. Local build dev-2026-12-12-c5f52e4."
+        }
+        try capture(grid, "fork")
         popover.close()
     }
 
