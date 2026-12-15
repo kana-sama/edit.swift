@@ -9,7 +9,7 @@ final class PanelSpaceStrip: NSView {
         let frames: [UUID: CGRect]
     }
 
-    private final class Button: NSButton, NSSpringLoadingDestination {
+    private final class Button: NSButton {
         let id: UUID
 
         init(_ id: UUID) {
@@ -18,28 +18,11 @@ final class PanelSpaceStrip: NSView {
             identifier = .init("Edit.Inspector.Space")
             title = ""
             isBordered = false
-            registerForDraggedTypes([PanelFrameView.pasteboardType])
         }
 
         required init?(coder: NSCoder) { nil }
         override var allowsVibrancy: Bool { false }
         override var mouseDownCanMoveWindow: Bool { false }
-
-        func springLoadingEntered(_ info: NSDraggingInfo) -> NSSpringLoadingOptions {
-            guard state == .off, let frame = (info.draggingSource as? PanelFrameHeader)?.owner,
-                  let panel = frame.panel, superview === panel.spaceStrip,
-                  let window, panel.isDragging(frame, in: window) else { return [] }
-            return .enabled
-        }
-
-        func springLoadingHighlightChanged(_ info: NSDraggingInfo) {
-            highlight(info.springLoadingHighlight != .none)
-        }
-
-        func springLoadingActivated(_ activated: Bool, draggingInfo info: NSDraggingInfo) {
-            guard activated, springLoadingEntered(info).contains(.enabled) else { return }
-            (superview as? PanelSpaceStrip)?.onSelect?(id, .pointer)
-        }
 
         override func draw(_ dirtyRect: NSRect) {
             let path = NSBezierPath(roundedRect: bounds.insetBy(dx: 5.5, dy: 3.5), xRadius: 5, yRadius: 5)
@@ -55,6 +38,9 @@ final class PanelSpaceStrip: NSView {
     private var cells: [UUID: CALayer] = [:]
     private let outline = CALayer()
     private var duration: TimeInterval = 0
+    private var dragTimer: Timer?
+    private var dragPoint: NSPoint?
+    private var hover: (button: Button, start: ContinuousClock.Instant)?
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -71,6 +57,45 @@ final class PanelSpaceStrip: NSView {
 
     @objc private func choose(_ sender: Button) {
         onSelect?(sender.id, PanelSpaceInput.current)
+    }
+
+    // Track the pointer from the lifted frame's drag, including while it is
+    // stationary. The header buttons need no spring-loading or drop callbacks.
+    func trackFrameDrag(pointer: @escaping @MainActor () -> NSPoint) {
+        let timer = Timer(timeInterval: 1.0 / 30, repeats: true) { [weak self] timer in
+            guard let self else { timer.invalidate(); return }
+            MainActor.assumeIsolated { self.updateDragTarget(at: pointer()) }
+        }
+        dragTimer = timer
+        RunLoop.main.add(timer, forMode: .common)
+    }
+
+    private func updateDragTarget(at screenPoint: NSPoint) {
+        guard let window else { return }
+        // A narrow strip can recenter after selection. Don't activate the next
+        // diagram just because it moved under the same stationary pointer.
+        if screenPoint != dragPoint {
+            dragPoint = screenPoint
+            let point = convert(window.convertPoint(fromScreen: screenPoint), from: nil)
+            let button = visibleRect.contains(point) ? buttons.values.first { $0.id != selected && $0.frame.contains(point) } : nil
+            if button !== hover?.button {
+                hover?.button.highlight(false)
+                button?.highlight(true)
+                hover = button.map { ($0, .now) }
+            }
+        }
+        guard let hover, ContinuousClock.now - hover.start >= .milliseconds(350) else { return }
+        self.hover = nil
+        hover.button.highlight(false)
+        if hover.button.id != selected { onSelect?(hover.button.id, .pointer) }
+    }
+
+    func endFrameDrag() {
+        dragTimer?.invalidate()
+        dragTimer = nil
+        dragPoint = nil
+        hover?.button.highlight(false)
+        hover = nil
     }
 
     func update(_ spaces: [Space], selected: UUID?, duration: TimeInterval = 0) {

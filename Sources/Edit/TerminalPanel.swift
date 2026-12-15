@@ -1298,7 +1298,7 @@ final class TerminalPanel: NSObject {
         let fieldSelection: NSRange?
     }
 
-    func beginFrameDrag(_ source: PanelFrameView) -> Bool {
+    func beginFrameDrag(_ source: PanelFrameView, pointer: @escaping @MainActor () -> NSPoint = { NSEvent.mouseLocation }) -> Bool {
         guard frameDrag == nil, !closed, visible, let space = selectedSpace, let frame = source as? PanelFrame,
               space.frames.contains(frame), let slot = frame.superview as? TerminalSlot,
               let window = view.window, frame.window === window else { return false }
@@ -1327,6 +1327,7 @@ final class TerminalPanel: NSObject {
                               responder: field ?? window.firstResponder, fieldSelection: field == nil ? nil : editor?.selectedRange())
         parent.temporarilyPresent(temporary)
         parent.layoutSubtreeIfNeeded()
+        spaceStrip.trackFrameDrag(pointer: pointer)
         return true
     }
 
@@ -1338,6 +1339,7 @@ final class TerminalPanel: NSObject {
 
     private func restoreDragLayout(restoreFocus: Bool) {
         guard let drag = frameDrag else { return }
+        spaceStrip.endFrameDrag()
         canvas.cancelSwipe()
         frameDrag = nil
         drag.clearEmphasis?()

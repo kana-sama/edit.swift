@@ -97,40 +97,54 @@ enum PanelFrameDragCheck {
               let terminal = window.firstResponder as? LocalProcessTerminalView,
               let lifted = PanelFrameView.containing(terminal),
               let canvas = PanelSessionCheck.find("Edit.Panel.Canvas", in: panel.view) as? PanelSpaceCanvas,
-              let button = panel.spaceStrip.subviews.first(where: { $0.toolTip == "Space 1" }),
-              button.registeredDraggedTypes.contains(PanelFrameView.pasteboardType),
-              let diagram = button as? NSSpringLoadingDestination else {
-            throw Failure("Find the live terminal and spring-loaded space diagram in the hidden inspector.")
+              let button = panel.spaceStrip.subviews.first(where: { $0.toolTip == "Space 1" }) as? NSButton else {
+            throw Failure("Find the live terminal and space diagram in the hidden inspector.")
         }
         let point = button.convert(NSPoint(x: button.bounds.midX, y: button.bounds.midY), to: nil)
-        let hover = CheckDraggingInfo(source: lifted.header, location: point, pasteboard: pasteboard)
+        let overDiagram = window.convertPoint(toScreen: point)
+        let outside = window.convertPoint(toScreen: canvas.convert(.zero, to: nil))
         let savedLayout = panel.snapshot(.layout)
         let pid = terminal.process.shellPid
         terminal.feed(text: "\r\nDragMarker\r\n")
-        func hoverFirstSpace() throws {
-            guard window.contentView?.superview?.hitTest(point) === button,
-                  panel.beginFrameDrag(lifted), diagram.springLoadingEntered?(hover) == .enabled,
-                  second.window == nil else { throw Failure("Enable the other space only for a local frame drag.") }
-            diagram.springLoadingActivated(true, draggingInfo: hover)
-            guard NSWorkspace.shared.accessibilityDisplayShouldReduceMotion || canvas.stagedSwipeID == space.id else {
-                throw Failure("Slide to the hovered space with the frame still lifted.")
+        // Supply only the pointer position. Run the same timer as a stationary
+        // drag in AppKit's tracking loop without sending any destination events.
+        func track(until condition: () -> Bool) throws {
+            let deadline = ContinuousClock.now + .seconds(2)
+            while !condition() {
+                guard ContinuousClock.now < deadline else { throw Failure("React to the held drag in tracking mode.") }
+                _ = RunLoop.main.run(mode: .eventTracking, before: Date(timeIntervalSinceNow: 0.01))
             }
         }
-        try hoverFirstSpace()
+        func hoverFirstSpace(leaveFirst: Bool = false) throws {
+            final class Pointer { var point = NSPoint.zero }
+            let pointer = Pointer()
+            pointer.point = overDiagram
+            guard window.contentView?.superview?.hitTest(point) === button,
+                  panel.beginFrameDrag(lifted, pointer: { pointer.point }) else { throw Failure("Lift the terminal frame.") }
+            try track { button.isHighlighted }
+            if leaveFirst {
+                pointer.point = outside
+                try track { !button.isHighlighted }
+                guard !canvas.isTransitioning, second.window == nil else { throw Failure("Ignore a brief pass over a diagram.") }
+                pointer.point = overDiagram
+            }
+            try track { canvas.stagedSwipeID == space.id || second.window === window }
+        }
+        try hoverFirstSpace(leaveFirst: true)
         panel.finishClickTransition()
         guard second.window === window, lifted.window == nil, panel.snapshot(.layout) == savedLayout else {
             throw Failure("Preview the live layout without committing the selection or the move.")
         }
         panel.cancelFrameDrag()
-        guard second.window == nil, window.firstResponder === terminal, panel.snapshot(.layout) == savedLayout,
-              diagram.springLoadingEntered?(hover) == [] else { throw Failure("Cancel back to the exact source and focus.") }
+        guard second.window == nil, !button.isHighlighted, window.firstResponder === terminal,
+              panel.snapshot(.layout) == savedLayout else { throw Failure("Cancel back to the exact source and focus.") }
         try hoverFirstSpace()
         // Stay inside the right split target, clear of the window's resize grip.
         let target = second.convert(NSPoint(x: second.bounds.width * 0.9, y: second.bounds.midY), to: nil)
         let drop = CheckDraggingInfo(source: lifted.header, location: target, pasteboard: pasteboard)
         guard let hit = window.contentView?.superview?.hitTest(target), hit.isDescendant(of: second),
               second.draggingEntered(drop) == .move, second.performDragOperation(drop) else {
-            throw Failure("Accept a drop on the intended edge even before the spring-loaded slide settles.")
+            throw Failure("Accept a drop on the intended edge even before the slide settles.")
         }
         let result = panel.snapshot(.layout)
         guard result.selectedSpace == space.id, result.spaces[0].lastPane == lifted.id,
@@ -139,6 +153,22 @@ enum PanelFrameDragCheck {
               window.firstResponder === terminal, terminal.process.shellPid == pid,
               terminal.terminalStateSnapshot().visibleRows.contains(where: { $0.text.contains("DragMarker") }) else {
             throw Failure("Move the same focused terminal into the nested split and leave the original space empty.")
+        }
+
+        guard let other = panel.spaceStrip.subviews.first(where: { $0.toolTip == "Space 2" }) else {
+            throw Failure("Find the second space after the move.")
+        }
+        let center = other.convert(NSPoint(x: other.bounds.midX, y: other.bounds.midY), to: nil)
+        let held = window.convertPoint(toScreen: center)
+        guard panel.beginFrameDrag(source, pointer: { held }) else { throw Failure("Lift an empty frame out of the nested split.") }
+        try track { canvas.stagedSwipeID == result.spaces[1].id || second.window == nil }
+        panel.finishClickTransition()
+        guard second.window == nil, source.window == nil, panel.snapshot(.layout) == result else {
+            throw Failure("Show the second space under the held empty frame without altering the split.")
+        }
+        panel.cancelFrameDrag()
+        guard source.window === window, window.firstResponder === terminal, panel.snapshot(.layout) == result else {
+            throw Failure("Return to the original split and focused sibling on cancellation.")
         }
     }
 }
