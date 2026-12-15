@@ -895,7 +895,7 @@ final class PanelToolbarControls: NSView {
         addSubview(toggle)
         let collapsedWidth = HeaderIconButton.buttonSize.width + 2 * Self.buttonInset
         NSLayoutConstraint.activate([widthAnchor.constraint(greaterThanOrEqualToConstant: collapsedWidth),
-                                     heightAnchor.constraint(equalToConstant: 28)])
+                                     heightAnchor.constraint(equalToConstant: leading ? 28 : 34)])
     }
 
     @available(*, unavailable)

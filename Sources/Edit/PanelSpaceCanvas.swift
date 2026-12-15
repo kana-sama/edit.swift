@@ -737,7 +737,7 @@ final class PanelSpaceCanvas: NSView {
         swipe.clicked = clicked
         let target = lands ? -swipe.destinationOffset : 0
         guard let layer = plane.layer, !swipe.reduceMotion, window?.isVisible == true,
-              abs(target - swipe.offset) > 0.5 else { finishSwipe(); return }
+              abs(target - swipe.offset) > 0.5 || (!clicked && spaceStrip?.showingLens == true) else { finishSwipe(); return }
         let animation = CABasicAnimation(keyPath: "transform.translation.x")
         animation.fromValue = swipe.offset
         animation.toValue = target
@@ -769,7 +769,8 @@ final class PanelSpaceCanvas: NSView {
         }
         layer.setAffineTransform(.init(translationX: target, y: 0))
         layer.add(animation, forKey: "spaceSwipe")
-        spaceStrip?.track(stagedSwipeID, progress: lands ? 1 : 0, timing: animation, insertion: swipe.destination?.insertion)
+        spaceStrip?.track(stagedSwipeID, progress: lands ? 1 : 0, timing: animation,
+                          insertion: swipe.destination?.insertion, clicked: clicked)
         CATransaction.commit()
     }
 

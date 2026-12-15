@@ -436,6 +436,56 @@ enum PanelSessionCheck {
         return nil
     }
 
+    private static func checkSpaceLens(_ strip: PanelSpaceStrip, canvas: PanelSpaceCanvas) async throws {
+        let tiles = strip.reorderTiles
+        guard tiles.count == 2, canvas.beginSwipe() else { throw Failure("Prepare two diagrams for the lens.") }
+        let first = tiles[0].button.frame, second = tiles[1].button.frame
+        let center = (first.midX + second.midX) / 2
+        let travel = canvas.slideDistance(spaceCount: 2)
+        let width = Int(strip.bounds.width * 2), height = Int(strip.bounds.height * 2)
+        func pixels() throws -> Data {
+            strip.displayIfNeeded()
+            guard let layer = strip.layer,
+                  let image = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
+                      bytesPerRow: width * 4, space: CGColorSpaceCreateDeviceRGB(),
+                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
+                  let bytes = image.data else { throw Failure("Read the space diagrams.") }
+            image.scaleBy(x: 2, y: 2)
+            layer.render(in: image)
+            return Data(bytes: bytes, count: height * width * 4)
+        }
+        let resting = try pixels()
+        canvas.updateSwipe(distance: -travel / 2)
+        try await Task.sleep(for: .milliseconds(180))
+        let held = try pixels()
+        var rim = false, left = 0, right = 0, outside = 0
+        for y in 0..<height {
+            for x in Int(first.minX * 2)..<Int(second.maxX * 2) {
+                let i = (y * width + x) * 4
+                let distance = (CGFloat(x) + 0.5) / 2 - center
+                if abs(y - height / 2) > 28, held[i + 3] > 10 { rim = true }
+                let rgb = held[i...i + 2]
+                guard rgb.max()! - rgb.min()! > 25 else { continue }
+                if abs(distance) > first.width / 2 + 3.5 { outside += 1 }
+                else if distance < 0 { left += 1 }
+                else { right += 1 }
+            }
+        }
+        guard rim, outside == 0, (left + right == 0 || (left > 50 && right > 50)),
+              tiles[0].button.state == .on, tiles[1].button.state == .off else {
+            throw Failure("Show both split fragments through the raised lens and keep the rest neutral.")
+        }
+        canvas.updateSwipe(distance: -travel / 4)
+        guard try pixels() != held else { throw Failure("Follow the finger back toward the current space.") }
+        canvas.updateSwipe(distance: -travel / 2)
+        try await Task.sleep(for: .milliseconds(80))
+        guard try pixels() == held else { throw Failure("Hold the same lens through a reversal and pause.") }
+        canvas.endSwipe(commit: false)
+        try await Task.sleep(for: .milliseconds(100))
+        let returning = try pixels()
+        guard returning != held, returning != resting else { throw Failure("Collapse the lens continuously on release.") }
+    }
+
     private static func checkSpaceStrip(in app: Edit) async throws {
         let document = app.makeDocument()
         let window = document.window
@@ -479,9 +529,19 @@ enum PanelSessionCheck {
             guard window.contentView?.superview?.hitTest(point) === button else { throw Failure("Hit diagram \(number) at \(point).") }
             try TerminalCheck.click(at: point, in: window)
         }
+        let usesLens = animated && !NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency
+        if usesLens {
+            try await checkSpaceLens(strip, canvas: canvas)
+            try await settle()
+            guard !strip.showingLens, window.focusedPanelFrame === frame else {
+                throw Failure("Restore selection and focus after cancelling the lens.")
+            }
+        }
         try clickSpace(2)
         guard !animated || canvas.stagedSwipeID == next.id && (canvas.swipeDestinationOffsetForCheck ?? 0) > 0,
-              canvas.zoomPlaneForCheck == nil else { throw Failure("Slide the second live layout in from the right.") }
+              !usesLens || strip.showingLens, canvas.zoomPlaneForCheck == nil else {
+            throw Failure("Slide the second live layout and its lens in the header.")
+        }
         try await settle()
         guard window.focusedPanelFrame?.id == other else { throw Failure("Focus the space selected in the header.") }
         try clickSpace(1)

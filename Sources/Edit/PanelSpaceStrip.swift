@@ -34,6 +34,19 @@ final class PanelSpaceStrip: NSView {
         }
 
         override func draw(_ dirtyRect: NSRect) {
+            if let strip = superview as? PanelSpaceStrip, id != strip.newSpaceID {
+                guard !strip.showingLens else { return }
+                if state == .on {
+                    PanelSpaceLens.fill(dark: strip.dark).setFill()
+                    NSBezierPath(roundedRect: bounds.insetBy(dx: 2, dy: 1), xRadius: 8.5, yRadius: 8.5).fill()
+                    return
+                }
+                if !isHighlighted {
+                    strip.base.withAlphaComponent(0.25).setStroke()
+                    NSBezierPath(roundedRect: bounds.insetBy(dx: 5.5, dy: 3.5), xRadius: 5, yRadius: 5).stroke()
+                    return
+                }
+            }
             let path = NSBezierPath(roundedRect: bounds.insetBy(dx: 5.5, dy: 3.5), xRadius: 5, yRadius: 5)
             (isHighlighted ? NSColor.controlAccentColor : .tertiaryLabelColor).setStroke()
             path.stroke()
@@ -93,6 +106,14 @@ final class PanelSpaceStrip: NSView {
     private var buttons: [UUID: Button] = [:]
     private var cells: [UUID: CALayer] = [:]
     private let outline = CALayer()
+    private let lens = PanelSpaceLens()
+    private var displayLink: CADisplayLink?
+    private var liftStart: CFTimeInterval?
+    private var landing: (start: CFTimeInterval, duration: TimeInterval, from: CGFloat, click: Bool)?
+    private var lift: CGFloat = 0
+    var showingLens: Bool { liftStart != nil }
+    private var dark: Bool { effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua }
+    private var base: NSColor { dark ? .white : .black }
     private var duration: TimeInterval = 0
     private var dragTimer: Timer?
     private var dragPoint: NSPoint?
@@ -103,8 +124,8 @@ final class PanelSpaceStrip: NSView {
         identifier = .init("Edit.Inspector.SpaceStrip")
         wantsLayer = true
         clipsToBounds = true
-        outline.cornerRadius = 5
-        outline.borderWidth = 1.5
+        outline.cornerRadius = 8.5
+        outline.borderWidth = 0.8
         outline.zPosition = 2
         layer?.addSublayer(outline)
         proposal.isHidden = true
@@ -200,20 +221,20 @@ final class PanelSpaceStrip: NSView {
         // Reserve a fractional slot without adding a button or renumbering live spaces.
         let slot = insertion == nil && count > 1 ? pull?.slot ?? 0 : 0
         let slots = CGFloat(count) + slot
-        let width = min(42, floor(bounds.width / max(1, slots)))
-        let left = max(bounds.minX, min(bounds.maxX - slots * width,
+        let width = min(42, floor((bounds.width - 6) / max(1, slots)))
+        let left = max(bounds.minX + 3, min(bounds.maxX - 3 - slots * width,
             (superview?.superview?.bounds.midX ?? bounds.midX) - frame.minX - slots * width / 2))
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         defer { CATransaction.commit(); duration = 0 }
         outline.isHidden = !visible.contains { $0.id == selected }
-        outline.borderColor = NSColor.controlAccentColor.cgColor
+        outline.borderColor = PanelSpaceLens.border(dark: dark).cgColor
         proposal.isHidden = slot * width <= 11
         if !proposal.isHidden {
             let x = first ? left : left + CGFloat(diagrams) * width
-            let rect = CGRect(x: round(x), y: 0, width: slot * width, height: bounds.height).insetBy(dx: 5.5, dy: 3.5)
+            let rect = CGRect(x: round(x), y: bounds.midY - 14, width: slot * width, height: 28).insetBy(dx: 5.5, dy: 3.5)
             proposal.path = CGPath(roundedRect: rect, cornerWidth: 5, cornerHeight: 5, transform: nil)
-            proposal.strokeColor = outline.borderColor
+            proposal.strokeColor = NSColor.controlAccentColor.cgColor
             proposal.fillColor = NSColor.controlAccentColor.withAlphaComponent(0.12).cgColor
             proposal.opacity = Float(slot)
         }
@@ -234,10 +255,10 @@ final class PanelSpaceStrip: NSView {
             button.state = current ? .on : .off
             let edge = pull == nil && space.id == insertion?.id ? buttons[newSpaceID]?.frame.minX : nil
             let position = CGFloat(i) + (first || create ? slot : 0)
-            let rect = NSRect(x: round(left + position * width), y: 0, width: width, height: bounds.height)
+            let rect = NSRect(x: round(left + position * width), y: bounds.midY - 14, width: width, height: 28)
             place(button, in: rect, openingAt: edge)
             if insertion != nil, duration > 0, button.id == self.selected {
-                fadingOutline.frame = button.bounds.insetBy(dx: 5, dy: 3)
+                fadingOutline.frame = button.bounds.insetBy(dx: 2, dy: 1)
                 fadingOutline.cornerRadius = outline.cornerRadius
                 fadingOutline.borderWidth = outline.borderWidth
                 fadingOutline.borderColor = outline.borderColor
@@ -257,6 +278,7 @@ final class PanelSpaceStrip: NSView {
                     tile.cornerRadius = 1.4
                     layer?.addSublayer(tile)
                 }
+                tile.isHidden = showingLens
                 tile.backgroundColor = color(focused: id == space.focus, selection: current ? 1 : 0)
                 let region = rect.applying(CGAffineTransform(translationX: area.minX, y: area.minY)
                     .scaledBy(x: area.width, y: area.height))
@@ -275,8 +297,10 @@ final class PanelSpaceStrip: NSView {
     }
 
     private func color(focused: Bool, selection: CGFloat) -> CGColor {
-        let inactive = NSColor.labelColor.withAlphaComponent(focused ? 0.40 : 0.20)
-        let active = NSColor.controlAccentColor.withAlphaComponent(focused ? 0.83 : 0.33)
+        let inactive = base.withAlphaComponent(focused ? 0.40 : 0.20)
+        let active = PanelSpaceLens.ink(focused: focused, lift: 0)
+        if selection == 1 { return active.cgColor }
+        if selection == 0 { return inactive.cgColor }
         return (inactive.blended(withFraction: selection, of: active) ?? inactive).cgColor
     }
 
@@ -285,7 +309,9 @@ final class PanelSpaceStrip: NSView {
         button.frame = rect
         let border = rect.insetBy(dx: 5, dy: 3)
         // Start on the surviving space, even when the old selection was removed.
-        if button.state == .on { place(outline, in: border, from: previous) }
+        if button.state == .on {
+            place(outline, in: rect.insetBy(dx: 2, dy: 1), from: previous.insetBy(dx: -3, dy: -2))
+        }
         guard duration > 0, previous != border, let layer = button.layer else { return }
         if let edge {
             unfold(layer, from: edge)
@@ -352,7 +378,89 @@ final class PanelSpaceStrip: NSView {
         layoutSubtreeIfNeeded()
     }
 
-    func track(_ id: UUID?, progress: CGFloat, timing: CABasicAnimation? = nil, insertion: Space? = nil) {
+    // Keep the native buttons as hit targets. During travel draw all of the
+    // diagrams in one pass so the aperture clips the accent on both sides.
+    private func setLensVisible(_ visible: Bool) {
+        guard showingLens != visible else { return }
+        liftStart = visible ? CACurrentMediaTime() : nil
+        landing = nil
+        lift = 0
+        outline.opacity = visible ? 0 : 1
+        for cell in cells.values { cell.isHidden = visible }
+        for button in buttons.values { button.needsDisplay = true }
+        needsDisplay = true
+        if !visible { stopDisplayLink() }
+    }
+
+    private func stopDisplayLink() {
+        displayLink?.invalidate()
+        displayLink = nil
+    }
+
+    private func followSlide(_ timing: CABasicAnimation?, clicked: Bool) {
+        setLensVisible(true)
+        if let timing {
+            landing = (CACurrentMediaTime(), timing.duration, lift, clicked && landing == nil)
+        }
+        needsDisplay = true
+        guard displayLink == nil, timing != nil || lift < 1 else { return }
+        guard let screen = window?.screen ?? NSScreen.main else { return }
+        let link = screen.displayLink(target: self, selector: #selector(tick(_:)))
+        link.add(to: .main, forMode: .common)
+        displayLink = link
+    }
+
+    @objc private func tick(_ link: CADisplayLink) {
+        guard let liftStart, window != nil else { stopDisplayLink(); return }
+        let now = CACurrentMediaTime()
+        if let landing {
+            let progress = (now - landing.start) / max(landing.duration, 0.001)
+            if landing.click && progress < 0.44 {
+                lift = PanelSpaceLens.smooth((now - liftStart) / 0.11)
+            } else {
+                let remaining = (1 - progress) / (landing.click ? 0.56 : 1)
+                lift = (landing.click ? 1 : landing.from) * PanelSpaceLens.smooth(remaining)
+            }
+            if progress >= 1 { stopDisplayLink() }
+        } else {
+            lift = PanelSpaceLens.smooth((now - liftStart) / 0.11)
+            if lift == 1 { stopDisplayLink() }
+        }
+        needsDisplay = true
+    }
+
+    override var allowsVibrancy: Bool { false }
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard showingLens, let selected, let source = buttons[selected] else { return }
+        let slide = landing == nil ? outline : outline.presentation() ?? outline
+        let center = CGPoint(x: source.frame.midX + slide.affineTransform().tx, y: bounds.midY)
+        let neutral = base
+        lens.draw(center: center, step: source.frame.width, lift: lift,
+                  backingScale: window?.backingScaleFactor ?? 2, dark: dark) { inside in
+            for space in spaces {
+                guard let button = buttons[space.id] else { continue }
+                if inside && abs(button.frame.midX - center.x) > button.frame.width + 6 { continue }
+                neutral.withAlphaComponent(inside ? 0.19 * lift : 0.25).setStroke()
+                NSBezierPath(roundedRect: button.frame.insetBy(dx: 5.5, dy: 3.5), xRadius: 5, yRadius: 5).stroke()
+                for id in space.frames.keys {
+                    guard let cell = cells[id] else { continue }
+                    let focused = id == space.focus
+                    let color = inside ? PanelSpaceLens.ink(focused: focused, lift: lift)
+                        : neutral.withAlphaComponent(focused ? 0.40 : 0.20)
+                    color.setFill()
+                    NSBezierPath(roundedRect: cell.frame, xRadius: 1.4, yRadius: 1.4).fill()
+                }
+            }
+        }
+    }
+
+    func track(_ id: UUID?, progress: CGFloat, timing: CABasicAnimation? = nil, insertion: Space? = nil,
+               clicked: Bool = false) {
+        let travel = insertion == nil && id != nil && id != newSpaceID && selected != newSpaceID &&
+            id.flatMap { buttons[$0] } != nil && !outline.isHidden &&
+            !NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency
+        if !travel { setLensVisible(false) }
         if let insertion, let timing {
             // Lay out the incoming space alongside the live slide. The plus
             // keeps its own identity and never becomes the selection target.
@@ -381,7 +489,8 @@ final class PanelSpaceStrip: NSView {
             slide.toValue = offset * progress
             outline.add(slide, forKey: "slide")
         }
-        tint(id, progress: progress, timing: timing)
+        if travel { followSlide(timing, clicked: clicked) }
+        else { tint(id, progress: progress, timing: timing) }
     }
 
     private func tint(_ id: UUID?, progress: CGFloat, timing: CABasicAnimation?) {
