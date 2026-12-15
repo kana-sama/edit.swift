@@ -1329,13 +1329,16 @@ enum SyntaxCheck {
             (.lean, "axiom assume : Prop", "assume", .function),
             (.lean, "opaque hidden : Nat := 44", "hidden", .function),
             (.lean, "instance mine : Inhabited Nat where default := 0", "mine", .function),
-            (.lean, "def f := 0 where auxiliary n := n", "auxiliary", .function),
+            (.lean, "structure Box where value : Nat", "Box", .type),
             (.lean, "@[simp] theorem yes : True := trivial", "simp", .keyword),
             (.lean, "attribute [simp] yes", "simp", .keyword),
             (.lean, ###"def literal := r##"a " quote"##"###, ###"r##"a " quote"##"###, .string),
-            (.lean, "example : True := by trivial", "trivial", .keyword),
+            (.lean, #"def text := s!"{ { value := 42 } } tail""#, "tail", .string),
+            (.lean, "def text := 'λ'", "'λ'", .string),
+            (.lean, "def text := \"open\\\"still", "still", .string),
+            (.lean, "/- outer /- done -/ sorry", "sorry", .comment),
+            (.lean, "a ⋆⊩[ℳ] b\n#check 1.2e-3", "1.2e-3", .number),
             (.lean, "example : True := sorry", "sorry", .proofPlaceholder),
-            (.lean, "example : True := admit", "admit", .proofPlaceholder),
             (.lean, "example : True := by sorry", "sorry", .proofPlaceholder),
             (.lean, "example : True := by admit", "admit", .proofPlaceholder),
             (.lean, "def «admit» (n : Nat) := n", "«admit»", .function),
@@ -1446,10 +1449,10 @@ enum SyntaxCheck {
                 throw Failure("Missing \(mode.displayName) capture for \(text).")
             }
         }
-        let leanCommand = "lemma unregistered : True := by trivial"
-        guard let leanSpans = SyntaxEngine.spans(in: leanCommand, language: .lean),
-              !leanSpans.contains(where: { $0.start == 0 }) else {
-            throw Failure("Lean's offline grammar colored an unregistered lemma command.")
+        for source in ["lemma unregistered", "admit cases trivial true simp", "obj.sorry «admit» sorry₁ theorem' #evalNext"] {
+            guard let spans = SyntaxEngine.spans(in: source, language: .lean), spans.isEmpty else {
+                throw Failure("Lean's base grammar guessed a role in \(source).")
+            }
         }
         for source in [#"const @"open"#, #"const @"escape\"#, #"// "comment"#] {
             guard let spans = SyntaxEngine.spans(in: source, language: .zig), !spans.contains(where: { $0.color == .string }) else {

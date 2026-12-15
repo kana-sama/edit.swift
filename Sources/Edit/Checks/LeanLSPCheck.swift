@@ -47,6 +47,10 @@ enum LeanLSPCheck {
             @[simp] theorem auditBool (b : Bool) : (b && true) = b := by cases b <;> rfl
             #guard 2 + 3 == 5
             #eval! 6 * 7
+            def nested := auxiliary 1 where auxiliary n := n + 1
+            example (admit cases trivial : Nat) := admit + cases + trivial
+            example := r##"raw " quote"##
+            example := s!"answer {42}"
 
             """
         try text.write(to: file, atomically: true, encoding: .utf8)
@@ -394,6 +398,19 @@ enum LeanLSPCheck {
         try require(semantic.contains { $0.range == stop && $0.color == .keyword }
                     && !semantic.contains { $0.start >= stop.location && $0.color == .proofPlaceholder },
                     "keep stop a regular keyword and exclude quoted names, longer names, strings and comments")
+        for (context, word, color) in [("where auxiliary", "auxiliary", SyntaxColor.function),
+                                       ("by trivial", "trivial", .keyword),
+                                       ("admit + cases", "admit", .property),
+                                       ("admit + cases", "cases", .property)] {
+            let range = source.range(of: word, options: [], range: source.range(of: context))
+            try require(!tree.contains { NSIntersectionRange($0.range, range).length > 0 }
+                        && semantic.contains { $0.range == range && $0.color == color },
+                        "leave the role of \(word) in \(context) to Lean")
+        }
+        let raw = source.range(of: ###"r##"raw " quote"##"###)
+        try require(tree.contains { $0.range == raw && $0.color == .string }
+                    && semantic.allSatisfy { $0.range != raw || ($0.color == .string && !$0.isKeyword) },
+                    "keep raw strings in the regular string style when Lean sends keyword tokens")
         let localName = source.range(of: "lemma", options: [], range: source.range(of: ":= lemma"))
         let extensionCommand = source.range(of: "lemma", options: [], range: source.range(of: "lemma extensionLemma"))
         try require(semantic.contains { $0.range == localName && $0.color == .property }

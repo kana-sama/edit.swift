@@ -94,10 +94,18 @@ struct LSPSemanticTokens: Sendable {
                   let range = index.semanticTokenRange(line: line, column: column, length: Int(data[i + 2]),
                                                        lengthIsUTF8: lengthsAreUTF8),
                   range.location >= lastEnd else { continue }
+            var isKeyword = keywords[type]
             if legend.tokenTypes[type] == "leanSorryLike" {
                 // Lean also uses this token for stop and #exit.
                 let spelling = index.substring(in: range)
                 if spelling == "sorry" || spelling == "admit" { color = .proofPlaceholder }
+            } else if language == .lean, legend.tokenTypes[type] == "keyword", range.length >= 3 {
+                // Lean treats atoms starting with a letter as keywords, including raw strings.
+                let spelling = index.substring(in: range)
+                if spelling.first == "r", spelling.dropFirst().drop(while: { $0 == "#" }).first == "\"" {
+                    color = .string
+                    isKeyword = false
+                }
             }
             if language == .zig {
                 switch color {
@@ -106,7 +114,7 @@ struct LSPSemanticTokens: Sendable {
                 default: break
                 }
             }
-            spans.append(SyntaxSpan(start: range.location, end: range.upperBound, color: color, isKeyword: keywords[type]))
+            spans.append(SyntaxSpan(start: range.location, end: range.upperBound, color: color, isKeyword: isKeyword))
             lastEnd = range.upperBound
         }
         return spans

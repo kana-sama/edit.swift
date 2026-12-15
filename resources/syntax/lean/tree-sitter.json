@@ -1,0 +1,4 @@
+{
+  "grammars": [{ "name": "lean", "scope": "source.lean4", "path": ".", "file-types": ["lean"] }],
+  "metadata": { "version": "1.0.0" }
+}
