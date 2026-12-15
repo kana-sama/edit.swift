@@ -36,7 +36,6 @@ enum PanelSpaceSwipeCheck {
         guard let report = other.window.focusedPanelFrame?.body as? LeanInfoviewView else {
             throw Failure("Create a Lean report in the neighboring space.")
         }
-        try PanelSessionCheck.createSpace(in: right)
         try PanelSessionCheck.select(0, in: primary)
         for host in [document.window, other.window] {
             host.setFrameOrigin(NSPoint(x: -10_000, y: -10_000))
@@ -47,8 +46,6 @@ enum PanelSpaceSwipeCheck {
             throw Failure("Keep the native fixture offscreen and inactive.")
         }
         let ids = panel.snapshot().spaces.map(\.id)
-        let peerIDs = peer.snapshot().spaces.map(\.id)
-        guard ids.count == 3, peerIDs.count == 2 else { throw Failure("Create three spaces in one window and two in the other.") }
         let point = canvas.convert(NSPoint(x: canvas.bounds.midX, y: canvas.bounds.midY), to: nil)
         let rightPoint = right.convert(NSPoint(x: right.bounds.midX, y: right.bounds.midY), to: nil)
         let editorPoint = document.editor.convert(NSPoint(x: 8, y: 8), to: nil)
@@ -86,14 +83,33 @@ enum PanelSpaceSwipeCheck {
         }
 
         func edge(_ index: Int, delta: Int32) async throws {
+            let before = panel.snapshot(.layout)
+            let focus = window.firstResponder
+            let strip = panel.spaceStrip
+            func unchanged() -> Bool {
+                panel.snapshot(.layout) == before && window.firstResponder === focus
+            }
             try wheel(delta / 2, phase: .began)
             let first = abs(layer.affineTransform().tx)
+            guard let pull = canvas.subviews.compactMap({ $0 as? PanelSpacePull }).first, !pull.armed else {
+                throw Failure("Show progress before reaching the creation distance.")
+            }
+            try await Task.sleep(for: .milliseconds(350))
+            guard unchanged(), !pull.armed, pull.superview === canvas, abs(layer.affineTransform().tx) == first else {
+                throw Failure("Hold a partial pull without resetting or advancing it.")
+            }
             try wheel(delta / 2, phase: .changed)
             let second = layer.affineTransform().tx
-            guard panel.snapshot().selectedSpace == ids[index],
-                  reduceMotion || (second * CGFloat(delta) > 0 && abs(second) > first && abs(second) < CGFloat(abs(delta)) / 2)
+            try await Task.sleep(for: .milliseconds(500))
+            guard unchanged(), pull.armed, pull.superview === canvas, canvas.stagedSwipeID == nil,
+                  layer.affineTransform().tx == second,
+                  reduceMotion || (second * CGFloat(delta) > 0 && abs(second) > first && abs(second) < first * 2)
             else { throw Failure("Rubber-band at the edge with increasing resistance.") }
             if !reduceMotion {
+                guard let slot = strip.layer?.sublayers?.compactMap({ $0 as? CAShapeLayer }).first(where: { !$0.isHidden }),
+                      let rect = slot.path?.boundingBox, let selected = strip.reorderTiles.first(where: { $0.id == ids[index] }),
+                      selected.button.state == .on, delta > 0 ? rect.maxX < selected.button.frame.minX : rect.minX > selected.button.frame.maxX
+                else { throw Failure("Preview an unselected slot on the pulled side.") }
                 guard let edge = canvas.swipeSeparatorForCheck, edge.superlayer === layer,
                       canvas.swipeIncomingSeparatorForCheck == nil else {
                     throw Failure("Stage only the current space's edge during overscroll.")
@@ -106,12 +122,59 @@ enum PanelSpaceSwipeCheck {
                     throw Failure("Follow the current space with a visible edge during overscroll. Edge \(edge.frame), panel \(canvas.bounds), rendered position \(position), offset \(second).")
                 }
             }
+            try wheel(-delta / 2, phase: .changed)
+            guard !pull.armed, unchanged() else { throw Failure("Disarm by backing off after a pause.") }
             try wheel(phase: .ended)
             if !reduceMotion, layer.animation(forKey: "spaceSwipe") == nil { throw Failure("Animate the edge back to rest.") }
             try await settle()
-            guard panel.snapshot().selectedSpace == ids[index] else { throw Failure("Stay on the edge space.") }
+            guard unchanged(), pull.superview == nil else { throw Failure("Stay on the edge space.") }
+
+            try wheel(delta, phase: .began)
+            try wheel(phase: .cancelled)
+            try await settle()
+            guard unchanged() else { throw Failure("Discard even an armed pull on cancellation.") }
+
+            if delta < 0 { document.focusContent() }
+            let responder = window.firstResponder
+            try wheel(delta, phase: .began)
+            let held = layer.affineTransform().tx
+            try await Task.sleep(for: .milliseconds(400))
+            try wheel(phase: .ended)
+            let staged = canvas.stagedSwipeID
+            let incoming = strip.subviews.first { ($0 as? NSButton)?.state == .on }
+            if !reduceMotion {
+                guard staged != nil, panel.snapshot().spaces.map(\.id) == ids, canvas.swipeIncomingSeparatorForCheck != nil,
+                      (layer.animation(forKey: "spaceSwipe") as? CABasicAnimation)?.fromValue as? CGFloat == held
+                else { throw Failure("Start the new space slide at the held position on release.") }
+            }
+            try wheel(delta * 3, momentum: .begin)
+            try wheel(momentum: .end)
+            try await settle()
+            let after = panel.snapshot()
+            guard let added = after.selectedSpace, !ids.contains(added), reduceMotion || staged == added,
+                  after.spaces.map(\.id) == (delta > 0 ? [added] + ids : ids + [added]),
+                  delta > 0 ? window.focusedPanelFrame?.kind == .empty : window.firstResponder === responder,
+                  let button = strip.reorderTiles.first(where: { $0.id == added })?.button, button === incoming, button.state == .on
+            else { throw Failure("Create one space at the pulled edge and respect keyboard focus.") }
+            try PanelSessionCheck.frameAction("Close Frame", in: primary)
+            try await settle()
+            guard panel.snapshot().spaces.map(\.id) == ids, panel.snapshot().selectedSpace == ids[index] else {
+                throw Failure("Return to the previous selection after closing the new space.")
+            }
         }
 
+        // With only one space the same gesture can cross both edges.
+        window = other.window
+        let original = peer.snapshot(.layout)
+        try wheel(180, phase: .began, at: rightPoint)
+        try wheel(-360, phase: .changed, at: rightPoint)
+        guard peer.snapshot(.layout) == original else { throw Failure("Keep the sole space during a reversal.") }
+        try wheel(phase: .ended, at: rightPoint)
+        try await settle()
+        let peerIDs = peer.snapshot().spaces.map(\.id)
+        guard ids.count == 3, peerIDs.count == 2, peerIDs.first == original.selectedSpace, peer.snapshot().selectedSpace == peerIDs.last
+        else { throw Failure("Insert at the final edge only, even after reversing an armed pull.") }
+        window = document.window
         guard try !wheel(-180), try !wheel(-5, vertical: 30, phase: .began),
               try !wheel(-180, phase: .changed), try !wheel(phase: .ended),
               try !wheel(-180, phase: .began, at: editorPoint), try !wheel(phase: .ended) else {

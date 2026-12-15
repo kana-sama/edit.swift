@@ -87,6 +87,8 @@ final class PanelSpaceStrip: NSView {
     private var spaces: [Space] = []
     private var selected: UUID?
     private var insertion: Space?
+    private var pull: (edge: PanelSpaceDirection, slot: CGFloat)?
+    private let proposal = CAShapeLayer()
     private let fadingOutline = CALayer()
     private var buttons: [UUID: Button] = [:]
     private var cells: [UUID: CALayer] = [:]
@@ -105,6 +107,9 @@ final class PanelSpaceStrip: NSView {
         outline.borderWidth = 1.5
         outline.zPosition = 2
         layer?.addSublayer(outline)
+        proposal.isHidden = true
+        proposal.lineDashPattern = [3, 3]
+        layer?.addSublayer(proposal)
     }
 
     required init?(coder: NSCoder) { nil }
@@ -183,7 +188,8 @@ final class PanelSpaceStrip: NSView {
 
     override func layout() {
         super.layout()
-        let spaces = insertion.map { self.spaces + [$0] } ?? self.spaces
+        let first = pull?.edge == .previous
+        let spaces = insertion.map { first ? [$0] + self.spaces : self.spaces + [$0] } ?? self.spaces
         let selected = insertion?.id ?? self.selected
         let count = spaces.isEmpty ? 0 : min(spaces.count + 1, Int(bounds.width / 34))
         let diagrams = max(0, count - 1)
@@ -191,14 +197,26 @@ final class PanelSpaceStrip: NSView {
         let start = min(spaces.count - diagrams, max(0, index - diagrams / 2))
         var visible = spaces[start..<(start + diagrams)]
         if count > 0 { visible.append(Space(id: newSpaceID, focus: newSpaceID, frames: [:])) }
-        let width = min(42, floor(bounds.width / CGFloat(max(1, count))))
-        let left = max(bounds.minX, min(bounds.maxX - CGFloat(count) * width,
-            (superview?.superview?.bounds.midX ?? bounds.midX) - frame.minX - CGFloat(count) * width / 2))
+        // Reserve a fractional slot without adding a button or renumbering live spaces.
+        let slot = insertion == nil && count > 1 ? pull?.slot ?? 0 : 0
+        let slots = CGFloat(count) + slot
+        let width = min(42, floor(bounds.width / max(1, slots)))
+        let left = max(bounds.minX, min(bounds.maxX - slots * width,
+            (superview?.superview?.bounds.midX ?? bounds.midX) - frame.minX - slots * width / 2))
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         defer { CATransaction.commit(); duration = 0 }
         outline.isHidden = !visible.contains { $0.id == selected }
         outline.borderColor = NSColor.controlAccentColor.cgColor
+        proposal.isHidden = slot * width <= 11
+        if !proposal.isHidden {
+            let x = first ? left : left + CGFloat(diagrams) * width
+            let rect = CGRect(x: round(x), y: 0, width: slot * width, height: bounds.height).insetBy(dx: 5.5, dy: 3.5)
+            proposal.path = CGPath(roundedRect: rect, cornerWidth: 5, cornerHeight: 5, transform: nil)
+            proposal.strokeColor = outline.borderColor
+            proposal.fillColor = NSColor.controlAccentColor.withAlphaComponent(0.12).cgColor
+            proposal.opacity = Float(slot)
+        }
         var shown = Set<UUID>()
         for (i, space) in visible.enumerated() {
             let create = space.id == newSpaceID
@@ -214,8 +232,9 @@ final class PanelSpaceStrip: NSView {
             button.toolTip = name
             let current = space.id == selected
             button.state = current ? .on : .off
-            let edge = space.id == insertion?.id ? buttons[newSpaceID]?.frame.minX : nil
-            let rect = NSRect(x: round(left + CGFloat(i) * width), y: 0, width: width, height: bounds.height)
+            let edge = pull == nil && space.id == insertion?.id ? buttons[newSpaceID]?.frame.minX : nil
+            let position = CGFloat(i) + (first || create ? slot : 0)
+            let rect = NSRect(x: round(left + position * width), y: 0, width: width, height: bounds.height)
             place(button, in: rect, openingAt: edge)
             if insertion != nil, duration > 0, button.id == self.selected {
                 fadingOutline.frame = button.bounds.insetBy(dx: 5, dy: 3)
@@ -274,9 +293,9 @@ final class PanelSpaceStrip: NSView {
             return
         }
         if previous.isEmpty {
-            // Let neighboring diagrams make room before revealing an inserted border.
+            // During a pull the dashed slot has already made room for this border.
             let reveal = CAKeyframeAnimation(keyPath: "opacity")
-            reveal.values = [0, 0, 1]
+            reveal.values = pull == nil ? [0, 0, 1] : [0, 1]
             animate(reveal, on: layer)
             if button.state == .on { animate(reveal, on: outline) }
             return
@@ -326,20 +345,29 @@ final class PanelSpaceStrip: NSView {
         for cell in cells.values { cell.removeAnimation(forKey: "layout") }
     }
 
+    func previewInsertion(at edge: PanelSpaceDirection, slot: CGFloat) {
+        guard pull?.edge != edge || pull?.slot != slot else { return }
+        pull = (edge, slot)
+        needsLayout = true
+        layoutSubtreeIfNeeded()
+    }
+
     func track(_ id: UUID?, progress: CGFloat, timing: CABasicAnimation? = nil, insertion: Space? = nil) {
         if let insertion, let timing {
             // Lay out the incoming space alongside the live slide. The plus
             // keeps its own identity and never becomes the selection target.
             fadingOutline.removeFromSuperlayer()
             self.insertion = progress > 0 ? insertion : nil
+            if progress == 0 { pull = nil }
             duration = timing.duration
             needsLayout = true
             layoutSubtreeIfNeeded()
             tint(id, progress: progress, timing: timing)
             return
         }
-        if id == nil, self.insertion != nil {
+        if id == nil, self.insertion != nil || pull != nil {
             self.insertion = nil
+            pull = nil
             finishMotion()
             needsLayout = true
         }

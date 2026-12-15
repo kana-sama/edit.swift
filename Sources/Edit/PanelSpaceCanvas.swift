@@ -134,6 +134,7 @@ final class PanelSpaceCanvas: NSView {
     private final class Slide {
         var direction: PanelSpaceDirection?
         var destination: SwipeDestination?
+        var pull: PanelSpacePull?
         var clearFrameEmphasis: (() -> Void)?
         var destinationOffset: CGFloat = 0
         var distance: CGFloat = 0
@@ -670,50 +671,68 @@ final class PanelSpaceCanvas: NSView {
         CATransaction.setDisableActions(true)
         if swipe.direction != direction {
             let previous = stagedSwipeID
+            if swipe.pull != nil {
+                spaceStrip?.track(nil, progress: 0)
+                spaceStrip?.layoutSubtreeIfNeeded()
+            }
             unstageSwipeDestination(swipe)
             swipe.direction = direction
             swipe.destination = destination ?? makeSwipeDestination?(direction)
-            if !swipe.reduceMotion, let destination = swipe.destination {
-                swipe.destinationOffset = CGFloat(direction.rawValue) * slideDistance(spaceCount: destination.spaceCount)
-                // AppKit clips native text against view geometry. Keep both layouts
-                // inside the canvas and offset the neighboring space in the compositor.
-                swipeHost.frame = plane.bounds
-                destination.layout.frame = swipeHost.bounds
-                plane.addSubview(swipeHost)
-                swipeHost.addSubview(destination.layout)
-                swipeHost.layer?.sublayerTransform = CATransform3DMakeTranslation(swipe.destinationOffset, 0, 0)
+            if destination == nil, swipe.destination?.insertion != nil {
+                let pull = PanelSpacePull()
+                pull.wantsLayer = true
+                pull.setAccessibilityHidden(true)
+                addSubview(pull, positioned: swipe.reduceMotion ? .above : .below, relativeTo: plane)
+                swipe.pull = pull
+                spaceStrip?.track(nil, progress: 0)
             }
             if !swipe.reduceMotion {
-                showSwipeSeparators(toward: direction, incomingOffset: stagedSwipeID == nil ? nil : swipe.destinationOffset)
-            }
-            if previous != stagedSwipeID { onSwipePresentationChange?() }
-            if stagedSwipeID != nil {
-                swipeHost.layoutSubtreeIfNeeded()
-                swipeHost.displayIfNeeded()
+                if let target = swipe.destination {
+                    swipe.destinationOffset = CGFloat(direction.rawValue) * slideDistance(spaceCount: target.spaceCount)
+                }
+                stage(swipe, toward: direction, previous: previous)
             }
         }
-        if !swipe.reduceMotion {
-            let width = bounds.width
-            let distance = destination == nil ? abs(distance) : 0
-            let amount: CGFloat
-            if swipe.destination != nil {
-                amount = min(abs(swipe.destinationOffset), distance)
-            } else {
-                let limit = min(96, width * 0.22)
-                let resisted = distance * 0.55
-                amount = limit * resisted / (limit + resisted)
+        if let pull = swipe.pull {
+            let gap = pull.update(distance: distance, in: bounds, reduceMotion: swipe.reduceMotion)
+            if !swipe.reduceMotion {
+                swipe.offset = -CGFloat(direction.rawValue) * gap
+                spaceStrip?.previewInsertion(at: direction, slot: pull.slot)
             }
+        } else if !swipe.reduceMotion {
+            let amount = destination == nil ? min(abs(swipe.destinationOffset), abs(distance)) : 0
             swipe.offset = -CGFloat(direction.rawValue) * amount
-            plane.layer?.setAffineTransform(.init(translationX: swipe.offset, y: 0))
             spaceStrip?.track(stagedSwipeID, progress: amount / max(1, abs(swipe.destinationOffset)))
         }
+        plane.layer?.setAffineTransform(.init(translationX: swipe.offset, y: 0))
         CATransaction.commit()
+    }
+
+    private func stage(_ swipe: Slide, toward direction: PanelSpaceDirection, previous: UUID?) {
+        // A pull exposes only glass until release. Mount the real chooser at
+        // the current displacement so the slide continues from the fingers.
+        if let destination = swipe.destination, swipe.pull == nil || swipe.landing == true {
+            // AppKit clips native text against view geometry. Keep both layouts
+            // inside the canvas and offset the neighboring space in the compositor.
+            swipeHost.frame = plane.bounds
+            destination.layout.frame = swipeHost.bounds
+            plane.addSubview(swipeHost)
+            swipeHost.addSubview(destination.layout)
+            swipeHost.layer?.sublayerTransform = CATransform3DMakeTranslation(swipe.destinationOffset, 0, 0)
+        }
+        showSwipeSeparators(toward: direction, incomingOffset: stagedSwipeID == nil ? nil : swipe.destinationOffset)
+        if previous != stagedSwipeID { onSwipePresentationChange?() }
+        if stagedSwipeID != nil {
+            swipeHost.layoutSubtreeIfNeeded()
+            swipeHost.displayIfNeeded()
+        }
     }
 
     func endSwipe(commit: Bool, clicked: Bool = false) {
         guard let swipe, swipe.landing == nil else { return }
         let threshold = min(110, max(44, bounds.width * 0.18))
-        let lands = commit && swipe.destination != nil && (clicked || abs(swipe.distance) >= threshold)
+        let ready = swipe.pull?.armed ?? (abs(swipe.distance) >= threshold)
+        let lands = commit && swipe.destination != nil && (clicked || ready)
         swipe.landing = lands
         swipe.clicked = clicked
         let target = lands ? -swipe.destinationOffset : 0
@@ -722,7 +741,8 @@ final class PanelSpaceCanvas: NSView {
         let animation = CABasicAnimation(keyPath: "transform.translation.x")
         animation.fromValue = swipe.offset
         animation.toValue = target
-        animation.duration = clicked ? 0.32 * sqrt(abs(target - swipe.offset) / abs(swipe.destinationOffset)) : (lands ? 0.22 : 0.28)
+        animation.duration = clicked ? 0.32 * sqrt(abs(target - swipe.offset) / abs(swipe.destinationOffset))
+            : (lands && swipe.pull == nil ? 0.22 : 0.28)
         animation.timingFunction = clicked ? CAMediaTimingFunction(name: .easeInEaseOut)
             : CAMediaTimingFunction(controlPoints: 0.16, 0.84, 0.34, 1)
         CATransaction.begin()
@@ -733,6 +753,18 @@ final class PanelSpaceCanvas: NSView {
             Task { @MainActor in
                 guard let self, let swipe, self.swipe === swipe, swipe.generation == generation else { return }
                 self.finishSwipe()
+            }
+        }
+        if let pull = swipe.pull, let direction = swipe.direction {
+            let fade = CABasicAnimation(keyPath: "opacity")
+            fade.duration = 0.1
+            fade.fromValue = pull.alphaValue
+            pull.alphaValue = 0
+            pull.layer?.add(fade, forKey: "release")
+            if lands {
+                stage(swipe, toward: direction, previous: nil)
+                fade.fromValue = 0
+                swipeHost.layer?.add(fade, forKey: "release")
             }
         }
         layer.setAffineTransform(.init(translationX: target, y: 0))
@@ -806,6 +838,10 @@ final class PanelSpaceCanvas: NSView {
     }
 
     private func unstageSwipeDestination(_ swipe: Slide) {
+        swipe.pull?.removeFromSuperview()
+        swipe.pull = nil
+        swipe.destinationOffset = 0
+        swipeHost.layer?.removeAnimation(forKey: "release")
         swipe.clearFrameEmphasis?()
         swipe.clearFrameEmphasis = nil
         if let layout = swipe.destination?.layout, layout.superview === swipeHost { layout.removeFromSuperview() }

@@ -536,10 +536,10 @@ final class TerminalPanel: NSObject {
         frame.panel = nil
     }
 
-    private func select(_ space: TerminalSpace?) {
+    private func select(_ space: TerminalSpace?, insertingAt edge: PanelSpaceDirection = .next) {
         canvas.cancelSwipe()
         canvas.finishPendingMount()
-        rememberSelection(space)
+        rememberSelection(space, insertingAt: edge)
         content.display(space?.root)
         refreshOverview()
         updatePresentedFrames()
@@ -555,7 +555,9 @@ final class TerminalPanel: NSObject {
         guard visible, frameDrag == nil, let source = selectedSpace,
               let index = spaces.firstIndex(where: { $0 === source }) else { return nil }
         let next = index + direction.rawValue
-        guard spaces.indices.contains(next) else { return nil }
+        guard spaces.indices.contains(next) else {
+            return swipeDestination(from: source, to: newSpace, edge: direction)
+        }
         return swipeDestination(from: source, to: spaces[next])
     }
 
@@ -604,7 +606,8 @@ final class TerminalPanel: NSObject {
     }
 
     private func swipeDestination(from source: TerminalSpace, to space: TerminalSpace,
-                                  input: PanelSpaceInput = .pointer) -> PanelSpaceCanvas.SwipeDestination? {
+                                  input: PanelSpaceInput = .pointer,
+                                  edge: PanelSpaceDirection? = nil) -> PanelSpaceCanvas.SwipeDestination? {
         guard space.root.superview == nil else { return nil }
         let count = spaces.count + (space === nextEmptySpace || source === nextEmptySpace ? 1 : 0)
         return .init(id: diagramID(space), layout: space.root, spaceCount: count, focusHeader: space.last.header,
@@ -621,17 +624,17 @@ final class TerminalPanel: NSObject {
                 updatePresentedFrames()
                 return
             }
-            let shouldFocus = space === nextEmptySpace || containsFrameResponder(view.window?.firstResponder)
-            select(space)
+            let shouldFocus = (space === nextEmptySpace && edge == nil) || containsFrameResponder(view.window?.firstResponder)
+            select(space, insertingAt: edge ?? .next)
             if shouldFocus { focus(space.last, from: input) }
         }
     }
 
-    private func rememberSelection(_ space: TerminalSpace?) {
+    private func rememberSelection(_ space: TerminalSpace?, insertingAt edge: PanelSpaceDirection = .next) {
         if selectedSpace !== space { cancelFrameDrag() }
-        // The plus tile stays out of snapshots and recency until a click lands or a drop succeeds.
+        // Keep a proposed space out of snapshots and recency until the slide or drop lands.
         if let space, space === nextEmptySpace {
-            spaces.append(space)
+            spaces.insert(space, at: edge == .previous ? 0 : spaces.endIndex)
             nextEmptySpace = nil
         }
         selectedSpace = space
