@@ -47,12 +47,11 @@ final class PanelFrameHeader: NSView, PanelFocusRingHost, NSDraggingSource, NSMe
     }
 
     private func updateAppearance() {
-        let preview = kind == .preview
-        let filled = showsFocus && (preview || kind == .terminal)
+        let filled = showsFocus && (kind == .preview || kind == .terminal)
         options.image = NSImage(systemSymbolName: kind.symbolName + (filled ? ".fill" : ""), accessibilityDescription: nil)?
             .withSymbolConfiguration(.init(pointSize: 13, weight: .medium))
-        options.contentTintColor = preview ? .labelColor : (showsFocus ? .controlAccentColor : .secondaryLabelColor)
-        title.textColor = preview || showsFocus ? .labelColor : .labelColor.withAlphaComponent(0.7)
+        options.contentTintColor = showsFocus ? .controlAccentColor : .secondaryLabelColor
+        title.textColor = showsFocus ? .labelColor : .labelColor.withAlphaComponent(0.7)
         close.needsDisplay = true
         expand.needsDisplay = true
         needsDisplay = true
@@ -144,7 +143,6 @@ final class PanelFrameHeader: NSView, PanelFocusRingHost, NSDraggingSource, NSMe
         if self.kind != kind {
             self.kind = kind
             for button in [chooseGame, rerun, commandPin] { button.isHidden = button !== special }
-            appearance = kind == .preview ? NSAppearance(named: .aqua) : nil
             self.title.lineBreakMode = kind == .preview ? .byTruncatingMiddle : .byTruncatingTail
             updateAppearance()
             needsLayout = true
@@ -289,15 +287,9 @@ final class PanelFrameHeader: NSView, PanelFocusRingHost, NSDraggingSource, NSMe
     @objc private func toggleCommandRestoration() { (owner?.body as? TerminalPane)?.toggleCommandRestoration() }
 
     override func draw(_ dirtyRect: NSRect) {
-        let preview = kind == .preview
-        if preview {
-            PlaydatePreviewView.caseColor.setFill()
-            bounds.fill()
-        }
         if showsFocus {
-            let tint = preview ? NSColor.black : .controlAccentColor
             let dark = effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
-            tint.withAlphaComponent(dark ? 0.19 : 0.14).setFill()
+            NSColor.controlAccentColor.withAlphaComponent(dark ? 0.19 : 0.14).setFill()
             NSBezierPath(roundedRect: bounds.insetBy(dx: 6, dy: 3), xRadius: 8, yRadius: 8).fill()
         }
         if !splitDown.isHidden, special != nil {

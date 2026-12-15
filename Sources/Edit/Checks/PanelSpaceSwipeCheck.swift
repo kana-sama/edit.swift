@@ -506,8 +506,8 @@ enum PanelSpaceSwipeCheck {
               let pixels = bitmap.data else { throw Failure("Sample the LCD and surrounding bezel inside the panel.") }
         bitmap.translateBy(x: -(floor(screen.midX) - 6), y: -(floor(screen.maxY) - 3))
         panel.render(in: bitmap)
-        guard pixels.load(fromByteOffset: 3, as: UInt8.self) == 255 else {
-            throw Failure("Render the Playdate case and bezel in the sampled frame.")
+        guard pixels.load(fromByteOffset: bitmap.bytesPerRow * 7 + 3, as: UInt8.self) == 255 else {
+            throw Failure("Render the Playdate bezel in the sampled frame.")
         }
         return Data(bytes: pixels, count: bitmap.bytesPerRow * bitmap.height)
     }

@@ -194,28 +194,31 @@ enum PlaydateDevicePanelCheck {
               let sample = CGContext(data: nil, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
                                      space: CGColorSpace(name: CGColorSpace.sRGB)!,
                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
-              let rgba = sample.data?.assumingMemoryBound(to: UInt8.self) else { throw Failure("Sample the resized case") }
+              let rgba = sample.data?.assumingMemoryBound(to: UInt8.self) else { throw Failure("Sample the resized preview") }
         sample.interpolationQuality = .none
+        sample.setBlendMode(.copy)
         func color(atX x: CGFloat, y: CGFloat) -> [Int] {
             sample.saveGState()
             sample.translateBy(x: 0.5 - x, y: 0.5 - y)
             sample.draw(rendered, in: panel.bounds)
             sample.restoreGState()
-            return (0..<3).map { Int(rgba[$0]) }
+            return (0..<4).map { Int(rgba[$0]) }
         }
-        let yellow = color(atX: screen.midX, y: screen.maxY + 8)
-        let corner = color(atX: screen.minX - 4.5, y: screen.maxY + 4.5)
-        let bezel = color(atX: screen.midX, y: screen.maxY + 2)
+        let margin = color(atX: screen.midX, y: screen.maxY + 8)
+        let corner = color(atX: screen.minX - 4, y: screen.maxY + 4)
+        let yellow = color(atX: screen.midX, y: screen.maxY + 3.5)
+        let black = color(atX: screen.midX, y: screen.maxY + 1)
         let dark = color(atX: screen.midX - screen.width / 4, y: screen.midY)
         let light = color(atX: screen.midX + screen.width / 4, y: screen.midY)
         func matches(_ actual: [Int], _ expected: [Int]) -> Bool {
             // AppKit can round a channel while converting the captured bitmap to sRGB.
             zip(actual, expected).allSatisfy { abs($0.0 - $0.1) <= 1 }
         }
-        guard yellow[0] > 230, yellow[1] > 155, yellow[2] < 80, corner == yellow,
-              matches(bezel, [38, 36, 32]), matches(dark, [49, 47, 42]), matches(light, [214, 212, 204]),
+        guard margin[3] == 0, corner[3] == 0,
+              yellow[0] > 230, yellow[1] > 155, yellow[2] < 80, matches(black, [0, 0, 0, 255]),
+              matches(dark, [49, 47, 42]), matches(light, [214, 212, 204]),
               lcd.layer?.sublayers?.first?.frame == lcd.bounds else {
-            throw Failure("Keep the rounded bezel and LCD palette after fractional resizes: \(yellow), \(corner), \(bezel), \(dark), \(light)")
+            throw Failure("Keep both rings around the LCD and the panel clear after fractional resizes: \(margin), \(corner), \(yellow), \(black), \(dark), \(light)")
         }
     }
 

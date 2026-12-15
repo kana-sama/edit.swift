@@ -3,10 +3,9 @@ import Carbon
 
 @MainActor
 final class PlaydatePreviewView: NSView, NSOpenSavePanelDelegate {
-    static let caseColor = NSColor(srgbRed: 1, green: 0.77, blue: 0.18, alpha: 1)
-    static let bezelColor = NSColor(srgbRed: 38 / 255, green: 36 / 255, blue: 32 / 255, alpha: 1)
+    static let rimColor = NSColor(srgbRed: 1, green: 204 / 255, blue: 32 / 255, alpha: 1)
     private static let bezelWidth: CGFloat = 5
-    private static let bezelRadius: CGFloat = 5
+    private static let lcdRadius: CGFloat = 6
     private static let lcdLight: [UInt8] = [214, 212, 204]
     static let lcdColor = NSColor(srgbRed: CGFloat(lcdLight[0]) / 255, green: CGFloat(lcdLight[1]) / 255,
                                   blue: CGFloat(lcdLight[2]) / 255, alpha: 1)
@@ -37,7 +36,6 @@ final class PlaydatePreviewView: NSView, NSOpenSavePanelDelegate {
     }
 
     let log: PlaydateLogView
-    private let housing = NSView()
     private let bezel = NSView()
     private let lcd = LCDView()
     private let indicator = NSImageView()
@@ -61,13 +59,12 @@ final class PlaydatePreviewView: NSView, NSOpenSavePanelDelegate {
         identifier = .init("Edit.Playdate.Preview")
         wantsLayer = true
         clipsToBounds = true
-        housing.wantsLayer = true
-        housing.layer?.backgroundColor = Self.caseColor.cgColor
-        addSubview(housing)
         addSubview(log)
         bezel.wantsLayer = true
-        bezel.layer?.backgroundColor = Self.bezelColor.cgColor
-        bezel.layer?.cornerRadius = Self.bezelRadius
+        bezel.layer?.backgroundColor = NSColor.black.cgColor
+        bezel.layer?.borderColor = Self.rimColor.cgColor
+        bezel.layer?.borderWidth = 3
+        bezel.layer?.cornerRadius = Self.lcdRadius + Self.bezelWidth
         addSubview(bezel)
         focusRingType = .none
         lcd.identifier = .init("Edit.Playdate.LCD")
@@ -126,7 +123,6 @@ final class PlaydatePreviewView: NSView, NSOpenSavePanelDelegate {
         let spare = bounds.height - size.height - 2 * inset
         let logHeight = spare >= 24 ? floor(spare * backing) / backing : 0
         let (console, device) = bounds.divided(atDistance: logHeight, from: .minYEdge)
-        housing.frame = device
         if console.isEmpty && !log.isHidden {
             log.didHide()
             if let responder = window?.firstResponder as? NSView, responder.isDescendant(of: log) { focusControls() }
@@ -334,6 +330,8 @@ final class PlaydatePreviewView: NSView, NSOpenSavePanelDelegate {
             pixels.magnificationFilter = .nearest
             pixels.minificationFilter = .nearest
             pixels.backgroundColor = lcdColor.cgColor
+            pixels.cornerRadius = lcdRadius
+            pixels.masksToBounds = true
             layer?.addSublayer(pixels)
         }
 
