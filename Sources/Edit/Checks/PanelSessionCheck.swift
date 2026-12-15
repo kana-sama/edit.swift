@@ -19,6 +19,7 @@ enum PanelSessionCheck {
         try checkContentButtons()
         try checkLeanFrame(in: app)
         try checkSpaceManagement(in: app)
+        try checkFrameCloseShortcut(in: app)
         try checkSpaceCloseOrder(in: app)
         let root = FileManager.default.temporaryDirectory.appending(path: "panel-spaces-\(UUID())", directoryHint: .isDirectory)
         let first = root.appending(path: "First", directoryHint: .isDirectory)
@@ -1016,6 +1017,36 @@ enum PanelSessionCheck {
             throw Failure("Create the panel key event.")
         }
         window.firstResponder?.keyDown(with: event)
+    }
+
+    private static func checkFrameCloseShortcut(in app: Edit) throws {
+        let document = app.makeDocument()
+        let window = document.window
+        defer { if app.documents.contains(where: { $0 === document }) { window.close() } }
+        guard let file = NSApp.mainMenu?.item(withTitle: "File")?.submenu,
+              let close = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command, timestamp: 0,
+                                           windowNumber: window.windowNumber, context: nil, characters: "w",
+                                           charactersIgnoringModifiers: "w", isARepeat: false, keyCode: UInt16(kVK_ANSI_W))
+        else { throw Failure("Prepare File → Close.") }
+
+        document.togglePanel(.right)
+        let host = try panelView(.right, in: window)
+        let first = try frame(in: host)
+        try frameAction("Split Down", in: host)
+        try fill(.terminal, in: document)
+        guard let split = window.focusedPanelFrame, split !== first, file.performKeyEquivalent(with: close),
+              split.window == nil, window.focusedPanelFrame === first else {
+            throw Failure("Command-W closes the focused terminal and focuses its sibling.")
+        }
+        guard file.performKeyEquivalent(with: close), !document.isPanelVisible(.right),
+              window.firstResponder === document.editor, app.documents.contains(where: { $0 === document }) else {
+            throw Failure("Command-W on the last empty frame returns focus to the open document.")
+        }
+        document.togglePanel(.right)
+        document.focusContent()
+        guard file.performKeyEquivalent(with: close), !app.documents.contains(where: { $0 === document }) else {
+            throw Failure("Command-W in the editor closes the document even with the panel visible.")
+        }
     }
 
     private static func checkSpaceCloseOrder(in app: Edit) throws {

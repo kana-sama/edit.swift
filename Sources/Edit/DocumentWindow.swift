@@ -2455,16 +2455,15 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
 
     func closeDocument() {
         guard canCloseDocument else { return }
-        if folderURL != nil {
-            // Holding Command-W must not dispatch both steps of a project close.
-            if let event = NSApp.currentEvent, event.type == .keyDown, event.isARepeat,
-               event.modifierFlags.contains(.command), event.charactersIgnoringModifiers?.lowercased() == "w" { return }
-            if !showsEmptyFolder {
-                requestClose(.emptyFolder(focusContent: true))
-                return
-            }
+        // Holding Command-W must not close the next frame, document or folder after focus moves.
+        if let event = NSApp.currentEvent, event.type == .keyDown, event.isARepeat { return }
+        if let frame = window.focusedPanelFrame {
+            frame.onAction?(.close)
+        } else if folderURL != nil, !showsEmptyFolder {
+            requestClose(.emptyFolder(focusContent: true))
+        } else {
+            window.performClose(nil)
         }
-        window.performClose(nil)
     }
 
     func closeWorkspace() {
