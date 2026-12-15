@@ -10,7 +10,7 @@ Read this before building or launching for agent checks or changing the build an
 - `./script/check [screenshot-path]` runs the general native suite without activating the app. Pass a path to capture the window. Live language-server scenarios have separate `--only` commands below.
 - `./script/install [directory]` installs the release app bundle and leaves bundles with unrelated identifiers untouched.
 - `./script/check-install-cache` installs to a temporary directory from a terminal, then a pipe, then a terminal again, with an optimized agent build after the first install. Each install uses a fresh bundle directory so the check exercises SwiftPM's compiler cache.
-- `./script/check-release-jobs` checks supersession, installation priority and reuse with disposable build processes.
+- `./script/check-release-jobs` checks supersession, installation priority, live compiler output and reuse of running and completed releases with disposable build processes.
 
 SwiftPM builds and links the Edit executable and the pinned SwiftTerm dependency. The build script packages the resulting product and resources in the signed application bundle. The pinned Tree-sitter runtime and grammars build into a native library cached per SDK, compiler and target. The same C header defines the entry point used by the library and the editor. The build reuses SwiftPM checkouts and products and the syntax library in `.local/swift-sdk`, and reuses the signed bundle when its inputs match. Use the default debug build during development and an optimized build when measuring runtime or launch performance.
 

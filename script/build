@@ -79,6 +79,10 @@ build_fingerprint() (
 )
 
 fingerprint="$(build_fingerprint)"
+if [[ "${EDIT_RELEASE_MANAGED:-}" == fingerprint ]]; then
+    printf '%s\n' "$fingerprint"
+    exit 0
+fi
 if [[ "$configuration" == release && "${EDIT_RELEASE_MANAGED:-}" != 1 ]]; then
     exec ./script/release-job build "$commit_id" "$fingerprint" "$build_dir/app/release/$bundle_name.app"
 fi

@@ -1,10 +1,12 @@
 #!/usr/bin/python3
 """Coordinate this checkout's release builds and give installation precedence."""
 
+from contextlib import ExitStack
 import fcntl
 import json
 import os
 from pathlib import Path
+import shutil
 import signal
 import subprocess
 import sys
@@ -81,27 +83,71 @@ def stop_build(leader, ticket):
         time.sleep(0.02)
 
 
-def retire_jobs(revision=None, key=None, paths=None):
-    duplicate = False
-    if paths is None:
-        paths = state.glob("job-*")
+def active_jobs(stack, paths):
     for path in paths:
         try:
-            ticket = path.open()
+            ticket = stack.enter_context(path.open("rb"))
         except FileNotFoundError:
             continue
-        with ticket:
+        if lock_now(ticket):
+            path.unlink(missing_ok=True)
+        else:
+            yield path, ticket, json.loads(ticket.readline())
+
+
+def follow(ticket, finished):
+    # The first line is the job identity. The rest is that worker's build log.
+    while True:
+        done = finished()
+        if ticket.tell() == 0:
+            ticket.readline()
+        if ticket.tell() > 0:
+            shutil.copyfileobj(ticket, sys.stderr.buffer)
+            sys.stderr.buffer.flush()
+        if done:
+            return
+        time.sleep(0.05)
+
+
+def matching_release(jobs, env):
+    fingerprint = subprocess.check_output(
+        ["./script/build", "release"], text=True, env=dict(env, EDIT_RELEASE_MANAGED="fingerprint")
+    ).rstrip("\n")
+    # Several output directories can be queued. Prefer the job already compiling.
+    compiler = state / "compiler.lock"
+    owner = compiler.read_text() if compiler.exists() else ""
+    match = None
+    for _, ticket, job in jobs:
+        inputs, destination = job["key"]
+        if inputs == fingerprint and Path(destination).name == "Edit.app":
+            match = ticket
+            env["EDIT_INSTALL_RELEASE"] = destination
+            if str(job["pid"]) == owner:
+                break
+    return match
+
+
+def retire_jobs(revision=None, key=None, paths=None, install=None):
+    with ExitStack() as stack:
+        jobs = list(active_jobs(stack, paths if paths is not None else state.glob("job-*")))
+        match = matching_release(jobs, install) if install is not None and jobs else None
+        duplicate = False
+        for path, ticket, previous in jobs:
+            if ticket is match:
+                continue
+            if revision == previous["revision"]:
+                if key == previous["key"]:
+                    duplicate = True
+                    continue
+                if key[1] != previous["key"][1]:
+                    continue
             if not lock_now(ticket):
-                previous = json.load(ticket)
-                if revision == previous["revision"]:
-                    if key == previous["key"]:
-                        duplicate = True
-                        continue
-                    if key[1] != previous["key"][1]:
-                        continue
                 stop_build(previous["pid"], ticket)
             path.unlink(missing_ok=True)
-    return duplicate
+        if match:
+            print("Waiting for the running Edit release build…", file=sys.stderr, flush=True)
+            follow(match, lambda: lock_now(match))
+        return duplicate
 
 
 def worker(ticket_fd, admission_fd, revision, fingerprint, destination):
@@ -109,9 +155,16 @@ def worker(ticket_fd, admission_fd, revision, fingerprint, destination):
     # build itself owns the ticket, even if its invoking terminal disappears.
     with os.fdopen(int(admission_fd), "a"), os.fdopen(int(ticket_fd), "w", closefd=False) as ticket:
         json.dump({"pid": os.getpid(), "revision": revision, "key": [fingerprint, destination]}, ticket)
+        ticket.write("\n")
     os.set_inheritable(int(ticket_fd), True)
+    # script/build sends compiler output to stderr. Both callers can read it
+    # independently, even if the original supervisor exits.
+    os.dup2(int(ticket_fd), 2)
     with (state / "compiler.lock").open("a") as compiler:
         fcntl.flock(compiler, fcntl.LOCK_EX)
+        compiler.truncate(0)
+        compiler.write(str(os.getpid()))
+        compiler.flush()
         os.set_inheritable(compiler.fileno(), True)
         os.execv("./script/build", ["./script/build", "release"])
 
@@ -123,8 +176,9 @@ def coordinate(mode, args):
         fcntl.flock(admission, fcntl.LOCK_EX)
         if mode == "install":
             latest.unlink(missing_ok=True)
-            retire_jobs()
             env.pop("EDIT_AGENT_BUILD", None)
+            env.pop("EDIT_INSTALL_RELEASE", None)
+            retire_jobs(install=env)
             # Retain priority through publication of both the app and its launcher.
             os.set_inheritable(admission.fileno(), True)
             os.execve("./script/install", ["./script/install", *args], env)
@@ -142,11 +196,14 @@ def coordinate(mode, args):
             return 0
         with tempfile.NamedTemporaryFile(prefix="job-", dir=state, delete=False) as ticket:
             fcntl.flock(ticket, fcntl.LOCK_EX)
+            path = Path(ticket.name)
+            log = path.open("rb")
             fds = (ticket.fileno(), admission.fileno())
             process = subprocess.Popen([__file__, "worker", *map(str, fds), revision, *key],
                                        pass_fds=fds, start_new_session=True, env=env)
-    path = Path(ticket.name)
     try:
+        with log:
+            follow(log, lambda: process.poll() is not None)
         result = process.wait()
         return result if result >= 0 else 128 - result
     finally:

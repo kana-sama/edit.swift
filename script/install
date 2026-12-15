@@ -29,7 +29,18 @@ if [[ -L "$launcher" ]] ||
     exit 1
 fi
 
-./script/build release
+if [[ -n "${EDIT_INSTALL_RELEASE:-}" ]]; then
+    source_app="$EDIT_INSTALL_RELEASE"
+    stamp="$source_app/Contents/Resources/build-fingerprint"
+    fingerprint="$(EDIT_RELEASE_MANAGED=fingerprint ./script/build release)"
+    if [[ ! -f "$stamp" || "$(<"$stamp")" != "$fingerprint" ]]; then
+        printf 'The running build did not publish the requested release.\n' >&2
+        exit 1
+    fi
+else
+    ./script/build release
+    source_app="${EDIT_BUILD_DIR:-$PWD/.build}/app/release/Edit.app"
+fi
 prune_retired_apps "$application_directory"
 stage="$(mktemp -d "$application_directory/.edit-install.XXXXXX")"
 app="$stage/Edit.app"
@@ -37,7 +48,7 @@ trap 'finish_app_stage "$stage" "$app"
 if [[ -n ${launcher_stage:-} ]]; then
     rm -f -- "$launcher_stage"
 fi' EXIT
-cp -cR "${EDIT_BUILD_DIR:-$PWD/.build}/app/release/Edit.app" "$app"
+cp -cR "$source_app" "$app"
 verify_app "$app"
 publish_app "$app" "$destination"
 printf 'Installed %s\n' "$destination"

@@ -41,9 +41,10 @@ def unlocked(path):
 def fixture_command():
     job = os.environ["TEST_JOB"]
     revision = os.environ["TEST_REVISION"]
+    fingerprint = os.environ.get("TEST_FINGERPRINT", revision)
     build_dir = Path(os.environ.get("EDIT_BUILD_DIR", ".build")).resolve()
     app = "Edit Agent.app" if os.environ.get("EDIT_AGENT_BUILD") == "1" else "Edit.app"
-    destination = build_dir / "app/release" / app
+    destination = Path(os.environ.get("EDIT_INSTALL_RELEASE", build_dir / "app/release" / app))
     stamp = destination / "fixture-revision"
     manager = "script/release-job"
     if sys.argv[1:] == ["compiler"]:
@@ -52,23 +53,34 @@ def fixture_command():
         with Path(f"run/{job}.compiler").open("w") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             Path(f"run/{job}.pid").write_text(str(os.getpid()))
+            print(f"{job} started", file=sys.stderr, flush=True)
             Path(f"run/{job}.ready").touch()
+            if os.environ.get("TEST_PROGRESS"):
+                wait_for("request progress", Path(f"run/{job}.progress").exists)
+                print(f"{job} progress", file=sys.stderr, flush=True)
             wait_for("fixture compiler timed out", lambda: finish_requested(job), timeout=60)
         return
     if Path(sys.argv[0]).name == "install":
         if os.environ.get("EDIT_RELEASE_MANAGED") != "1":
             os.execv(manager, [manager, "install", *sys.argv[1:]])
         Path(f"run/{job}.installing").touch()
-        subprocess.run(["script/build", "release"], check=True)
+        if os.environ.get("EDIT_INSTALL_RELEASE"):
+            if not stamp.exists() or stamp.read_text() != fingerprint:
+                sys.exit(1)
+        else:
+            subprocess.run(["script/build", "release"], check=True)
         wait_for("fixture install timed out", lambda: finish_requested(job), timeout=60)
         location = Path(sys.argv[1])
         location.mkdir(exist_ok=True)
         (location / "installed").write_text(stamp.read_text())
         return
     assert sys.argv[1:] == ["release"], sys.argv
+    if os.environ.get("EDIT_RELEASE_MANAGED") == "fingerprint":
+        print(fingerprint)
+        return
     if os.environ.get("EDIT_RELEASE_MANAGED") != "1":
         Path(f"run/{job}.requested").touch()
-        command = [manager, "build", revision, revision, str(destination)]
+        command = [manager, "build", revision, fingerprint, str(destination)]
         if os.environ.get("TEST_BACKGROUND"):
             if os.environ.get("TEST_DELAY_FINGERPRINT"):
                 wait_for("release the simulated fingerprint", lambda: finish_requested(job))
@@ -76,13 +88,13 @@ def fixture_command():
             Path(f"run/{job}.finished").touch()
             sys.exit(result.returncode)
         os.execv(manager, command)
-    if stamp.exists() and stamp.read_text() == revision:
+    if stamp.exists() and stamp.read_text() == fingerprint:
         return
     compiler = subprocess.Popen([sys.executable, sys.argv[0], "compiler"])
     if compiler.wait() != 0 or Path("run/stop").exists():
         sys.exit(1)
     destination.mkdir(parents=True, exist_ok=True)
-    stamp.write_text(revision)
+    stamp.write_text(fingerprint)
     Path(f"run/{job}.published").touch()
 
 
@@ -95,10 +107,10 @@ def check_jobs(source):
         shutil.copy2(source / "check-release-jobs", scripts / name)
     processes = []
 
-    def launch(job, revision, command, stdout=None, **settings):
+    def launch(job, revision, command, stdout=None, stderr=None, **settings):
         env = {key: value for key, value in os.environ.items() if not key.startswith("EDIT_")}
         env.update(TEST_JOB=job, TEST_REVISION=revision, **settings)
-        process = subprocess.Popen(command, env=env, stdout=stdout)
+        process = subprocess.Popen(command, env=env, stdout=stdout, stderr=stderr)
         processes.append(process)
         return process
 
@@ -113,6 +125,21 @@ def check_jobs(source):
     def stopped(job):
         wait_for(f"{job} left a compiler running in a separate process group",
                  lambda: unlocked(Path(f"run/{job}.compiler")))
+
+    def join(job, revision):
+        ready(job)
+        name = f"{job}-install"
+        let_finish(name)
+        log = Path(f"run/{name}.log")
+        with log.open("w") as output:
+            install = launch(name, revision, ["script/install", "Applications"], stderr=output)
+        wait_for("show earlier output of the matching build", lambda: f"{job} started" in log.read_text())
+        Path(f"run/{job}.progress").touch()
+        wait_for("stream new output before the build finishes", lambda: f"{job} progress" in log.read_text())
+        assert "old started" not in log.read_text(), "leaked unrelated build output"
+        assert install.poll() is None and not Path(f"run/{name}.installing").exists()
+        assert not Path(f"run/{name}.ready").exists(), "install started a second compiler"
+        return install
 
     try:
         # A background request must also normalize the settings of a retained review build.
@@ -189,6 +216,38 @@ def check_jobs(source):
         assert install.wait(timeout=10) == 0, "install stalled after its predecessor lost the supervisor"
         stopped("orphan")
         assert Path("Applications/installed").read_text() == "revision-j"
+
+        background("shared", "revision-k", TEST_PROGRESS="1")
+        install = join("shared", "revision-k")
+        let_finish("shared")
+        assert install.wait(timeout=10) == 0
+        assert Path("Applications/installed").read_text() == "revision-k"
+
+        direct = launch("review", "revision-l", ["script/build", "release"],
+                        EDIT_BUILD_DIR=str(Path("review").resolve()), TEST_PROGRESS="1")
+        ready("review")
+        queued = launch("duplicate", "revision-l", ["script/build", "release"])
+        wait_for("queue the other output directory", lambda: len(list(tickets.glob("job-*"))) == 2)
+        install = join("review", "revision-l")
+        let_finish("review")
+        assert direct.wait(timeout=10) == 0 and install.wait(timeout=10) == 0
+        assert queued.wait(timeout=10) != 0 and not Path("run/duplicate.ready").exists()
+        assert Path("Applications/installed").read_text() == "revision-l"
+        assert default_stamp.read_text() == "revision-k", "install rebuilt the other directory's release"
+
+        background("different", "revision-m", TEST_FINGERPRINT="older-inputs")
+        ready("different")
+        let_finish("changed")
+        install = launch("changed", "revision-m", ["script/install", "Applications"])
+        assert install.wait(timeout=10) == 0 and Path("run/changed.ready").exists()
+        stopped("different")
+        assert Path("Applications/installed").read_text() == "revision-m"
+
+        background("failure", "revision-n", TEST_PROGRESS="1")
+        install = join("failure", "revision-n")
+        os.kill(int(Path("run/failure.pid").read_text()), signal.SIGKILL)
+        assert install.wait(timeout=10) != 0 and not Path("run/failure-install.ready").exists()
+        assert Path("Applications/installed").read_text() == "revision-m"
     finally:
         Path("run/stop").touch()
         for lock in Path("run").glob("*.compiler"):
