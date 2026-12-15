@@ -502,7 +502,8 @@ enum LanguageServerCheck {
             URL(string: "https://github.com/\(release.repository)/releases/tag/\(version)")!
         }
         let release = releaseFor(.lean, "4.9.0")
-        try expect(release.notice(at: tag(release, "v4.10.0"), installed: release.version)?.contains("4.10.0") == true &&
+        try expect(release.notice(at: tag(release, "v4.10.0"), installed: release.version) == "Lean 4.9.0 → 4.10.0" &&
+                   release.notice(at: tag(release, "v4.10.0"), installed: nil) == "Lean ? → 4.10.0" &&
                    release.notice(at: tag(release, "v4.8.0"), installed: release.version) == nil &&
                    release.notice(at: tag(release, "v4.10.0-rc1"), installed: release.version) == nil,
                    "compare stable releases numerically")
@@ -575,7 +576,7 @@ enum LanguageServerCheck {
         popover.update([.init(server: .odin, state: .ready, progress: [], enabled: [.stop, .restart], release: ols)])
         try await wait("show an upstream tag for an OLS fork without guessing the base from the build date") {
             let notice: NSTextField? = statusView("notice", in: grid)
-            return notice?.stringValue == "OLS upstream release dev-2026-11. Local build dev-2026-12-12-c5f52e4."
+            return notice?.stringValue == "OLS dev-2026-12-12-c5f52e4 → dev-2026-11"
         }
         try capture(grid, "fork")
         popover.close()

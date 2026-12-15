@@ -10,7 +10,9 @@ Honor project pins. Report the missing tool or required version in the language 
 
 Opening the language server popover checks the latest upstream release for each running, unpinned server, including local builds and forks. Selecting a binary by path alone does not pin its version. Read only the tag from the HTTPS HEAD response for the upstream release channel. Never follow the redirect, download release contents, send project data or use credentials. Keep checks independent of server startup, ignore network errors and drop stale responses when the popover closes or its servers change.
 
-Compare version numbers without local build suffixes and retain the full local version in the notice. Use SourceKit-LSP’s Swift release tags, OLS monthly releases and the installed Forge version for Foundry. Use the running server’s version or query the selected installation locally on demand. If the base release is unknown, show the upstream tag and any local build identifier without claiming that the fork is behind. A date in an OLS development build records when it was built. Show dismissible notices only in the popover, without installation or rebase actions.
+Compare version numbers without local build suffixes. Use SourceKit-LSP’s Swift release tags, OLS monthly releases and the installed Forge version for Foundry. Use the running server’s version or query the selected installation locally on demand. A date in an OLS development build records when it was built.
+
+Show each release notice as **Name** `local version` → `upstream version`. Keep the full local build identifier even when its base release is unknown. Use `?` if the local version is unavailable. Show dismissible notices only in the popover, without installation or rebase actions.
 
 ## Server discovery and session
 

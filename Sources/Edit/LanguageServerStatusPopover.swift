@@ -321,6 +321,13 @@ final class LanguageServerStatusPopover: NSObject, NSPopoverDelegate {
             let label = NSTextField(wrappingLabelWithString: text)
             label.identifier = .init("Edit.LanguageServer.notice")
             label.font = .systemFont(ofSize: 12)
+            if update, let space = text.firstIndex(of: " ") {
+                let line = NSMutableAttributedString(string: text, attributes: [.font: MonospaceFont.regular.at(12)])
+                line.addAttribute(.font, value: NSFont.systemFont(ofSize: 12, weight: .semibold),
+                                  range: NSRange(text.startIndex..<space, in: text))
+                label.attributedStringValue = line
+                label.toolTip = "Local version → Latest upstream release"
+            }
             label.preferredMaxLayoutWidth = Self.cardWidth * 2 - 62
             label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
             label.setContentHuggingPriority(.init(1), for: .horizontal)

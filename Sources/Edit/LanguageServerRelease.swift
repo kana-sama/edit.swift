@@ -80,9 +80,9 @@ struct LanguageServerRelease: Hashable, Sendable {
               location.deletingLastPathComponent().path == "/\(repository)/releases/tag",
               let latest = releaseNumber(location.lastPathComponent), let remote = number(latest) else { return nil }
         let label = server == .odin ? "dev-\(latest)" : latest
-        let upstream = "\(name) upstream release \(label)."
         guard let installed, !installed.isEmpty, installed.utf8.count <= 80,
-              !installed.contains(where: \.isWhitespace) else { return upstream }
+              !installed.contains(where: \.isWhitespace) else { return "\(name) ? → \(label)" }
+        let notice = "\(name) \(installed) → \(label)"
         // OLS dev-YYYY-MM-DD-hash records the build date, not the upstream month.
         let base: String?
         if server == .odin {
@@ -91,10 +91,10 @@ struct LanguageServerRelease: Hashable, Sendable {
             let local = releaseNumber(installed) ?? installed
             base = String(local.prefix { $0 != "+" && $0 != "-" })
         }
-        guard let base, let local = number(base) else { return "\(upstream) Local build \(installed)." }
+        guard let base, let local = number(base) else { return notice }
         let prerelease = ["-dev", "-rc", "-beta", "-alpha"].contains { installed.contains($0) }
         guard local.lexicographicallyPrecedes(remote) || (remote == local && prerelease) else { return nil }
-        return "\(name) \(label) is available. You’re using \(installed)."
+        return notice
     }
 
     // The Location header contains the tag. Never follow it to the release page.
