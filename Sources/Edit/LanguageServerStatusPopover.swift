@@ -379,7 +379,7 @@ final class LanguageServerStatusPopover: NSObject, NSPopoverDelegate {
 #endif
 }
 
-private final class ServerCardStack: NSStackView {
+final class ServerCardStack: NSStackView {
     override var isFlipped: Bool { true }
 }
 

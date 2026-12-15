@@ -158,6 +158,8 @@ final class SidebarMenuItem: NSObject {
 
 @MainActor
 final class DocumentSidebar: NSObject, NSMenuDelegate {
+    final class ContentView: NSView {}
+
     // Keep the pinned toggle, Worktree title and options visible beside the window controls.
     private static let minimumWidth: CGFloat = 208 + SidebarMenuItem.titleLeadingPadding + DocumentTitleBar.panelButtonSlotWidth
     private static let maximumWidth: CGFloat = 650
@@ -205,7 +207,7 @@ final class DocumentSidebar: NSObject, NSMenuDelegate {
         self.document = document
         self.app = app
         super.init()
-        let view = NSView(frame: NSRect(x: 0, y: 0, width: width, height: 500))
+        let view = ContentView(frame: NSRect(x: 0, y: 0, width: width, height: 500))
         view.clipsToBounds = true
         controller.view = view
         document.editor.onFindEditorInteraction = { [weak self] in self?.editorInteracted() }

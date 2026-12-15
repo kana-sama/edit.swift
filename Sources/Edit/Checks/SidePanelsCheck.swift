@@ -111,6 +111,13 @@ enum SidePanelsCheck {
                 if opening {
                     openTitle = origin(title)
                     openNeighbor = origin(neighbor)
+                    try check(leading || window.focusedPanelFrame?.kind == .empty, "Find the empty inspector frame.")
+                    cursor.end(restoreImage: false)
+                    NSCursor.iBeam.set()
+                    movePointer(to: pointer)
+                    movePointer(to: pane.convert(NSPoint(x: 28, y: pane.bounds.height * 0.7), to: nil))
+                    try check(NSCursor.current === NSCursor.arrow,
+                              "Leave the toggle for the \(behavior) background without restoring the editor I-beam.")
                 }
                 if !reduced {
                     var visibleTitles = 0

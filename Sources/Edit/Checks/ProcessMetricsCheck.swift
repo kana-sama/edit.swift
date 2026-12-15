@@ -301,6 +301,12 @@ enum ProcessMetricsCheck {
             throw Failure(message: "Lay out two columns with the editor actions and the terminal Stop button")
         }
 
+        let chart = editUsage.convert(NSPoint(x: editUsage.bounds.midX, y: editUsage.bounds.midY), to: nil)
+        let action = swap.convert(NSPoint(x: swap.bounds.midX, y: swap.bounds.midY), to: nil)
+        guard EditApplication.clickCursor(in: window, at: chart) === NSCursor.arrow,
+              EditApplication.clickCursor(in: window, at: action) === NSCursor.pointingHand else {
+            throw Failure(message: "Show an arrow over process history and a pointing hand over its enabled action")
+        }
         try capture(popover.contentForCheck)
         swap.performClick(nil)
         guard actions == [.hotSwap], !native.isShown, !popover.isObservingForCheck, editCPU.stringValue.contains("%") else {

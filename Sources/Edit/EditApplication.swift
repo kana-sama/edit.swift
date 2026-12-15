@@ -42,7 +42,10 @@ extension EditApplication {
             switch hit {
             case let button as NSButton:
                 return button.isEnabled ? .pointingHand : .arrow
-            case is DocumentHeaderRow:
+            // Returning nil here can restore the editor's I-beam after leaving a control.
+            case is DocumentHeaderRow, is DocumentSidebar.ContentView, is ServerCardStack:
+                return .arrow
+            case let frame as PanelFrameView where frame.kind == .empty:
                 return .arrow
             case is PanelFrameHeader:
                 return .openHand
