@@ -245,6 +245,8 @@ enum SyntaxCheck {
                     suffix: " : True := by trivial\n", typed: ["_", "2"], color: .function, comment: ("-- ", 8)),
             Fixture(filename: "Nested.lean", language: .lean, prefix: "/- outer /- inner -/\n", initial: "café",
                     suffix: " -/\n#check Nat\n", typed: ["s", "!"], color: .comment, comment: nil),
+            Fixture(filename: "InlineCode.lean", language: .lean, prefix: "-- See `", initial: "café",
+                    suffix: "` here\n", typed: ["s", "!"], color: .string, comment: nil, nearbyToken: ("here", .comment)),
             Fixture(filename: "Interpolation.lean", language: .lean, prefix: "def message (n : Nat) := s!\"", initial: "café",
                     suffix: " {n + 3}\"\n", typed: ["s", "!"], color: .string, comment: nil, nearbyToken: ("3", .number)),
             Fixture(filename: "Notation.lean", language: .lean, prefix: "notation:20 \"⋆⊩[\" ℳ \"", initial: "]",
@@ -1307,6 +1309,7 @@ enum SyntaxCheck {
               }) else {
             throw Failure("The ready Markdown tree could not paint a distant heading within the scroll query budget.")
         }
+        let leanComment = "-- `n ⊩ [ℳ] A` means `A` is true at timestamp `n`"
         let fixtures: [(SyntaxLanguage, String, String, SyntaxColor)] = [
             (.c, "int main(void) { return 0; }", "return", .keyword),
             (.cpp, "namespace shapes { class Circle {}; }", "Circle", .type),
@@ -1346,6 +1349,14 @@ enum SyntaxCheck {
             (.lean, "def sorryCount (n : Nat) := n", "sorryCount", .function),
             (.lean, "def text := \"sorry admit\"", "sorry admit", .string),
             (.lean, "-- sorry admit", "sorry admit", .comment),
+            (.lean, leanComment, "`n ⊩ [ℳ] A`", .string),
+            (.lean, leanComment, " means ", .comment),
+            (.lean, leanComment, "`A`", .string),
+            (.lean, leanComment, "`n`", .string),
+            (.lean, "/-- See ``a ` b``. -/", "``a ` b``", .string),
+            (.lean, "/-! `open\nclose` -/", "open\nclose", .comment),
+            (.lean, #"-- \`literal\` and `unfinished"#, "literal", .comment),
+            (.markdown, "```lean\n/- See `𝕡` -/\n```", "`𝕡`", .string),
             (.lean, "def identity (α : Type) := α", "identity", .function),
             (.lean, "def text := \"∃ café 🦜\"", "\"∃ café 🦜\"", .string),
             (.lean, "def n := 0x2A", "0x2A", .number),

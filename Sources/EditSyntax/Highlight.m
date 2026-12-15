@@ -619,6 +619,32 @@ static void runMakeShell(Input section, TSNode command, NSString *directory, uin
     runGrammar(section, "shell", directory, offset, depth, range);
 }
 
+// Keep the entire Lean comment intact for bracket matching. Only paint paired
+// backtick runs of equal length on the same line as inline code.
+static void highlightLeanCommentCode(Input *input, uint32_t offset, uint32_t start, uint32_t end) {
+    const uint16_t *text = input->units;
+    uint32_t open = 0, width = 0;
+    for (uint32_t i = start; i < end;) {
+        if ((i & 4095u) == 0 && cancelled(input)) return;
+        const uint16_t c = text[i++];
+        if (c == '\n' || c == '\r') {
+            width = 0;
+        } else if (!width && c == '\\' && i < end) {
+            ++i;
+        } else if (c == '`') {
+            const uint32_t run = i - 1;
+            while (i < end && text[i] == '`') ++i;
+            if (!width) {
+                open = run;
+                width = i - run;
+            } else if (i - run == width) {
+                input->highlight(input->context, offset + open, offset + i, "string");
+                width = 0;
+            }
+        }
+    }
+}
+
 static void runQuery(Input *input, const TSQuery *query, TSNode root, NSString *directory,
                      uint32_t offset, int depth, bool injection, const Preview *preview) {
     TSQueryCursor *cursor = ts_query_cursor_new();
@@ -626,6 +652,7 @@ static void runQuery(Input *input, const TSQuery *query, TSNode root, NSString *
     const TSQueryCursorOptions options = {.payload = input, .progress_callback = queryProgress};
     ts_query_cursor_exec_with_options(cursor, query, root, &options);
     const bool zig = !injection && ts_node_language(root) == tree_sitter_zig();
+    const bool lean = !injection && ts_node_language(root) == tree_sitter_lean();
     NSMutableDictionary<NSString *, id> *regexes = [NSMutableDictionary dictionary];
     TSQueryMatch match;
     uint32_t count = 0;
@@ -651,7 +678,11 @@ static void runQuery(Input *input, const TSQuery *query, TSNode root, NSString *
                 if (!injection) {
                     if (start < input->highlightLimit && !(zig && zigQuotedIdentifierString(capture.node, name)) &&
                         ![input->makeExpansions containsIndexesInRange:NSMakeRange(from / 2u, (to - from) / 2u)]) {
-                        input->highlight(input->context, start, MIN(end, input->highlightLimit), name);
+                        const uint32_t limit = MIN(end, input->highlightLimit);
+                        input->highlight(input->context, start, limit, name);
+                        if (lean && strcmp(name, "comment") == 0) {
+                            highlightLeanCommentCode(input, offset, from / 2u, limit - offset);
+                        }
                     }
                 } else if (nestedName && strcmp(name, "injection.content") == 0 && !cancelled(input)) {
                     if (start >= input->highlightLimit && !input->bracket) continue;
