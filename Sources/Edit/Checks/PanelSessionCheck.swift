@@ -494,16 +494,27 @@ enum PanelSessionCheck {
         guard expanded.spaces.count == 3, expanded.spaces[1].id == expanded.selectedSpace,
               expanded.spaces[0].layout == nested, window.focusedPanelFrame === frame,
               strip.subviews.count == 3 else { throw Failure("Insert the expanded frame beside its original space.") }
-        if animated {
-            guard let actor = canvas.frameSlide?.view.layer?.sublayers?.first(where: { $0.name == id.uuidString }),
+        func checkSlide(returning: Bool) throws {
+            guard animated else { return }
+            let direction: CGFloat = returning ? -1 : 1
+            guard let layers = canvas.frameSlide?.view.layer?.sublayers,
+                  let actor = layers.first(where: { $0.name == id.uuidString }),
                   let path = actor.animation(forKey: "position") as? CAKeyframeAnimation,
-                  let positions = path.values as? [CGPoint], positions.first?.x == start.midX,
-                  positions.contains(where: { $0.x > start.midX + 10 }), positions.last?.x == canvas.bounds.midX,
-                  actor.affineTransform().isIdentity else { throw Failure("Carry the frame across the gap without scaling its text.") }
+                  let positions = path.values as? [CGPoint], positions.allSatisfy({ $0.x == start.midX }),
+                  actor.affineTransform().isIdentity else { throw Failure("Keep a full-width frame horizontally fixed at native scale.") }
+            guard let resize = actor.animation(forKey: "bounds") as? CAKeyframeAnimation,
+                  let sizes = resize.values as? [CGRect], sizes.count > 2, sizes.allSatisfy({ $0.width == start.width }),
+                  let pan = layers.first?.animation(forKey: "position") as? CAKeyframeAnimation,
+                  let offsets = pan.values as? [CGPoint], offsets.count == sizes.count, pan.duration == resize.duration,
+                  sizes.indices.dropFirst().allSatisfy({ i in
+                      (sizes[i].height - sizes[i - 1].height) * direction > 0 &&
+                      (offsets[i - 1].x - offsets[i].x) * direction > 0
+                  }) else { throw Failure("Resize the frame and slide the spaces together throughout the transition.") }
         }
+        try checkSlide(returning: false)
         try await settle()
         try press("Edit.Panel.FrameExpand", in: frame.header)
-        guard !animated || canvas.frameSlide != nil else { throw Failure("Animate the reverse trip.") }
+        try checkSlide(returning: true)
         panel.finishClickTransition()
         guard !canvas.isTransitioning, panel.snapshot(.layout).spaces.first?.layout == layout,
               window.focusedPanelFrame === frame else { throw Failure("Finish the return with the original focus and proportions.") }

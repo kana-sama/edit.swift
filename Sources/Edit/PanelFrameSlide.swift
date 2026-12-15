@@ -34,10 +34,6 @@ final class PanelFrameSlide {
         return x * x * (3 - 2 * x)
     }
 
-    private func pan(_ t: CGFloat) -> CGFloat {
-        actor == nil ? ease(0, 1, t) : ease(0.16, 0.92, t)
-    }
-
     private func animate(_ layer: CALayer, _ key: String, values: [Any]) {
         let animation = CAKeyframeAnimation(keyPath: key)
         animation.values = values
@@ -55,32 +51,24 @@ final class PanelFrameSlide {
         let spaces = CALayer()
         spaces.frame = view.bounds
         view.layer?.addSublayer(spaces)
+        // Slide both spaces under the frame. Its own edges move in canvas coordinates.
+        if distance != 0 {
+            animate(spaces, "position", values: times.map { t in
+                CGPoint(x: view.bounds.midX - distance * ease(0, 1, t), y: view.bounds.midY)
+            })
+        }
         for id in Set(all.keys).union(final.keys) {
             guard let start = all[id] ?? final[id], let end = final[id] ?? all[id] else { continue }
             let moving = actor == id
             let leaving = final[id] == nil
             let arriving = all[id] == nil
             let source = outgoing[id] != nil || remaining[id] != nil
+            let offset = moving || source ? 0 : distance
             let frames = times.map { t in
-                let u = returning ? 1 - t : t
                 let fraction: CGFloat
-                let offset: CGFloat
-                if moving {
-                    // Lead the sliding divider, then let the new space catch up.
-                    let origin = returning ? end.rect : start.rect
-                    let rightward = returning ? distance < 0 : distance > 0
-                    let inset = rightward ? origin.minX : view.bounds.width - origin.maxX
-                    let lead = (abs(distance) - inset) * (ease(0.025, 0.785, u) - pan(u))
-                    offset = rightward ? lead : -lead
-                    let fill = ease(0.335, 0.985, u)
-                    fraction = returning ? 1 - fill : fill
-                } else {
-                    let progress = returning ? 1 - pan(u) : pan(u)
-                    offset = distance * ((source ? 0 : 1) - progress)
-                    if distance == 0 { fraction = progress }
-                    else if source { fraction = ease(0.045, 0.53, t) }
-                    else { fraction = 1 - ease(0.045, 0.53, 1 - t) }
-                }
+                if moving || distance == 0 { fraction = ease(0, 1, t) }
+                else if source { fraction = ease(0.045, 0.53, t) }
+                else { fraction = 1 - ease(0.045, 0.53, 1 - t) }
                 let a = start.rect, b = end.rect
                 func mix(_ x: CGFloat, _ y: CGFloat) -> CGFloat { x + (y - x) * fraction }
                 return CGRect(x: mix(a.minX, b.minX) + offset, y: mix(a.minY, b.minY),
@@ -95,8 +83,10 @@ final class PanelFrameSlide {
             animate(clip, "bounds", values: frames.map { CGRect(origin: .zero, size: $0.size) })
             if moving || (leaving && distance == 0) {
                 let lift = times.map { ease(0, 0.22, $0) * (1 - ease(0.68, 1, $0)) }
+                // Cover the adjacent content as soon as the frame overlaps it.
+                let cover = moving ? times.map { ease(0, 0.05, min($0, 1 - $0)) } : lift
                 animate(clip, "cornerRadius", values: lift.map { 11 * $0 })
-                animate(clip, "backgroundColor", values: lift.map { NSColor.windowBackgroundColor.withAlphaComponent($0).cgColor })
+                animate(clip, "backgroundColor", values: cover.map { NSColor.windowBackgroundColor.withAlphaComponent($0).cgColor })
                 clip.borderColor = NSColor.separatorColor.cgColor
                 animate(clip, "borderWidth", values: lift)
             }
@@ -135,7 +125,7 @@ final class PanelFrameSlide {
             let first = picture(start)
             if !leaving && !arriving {
                 let last = picture(end)
-                let middle: CGFloat = moving ? (returning ? 0.44 : 0.56) : (source ? 0.22 : 0.78)
+                let middle: CGFloat = moving ? (returning ? 0.90 : 0.10) : (source ? 0.22 : 0.78)
                 let fade = times.map { ease(middle - 0.10, middle + 0.10, $0) }
                 animate(first, "opacity", values: fade.map { sqrt(1 - $0) })
                 animate(last, "opacity", values: fade.map { sqrt($0) })
@@ -148,10 +138,7 @@ final class PanelFrameSlide {
             edge.bounds.size = CGSize(width: 1, height: view.bounds.height)
             spaces.addSublayer(edge)
             let x = incoming == (distance > 0) ? -0.5 : view.bounds.width + 0.5
-            animate(edge, "position", values: times.map { t in
-                let progress = returning ? 1 - pan(1 - t) : pan(t)
-                return CGPoint(x: x + distance * ((incoming ? 1 : 0) - progress), y: view.bounds.midY)
-            })
+            edge.position = CGPoint(x: x + (incoming ? distance : 0), y: view.bounds.midY)
         }
     }
 }
