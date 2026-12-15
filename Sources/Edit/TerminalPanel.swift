@@ -580,17 +580,15 @@ final class TerminalPanel: NSObject {
     private func chooseSpace(_ id: UUID, from input: PanelSpaceInput) {
         guard visible, view.window?.attachedSheet == nil else { return }
         let creating = id == spaceStrip.newSpaceID
+        if let gallery = canvas.overview {
+            gallery.openFromHeader(creating ? nil : id, from: input)
+            return
+        }
         let destinationID = creating && frameDrag == nil ? newSpace.id : id
         if input == .pointer && canvas.redirectSlide(to: destinationID) { return }
         canvas.cancelSwipe()
         canvas.finishPendingMount()
         guard let target = creating ? newSpace : spaces.first(where: { $0.id == id }) else { return }
-        if canvas.overview != nil {
-            canvas.close(to: creating ? nil : id, from: .keyboard, focus: { self.focus(target.last, from: input) }) {
-                self.select(target)
-            }
-            return
-        }
         guard let source = displayedSpace, source !== target,
               let destination = swipeDestination(from: source, to: target, input: input) else { return }
         if input == .keyboard { destination.select() }

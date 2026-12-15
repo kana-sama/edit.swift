@@ -164,6 +164,17 @@ final class PanelSpaceOverviewController: NSViewController {
         reveal(button)
     }
 
+    func openFromHeader(_ id: UUID?, from input: PanelSpaceInput) {
+        // Keep a partly visible card at its scrolled position, just like a direct click.
+        if let id {
+            if !visibleSpaceIDs.contains(id) { revealSpace(id) }
+            selectSpace(id, input)
+        } else {
+            if add.visibleRect.isEmpty { reveal(add) }
+            onCreate(input)
+        }
+    }
+
     private func configureCards() {
         let oldCards = Dictionary(uniqueKeysWithValues: cards.map { ($0.open.space.id, $0) })
         let existingFocus = view.window?.firstResponder as? OverviewButton

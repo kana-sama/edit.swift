@@ -488,8 +488,28 @@ enum PanelSessionCheck {
         try clickSpace(2)
         try await settle()
         guard window.focusedPanelFrame?.id == other else { throw Failure("Reverse a click without committing the staged space.") }
-        try clickSpace(1)
-        try await settle()
+        func checkZoom(from tile: CGRect) throws {
+            guard animated else {
+                guard !canvas.isTransitioning else { throw Failure("Open immediately with Reduce Motion.") }
+                return
+            }
+            guard canvas.zoomPlaneForCheck?.animation(forKey: "spaceZoom") != nil, canvas.stagedSwipeID == nil,
+                  let outline = canvas.zoomOutlineForCheck?.animation(forKey: "spaceZoom") as? CAAnimationGroup,
+                  let start = (outline.animations?.first as? CABasicAnimation)?.fromValue as? CGPoint,
+                  hypot(start.x - tile.midX, start.y - tile.midY) < 1 else {
+                throw Failure("Expand the corresponding overview tile from its on-screen position on a header click.")
+            }
+        }
+        for (number, space) in [(2, next), (1, first)] {
+            panel.showAllSpacesFromKeyboard()
+            guard let tile = canvas.overview?.thumbnailRect(for: space.id, in: canvas) else { throw Failure("Find the overview tile.") }
+            try clickSpace(number)
+            try checkZoom(from: tile)
+            try await settle()
+            guard canvas.overview == nil, window.focusedPanelFrame?.id == space.lastPane else {
+                throw Failure("Focus the space chosen in the header after its overview zoom.")
+            }
+        }
         let start = frame.convert(frame.bounds, to: canvas)
         try press("Edit.Panel.FrameExpand", in: frame.header)
         let expanded = panel.snapshot(.layout)
@@ -599,6 +619,13 @@ enum PanelSessionCheck {
             }
         }
         try checkReordering(in: document, panel: panel, app: app)
+        guard let tile = canvas.overview?.newTileRect(in: canvas) else { throw Failure("Find the overview plus after reordering.") }
+        try TerminalCheck.click(at: plus.convert(NSPoint(x: plus.bounds.midX, y: plus.bounds.midY), to: nil), in: window)
+        try checkZoom(from: tile)
+        try await settle()
+        guard panel.snapshot(.layout).spaces.count == 4, window.focusedPanelFrame?.kind == .empty else {
+            throw Failure("Open one new space from the header plus while the overview is open.")
+        }
     }
 
     private static func checkReordering(in document: DocumentWindow, panel: TerminalPanel, app: Edit) throws {
