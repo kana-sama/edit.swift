@@ -125,6 +125,16 @@ enum PanelSpaceSwipeCheck {
                       edge.backgroundColor == dividerColor else {
                     throw Failure("Follow the current space with a visible edge during overscroll. Edge \(edge.frame), panel \(canvas.bounds), rendered position \(position), offset \(second).")
                 }
+                let step: Int32 = delta > 0 ? 1 : -1
+                let spacing = try captionOffset(in: indicator)
+                for _ in 0..<12 {
+                    try wheel(step, phase: .changed)
+                    pull.displayIfNeeded()
+                    guard abs(try captionOffset(in: indicator) - spacing) < 0.5 else {
+                        throw Failure("Keep both lines of the release hint together during slow pulls.")
+                    }
+                }
+                try wheel(-12 * step, phase: .changed)
             }
             try wheel(-delta / 2, phase: .changed)
             guard !pull.armed, unchanged() else { throw Failure("Disarm by backing off after a pause.") }
@@ -462,6 +472,30 @@ enum PanelSpaceSwipeCheck {
         guard preview.window == nil, window.firstResponder === report, peer.snapshot().selectedSpace == peerIDs[0] else {
             throw Failure("Hand keyboard focus from Playdate to the previous space after landing.")
         }
+    }
+
+    // Compare the horizontal centers of the ink in the two lines. Either line
+    // can move with the ring, but their relative position must stay constant.
+    private static func captionOffset(in layer: CALayer) throws -> CGFloat {
+        guard let bitmap = CGContext(data: nil, width: 176, height: 60, bitsPerComponent: 8, bytesPerRow: 0,
+                                     space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
+              let pixels = bitmap.data?.assumingMemoryBound(to: UInt8.self) else { throw Failure("Sample the release hint.") }
+        bitmap.scaleBy(x: 2, y: 2)
+        bitmap.translateBy(x: 44 - layer.bounds.midX, y: 44 - layer.bounds.midY)
+        layer.render(in: bitmap)
+        func center(_ rows: Range<Int>) throws -> CGFloat {
+            var weight = 0, moment = 0
+            for row in rows {
+                for x in 0..<bitmap.width {
+                    let ink = max(0, Int(pixels[row * bitmap.bytesPerRow + x * 4 + 3]) - 32)
+                    weight += ink
+                    moment += x * ink
+                }
+            }
+            guard weight > 0 else { throw Failure("Show both lines of the release hint.") }
+            return CGFloat(moment) / CGFloat(weight)
+        }
+        return try center(0..<30) - center(30..<60)
     }
 
     private static func paintedBezel(above lcd: CALayer, in panel: CALayer) throws -> Data {

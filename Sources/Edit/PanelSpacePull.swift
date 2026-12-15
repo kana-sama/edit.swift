@@ -6,6 +6,9 @@ import AppKit
 final class PanelSpacePull: NSView {
     private var progress: CGFloat = 0
     private var reduced = false
+    private let captions = CALayer()
+    private let idle = CATextLayer()
+    private let ready = CATextLayer()
     var armed: Bool { progress == 1 }
     var slot: CGFloat { smooth((progress - 0.33) / 0.67) }
 
@@ -22,6 +25,7 @@ final class PanelSpacePull: NSView {
         let t = abs(distance) / threshold
         let reach = min(113, area.width * 0.29, threshold * 0.79)
         let gap = reach * (t <= 1 ? t * (1.3 - 0.3 * t) : 1 + 0.35 * (1 - exp(-2 * (t - 1))))
+        let wasArmed = armed
         progress = min(1, t)
         reduced = reduceMotion
         let width = reduced ? min(96, area.width) : gap
@@ -29,8 +33,45 @@ final class PanelSpacePull: NSView {
         frame = CGRect(x: distance > 0 ? area.minX : area.maxX - width, y: area.midY - height / 2,
                        width: width, height: height)
         alphaValue = smooth((gap - 15) / 34)
+        updateCaptions(changed: wasArmed != armed)
         needsDisplay = true
         return gap
+    }
+
+    private func updateCaptions(changed: Bool) {
+        // Move both lines as one texture. Rounding each line against a changing
+        // gap makes them step sideways at different points in the swipe.
+        let first = captions.superlayer == nil
+        if first {
+            layer?.addSublayer(captions)
+            idle.string = "New Space"
+            ready.string = "Release\nto create"
+            for label in [idle, ready] {
+                label.bounds = CGRect(x: 0, y: 0, width: 88, height: 34)
+                label.anchorPoint = CGPoint(x: 0.5, y: 1)
+                label.alignmentMode = .center
+                label.font = NSFont.systemFont(ofSize: 12, weight: label === ready ? .semibold : .medium)
+                label.fontSize = 12
+                label.contentsScale = window?.backingScaleFactor ?? 2
+                captions.addSublayer(label)
+            }
+            effectiveAppearance.performAsCurrentDrawingAppearance {
+                idle.foregroundColor = NSColor.secondaryLabelColor.cgColor
+                ready.foregroundColor = NSColor.controlAccentColor.cgColor
+            }
+        }
+        captions.position = CGPoint(x: bounds.midX, y: bounds.midY - 14)
+        captions.opacity = Float(smooth((bounds.width - 65) / 16))
+        guard first || changed else { return }
+        CATransaction.begin()
+        CATransaction.setDisableActions(first || reduced)
+        CATransaction.setAnimationDuration(0.1)
+        idle.opacity = armed ? 0 : 1
+        ready.opacity = armed ? 1 : 0
+        CATransaction.setAnimationDuration(0.15)
+        idle.position.y = armed ? 4 : 0
+        ready.position.y = armed ? 0 : -4
+        CATransaction.commit()
     }
 
     override func draw(_ dirtyRect: NSRect) {
@@ -76,17 +117,5 @@ final class PanelSpacePull: NSView {
         plus.line(to: CGPoint(x: center.x, y: center.y + arm))
         (armed ? NSColor.white : .secondaryLabelColor).setStroke()
         plus.stroke()
-
-        let opacity = smooth((bounds.width - 65) / 16)
-        guard opacity > 0 else { return }
-        let color = armed ? accent : NSColor.secondaryLabelColor
-        let attributes: [NSAttributedString.Key: Any] = [
-            .font: NSFont.systemFont(ofSize: 12, weight: armed ? .semibold : .medium),
-            .foregroundColor: color.withAlphaComponent(color.alphaComponent * opacity)
-        ]
-        for (i, line) in (armed ? ["Release", "to create"] : ["New Space"]).enumerated() {
-            let width = line.size(withAttributes: attributes).width
-            line.draw(at: CGPoint(x: round(center.x - width / 2), y: center.y - 45 - CGFloat(i) * 15), withAttributes: attributes)
-        }
     }
 }
