@@ -509,8 +509,10 @@ enum LanguageServerCheck {
             URL(string: "https://github.com/\(release.repository)/releases/tag/\(version)")!
         }
         let release = releaseFor(.lean, "4.9.0")
-        try expect(release.notice(at: tag(release, "v4.10.0"), installed: release.version) == "Lean 4.9.0 → 4.10.0" &&
-                   release.notice(at: tag(release, "v4.10.0"), installed: nil) == "Lean ? → 4.10.0" &&
+        try expect(release.notice(at: tag(release, "v4.10.0"), installed: release.version) ==
+                    .init(installed: "4.9.0", latest: "4.10.0", isUpdate: true) &&
+                   release.notice(at: tag(release, "v4.10.0"), installed: nil) ==
+                    .init(installed: "?", latest: "4.10.0", isUpdate: false) &&
                    release.notice(at: tag(release, "v4.8.0"), installed: release.version) == nil &&
                    release.notice(at: tag(release, "v4.10.0-rc1"), installed: release.version) == nil,
                    "compare stable releases numerically")
@@ -518,12 +520,14 @@ enum LanguageServerCheck {
             (.zls, "0.17.0+fork", "0.17.0", "0.18.0"),
             (.zigAnalyzer, "0.5.2+15.g0c7a252", "v0.5.2", "v0.5.3"),
             (.odin, "dev-2026-11", "dev-2026-11", "dev-2026-12"),
+            (.odin, "dev-2026-12-12-c5f52e4", "dev-2026-12", "dev-2027-01"),
             (.sourceKit, "6.4.2", "swift-6.4.2-RELEASE", "swift-6.5-RELEASE"),
             (.solidity, "1.10.1-Homebrew", "v1.10.1", "v1.11.0")
         ] {
             let tool = releaseFor(server, build)
+            let update = tool.notice(at: tag(tool, next), installed: build)
             try expect(tool.notice(at: tag(tool, current), installed: build) == nil &&
-                       tool.notice(at: tag(tool, next), installed: build)?.contains(build) == true &&
+                       update?.isUpdate == true && update?.installed == build &&
                        tool.notice(at: tag(release, "v9.9.9"), installed: build) == nil,
                        "compare \(server.name) with its own upstream even for locally built versions")
         }
@@ -548,7 +552,7 @@ enum LanguageServerCheck {
         popover.checkReleaseForTesting = { tool in
             requests += 1
             if requests == 2 { return await withCheckedContinuation { reply = $0 } }
-            return tag(tool, tool.server == .odin ? "dev-2026-11" : "v4.10.0")
+            return tag(tool, tool.server == .odin ? "dev-2027-01" : "v4.10.0")
         }
         let ready = LanguageServerStatusPopover.ServerStatus(server: .lean, state: .ready,
                                                              progress: [], enabled: [.stop, .restart], release: release)
@@ -556,38 +560,61 @@ enum LanguageServerCheck {
         await Task.yield()
         try expect(requests == 0, "do not check for updates while the popover is closed")
         popover.button.performClick(nil)
-        let width = native.contentSize.width
-        let height = native.contentSize.height
+        let size = native.sizeOnShow
         let grid = popover.cardGridForCheck
-        await popover.waitForReleaseChecks()
-        try expect(requests == 1 && native.contentSize.height > height && native.contentSize.width == width,
-                   "fit the update inside the popover without moving columns")
-        guard let notice: NSTextField = statusView("notice", in: grid), notice.stringValue == "Lean 4.9.0 → 4.10.0"
-        else { throw Failure("show an update when opening the popover") }
-        try expect(notice.convert(notice.bounds, to: grid).minX < 44, "align notices with the first column of cards")
+        let window = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: .borderless,
+                              backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.alphaValue = 0
+        window.ignoresMouseEvents = true
+        window.appearance = NSAppearance(named: .darkAqua)
+        window.contentView = native.contentViewController?.view
+        defer { window.contentView = nil; window.close() }
         grid.wantsLayer = true
-        grid.layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor
-        try capture(grid, "update")
-        try expect(!notice.isSelectable && !notice.isEditable && notice.superview?.subviews.contains { $0 is NSButton } == false,
-                   "show releases as static text without a dismiss button")
-        let original = notice.attributedStringValue
-        notice.performClick(nil)
+        window.effectiveAppearance.performAsCurrentDrawingAppearance {
+            grid.layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor
+        }
+        guard let card: NSView = statusView("card.lean", in: grid),
+              let tint: NSView = statusView("update", in: card), let clip = grid.superview else {
+            throw Failure("prepare the Lean release check")
+        }
+        let frame = card.convert(card.bounds, to: grid)
+        func checkTransition(to target: Float) async throws {
+            var intermediate = false
+            try await wait("finish the update transition") {
+                guard let opacity = tint.layer?.presentation()?.opacity else { return false }
+                if opacity > 0 && opacity < 1 { intermediate = true }
+                return opacity == target && tint.alphaValue == CGFloat(target)
+            }
+            try expect(intermediate || NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
+                       "animate both gaining and losing an update")
+            try expect(native.contentSize == size && card.convert(card.bounds, to: grid) == frame,
+                       "hold the panel and card in place while release information changes")
+        }
+        try expect(tint.alphaValue == 0, "start with a neutral card")
+        await popover.waitForReleaseChecks()
+        try await checkTransition(to: 1)
+        try expect(requests == 1 && statusView("notice", in: grid) == nil, "show updates without adding rows")
+        card.mouseEntered(with: NSEvent())
+        try await wait("show the available update on hover") { statusView("versions", in: clip) != nil }
+        guard let versions: NSTextField = statusView("versions", in: clip), let tip = versions.superview else {
+            throw Failure("show versions for the hovered server")
+        }
+        try expect(versions.stringValue == "4.9.0 → 4.10.0" && tip.frame.maxY == card.convert(card.bounds, to: clip).minY,
+                   "point at the card and show its version pair")
         popover.update([ready])
-        try expect(notice.isDescendant(of: grid) && notice.attributedStringValue == original && requests == 1,
-                   "keep the release and its fonts unchanged after a click and refresh")
-        let withNotice = native.contentSize
+        try expect(versions.isDescendant(of: clip) && requests == 1, "keep a hovered update through status refreshes")
         popover.close()
         popover.button.performClick(nil)
-        try expect(native.sizeOnShow == withNotice && notice.isDescendant(of: grid),
-                   "reopen with the cached release at full height (\(native.sizeOnShow.height) vs \(withNotice.height))")
+        try expect(native.sizeOnShow == size && tint.alphaValue == 1 && tint.layer?.animation(forKey: "opacity") == nil &&
+                   !versions.isDescendant(of: clip), "reopen fully highlighted without replaying the fade or the hover")
         try await wait("recheck the release on reopen") { reply != nil }
-        try expect(native.contentSize == withNotice && notice.attributedStringValue == original && notice.isDescendant(of: grid),
-                   "keep the same notice and size while the release check is pending")
+        try expect(native.contentSize == size && tint.layer?.presentation()?.opacity == 1,
+                   "keep the cached highlight while the release check is pending")
         reply?.resume(returning: tag(release, "v4.9.0"))
         reply = nil
         await popover.waitForReleaseChecks()
-        try expect(native.contentSize.height == height && !notice.isDescendant(of: grid),
-                   "remove the cached notice when the installed release is current")
+        try await checkTransition(to: 0)
         popover.update([.init(server: .lean, state: .notInstalled("Lean toolchain v4.37.0 is not installed."),
                               progress: [], enabled: [.start, .restart])])
         let problem: NSTextField? = statusView("notice", in: grid)
@@ -595,34 +622,53 @@ enum LanguageServerCheck {
         try capture(grid, "missing")
         popover.update([.init(server: .lean, state: .ready, progress: [], enabled: [.stop, .restart])])
         await Task.yield()
-        try expect(requests == 2 && native.contentSize.height == height, "skip pinned tools and clear the previous notice")
+        try expect(requests == 2 && native.contentSize == size, "skip pinned tools and clear the previous notice")
         let ols = releaseFor(.odin, "dev-2026-12-12-c5f52e4")
         let odin = LanguageServerStatusPopover.ServerStatus(server: .odin, state: .ready,
                                                             progress: [], enabled: [.stop, .restart], release: ols)
         popover.update([odin])
         await popover.waitForReleaseChecks()
-        guard let fork: NSTextField = statusView("notice", in: grid),
-              fork.stringValue == "OLS dev-2026-12-12-c5f52e4 → dev-2026-11"
-        else { throw Failure("show the OLS release without guessing the base from the build date") }
-        try capture(grid, "fork")
+        guard let fork: NSView = statusView("card.ols", in: grid), let forkTint: NSView = statusView("update", in: fork)
+        else { throw Failure("show the OLS card") }
         popover.update([ready, odin])
         await popover.waitForReleaseChecks()
-        guard let lean = descend(grid, matching: { ($0 as? NSTextField)?.stringValue == original.string }),
-              fork.isDescendant(of: grid), lean.convert(lean.bounds, to: grid).maxY <= fork.convert(fork.bounds, to: grid).minY
-        else { throw Failure("insert the Lean release above the existing OLS notice without replacing it") }
-        let both = native.contentSize
+        guard let lean: NSView = statusView("card.lean", in: grid), let leanTint: NSView = statusView("update", in: lean)
+        else { throw Failure("show the Lean card") }
+        try expect(native.contentSize == size && leanTint.alphaValue == 1 && forkTint.alphaValue == 1,
+                   "show independent releases without resizing the popover")
+        fork.mouseEntered(with: NSEvent())
+        try await wait("keep the fork's full version and hash on hover") {
+            let line: NSTextField? = statusView("versions", in: clip)
+            return line?.stringValue == "dev-2026-12-12-c5f52e4 → dev-2027-01" && line?.superview?.layer?.presentation()?.opacity == 1
+        }
+        for id in ["restart", "toggle"] {
+            guard let button: NSButton = statusView(id, in: fork) else { throw Failure("find \(id) on the OLS card") }
+            let point = button.convert(NSPoint(x: button.bounds.midX, y: button.bounds.midY), to: clip.superview)
+            try expect(clip.hitTest(point) === button, "keep \(id) clickable through both amber overlays")
+        }
+        try capture(clip, "fork")
+        window.appearance = NSAppearance(named: .aqua)
+        window.effectiveAppearance.performAsCurrentDrawingAppearance {
+            grid.layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor
+        }
+        try capture(clip, "fork-light")
+        fork.mouseExited(with: NSEvent())
+        try await wait("remove the hover when leaving the card") { statusView("versions", in: clip) == nil }
+        try capture(clip, "update")
         popover.close()
         popover.checkReleaseForTesting = { tool in tool.server == .odin ? nil : tag(tool, "invalid") }
         popover.button.performClick(nil)
         await popover.waitForReleaseChecks()
-        try expect(native.sizeOnShow == both && native.contentSize == both && lean.isDescendant(of: grid) && fork.isDescendant(of: grid),
-                   "keep both release notices through network failures and invalid tags")
+        try expect(native.sizeOnShow == size && native.contentSize == size && leanTint.alphaValue == 1 && forkTint.alphaValue == 1,
+                   "keep both releases through network failures and invalid tags")
         popover.close()
         popover.update([odin])
         popover.update([ready, odin])
         popover.button.performClick(nil)
-        try expect(native.sizeOnShow == withNotice && fork.isDescendant(of: grid) && !lean.isDescendant(of: grid),
-                   "drop the stopped tool's notice even if it restarts while closed")
+        let restarted: NSView? = statusView("card.lean", in: grid)
+        let restartedTint: NSView? = statusView("update", in: restarted)
+        try expect(native.sizeOnShow == size && forkTint.alphaValue == 1 && restartedTint?.alphaValue == 0,
+                   "drop the stopped tool's update even if it restarts while closed")
         popover.close()
     }
 

@@ -17,12 +17,12 @@ struct LanguageServerRelease: Hashable, Sendable {
         }
     }
 
-    private var name: String {
-        switch server {
-        case .lean: "Lean"
-        case .solidity: "Foundry"
-        default: server.name
-        }
+    struct Notice: Equatable {
+        let installed: String
+        let latest: String
+        let isUpdate: Bool
+
+        var title: String { isUpdate ? "Update available" : "Upstream release" }
     }
 
     // Only run local version commands on demand. Solar reports its own version, not Forge's.
@@ -75,26 +75,27 @@ struct LanguageServerRelease: Hashable, Sendable {
         }
     }
 
-    func notice(at location: URL, installed: String?, keeping previous: String? = nil) -> String? {
+    func notice(at location: URL, installed: String?, keeping previous: Notice? = nil) -> Notice? {
         guard location.scheme == "https", location.host == "github.com",
               location.deletingLastPathComponent().path == "/\(repository)/releases/tag",
               let latest = releaseNumber(location.lastPathComponent), let remote = number(latest) else { return previous }
         let label = server == .odin ? "dev-\(latest)" : latest
         guard let installed, !installed.isEmpty, installed.utf8.count <= 80,
-              !installed.contains(where: \.isWhitespace) else { return "\(name) ? → \(label)" }
-        let notice = "\(name) \(installed) → \(label)"
-        // OLS dev-YYYY-MM-DD-hash records the build date, not the upstream month.
-        let base: String?
-        if server == .odin {
-            base = releaseNumber(installed)
-        } else {
-            let local = releaseNumber(installed) ?? installed
-            base = String(local.prefix { $0 != "+" && $0 != "-" })
+              !installed.contains(where: \.isWhitespace) else {
+            return previous ?? Notice(installed: "?", latest: label, isUpdate: false)
         }
-        guard let base, let local = number(base) else { return notice }
-        let prerelease = ["-dev", "-rc", "-beta", "-alpha"].contains { installed.contains($0) }
-        guard local.lexicographicallyPrecedes(remote) || (remote == local && prerelease) else { return nil }
-        return notice
+        let local = (releaseNumber(installed) ?? installed).prefix { $0 != "+" }
+        let base: String
+        if server == .odin {
+            // Local OLS builds encode their build month in dev-YYYY-MM-DD-hash.
+            base = local.split(separator: "-", maxSplits: 2, omittingEmptySubsequences: false).prefix(2).joined(separator: "-")
+        } else {
+            base = String(local.prefix { $0 != "-" })
+        }
+        guard let version = number(base) else { return Notice(installed: installed, latest: label, isUpdate: false) }
+        let prerelease = ["-dev", "-rc", "-beta", "-alpha"].contains { local.dropFirst(base.count).hasPrefix($0) }
+        guard version.lexicographicallyPrecedes(remote) || (remote == version && prerelease) else { return nil }
+        return Notice(installed: installed, latest: label, isUpdate: true)
     }
 
     // The Location header contains the tag. Never follow it to the release page.

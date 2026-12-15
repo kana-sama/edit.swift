@@ -54,7 +54,6 @@ final class LanguageServerStatusPopover: NSObject, NSPopoverDelegate {
     private let notices = NSStackView()
     private var messages: [String] = []
     private var checks: [LanguageServerRelease: Task<Void, Never>] = [:]
-    private var updates: [LanguageServerRelease: String] = [:]
     private let monitor: ProcessUsageMonitor
     private var observation: ProcessUsageMonitor.Observation?
 
@@ -120,7 +119,7 @@ final class LanguageServerStatusPopover: NSObject, NSPopoverDelegate {
             let server = status.server
             let card = cards[server] ?? ServerPopoverCard(server: server, perform: perform)
             cards[server] = card
-            return card.update(status)
+            return card.update(status, animated: popover.isShown)
         }
         let summary = (["Process Usage and Language Servers"] + descriptions).joined(separator: ", ")
         button.setAccessibilityLabel(summary)
@@ -131,8 +130,9 @@ final class LanguageServerStatusPopover: NSObject, NSPopoverDelegate {
             visibleServers = servers
             arrangeCards()
         }
-        refreshNotices()
+        refreshMissingTools()
         if popover.isShown {
+            checkReleases()
             if fittedGridSize == nil { sizeContent() }
             displayReadings()
         }
@@ -146,6 +146,7 @@ final class LanguageServerStatusPopover: NSObject, NSPopoverDelegate {
         for row in grid.arrangedSubviews {
             if let row = row as? NSStackView {
                 for card in row.arrangedSubviews {
+                    (card as? ServerPopoverCard)?.endHover()
                     row.removeArrangedSubview(card)
                     card.removeFromSuperview()
                 }
@@ -210,7 +211,7 @@ final class LanguageServerStatusPopover: NSObject, NSPopoverDelegate {
         popover.animates = !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         popover.show(relativeTo: sender.bounds, of: sender, preferredEdge: .minY)
         if popover.isShown {
-            refreshNotices()
+            checkReleases()
             observation = monitor.observe { [weak self] in self?.displayReadings() }
             dismissalMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown, .keyDown]) {
                 [weak self] event in
@@ -277,63 +278,51 @@ final class LanguageServerStatusPopover: NSObject, NSPopoverDelegate {
         observation = nil
         for task in checks.values { task.cancel() }
         checks.removeAll()
-        for row in notices.arrangedSubviews { row.layer?.removeAnimation(forKey: "release") }
+        for card in cards.values { card.endHover() }
+        for case let tip as ReleaseHover in scroll.contentView.subviews { tip.removeFromSuperview() }
         if let dismissalMonitor { NSEvent.removeMonitor(dismissalMonitor) }
         dismissalMonitor = nil
     }
 
-    private func refreshNotices() {
+    private func checkReleases() {
         let releases = Set(statuses.compactMap(\.release))
         for (release, task) in checks where !releases.contains(release) {
             task.cancel()
             checks.removeValue(forKey: release)
         }
-        // A notice survives dismissal, but never a change of tool, build or pin.
-        for release in updates.keys where !releases.contains(release) { updates[release] = nil }
-        if popover.isShown {
-            for release in releases where checks[release] == nil {
-                checks[release] = Task { [weak self] in
-                    guard !Task.isCancelled else { return }
+        for release in releases where checks[release] == nil {
+            checks[release] = Task { [weak self] in
+                guard !Task.isCancelled else { return }
 #if EDIT_AGENT_CHECKS
-                    let location = await self?.checkReleaseForTesting?(release)
+                let location = await self?.checkReleaseForTesting?(release)
 #else
-                    let location = await release.latestRelease()
+                let location = await release.latestRelease()
 #endif
-                    guard let location, !Task.isCancelled else { return }
-                    let local = await release.installedVersion()
-                    guard let self, !Task.isCancelled else { return }
-                    updates[release] = release.notice(at: location, installed: local, keeping: updates[release])
-                    refreshNotices()
-                }
+                guard let location, !Task.isCancelled else { return }
+                let local = await release.installedVersion()
+                guard !Task.isCancelled, let card = self?.cards[release.server] else { return }
+                card.setNotice(release.notice(at: location, installed: local, keeping: card.notice), animated: true)
             }
         }
-        let rows: [(String, Bool)] = statuses.compactMap { status in
-            if case .notInstalled(let reason) = status.state { return (reason, false) }
-            guard let release = status.release, let text = updates[release] else { return nil }
-            return (text, true)
+    }
+
+    private func refreshMissingTools() {
+        let strings = statuses.compactMap { status -> String? in
+            if case .notInstalled(let reason) = status.state { return reason }
+            return nil
         }
-        let strings = rows.map { $0.0 }
         guard messages != strings else { return }
         let changes = strings.difference(from: messages)
         for case .remove(let index, _, _) in changes {
             notices.arrangedSubviews[index].removeFromSuperview()
         }
         for case .insert(let index, let text, _) in changes {
-            let update = rows[index].1
-            let icon = NSImageView(image: NSImage(systemSymbolName: update ? "arrow.up.circle" : "exclamationmark.triangle",
-                                                   accessibilityDescription: nil) ?? NSImage())
-            icon.contentTintColor = update ? .controlAccentColor : .systemOrange
+            let icon = NSImageView(image: NSImage(systemSymbolName: "exclamationmark.triangle", accessibilityDescription: nil) ?? NSImage())
+            icon.contentTintColor = .systemOrange
             let label = NSTextField(wrappingLabelWithString: text)
             label.identifier = .init("Edit.LanguageServer.notice")
             label.isSelectable = false
             label.font = .systemFont(ofSize: 12)
-            if update, let space = text.firstIndex(of: " ") {
-                let line = NSMutableAttributedString(string: text, attributes: [.font: MonospaceFont.regular.at(12)])
-                line.addAttribute(.font, value: NSFont.systemFont(ofSize: 12, weight: .semibold),
-                                  range: NSRange(text.startIndex..<space, in: text))
-                label.attributedStringValue = line
-                label.toolTip = "Local version → Latest upstream release"
-            }
             label.preferredMaxLayoutWidth = Self.cardWidth * 2 - 36
             label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
             label.setContentHuggingPriority(.init(1), for: .horizontal)
@@ -344,16 +333,9 @@ final class LanguageServerStatusPopover: NSObject, NSPopoverDelegate {
             row.edgeInsets = NSEdgeInsets(top: 5, left: 10, bottom: 5, right: 10)
             row.spacing = 6
             notices.insertArrangedSubview(row, at: index)
-            if update && popover.isShown && popover.animates && strings.count > messages.count {
-                row.wantsLayer = true
-                let fade = CABasicAnimation(keyPath: "opacity")
-                fade.fromValue = 0
-                fade.duration = 0.16
-                row.layer?.add(fade, forKey: "release")
-            }
         }
         messages = strings
-        if rows.isEmpty {
+        if strings.isEmpty {
             notices.removeFromSuperview()
         } else if notices.superview == nil {
             grid.addArrangedSubview(notices)
@@ -577,6 +559,13 @@ private final class ServerPopoverCard: ProcessCard {
     private let server: LanguageServer
     private let detail: NSTextField
     private let dot: NSImageView
+    private var release: LanguageServerRelease?
+    private(set) var notice: LanguageServerRelease.Notice?
+    private let tint = ReleaseTint(frame: .zero)
+    private let emphasis = ReleaseTint(frame: .zero)
+    private var hovered = false
+    private var hoverTask: Task<Void, Never>?
+    private var hover: ReleaseHover?
     private var toggleCommand: LanguageServerCommand = .start
     private let perform: (LanguageServer, LanguageServerCommand) -> Void
 
@@ -608,11 +597,24 @@ private final class ServerPopoverCard: ProcessCard {
         primary.display(.restart, server: server)
         secondary.configure(id: "toggle", target: self, action: #selector(performToggle(_:)))
         secondary.display(.start, server: server)
+        tint.identifier = .init("Edit.LanguageServer.update")
+        emphasis.outlineOnly = true
+        for overlay in [tint, emphasis] {
+            overlay.frame = bounds
+            overlay.autoresizingMask = [.width, .height]
+            addSubview(overlay)
+        }
+        addTrackingArea(NSTrackingArea(rect: .zero, options: [.activeAlways, .inVisibleRect, .mouseEnteredAndExited],
+                                       owner: self, userInfo: nil))
     }
 
     required init?(coder: NSCoder) { nil }
 
-    func update(_ status: LanguageServerStatusPopover.ServerStatus) -> String {
+    func update(_ status: LanguageServerStatusPopover.ServerStatus, animated: Bool) -> String {
+        if release != status.release {
+            release = status.release
+            setNotice(nil, animated: animated)
+        }
         let state = status.state
         usage.clearIfProcessChanged(to: status.processIdentifier())
         let work = status.progress.map { activity in
@@ -627,7 +629,7 @@ private final class ServerPopoverCard: ProcessCard {
         let statusDescription = descriptions.isEmpty
             ? state.failureReason ?? state.title
             : ([state.title] + descriptions).joined(separator: ", ")
-        toolTip = statusDescription
+        toolTip = notice == nil ? statusDescription : nil
         detail.toolTip = statusDescription
         detail.setAccessibilityLabel(statusDescription)
         switch state {
@@ -648,7 +650,147 @@ private final class ServerPopoverCard: ProcessCard {
     @objc private func performToggle(_ sender: NSButton) { perform(server, toggleCommand) }
     @objc private func performRestart(_ sender: NSButton) { perform(server, .restart) }
 
+    func setNotice(_ value: LanguageServerRelease.Notice?, animated: Bool) {
+        guard notice != value else { return }
+        notice = value
+        toolTip = value == nil ? detail.toolTip : nil
+        setAccessibilityHelp(value.map { "\($0.title). \($0.installed) → \($0.latest)" })
+        tint.show(value?.isUpdate == true, animated: animated)
+        updateHover(animated: animated)
+    }
 
+    override func mouseEntered(with event: NSEvent) {
+        hovered = true
+        updateHover(animated: true)
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        hovered = false
+        updateHover(animated: true)
+    }
+
+    func endHover() {
+        hovered = false
+        updateHover(animated: false)
+        tint.show(notice?.isUpdate == true, animated: false)
+    }
+
+    private func updateHover(animated: Bool) {
+        hoverTask?.cancel()
+        emphasis.show(hovered && notice?.isUpdate == true, animated: animated)
+        hover?.show(false, animated: animated, duration: 0.1, removeAfterFade: true)
+        hover = nil
+        guard hovered, let notice else { return }
+        hoverTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(300))
+            guard !Task.isCancelled, let self, let clip = enclosingScrollView?.contentView else { return }
+            let tip = ReleaseHover(notice, target: convert(bounds, to: clip), in: clip.bounds)
+            clip.addSubview(tip)
+            tip.show(true, animated: true, duration: 0.1)
+            hover = tip
+        }
+    }
+}
+
+private class ReleaseOverlay: NSView {
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        wantsLayer = true
+        alphaValue = 0
+        setAccessibilityElement(false)
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    func show(_ visible: Bool, animated: Bool, duration: TimeInterval = 0.16, removeAfterFade: Bool = false) {
+        let alpha: CGFloat = visible ? 1 : 0
+        guard animated, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else {
+            layer?.removeAnimation(forKey: "opacity")
+            alphaValue = alpha
+            if removeAfterFade { removeFromSuperview() }
+            return
+        }
+        guard alphaValue != alpha else { return }
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = duration
+            context.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            animator().alphaValue = alpha
+        } completionHandler: { [weak self] in
+            if removeAfterFade { Task { @MainActor in self?.removeFromSuperview() } }
+        }
+    }
+}
+
+private final class ReleaseTint: ReleaseOverlay {
+    var outlineOnly = false
+
+    override func draw(_ dirtyRect: NSRect) {
+        let dark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        let amber = dark ? NSColor(srgbRed: 1, green: 174/255, blue: 40/255, alpha: 1)
+                         : NSColor(srgbRed: 232/255, green: 143/255, blue: 4/255, alpha: 1)
+        let width: CGFloat = outlineOnly ? 1.5 : 1
+        let rect = bounds.insetBy(dx: width / 2, dy: width / 2)
+        let path = NSBezierPath(roundedRect: rect, xRadius: 12, yRadius: 12)
+        if !outlineOnly {
+            amber.withAlphaComponent(0.115).setFill()
+            path.fill()
+        }
+        amber.withAlphaComponent(outlineOnly ? 1 : 0.72).setStroke()
+        path.lineWidth = width
+        path.stroke()
+    }
+}
+
+private final class ReleaseHover: ReleaseOverlay {
+    private let shape: AnchoredPopoverShape
+
+    init(_ notice: LanguageServerRelease.Notice, target: NSRect, in viewport: NSRect) {
+        let title = NSTextField(labelWithString: notice.title)
+        title.font = .systemFont(ofSize: 12, weight: .semibold)
+        title.sizeToFit()
+        let accent = NSColor(name: nil) { appearance in
+            appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+                ? NSColor(srgbRed: 1, green: 184/255, blue: 63/255, alpha: 1)
+                : NSColor(srgbRed: 150/255, green: 85/255, blue: 0, alpha: 1)
+        }
+        let font = MonospaceFont.regular.at(11.5)
+        let versions = NSMutableAttributedString(string: notice.installed, attributes: [.font: font, .foregroundColor: NSColor.secondaryLabelColor])
+        versions.append(NSAttributedString(string: " → ", attributes: [.font: NSFont.systemFont(ofSize: 14), .foregroundColor: accent]))
+        versions.append(NSAttributedString(string: notice.latest, attributes: [.font: font, .foregroundColor: accent]))
+        let line = NSTextField(wrappingLabelWithString: "")
+        line.identifier = .init("Edit.LanguageServer.versions")
+        line.attributedStringValue = versions
+        line.preferredMaxLayoutWidth = viewport.width - 38
+        line.setFrameSize(line.fittingSize)
+        let size = NSSize(width: max(title.frame.width, line.frame.width) + 26,
+                          height: title.frame.height + line.frame.height + 25)
+        let x = min(max(viewport.minX + 6, round(target.midX - size.width / 2)), viewport.maxX - size.width - 6)
+        let height = size.height + AnchoredPopoverShape.pointerHeight
+        let above = target.minY - viewport.minY >= height
+        shape = AnchoredPopoverShape(contentSize: size, pointerX: target.midX - x, pointsDown: above)
+        super.init(frame: NSRect(x: x, y: above ? target.minY - height : target.maxY, width: size.width, height: height))
+        title.setFrameOrigin(NSPoint(x: 13, y: shape.contentFrame.maxY - 10 - title.frame.height))
+        line.setFrameOrigin(NSPoint(x: 13, y: shape.contentFrame.minY + 10))
+        addSubview(title)
+        addSubview(line)
+        let shadow = NSShadow()
+        shadow.shadowBlurRadius = 10
+        shadow.shadowOffset = NSSize(width: 0, height: -3)
+        shadow.shadowColor = NSColor.black.withAlphaComponent(0.35)
+        self.shadow = shadow
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let path = NSBezierPath(cgPath: shape.outline())
+        NSColor.windowBackgroundColor.setFill()
+        path.fill()
+        NSColor.separatorColor.setStroke()
+        path.stroke()
+    }
 }
 
 @MainActor

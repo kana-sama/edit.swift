@@ -10,13 +10,13 @@ Honor project pins. Report the missing tool or required version in the language 
 
 Opening the language server popover checks the latest upstream release for each running, unpinned server, including local builds and forks. Selecting a binary by path alone does not pin its version. Read only the tag from the HTTPS HEAD response for the upstream release channel. Never follow the redirect, download release contents, send project data or use credentials. Keep checks independent of server startup, ignore network errors and drop stale responses when the popover closes or its servers change.
 
-Compare version numbers without local build suffixes. Use SourceKit-LSP’s Swift release tags, OLS monthly releases and the installed Forge version for Foundry. Use the running server’s version or query the selected installation locally on demand. A date in an OLS development build records when it was built.
+Compare version numbers without local build suffixes, including those of local forks. Use SourceKit-LSP’s Swift release tags, OLS monthly releases and the installed Forge version for Foundry. Use the running server’s version or query the selected installation locally on demand. For local OLS builds tagged `dev-YYYY-MM-DD-hash`, use the build month as an estimate. Rebuilding older sources can give a newer date.
 
-Show each release notice as **Name** `local version` → `upstream version`. Keep the full local build identifier even when its base release is unknown. Use `?` if the local version is unavailable. Keep the notice visible in the popover while it applies. Render it as static text with no selection, dismissal or other actions.
+When an update is available, give the server card a translucent amber fill and a thin amber outline. Keep the status dot, controls, separate Edit and Terminals cards, and grid geometry unchanged. Only missing-tool warnings use rows below the cards. Fade the highlight in and out over 160 ms. Honor Reduce Motion.
 
-Keep confirmed notices in memory for the window's running tools. Reopen at the full cached height with those rows visible from the first frame. Recheck each tool in the background. Keep its row during the check and on network errors or invalid tags. Replace it when the version pair changes and remove it when the installed version is current. Discard the notice immediately if the server stops, becomes pinned or changes executable or build, even while the popover is closed.
+Strengthen the outline on hover. After 300 ms, fade in a passive card over 100 ms with its arrow touching the server card. Show **Update available** and the full local version → upstream version, with the arrow and new version in amber. Fade it out on exit. Preserve access to controls and their help. If the local version cannot be compared, keep the server card neutral and show **Upstream release** on hover. Use `?` for a missing local version.
 
-When a check adds a row, let the native popover resize and fade in just the new row over 160 ms. Honor Reduce Motion. Keep the cards in place and reuse the other rows. An unchanged result leaves the layout untouched.
+Keep the last result for each running tool in the window. Reopen with its highlight fully visible on the first frame. Recheck in the background while keeping the cached result through pending requests, network errors and invalid tags. Replace changed version pairs and clear the highlight when the installed version is current. Discard cached results when a tool stops, becomes pinned or changes executable or build, even while the popover is closed.
 
 ## Server discovery and session
 
@@ -83,7 +83,7 @@ Make the type names sent in ZLS’s `Go to` paragraph clickable in the hover’s
 
 ## Acceptance
 
-- Open the server popover with a simulated release available. Close it and hold the next response on reopen. Check the notice and full height at presentation and while waiting. Return the installed version and verify the row disappears. Check two servers reporting in reverse order, a failed recheck, and a server stopping while the popover is closed.
+- Open the server popover with a simulated release available. Close it and hold the next response on reopen. Check the cached highlight at presentation and while waiting. Return the installed version and verify the highlight fades away. Sample both transitions and check that the panel and cards stay in place. Check hover with a full fork identifier, independent releases, a failed recheck, and a server stopping while the popover is closed.
 
 - Hold a second symbol's reply with a card visible. Check the original text and arrow while waiting and the new text and arrow on the first replacement frame. Repeat with no reply and check that the original card disappears. Return to the original token during a pending request and discard its stale response.
 
