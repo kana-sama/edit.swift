@@ -62,7 +62,7 @@ Save changes to a workspace's panel layout as they happen. When reopening the wo
 
 ## Acceptance
 
-- Close an empty frame below a Lean Infoview. Compare the rendered proof before the click, while the lower frame fades and after the split closes. Its pixels must stay unchanged.
+- Close an empty frame below a Lean Infoview. Compare the rendered proof and the collapsed Expected type, Messages and All Messages sections before the click, during the fade and after the split closes. Keep the same background behind native disclosure triangles so their contrast stays constant.
 
 - In an offscreen window, click between two header diagrams and check the incoming live slide, focus and final selection. Expand a full-width frame above a nested split with another populated space to its right. Check that the new diagram appears between them and the split closes behind the frame. On both expansion and return, check that the frame changes height at native scale with no horizontal drift while the spaces slide. Interrupt the return with input and check focus and the original proportions. Close the frame locally and check that its sibling fills the vacated area.
 

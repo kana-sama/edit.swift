@@ -761,8 +761,7 @@ final class PanelSpaceCanvas: NSView {
             }
         }
         addSubview(slide.view)
-        if let mask = slide.liveMask { plane.layer?.mask = mask }
-        else { plane.layer?.opacity = 0 }
+        if !slide.closesInPlace { plane.layer?.opacity = 0 }
         effectiveAppearance.performAsCurrentDrawingAppearance(animate)
         CATransaction.commit()
     }
@@ -771,7 +770,7 @@ final class PanelSpaceCanvas: NSView {
         guard let frameSlide else { return }
         self.frameSlide = nil
         PanelLayout.withoutAnimation {
-            plane.layer?.mask = nil
+            frameSlide.finish()
             plane.layer?.opacity = 1
             frameSlide.view.removeFromSuperview()
             spaceStrip?.finishMotion()

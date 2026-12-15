@@ -1168,7 +1168,13 @@ final class TerminalPanel: NSObject {
                                     actor: frame?.id, returning: home != nil)
         canvas.slideFrames(slide) {
             updateSpaceStrip(duration: slide.duration)
-            slide.play(outgoing: outgoing, remaining: remaining ?? [:], incoming: incoming, destination: destination)
+            var live: [UUID: CALayer] = [:]
+            if slide.closesInPlace {
+                for frame in target.frames { live[frame.id] = frame.layer }
+                target.root.showDividers(false)
+                slide.restoreDividers = { target.root.showDividers(true) }
+            }
+            slide.play(outgoing: outgoing, remaining: remaining ?? [:], incoming: incoming, destination: destination, live: live)
         }
     }
 
@@ -1532,6 +1538,14 @@ private final class TerminalSlot: NSView {
         sibling.display(nil)
         parent.display(remaining)
     }
+
+    func showDividers(_ visible: Bool) {
+        guard let split else { return }
+        split.drawsDivider = visible
+        split.needsDisplay = true
+        split.first.showDividers(visible)
+        split.second.showDividers(visible)
+    }
 }
 
 @MainActor
@@ -1568,7 +1582,9 @@ private final class TerminalSplitView: NSSplitView, NSSplitViewDelegate {
         second.showsTopBorder = visible && (isVertical || !isFlipped)
     }
 
+    var drawsDivider = true
     override func drawDivider(in rect: NSRect) {
+        guard drawsDivider else { return }
         PanelFrameBorder.restingDividerColor.setFill()
         rect.fill()
     }

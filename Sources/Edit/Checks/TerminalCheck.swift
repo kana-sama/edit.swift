@@ -857,10 +857,27 @@ enum TerminalCheck {
 
         let panel = try require(PanelFrameView.containing(report)?.panel, "find the Lean panel")
         let canvas = try require(view("Edit.Panel.Canvas", in: panel.view) as? PanelSpaceCanvas, "find the frame canvas")
+        let position = LSPPosition(line: 6, character: 0)
+        let message = try require(LeanMessage(.init(range: .init(start: position, end: position), severity: 3, message: "Nat")),
+                                  "prepare a message for the current goal")
+        document.leanInfoview.model.display(.result(fileName: "Proof.lean", position: position, goals: [goals[0]],
+                                                    expectedType: .init(target: "Prop"), messages: [message]))
+        window.setContentSize(NSSize(width: 1024, height: 880))
         panel.split(.down)
         window.layoutIfNeeded()
+        window.displayIfNeeded()
+        CATransaction.flush()
+        // Let the disclosure clicked above finish its own rotation before sampling the close.
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.3))
         let lower = try require(window.focusedPanelFrame, "focus the empty frame below the proof")
-        let sample = canvas.convert(first.bounds, from: first).integral
+        let triangles = try ["Current.Expected", "Current.Messages", "AllMessages"].map {
+            try require(view("Edit.Lean." + $0, in: report) as? NSButton, "find the \($0) disclosure")
+        }
+        for button in triangles {
+            try expect(button.visibleRect.contains(button.bounds) && !button.bounds.isEmpty && button.state == .off,
+                       "show collapsed \(button.identifier?.rawValue ?? "section") at \(button.bounds), visible \(button.visibleRect), state \(button.state.rawValue)")
+        }
+        let sample = triangles.reduce(canvas.convert(first.bounds, from: first)) { $0.union(canvas.convert($1.bounds, from: $1)) }.integral
         func proofPixels() throws -> Data {
             window.displayIfNeeded()
             CATransaction.flush()
@@ -868,7 +885,7 @@ enum TerminalCheck {
             let scale = window.backingScaleFactor
             let bitmap = try require(CGContext(data: nil, width: Int(sample.width * scale), height: Int(sample.height * scale),
                 bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
-                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue), "capture the first Lean goal")
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue), "capture the goal and its collapsed sections")
             bitmap.scaleBy(x: scale, y: scale)
             bitmap.translateBy(x: -sample.minX, y: -sample.minY)
             layer.render(in: bitmap)
@@ -883,7 +900,11 @@ enum TerminalCheck {
             window.displayIfNeeded()
             CATransaction.flush()
             RunLoop.main.run(until: Date(timeIntervalSinceNow: slide.duration * 0.22))
-            try expect(try proofPixels() == before && canvas.frameSlide === slide, "keep the goal pixels stable while its neighbor fades")
+            // render(in:) omits the native disclosure's blend with the window background.
+            try expect(canvas.swipeLayerForCheck?.mask == nil && canvas.swipeLayerForCheck?.opacity == 1,
+                       "keep the inspector's original backdrop behind the disclosure triangles")
+            try expect(try proofPixels() == before && canvas.frameSlide === slide,
+                       "keep the goal and disclosure pixels stable while their neighbor fades")
             panel.finishClickTransition()
         }
         try expect(try proofPixels() == before && window.firstResponder === report, "preserve the proof and focus after closing")
