@@ -90,6 +90,7 @@ final class PanelSpaceCanvas: NSView {
         let layout: NSView
         let spaceCount: Int
         let focusHeader: PanelFrameHeader
+        let isFrameDrag: Bool
         let select: () -> Void
     }
 
@@ -301,6 +302,8 @@ final class PanelSpaceCanvas: NSView {
     }
 
     override func hitTest(_ point: NSPoint) -> NSView? {
+        // A quick drag from the strip must reach the new drop targets even mid-slide.
+        if swipe?.destination?.isFrameDrag == true, frame.contains(point) { finishClickTransition() }
         if frameSlide != nil, NSApp.currentEvent?.type == .leftMouseDown { finishFrameSlide() }
         let hit = super.hitTest(point)
         return hit != nil && (motion != nil || swipe != nil || frameSlide != nil) ? self : hit

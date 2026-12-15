@@ -172,10 +172,11 @@ final class DocumentTitleBar: NSObject {
             sidebarMenu = menu
             content = view
         } else {
-            let spaces = NSButton(title: "All spaces", target: document, action: #selector(DocumentWindow.toggleInspectorOverview(_:)))
-            spaces.controlSize = .small
-            spaces.isBordered = false
-            spaces.toolTip = "Toggle Right Panel Space Overview"
+            let spaces = HeaderIconButton(symbol: "square.grid.2x2")
+            spaces.target = document
+            spaces.action = #selector(DocumentWindow.toggleInspectorOverview(_:))
+            spaces.toolTip = "All Spaces"
+            spaces.setAccessibilityLabel("All Spaces")
             spaces.identifier = .init("Edit.Inspector.Spaces")
             content = spaces
         }
@@ -932,8 +933,8 @@ final class PanelToolbarControls: NSView {
         } else {
             let size = content.fittingSize
             let start = clip.convert(clip.bounds, to: nil).minX
-            var inset: CGFloat = 0
-            if let gap, start < gap.upperBound && start + size.width > gap.lowerBound { inset = gap.upperBound - start }
+            var inset = Self.buttonInset
+            if let gap, start + inset < gap.upperBound && start + inset + size.width > gap.lowerBound { inset = gap.upperBound - start }
             content.frame = NSRect(x: inset, y: clip.bounds.midY - size.height / 2, width: size.width, height: size.height)
             if let spaceStrip {
                 var left = content.frame.maxX + 4

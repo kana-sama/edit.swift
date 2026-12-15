@@ -717,7 +717,9 @@ enum TerminalCheck {
 
     private static func checkInspectorToolbar(in host: NSWindow, document: DocumentWindow, panel: TerminalPanel) async throws {
         let spaces = try require(spacesButton(in: host), "find All spaces in the inspector toolbar")
-        try expect(spaces.title == "All spaces" && spaces.image == nil, "label the overview with plain All spaces text")
+        try expect(spaces is HeaderIconButton && spaces.title.isEmpty && spaces.image != nil &&
+                   spaces.accessibilityLabel() == "All Spaces" && spaces.toolTip != nil,
+                   "identify the icon-only space overview by its accessible name and tooltip")
         let spacesFrame = windowPosition(of: spaces)
         for open in [true, false] {
             let point = NSPoint(x: spacesFrame.midX, y: spacesFrame.midY)
@@ -892,7 +894,7 @@ enum TerminalCheck {
         let tracking = EditApplication.ClickCursorTracking(currentCursor: { cursorImages.last ?? .iBeam },
                                                             setCursor: { cursorImages.append($0) })
         defer { tracking.end() }
-        for id in ["Edit.Panel.ToggleLeft", "Edit.Panel.ToggleRight", "Edit.Inspector.Space"] {
+        for id in ["Edit.Panel.ToggleLeft", "Edit.Panel.ToggleRight", "Edit.Inspector.Spaces", "Edit.Inspector.Space"] {
             let button = try panelToggle(id, in: window)
             let frame = windowPosition(of: button)
             for x in [frame.minX + 2, frame.midX, frame.maxX - 2] {

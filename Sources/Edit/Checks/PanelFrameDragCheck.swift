@@ -1,4 +1,5 @@
 import AppKit
+import SwiftTerm
 
 @MainActor
 enum PanelFrameDragCheck {
@@ -85,6 +86,59 @@ enum PanelFrameDragCheck {
               abs(second.bounds.width - (first.bounds.width + source.bounds.width)) <= 2,
               Set(frames(in: panel.view).map(\.id)) == Set(ids) else {
             throw Failure("Commit the new split once, keeping the same three frames.")
+        }
+
+        try PanelSessionCheck.createSpace(in: panel.view)
+        try PanelSessionCheck.fill(.terminal, in: document)
+        window.setFrameOrigin(NSPoint(x: -12_000, y: -12_000))
+        window.orderBack(nil)
+        try PanelSessionCheck.resizeInspector(in: window, to: 390)
+        guard window.alphaValue == 0, window.ignoresMouseEvents, !NSApp.isActive,
+              let terminal = window.firstResponder as? LocalProcessTerminalView,
+              let lifted = PanelFrameView.containing(terminal),
+              let canvas = PanelSessionCheck.find("Edit.Panel.Canvas", in: panel.view) as? PanelSpaceCanvas,
+              let button = panel.spaceStrip.subviews.first(where: { $0.toolTip == "Space 1" }),
+              button.registeredDraggedTypes.contains(PanelFrameView.pasteboardType),
+              let diagram = button as? NSSpringLoadingDestination else {
+            throw Failure("Find the live terminal and spring-loaded space diagram in the hidden inspector.")
+        }
+        let point = button.convert(NSPoint(x: button.bounds.midX, y: button.bounds.midY), to: nil)
+        let hover = CheckDraggingInfo(source: lifted.header, location: point, pasteboard: pasteboard)
+        let savedLayout = panel.snapshot(.layout)
+        let pid = terminal.process.shellPid
+        terminal.feed(text: "\r\nDragMarker\r\n")
+        func hoverFirstSpace() throws {
+            guard window.contentView?.superview?.hitTest(point) === button,
+                  panel.beginFrameDrag(lifted), diagram.springLoadingEntered?(hover) == .enabled,
+                  second.window == nil else { throw Failure("Enable the other space only for a local frame drag.") }
+            diagram.springLoadingActivated(true, draggingInfo: hover)
+            guard NSWorkspace.shared.accessibilityDisplayShouldReduceMotion || canvas.stagedSwipeID == space.id else {
+                throw Failure("Slide to the hovered space with the frame still lifted.")
+            }
+        }
+        try hoverFirstSpace()
+        panel.finishClickTransition()
+        guard second.window === window, lifted.window == nil, panel.snapshot(.layout) == savedLayout else {
+            throw Failure("Preview the live layout without committing the selection or the move.")
+        }
+        panel.cancelFrameDrag()
+        guard second.window == nil, window.firstResponder === terminal, panel.snapshot(.layout) == savedLayout,
+              diagram.springLoadingEntered?(hover) == [] else { throw Failure("Cancel back to the exact source and focus.") }
+        try hoverFirstSpace()
+        // Stay inside the right split target, clear of the window's resize grip.
+        let target = second.convert(NSPoint(x: second.bounds.width * 0.9, y: second.bounds.midY), to: nil)
+        let drop = CheckDraggingInfo(source: lifted.header, location: target, pasteboard: pasteboard)
+        guard let hit = window.contentView?.superview?.hitTest(target), hit.isDescendant(of: second),
+              second.draggingEntered(drop) == .move, second.performDragOperation(drop) else {
+            throw Failure("Accept a drop on the intended edge even before the spring-loaded slide settles.")
+        }
+        let result = panel.snapshot(.layout)
+        guard result.selectedSpace == space.id, result.spaces[0].lastPane == lifted.id,
+              result.spaces[1].layout.firstFrame(of: .empty) != nil, frames(in: panel.view).count == 4,
+              lifted.convert(lifted.bounds, to: nil).minX >= second.convert(second.bounds, to: nil).maxX,
+              window.firstResponder === terminal, terminal.process.shellPid == pid,
+              terminal.terminalStateSnapshot().visibleRows.contains(where: { $0.text.contains("DragMarker") }) else {
+            throw Failure("Move the same focused terminal into the nested split and leave the original space empty.")
         }
     }
 }

@@ -50,6 +50,8 @@ final class TerminalPanel: NSObject {
     private var spaceRecency: [UUID] = []
     private var nextEmptySpace: TerminalSpace?
     private var frameDrag: FrameDrag?
+    // Spring-loading changes the live layout without changing the saved selection or recency.
+    private var displayedSpace: TerminalSpace? { frameDrag?.destination ?? selectedSpace }
     private var changingFrames = false
     private var foregroundProcessTask: Task<Void, Never>?
     private var previewTask: Task<Void, Never>?
@@ -370,7 +372,7 @@ final class TerminalPanel: NSObject {
         let slidingIn = canvas.stagedSwipeID
         var infoViews: [LeanInfoviewView] = []
         for space in spaces {
-            let presented = visible && (inGallery?.contains(space.id) ?? (space === selectedSpace || space.id == slidingIn))
+            let presented = visible && (inGallery?.contains(space.id) ?? (space === displayedSpace || space.id == slidingIn))
             for frame in space.frames {
                 if let device = frame.deviceView { playdateSession().setPresented(device, presented, inOverview: inGallery != nil) }
                 if presented, let info = frame.leanView { infoViews.append(info) }
@@ -401,7 +403,7 @@ final class TerminalPanel: NSObject {
         canvas.install(content)
         canvas.spaceStrip = spaceStrip
         spaceStrip.onSelect = { [weak self] id, input in self?.chooseSpace(id, from: input) }
-        canvas.selectedID = { [weak self] in self?.selectedSpace?.id }
+        canvas.selectedID = { [weak self] in self?.displayedSpace?.id }
         canvas.makeOverview = { [weak self] reusable, presenting in self?.makeOverview(reusing: reusable, presenting: presenting) }
         canvas.onOverviewPrepared = { [weak self] gallery in self?.prepareThumbnails(in: gallery) }
         canvas.captureLiveThumbnail = { [weak self] gallery in
@@ -556,7 +558,7 @@ final class TerminalPanel: NSObject {
     }
 
     private func chooseSpace(_ id: UUID, from input: PanelSpaceInput) {
-        guard visible, frameDrag == nil, view.window?.attachedSheet == nil,
+        guard visible, view.window?.attachedSheet == nil,
               let index = spaces.firstIndex(where: { $0.id == id }) else { return }
         if input == .pointer && canvas.redirectSlide(to: id) { return }
         canvas.cancelSwipe()
@@ -568,7 +570,7 @@ final class TerminalPanel: NSObject {
             }
             return
         }
-        guard let source = selectedSpace, source !== target, let start = spaces.firstIndex(where: { $0 === source }),
+        guard let source = displayedSpace, source !== target, let start = spaces.firstIndex(where: { $0 === source }),
               let destination = swipeDestination(from: source, to: target) else { return }
         if input == .keyboard { destination.select() }
         else { canvas.slide(to: destination, direction: start < index ? .next : .previous) }
@@ -576,8 +578,18 @@ final class TerminalPanel: NSObject {
 
     private func swipeDestination(from source: TerminalSpace, to space: TerminalSpace) -> PanelSpaceCanvas.SwipeDestination? {
         guard space.root.superview == nil else { return nil }
-        return .init(id: space.id, layout: space.root, spaceCount: spaces.count, focusHeader: space.last.header) { [weak self, weak source, weak space] in
-            guard let self, let space, selectedSpace === source, spaces.contains(where: { $0 === space }) else { return }
+        return .init(id: space.id, layout: space.root, spaceCount: spaces.count, focusHeader: space.last.header,
+                     isFrameDrag: frameDrag != nil) { [weak self, weak source, weak space] in
+            guard let self, let space, displayedSpace === source, spaces.contains(where: { $0 === space }) else { return }
+            if frameDrag != nil {
+                frameDrag?.clearEmphasis?()
+                frameDrag?.destination = space
+                if frameDrag?.hadPanelFocus == true { frameDrag?.clearEmphasis = space.last.header.holdFocusAppearance() }
+                content.display(space.root)
+                updateSpaceStrip()
+                updatePresentedFrames()
+                return
+            }
             let hadFocus = containsFrameResponder(view.window?.firstResponder)
             select(space)
             if hadFocus { focus(space.last) }
@@ -654,7 +666,7 @@ final class TerminalPanel: NSObject {
             space.root.mapFrames(in: CGRect(x: 0, y: 0, width: 1, height: 1), into: &frames)
             return PanelSpaceStrip.Space(id: space.id, focus: space.last.id, frames: frames)
         }
-        spaceStrip.update(diagrams, selected: selectedSpace?.id, duration: duration)
+        spaceStrip.update(diagrams, selected: displayedSpace?.id, duration: duration)
     }
 
     private func refreshOverview() {
@@ -1269,6 +1281,8 @@ final class TerminalPanel: NSObject {
     // Only the sibling's live view moves into the freed area during system tracking.
     private struct FrameDrag {
         let frame: PanelFrame
+        var destination: TerminalSpace
+        var clearEmphasis: (() -> Void)?
         let window: NSWindow
         let parent: TerminalSlot
         let sibling: TerminalSlot?
@@ -1302,7 +1316,7 @@ final class TerminalPanel: NSObject {
         }
         let editor = window.firstResponder as? NSTextView
         let field = editor?.isFieldEditor == true ? editor?.delegate as? NSView : nil
-        frameDrag = FrameDrag(frame: frame, window: window, parent: parent, sibling: sibling, temporary: temporary,
+        frameDrag = FrameDrag(frame: frame, destination: space, window: window, parent: parent, sibling: sibling, temporary: temporary,
                               hadPanelFocus: self.frame(containing: window.firstResponder) != nil,
                               responder: field ?? window.firstResponder, fieldSelection: field == nil ? nil : editor?.selectedRange())
         parent.temporarilyPresent(temporary)
@@ -1318,10 +1332,17 @@ final class TerminalPanel: NSObject {
 
     private func restoreDragLayout(restoreFocus: Bool) {
         guard let drag = frameDrag else { return }
+        canvas.cancelSwipe()
         frameDrag = nil
+        drag.clearEmphasis?()
         drag.temporary.removeFromSuperview()
         drag.sibling?.presentContent()
         drag.parent.presentContent()
+        if restoreFocus, drag.destination !== selectedSpace {
+            content.display(selectedSpace?.root)
+            updateSpaceStrip()
+            updatePresentedFrames()
+        }
         drag.parent.layoutSubtreeIfNeeded()
         guard restoreFocus, let responder = drag.responder, view.window === drag.window else { return }
         if let view = responder as? NSView, view.window !== drag.window { return }
@@ -1331,23 +1352,23 @@ final class TerminalPanel: NSObject {
     }
 
     func moveFrame(_ id: UUID, from source: TerminalPanel, beside targetID: UUID, edge: PanelDropEdge) -> Bool {
-        guard !closed, self === source, let space = selectedSpace, let sourceSpace = source.selectedSpace,
-              let frame = sourceSpace.frames.first(where: { $0.id == id }) else { return false }
-        if let drag = frameDrag, drag.frame === frame, drag.sibling == nil,
-           (drag.temporary as? PanelFrameView)?.id == targetID {
+        guard !closed, self === source, let drag = frameDrag, drag.frame.id == id,
+              let sourceSpace = selectedSpace else { return false }
+        let frame = drag.frame, space = drag.destination
+        if space === sourceSpace, drag.sibling == nil, (drag.temporary as? PanelFrameView)?.id == targetID {
             restoreDragLayout(restoreFocus: false)
             focus(frame)
             return true
         }
         guard let target = space.frames.first(where: { $0.id == targetID }), frame !== target,
               edge != .center || target.kind == .empty else { return false }
-        source.restoreDragLayout(restoreFocus: false)
-        source.detach(frame, from: sourceSpace)
-        frame.panel = self
+        restoreDragLayout(restoreFocus: false)
+        detach(frame, from: sourceSpace)
         insert(frame, beside: target, edge: edge)
+        rememberSelection(space)
+        focus(frame)
         refreshOverview()
         updatePresentedFrames()
-        focus(frame)
         onLayoutChange?()
         return true
     }

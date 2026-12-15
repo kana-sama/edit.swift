@@ -9,7 +9,7 @@ final class PanelSpaceStrip: NSView {
         let frames: [UUID: CGRect]
     }
 
-    private final class Button: NSButton {
+    private final class Button: NSButton, NSSpringLoadingDestination {
         let id: UUID
 
         init(_ id: UUID) {
@@ -18,11 +18,28 @@ final class PanelSpaceStrip: NSView {
             identifier = .init("Edit.Inspector.Space")
             title = ""
             isBordered = false
+            registerForDraggedTypes([PanelFrameView.pasteboardType])
         }
 
         required init?(coder: NSCoder) { nil }
         override var allowsVibrancy: Bool { false }
         override var mouseDownCanMoveWindow: Bool { false }
+
+        func springLoadingEntered(_ info: NSDraggingInfo) -> NSSpringLoadingOptions {
+            guard state == .off, let frame = (info.draggingSource as? PanelFrameHeader)?.owner,
+                  let panel = frame.panel, superview === panel.spaceStrip,
+                  let window, panel.isDragging(frame, in: window) else { return [] }
+            return .enabled
+        }
+
+        func springLoadingHighlightChanged(_ info: NSDraggingInfo) {
+            highlight(info.springLoadingHighlight != .none)
+        }
+
+        func springLoadingActivated(_ activated: Bool, draggingInfo info: NSDraggingInfo) {
+            guard activated, springLoadingEntered(info).contains(.enabled) else { return }
+            (superview as? PanelSpaceStrip)?.onSelect?(id, .pointer)
+        }
 
         override func draw(_ dirtyRect: NSRect) {
             let path = NSBezierPath(roundedRect: bounds.insetBy(dx: 5.5, dy: 3.5), xRadius: 5, yRadius: 5)
