@@ -12,7 +12,7 @@ Update this checklist in the same change as an Edit LSP feature or server integr
 
 Checked November 25, 2026 against ZLS 0.17.0 and SourceKit-LSP bundled with Apple Swift 6.4 (swiftlang-6.4.0.33.1). OLS was checked November 26, 2026 against dev-2026-11. [Lean 4](#lean-4) was checked December 3, 2026 against 4.36.0. [zig-analyzer](#zig-analyzer) 0.5.2+12.g548f548 and [Solar](#solar) 0.3.1 from Forge 1.10.1 were checked December 3, 2026. Some methods depend on client capabilities, server settings or project indexing. The table covers [LSP 3.18][lsp] editor features and the messages that enable them. It is a catalog of options for Edit. [OLS request handlers][ols-handlers]
 
-Edit [resolves language tools locally](features/lsp/spec.md#local-toolchains), respects pinned versions and shows upstream releases for unpinned tools including local forks in the server popover.
+Edit [resolves language tools locally](features/lsp/spec.md#local-toolchains), respects pinned versions and shows upstream releases for unpinned tools including local forks in the server popover. Reopening shows cached notices immediately and checks for changes in the background.
 
 Edit ranks comparable [workspace symbol matches](features/lsp-symbol-navigation/spec.md#go-to-workspace-symbol) by their proximity to the active folder's root across the connected servers.
 

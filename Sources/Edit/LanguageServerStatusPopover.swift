@@ -130,10 +130,12 @@ final class LanguageServerStatusPopover: NSObject, NSPopoverDelegate {
             for key in visibleServers where !servers.contains(key) { cards.removeValue(forKey: key) }
             visibleServers = servers
             arrangeCards()
-            if popover.isShown { sizeContent() }
         }
         refreshNotices()
-        if popover.isShown { displayReadings() }
+        if popover.isShown {
+            if fittedGridSize == nil { sizeContent() }
+            displayReadings()
+        }
     }
 
     private var orderedCards: [ProcessCard] { [editCard, terminalCard] + visibleServers.compactMap { cards[$0] } }
@@ -184,7 +186,8 @@ final class LanguageServerStatusPopover: NSObject, NSPopoverDelegate {
         let visible = NSSize(width: size.width, height: min(size.height, heightLimit))
         let scrolls = size.height > visible.height
         if scroll.hasVerticalScroller != scrolls { scroll.hasVerticalScroller = scrolls }
-        if scroll.frame.size != visible { scroll.setFrameSize(visible) }
+        // Once shown, let the popover animate its content view to the new size.
+        if !popover.isShown && scroll.frame.size != visible { scroll.setFrameSize(visible) }
         if popover.contentSize != visible { popover.contentSize = visible }
     }
 
@@ -274,8 +277,7 @@ final class LanguageServerStatusPopover: NSObject, NSPopoverDelegate {
         observation = nil
         for task in checks.values { task.cancel() }
         checks.removeAll()
-        updates.removeAll()
-        refreshNotices()
+        for row in notices.arrangedSubviews { row.layer?.removeAnimation(forKey: "release") }
         if let dismissalMonitor { NSEvent.removeMonitor(dismissalMonitor) }
         dismissalMonitor = nil
     }
@@ -285,8 +287,9 @@ final class LanguageServerStatusPopover: NSObject, NSPopoverDelegate {
         for (release, task) in checks where !releases.contains(release) {
             task.cancel()
             checks.removeValue(forKey: release)
-            updates.removeValue(forKey: release)
         }
+        // A notice survives dismissal, but never a change of tool, build or pin.
+        for release in updates.keys where !releases.contains(release) { updates[release] = nil }
         if popover.isShown {
             for release in releases where checks[release] == nil {
                 checks[release] = Task { [weak self] in
@@ -299,7 +302,7 @@ final class LanguageServerStatusPopover: NSObject, NSPopoverDelegate {
                     guard let location, !Task.isCancelled else { return }
                     let local = await release.installedVersion()
                     guard let self, !Task.isCancelled else { return }
-                    updates[release] = release.notice(at: location, installed: local)
+                    updates[release] = release.notice(at: location, installed: local, keeping: updates[release])
                     refreshNotices()
                 }
             }
@@ -311,9 +314,12 @@ final class LanguageServerStatusPopover: NSObject, NSPopoverDelegate {
         }
         let strings = rows.map { $0.0 }
         guard messages != strings else { return }
-        messages = strings
-        notices.arrangedSubviews.forEach { $0.removeFromSuperview() }
-        for (text, update) in rows {
+        let changes = strings.difference(from: messages)
+        for case .remove(let index, _, _) in changes {
+            notices.arrangedSubviews[index].removeFromSuperview()
+        }
+        for case .insert(let index, let text, _) in changes {
+            let update = rows[index].1
             let icon = NSImageView(image: NSImage(systemSymbolName: update ? "arrow.up.circle" : "exclamationmark.triangle",
                                                    accessibilityDescription: nil) ?? NSImage())
             icon.contentTintColor = update ? .controlAccentColor : .systemOrange
@@ -337,8 +343,16 @@ final class LanguageServerStatusPopover: NSObject, NSPopoverDelegate {
             row.distribution = .fill
             row.edgeInsets = NSEdgeInsets(top: 5, left: 10, bottom: 5, right: 10)
             row.spacing = 6
-            notices.addArrangedSubview(row)
+            notices.insertArrangedSubview(row, at: index)
+            if update && popover.isShown && popover.animates && strings.count > messages.count {
+                row.wantsLayer = true
+                let fade = CABasicAnimation(keyPath: "opacity")
+                fade.fromValue = 0
+                fade.duration = 0.16
+                row.layer?.add(fade, forKey: "release")
+            }
         }
+        messages = strings
         if rows.isEmpty {
             notices.removeFromSuperview()
         } else if notices.superview == nil {
@@ -370,6 +384,9 @@ final class LanguageServerStatusPopover: NSObject, NSPopoverDelegate {
 
 #if EDIT_AGENT_CHECKS
     var checkReleaseForTesting: ((LanguageServerRelease) async -> URL?)?
+    func waitForReleaseChecks() async {
+        for check in checks.values { await check.value }
+    }
     var contentForCheck: NSView {
         sizeContent()
         return scroll

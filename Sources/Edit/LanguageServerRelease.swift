@@ -75,10 +75,10 @@ struct LanguageServerRelease: Hashable, Sendable {
         }
     }
 
-    func notice(at location: URL, installed: String?) -> String? {
+    func notice(at location: URL, installed: String?, keeping previous: String? = nil) -> String? {
         guard location.scheme == "https", location.host == "github.com",
               location.deletingLastPathComponent().path == "/\(repository)/releases/tag",
-              let latest = releaseNumber(location.lastPathComponent), let remote = number(latest) else { return nil }
+              let latest = releaseNumber(location.lastPathComponent), let remote = number(latest) else { return previous }
         let label = server == .odin ? "dev-\(latest)" : latest
         guard let installed, !installed.isEmpty, installed.utf8.count <= 80,
               !installed.contains(where: \.isWhitespace) else { return "\(name) ? → \(label)" }

@@ -466,9 +466,16 @@ enum LanguageServerCheck {
         // Stop at AppKit's presentation boundary, before it can order a separate window.
         final class UnorderedPopover: NSPopover {
             private var presented = false
+            private(set) var sizeOnShow = NSSize.zero
             override var isShown: Bool { presented }
-            override func show(relativeTo rect: NSRect, of anchor: NSView, preferredEdge: NSRectEdge) { presented = true }
-            override func close() { presented = false }
+            override func show(relativeTo rect: NSRect, of anchor: NSView, preferredEdge: NSRectEdge) {
+                sizeOnShow = contentSize
+                presented = true
+            }
+            override func close() {
+                presented = false
+                delegate?.popoverDidClose?(Notification(name: NSPopover.didCloseNotification, object: self))
+            }
         }
         let native = UnorderedPopover()
         let monitor = ProcessUsageMonitor()
@@ -536,8 +543,11 @@ enum LanguageServerCheck {
             try expect(await candidate.installedVersion() == expected, "read the local version for \(server.name)")
         }
         var requests = 0
+        var reply: CheckedContinuation<URL?, Never>?
+        defer { reply?.resume(returning: nil) }
         popover.checkReleaseForTesting = { tool in
             requests += 1
+            if requests == 2 { return await withCheckedContinuation { reply = $0 } }
             return tag(tool, tool.server == .odin ? "dev-2026-11" : "v4.10.0")
         }
         let ready = LanguageServerStatusPopover.ServerStatus(server: .lean, state: .ready,
@@ -549,13 +559,11 @@ enum LanguageServerCheck {
         let width = native.contentSize.width
         let height = native.contentSize.height
         let grid = popover.cardGridForCheck
-        try await wait("show an update when opening the popover") {
-            let notice: NSTextField? = statusView("notice", in: grid)
-            return notice?.stringValue.contains("4.10.0") == true
-        }
+        await popover.waitForReleaseChecks()
         try expect(requests == 1 && native.contentSize.height > height && native.contentSize.width == width,
                    "fit the update inside the popover without moving columns")
-        guard let notice: NSTextField = statusView("notice", in: grid) else { throw Failure("show the update label") }
+        guard let notice: NSTextField = statusView("notice", in: grid), notice.stringValue == "Lean 4.9.0 → 4.10.0"
+        else { throw Failure("show an update when opening the popover") }
         try expect(notice.convert(notice.bounds, to: grid).minX < 44, "align notices with the first column of cards")
         grid.wantsLayer = true
         grid.layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor
@@ -567,6 +575,19 @@ enum LanguageServerCheck {
         popover.update([ready])
         try expect(notice.isDescendant(of: grid) && notice.attributedStringValue == original && requests == 1,
                    "keep the release and its fonts unchanged after a click and refresh")
+        let withNotice = native.contentSize
+        popover.close()
+        popover.button.performClick(nil)
+        try expect(native.sizeOnShow == withNotice && notice.isDescendant(of: grid),
+                   "reopen with the cached release at full height (\(native.sizeOnShow.height) vs \(withNotice.height))")
+        try await wait("recheck the release on reopen") { reply != nil }
+        try expect(native.contentSize == withNotice && notice.attributedStringValue == original && notice.isDescendant(of: grid),
+                   "keep the same notice and size while the release check is pending")
+        reply?.resume(returning: tag(release, "v4.9.0"))
+        reply = nil
+        await popover.waitForReleaseChecks()
+        try expect(native.contentSize.height == height && !notice.isDescendant(of: grid),
+                   "remove the cached notice when the installed release is current")
         popover.update([.init(server: .lean, state: .notInstalled("Lean toolchain v4.37.0 is not installed."),
                               progress: [], enabled: [.start, .restart])])
         let problem: NSTextField? = statusView("notice", in: grid)
@@ -574,14 +595,34 @@ enum LanguageServerCheck {
         try capture(grid, "missing")
         popover.update([.init(server: .lean, state: .ready, progress: [], enabled: [.stop, .restart])])
         await Task.yield()
-        try expect(requests == 1 && native.contentSize.height == height, "skip pinned tools and clear the previous notice")
+        try expect(requests == 2 && native.contentSize.height == height, "skip pinned tools and clear the previous notice")
         let ols = releaseFor(.odin, "dev-2026-12-12-c5f52e4")
-        popover.update([.init(server: .odin, state: .ready, progress: [], enabled: [.stop, .restart], release: ols)])
-        try await wait("show an upstream tag for an OLS fork without guessing the base from the build date") {
-            let notice: NSTextField? = statusView("notice", in: grid)
-            return notice?.stringValue == "OLS dev-2026-12-12-c5f52e4 → dev-2026-11"
-        }
+        let odin = LanguageServerStatusPopover.ServerStatus(server: .odin, state: .ready,
+                                                            progress: [], enabled: [.stop, .restart], release: ols)
+        popover.update([odin])
+        await popover.waitForReleaseChecks()
+        guard let fork: NSTextField = statusView("notice", in: grid),
+              fork.stringValue == "OLS dev-2026-12-12-c5f52e4 → dev-2026-11"
+        else { throw Failure("show the OLS release without guessing the base from the build date") }
         try capture(grid, "fork")
+        popover.update([ready, odin])
+        await popover.waitForReleaseChecks()
+        guard let lean = descend(grid, matching: { ($0 as? NSTextField)?.stringValue == original.string }),
+              fork.isDescendant(of: grid), lean.convert(lean.bounds, to: grid).maxY <= fork.convert(fork.bounds, to: grid).minY
+        else { throw Failure("insert the Lean release above the existing OLS notice without replacing it") }
+        let both = native.contentSize
+        popover.close()
+        popover.checkReleaseForTesting = { tool in tool.server == .odin ? nil : tag(tool, "invalid") }
+        popover.button.performClick(nil)
+        await popover.waitForReleaseChecks()
+        try expect(native.sizeOnShow == both && native.contentSize == both && lean.isDescendant(of: grid) && fork.isDescendant(of: grid),
+                   "keep both release notices through network failures and invalid tags")
+        popover.close()
+        popover.update([odin])
+        popover.update([ready, odin])
+        popover.button.performClick(nil)
+        try expect(native.sizeOnShow == withNotice && fork.isDescendant(of: grid) && !lean.isDescendant(of: grid),
+                   "drop the stopped tool's notice even if it restarts while closed")
         popover.close()
     }
 

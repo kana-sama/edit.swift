@@ -14,6 +14,10 @@ Compare version numbers without local build suffixes. Use SourceKit-LSP’s Swif
 
 Show each release notice as **Name** `local version` → `upstream version`. Keep the full local build identifier even when its base release is unknown. Use `?` if the local version is unavailable. Keep the notice visible in the popover while it applies. Render it as static text with no selection, dismissal or other actions.
 
+Keep confirmed notices in memory for the window's running tools. Reopen at the full cached height with those rows visible from the first frame. Recheck each tool in the background. Keep its row during the check and on network errors or invalid tags. Replace it when the version pair changes and remove it when the installed version is current. Discard the notice immediately if the server stops, becomes pinned or changes executable or build, even while the popover is closed.
+
+When a check adds a row, let the native popover resize and fade in just the new row over 160 ms. Honor Reduce Motion. Keep the cards in place and reuse the other rows. An unchanged result leaves the layout untouched.
+
 ## Server discovery and session
 
 - Discover Zig projects in the window's folder from `build.zig`, `build.zig.zon`, or loose `.zig` and `.zon` sources. Check nested directories in an opened folder and skip hidden folders and generated output. Recheck when the folder changes. Without an explicitly opened folder, use the document's containing directory and any enclosing Zig project.
@@ -78,6 +82,8 @@ Use the generic hover renderer for plain text, unfamiliar Markdown, and ambiguou
 Make the type names sent in ZLS’s `Go to` paragraph clickable in the hover’s **Links** row. The server provides each destination as a local Markdown link with a `file:` URI and a one-based `#L` line number. The first click dismisses the hover, opens the decoded path in Edit, and places the caret at the beginning of that line. The first drag over selectable text starts a selection even while the editor has focus. Go Back returns to the hovered symbol. [ZLS hover markup](https://github.com/zigtools/zls/blob/master/src/features/hover.zig#L149-L165) · [VS Code line fragments](https://github.com/microsoft/vscode/blob/main/src/vs/platform/opener/common/opener.ts#L137-L159)
 
 ## Acceptance
+
+- Open the server popover with a simulated release available. Close it and hold the next response on reopen. Check the notice and full height at presentation and while waiting. Return the installed version and verify the row disappears. Check two servers reporting in reverse order, a failed recheck, and a server stopping while the popover is closed.
 
 - Hold a second symbol's reply with a card visible. Check the original text and arrow while waiting and the new text and arrow on the first replacement frame. Repeat with no reply and check that the original card disappears. Return to the original token during a pending request and discard its stale response.
 
