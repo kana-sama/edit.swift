@@ -287,7 +287,9 @@ struct ControlCommand {
             }
             let assistance = isLanguageAssistanceCommand(action)
             let title: String
-            if action == #selector(Edit.toggleFormatOnSave(_:)) {
+            if action == #selector(Edit.reopenClosedFile(_:)), let app = item.target as? Edit {
+                title = "\(prefix): \(app.reopenTitle)"
+            } else if action == #selector(Edit.toggleFormatOnSave(_:)) {
                 title = "Toggle \(item.title)"
             } else if action == #selector(Edit.hotSwapEdit(_:)) || action == #selector(Edit.restartEdit(_:))
                         || action == #selector(Edit.goBack(_:)) || action == #selector(Edit.goForward(_:)) || errorDirection(for: action) != nil

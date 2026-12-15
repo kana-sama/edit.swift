@@ -1205,8 +1205,11 @@ enum PanelSessionCheck {
         guard let file = NSApp.mainMenu?.item(withTitle: "File")?.submenu,
               let close = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command, timestamp: 0,
                                            windowNumber: window.windowNumber, context: nil, characters: "w",
-                                           charactersIgnoringModifiers: "w", isARepeat: false, keyCode: UInt16(kVK_ANSI_W))
-        else { throw Failure("Prepare File → Close.") }
+                                           charactersIgnoringModifiers: "w", isARepeat: false, keyCode: UInt16(kVK_ANSI_W)),
+              let reopen = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [.command, .shift], timestamp: 0,
+                                            windowNumber: window.windowNumber, context: nil, characters: "T",
+                                            charactersIgnoringModifiers: "t", isARepeat: false, keyCode: UInt16(kVK_ANSI_T))
+        else { throw Failure("Prepare Close and Reopen.") }
 
         document.togglePanel(.right)
         let host = try panelView(.right, in: window)
@@ -1219,10 +1222,12 @@ enum PanelSessionCheck {
         try await TerminalCheck.waitFor("replace the shell with sleep") {
             TerminalForegroundProcess.inspect(shellPID: terminal.process.shellPid)?.command == "sleep"
         }
+        terminal.feed(text: "ReopenMarker\r\n")
+        let original = panel.snapshot(.leavingFolder).spaces[0]
         var prompt: NSAlert?
         panel.confirmForCheck = { prompt = $0; return .alertFirstButtonReturn }
         guard file.performKeyEquivalent(with: close), prompt?.informativeText == "sleep",
-              window.focusedPanelFrame === split, terminal.process.running else {
+              window.focusedPanelFrame === split, terminal.process.running, panel.lastClose == nil else {
             throw Failure("Cancel Command-W on a running program without closing the terminal.")
         }
         panel.confirmForCheck = { _ in .alertSecondButtonReturn }
@@ -1235,7 +1240,31 @@ enum PanelSessionCheck {
               window.firstResponder === document.editor, app.documents.contains(where: { $0 === document }) else {
             throw Failure("Command-W on the last empty frame returns focus to the open document.")
         }
-        document.togglePanel(.right)
+        guard file.performKeyEquivalent(with: reopen), document.isPanelVisible(.right),
+              let sibling = window.focusedPanelFrame, sibling.id == first.id else {
+            throw Failure("Reopen the last space after focus returned to the editor.")
+        }
+        guard file.performKeyEquivalent(with: reopen), sibling.window === window,
+              window.focusedPanelFrame?.id == split.id, panel.lastClose == nil,
+              let restored = window.firstResponder as? LocalProcessTerminalView, restored !== terminal else {
+            throw Failure("Reopen and focus the terminal beside the same sibling.")
+        }
+        window.layoutIfNeeded()
+        let reopened = panel.snapshot(.leavingFolder).spaces[0]
+        guard reopened == original else { throw Failure("Expected \(original), reopened \(reopened).") }
+        guard !restored.process.running else { throw Failure("Keep the stopped job stopped.") }
+        try await TerminalCheck.waitFor("display the restored terminal transcript") {
+            restored.terminalStateSnapshot().visibleRows.contains { $0.text.contains("ReopenMarker") }
+        }
+        try createSpace(in: host)
+        let added = panel.snapshot(.layout).selectedSpace
+        let overview = try openOverview(in: host)
+        try press("Edit.Panel.DeleteSpace.\(original.id.uuidString)", in: overview.view)
+        guard panel.snapshot(.layout).selectedSpace == added, file.performKeyEquivalent(with: reopen),
+              panel.overviewForCheck == nil, panel.snapshot(.leavingFolder).spaces.first == original,
+              window.focusedPanelFrame?.id == split.id else {
+            throw Failure("Reopen a background space at its old index with the whole split and focus intact.")
+        }
         document.focusContent()
         guard file.performKeyEquivalent(with: close), !app.documents.contains(where: { $0 === document }) else {
             throw Failure("Command-W in the editor closes the document even with the panel visible.")

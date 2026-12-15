@@ -48,6 +48,13 @@ final class TerminalPanel: NSObject {
     private var spaces: [TerminalSpace] = []
     private var selectedSpace: TerminalSpace?
     private var spaceRecency: [UUID] = []
+    private struct ClosedItem {
+        let time = ContinuousClock.now
+        let state: TerminalSpaceState
+        let index: Int
+        let position: FrameExpansion?
+    }
+    private var recentlyClosed: [ClosedItem] = []
     private var nextEmptySpace: TerminalSpace?
     private var frameDrag: FrameDrag?
     // Spring-loading changes the live layout without changing the saved selection or recency.
@@ -1001,9 +1008,48 @@ final class TerminalPanel: NSObject {
         alert.beginSheetModal(for: window) { completion($0 == .alertSecondButtonReturn) }
     }
 
+    var lastClose: (time: ContinuousClock.Instant, title: String)? {
+        guard !closed, let item = recentlyClosed.last else { return nil }
+        return (item.time, item.position == nil ? "Reopen Closed Space" : "Reopen Closed Frame")
+    }
+
+    private func rememberClose(_ space: TerminalSpace, frame: PanelFrame? = nil) {
+        // Keep only the removed subtree. Surviving terminals must stay live when we reopen it.
+        guard let index = spaces.firstIndex(where: { $0 === space }),
+              let layout = frame?.snapshot(.leavingFolder) ?? space.root.snapshot(.leavingFolder) else { return }
+        let state = TerminalSpaceState(id: space.id, name: "Space \(index + 1)", layout: layout,
+                                       lastPane: frame?.id ?? space.last.id, lastTerminal: space.lastTerminal,
+                                       expansion: space.expansion)
+        let position = frame.flatMap { splitPosition(of: $0, in: space) }
+        recentlyClosed.append(ClosedItem(state: state, index: index, position: position))
+        if recentlyClosed.count > 20 { recentlyClosed.removeFirst() }
+    }
+
+    func reopenLastClosed() {
+        guard !closed, let item = recentlyClosed.last else { return }
+        cancelFrameDrag()
+        canvas.dismissImmediately()
+        let state = item.state
+        guard let layout = restoreLayout(state.layout, preview: nil) else { return }
+        if let position = item.position, let frame = layout as? PanelFrame,
+           let source = spaces.first(where: { $0.id == state.id }) {
+            restoreSplit(frame, at: position, in: source)
+            if state.expansion?.frame == frame.id { source.expansion = state.expansion }
+            select(source)
+        } else {
+            let space = TerminalSpace(id: state.id, layout: layout, selected: state.lastPane)
+            space.lastTerminal = state.lastTerminal
+            space.expansion = state.expansion
+            spaces.insert(space, at: min(item.index, spaces.count))
+            select(space)
+        }
+        recentlyClosed.removeLast()
+    }
+
     private func delete(_ space: TerminalSpace, closingFrame: Bool = false) {
         cancelFrameDrag()
         guard let index = spaces.firstIndex(where: { $0 === space }) else { return }
+        rememberClose(space)
         var closingImage: NSImage?
         if spaces.count == 1 {
             if closingFrame && canAnimateFrameChange {
@@ -1184,6 +1230,7 @@ final class TerminalPanel: NSObject {
                     if space.frames.count == 1 {
                         delete(space, closingFrame: true)
                     } else {
+                        rememberClose(space, frame: frame)
                         dispose(frame)
                         detach(frame, from: space)
                         updatePresentedFrames()
@@ -1263,12 +1310,31 @@ final class TerminalPanel: NSObject {
         return layout
     }
 
+    private func splitPosition(of frame: PanelFrame, in space: TerminalSpace, reusing empty: TerminalSpace? = nil) -> FrameExpansion? {
+        guard let slot = frame.superview as? TerminalSlot, let split = slot.superview as? TerminalSplitView else { return nil }
+        let first = slot === split.first
+        let sibling = first ? split.second : split.first
+        return FrameExpansion(frame: frame.id, source: space.id, sibling: sibling.frames.map(\.id),
+                              direction: split.direction, fraction: split.firstFraction, wasFirst: first,
+                              reusedEmptyFrame: empty?.last.id, reusedDirectory: empty?.last.startDirectory)
+    }
+
+    private func restoreSplit(_ frame: PanelFrame, at origin: FrameExpansion, in source: TerminalSpace) {
+        let slot = source.root.enclosing(origin.sibling)
+        guard let sibling = slot.content else { return }
+        let split = TerminalSplitView(frame: slot.bounds, direction: origin.direction, firstFraction: origin.fraction)
+        slot.display(split)
+        split.first.display(origin.wasFirst ? frame : sibling)
+        split.second.display(origin.wasFirst ? sibling : frame)
+        split.adjustSubviews()
+        source.last = frame
+        source.thumbnail = nil
+    }
+
     private func toggleExpansion(_ frame: PanelFrame, in space: TerminalSpace) {
         cancelFrameDrag()
         if let origin = space.expansion, origin.frame == frame.id,
            let source = spaces.first(where: { $0.id == origin.source && $0 !== space }) {
-            let slot = source.root.enclosing(origin.sibling)
-            guard let sibling = slot.content else { return }
             if space.frames.count > 1 {
                 detach(frame, from: space)
             } else if let empty = origin.reusedEmptyFrame {
@@ -1282,26 +1348,14 @@ final class TerminalPanel: NSObject {
                 spaces.removeAll { $0 === space }
                 spaceRecency.removeAll { $0 == space.id }
             }
-            let split = TerminalSplitView(frame: slot.bounds, direction: origin.direction, firstFraction: origin.fraction)
-            slot.display(split)
-            split.first.display(origin.wasFirst ? frame : sibling)
-            split.second.display(origin.wasFirst ? sibling : frame)
-            split.adjustSubviews()
-            source.last = frame
-            source.thumbnail = nil
+            restoreSplit(frame, at: origin, in: source)
             select(source)
         } else {
-            guard let slot = frame.superview as? TerminalSlot, let split = slot.superview as? TerminalSplitView else { return }
-            let first = slot === split.first
-            let sibling = first ? split.second : split.first
             let empty = spaces.first { candidate in
                 candidate !== space && candidate.root.content === candidate.last && candidate.last.kind == .empty &&
                     candidate.expansion == nil && !spaces.contains { $0.expansion?.source == candidate.id }
             }
-            let origin = FrameExpansion(frame: frame.id, source: space.id, sibling: sibling.frames.map(\.id),
-                                        direction: split.direction, fraction: split.firstFraction,
-                                        wasFirst: first, reusedEmptyFrame: empty?.last.id,
-                                        reusedDirectory: empty?.last.startDirectory)
+            guard let origin = splitPosition(of: frame, in: space, reusing: empty) else { return }
             detach(frame, from: space)
             let destination = empty ?? TerminalSpace(frame)
             if empty == nil, let index = spaces.firstIndex(where: { $0 === space }) {

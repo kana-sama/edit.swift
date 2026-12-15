@@ -702,6 +702,15 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
         return true
     }
 
+    var lastPanelClose: (time: ContinuousClock.Instant, title: String)? { terminalPanel?.lastClose }
+
+    func reopenPanelItem() {
+        guard let panel = terminalPanel, panel.lastClose != nil else { return }
+        panel.reopenLastClosed()
+        showPanel(panel)
+        panel.focusPanel(from: .keyboard)
+    }
+
     func togglePanel(_ dock: TerminalDock, animated: Bool = false) {
         guard !app.isQuitting, window.attachedSheet == nil else { return }
         guard dock == .right else { return }

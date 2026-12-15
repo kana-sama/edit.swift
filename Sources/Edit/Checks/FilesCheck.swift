@@ -231,6 +231,10 @@ enum FilesCheck {
         _ = try await app.openFile(standaloneFile, in: standalone)
         standalone.window.performClose(nil)
         try expect(!app.documents.contains { $0 === standalone }, "closing a standalone file closes its window")
+        project.togglePanel(.right)
+        let frame = try resolve(project.window.focusedPanelFrame)
+        try expect(fileMenu.performKeyEquivalent(with: closeShortcut) && !project.isPanelVisible(.right),
+                   "close a panel frame between two file closes")
         let selection = NSRange(location: 1, length: 3)
         project.editor.setSelectedRange(selection)
         try expect(fileMenu.performKeyEquivalent(with: closeShortcut), "Command-W invokes File → Close")
@@ -243,6 +247,9 @@ enum FilesCheck {
                 command.isAvailable(in: project, focus: nil)
         }
 
+        try expect(fileMenu.performKeyEquivalent(with: shortcut) && project.window.focusedPanelFrame?.id == frame.id &&
+                   project.fileURL == firstPath, "reopen the panel before the older standalone file")
+        project.focusContent()
         closeCommand.run(in: project)
         try await waitFor("File → Close from Command Mode also leaves the project window empty") {
             project.showsEmptyFolder && !project.isBusy

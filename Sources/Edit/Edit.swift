@@ -80,6 +80,7 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
     }
 
     private struct ClosedFile {
+        let time = ContinuousClock.now
         let url: URL
         let folder: URL?
         let markdown: EditorPosition?
@@ -837,12 +838,27 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
         document.present()
     }
 
-    private var canReopenClosedFile: Bool {
-        !isQuitting && !reopeningClosedFile && !closedFiles.isEmpty && activeDocument?.window.attachedSheet == nil
+    private var panelToReopen: DocumentWindow? {
+        guard let document = activeDocument, let panel = document.lastPanelClose else { return nil }
+        if let file = closedFiles.last, file.time > panel.time { return nil }
+        return document
+    }
+
+    var reopenTitle: String { panelToReopen?.lastPanelClose?.title ?? "Reopen Closed File" }
+
+    private var canReopen: Bool {
+        guard !isQuitting, !reopeningClosedFile, activeDocument?.window.attachedSheet == nil else { return false }
+        if let document = panelToReopen { return !document.isBusy }
+        return !closedFiles.isEmpty
     }
 
     @objc func reopenClosedFile(_ sender: Any?) {
-        guard canReopenClosedFile, let entry = closedFiles.last else { return }
+        guard canReopen else { return }
+        if let document = panelToReopen {
+            document.reopenPanelItem()
+            return
+        }
+        guard let entry = closedFiles.last else { return }
         let index = closedFiles.count - 1
         reopeningClosedFile = true
         Task {
@@ -1148,7 +1164,9 @@ final class Edit: NSObject, NSApplicationDelegate, NSUserInterfaceValidations, N
             return openFilePanel?.isOpening == true || activeDocument?.canReplaceBuffer == true
         case #selector(openRecentDocument(_:)), #selector(openRecentWorktree(_:)):
             return activeDocument?.canReplaceBuffer ?? false
-        case #selector(reopenClosedFile(_:)): return canReopenClosedFile
+        case #selector(reopenClosedFile(_:)):
+            (item as? NSMenuItem)?.title = reopenTitle
+            return canReopen
         case #selector(saveDocument(_:)), #selector(saveDocumentWithoutFormat(_:)),
              #selector(saveDocumentAs(_:)), #selector(saveDocumentAsScratch(_:)):
             return activeDocument.map { $0.hasEditableTextDocument && !$0.isBusy && $0.window.attachedSheet == nil } ?? false
