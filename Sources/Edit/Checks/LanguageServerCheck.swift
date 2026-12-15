@@ -553,7 +553,6 @@ enum LanguageServerCheck {
             let notice: NSTextField? = statusView("notice", in: grid)
             return notice?.stringValue.contains("4.10.0") == true
         }
-        guard let dismiss: NSButton = statusView("dismissUpdate", in: grid) else { throw Failure("dismiss an update") }
         try expect(requests == 1 && native.contentSize.height > height && native.contentSize.width == width,
                    "fit the update inside the popover without moving columns")
         guard let notice: NSTextField = statusView("notice", in: grid) else { throw Failure("show the update label") }
@@ -561,9 +560,13 @@ enum LanguageServerCheck {
         grid.wantsLayer = true
         grid.layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor
         try capture(grid, "update")
-        dismiss.performClick(nil)
+        try expect(!notice.isSelectable && !notice.isEditable && notice.superview?.subviews.contains { $0 is NSButton } == false,
+                   "show releases as static text without a dismiss button")
+        let original = notice.attributedStringValue
+        notice.performClick(nil)
         popover.update([ready])
-        try expect(native.contentSize.height == height && requests == 1, "keep a dismissed update hidden")
+        try expect(notice.isDescendant(of: grid) && notice.attributedStringValue == original && requests == 1,
+                   "keep the release and its fonts unchanged after a click and refresh")
         popover.update([.init(server: .lean, state: .notInstalled("Lean toolchain v4.37.0 is not installed."),
                               progress: [], enabled: [.start, .restart])])
         let problem: NSTextField? = statusView("notice", in: grid)

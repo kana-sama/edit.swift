@@ -55,7 +55,6 @@ final class LanguageServerStatusPopover: NSObject, NSPopoverDelegate {
     private var messages: [String] = []
     private var checks: [LanguageServerRelease: Task<Void, Never>] = [:]
     private var updates: [LanguageServerRelease: String] = [:]
-    private var dismissed = Set<String>()
     private let monitor: ProcessUsageMonitor
     private var observation: ProcessUsageMonitor.Observation?
 
@@ -308,7 +307,7 @@ final class LanguageServerStatusPopover: NSObject, NSPopoverDelegate {
         let rows: [(String, Bool)] = statuses.compactMap { status in
             if case .notInstalled(let reason) = status.state { return (reason, false) }
             guard let release = status.release, let text = updates[release] else { return nil }
-            return dismissed.contains(text) ? nil : (text, true)
+            return (text, true)
         }
         let strings = rows.map { $0.0 }
         guard messages != strings else { return }
@@ -320,6 +319,7 @@ final class LanguageServerStatusPopover: NSObject, NSPopoverDelegate {
             icon.contentTintColor = update ? .controlAccentColor : .systemOrange
             let label = NSTextField(wrappingLabelWithString: text)
             label.identifier = .init("Edit.LanguageServer.notice")
+            label.isSelectable = false
             label.font = .systemFont(ofSize: 12)
             if update, let space = text.firstIndex(of: " ") {
                 let line = NSMutableAttributedString(string: text, attributes: [.font: MonospaceFont.regular.at(12)])
@@ -328,7 +328,7 @@ final class LanguageServerStatusPopover: NSObject, NSPopoverDelegate {
                 label.attributedStringValue = line
                 label.toolTip = "Local version → Latest upstream release"
             }
-            label.preferredMaxLayoutWidth = Self.cardWidth * 2 - 62
+            label.preferredMaxLayoutWidth = Self.cardWidth * 2 - 36
             label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
             label.setContentHuggingPriority(.init(1), for: .horizontal)
             icon.widthAnchor.constraint(equalToConstant: 16).isActive = true
@@ -337,18 +337,6 @@ final class LanguageServerStatusPopover: NSObject, NSPopoverDelegate {
             row.distribution = .fill
             row.edgeInsets = NSEdgeInsets(top: 5, left: 10, bottom: 5, right: 10)
             row.spacing = 6
-            if update {
-                let close = NSButton(image: NSImage(systemSymbolName: "xmark", accessibilityDescription: "Dismiss Update") ?? NSImage(),
-                                     target: self, action: #selector(dismissUpdate(_:)))
-                close.identifier = .init("Edit.LanguageServer.dismissUpdate")
-                close.bezelStyle = .accessoryBarAction
-                close.showsBorderOnlyWhileMouseInside = true
-                close.widthAnchor.constraint(equalToConstant: 22).isActive = true
-                close.controlSize = .small
-                close.toolTip = "Dismiss Update"
-                close.tag = notices.arrangedSubviews.count
-                row.addArrangedSubview(close)
-            }
             notices.addArrangedSubview(row)
         }
         if rows.isEmpty {
@@ -358,12 +346,6 @@ final class LanguageServerStatusPopover: NSObject, NSPopoverDelegate {
         }
         fittedGridSize = nil
         if popover.isShown { sizeContent() }
-    }
-
-    @objc private func dismissUpdate(_ sender: NSButton) {
-        guard messages.indices.contains(sender.tag) else { return }
-        dismissed.insert(messages[sender.tag])
-        refreshNotices()
     }
 
     private func stopTerminalSessions() {

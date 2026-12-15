@@ -12,7 +12,7 @@ Opening the language server popover checks the latest upstream release for each 
 
 Compare version numbers without local build suffixes. Use SourceKit-LSP’s Swift release tags, OLS monthly releases and the installed Forge version for Foundry. Use the running server’s version or query the selected installation locally on demand. A date in an OLS development build records when it was built.
 
-Show each release notice as **Name** `local version` → `upstream version`. Keep the full local build identifier even when its base release is unknown. Use `?` if the local version is unavailable. Show dismissible notices only in the popover, without installation or rebase actions.
+Show each release notice as **Name** `local version` → `upstream version`. Keep the full local build identifier even when its base release is unknown. Use `?` if the local version is unavailable. Keep the notice visible in the popover while it applies. Render it as static text with no selection, dismissal or other actions.
 
 ## Server discovery and session
 
