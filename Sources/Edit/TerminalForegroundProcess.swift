@@ -36,6 +36,27 @@ struct TerminalForegroundProcess: Sendable {
         return Self(command: isShell ? nil : name, workingDirectory: directory)
     }
 
+    static func runningPrograms(shellPID: pid_t, shellName: String?) -> [String] {
+        guard let shell = processInfo(shellPID), shell.pbi_ppid == UInt32(getpid()), shell.e_tdev != UInt32.max else { return [] }
+        // The controlling PTY includes background jobs, every pipeline stage and a program that exec'd over the shell.
+        var pids = [pid_t](repeating: 0, count: 16)
+        while true {
+            let bytes = pids.withUnsafeMutableBytes {
+                proc_listpids(UInt32(PROC_TTY_ONLY), shell.e_tdev, $0.baseAddress, Int32($0.count))
+            }
+            guard bytes > 0 else { return [] }
+            let count = Int(bytes) / MemoryLayout<pid_t>.stride
+            if count < pids.count {
+                return pids.prefix(count).compactMap { pid in
+                    guard let info = processInfo(pid), info.e_tdev == shell.e_tdev, let name = processName(info),
+                          !isShellName(name, expected: shellName), name != "EditTerminalLauncher" else { return nil }
+                    return name
+                }
+            }
+            pids = [pid_t](repeating: 0, count: pids.count * 2)
+        }
+    }
+
     private static func foregroundProcess(group: pid_t, terminal: UInt32, shellName: String?) -> proc_bsdinfo? {
         func member(_ pid: pid_t) -> proc_bsdinfo? {
             guard let info = processInfo(pid), info.pbi_pgid == UInt32(group), info.e_tdev == terminal else { return nil }

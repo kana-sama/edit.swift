@@ -18,8 +18,8 @@ enum PanelSessionCheck {
         try await checkInlineOverview(in: app, capture: captureOverview)
         try checkContentButtons()
         try checkLeanFrame(in: app)
-        try checkSpaceManagement(in: app)
-        try checkFrameCloseShortcut(in: app)
+        try await checkSpaceManagement(in: app)
+        try await checkFrameCloseShortcut(in: app)
         try checkSpaceCloseOrder(in: app)
         let root = FileManager.default.temporaryDirectory.appending(path: "panel-spaces-\(UUID())", directoryHint: .isDirectory)
         let first = root.appending(path: "First", directoryHint: .isDirectory)
@@ -926,7 +926,7 @@ enum PanelSessionCheck {
         }
     }
 
-    private static func checkSpaceManagement(in app: Edit) throws {
+    private static func checkSpaceManagement(in app: Edit) async throws {
         let document = app.makeDocument()
         defer { document.window.close() }
         document.togglePanel(.right)
@@ -935,9 +935,20 @@ enum PanelSessionCheck {
         guard let shell = document.window.firstResponder as? LocalProcessTerminalView,
               let frame = PanelFrameView.containing(shell), let panel = frame.panel,
               let original = panel.snapshot().selectedSpace else { throw Failure("Open a terminal in the first space.") }
+        shell.startProcess(executable: "/bin/sh", args: ["-c", "/bin/sleep 20 & /bin/cat; wait"])
+        try await TerminalCheck.waitFor("start foreground and background jobs in the first terminal") {
+            TerminalForegroundProcess.runningPrograms(shellPID: shell.process.shellPid, shellName: "sh").sorted() == ["cat", "sleep"]
+        }
         shell.feed(text: "OverviewMarker")
         try createSpace(in: host)
-        guard let second = panel.snapshot().selectedSpace else { throw Failure("Create a second space.") }
+        try fill(.terminal, in: document)
+        guard let second = panel.snapshot().selectedSpace, let idle = document.window.firstResponder as? LocalProcessTerminalView else {
+            throw Failure("Create a second space with an idle shell.")
+        }
+        idle.startProcess(executable: "/bin/sh", args: ["-c", "printf 'Ready\\n'; read line"])
+        try await TerminalCheck.waitFor("start an idle shell") {
+            idle.terminalStateSnapshot().visibleRows.contains { $0.text.hasPrefix("Ready") }
+        }
         let overview = try openOverview(in: host)
         guard overview.spaces.map(\.id) == [original, second],
               case let .frame(.terminal, _, lines, _) = overview.spaces[0].layout,
@@ -947,22 +958,25 @@ enum PanelSessionCheck {
             throw Failure("Describe the hidden shell in its own card.")
         }
         var response: NSApplication.ModalResponse = .alertFirstButtonReturn
-        var confirmation = ""
+        var confirmation: NSAlert?
         panel.confirmForCheck = { alert in
-            confirmation = alert.messageText
+            confirmation = alert
             return response
         }
         func close(_ id: UUID) throws {
             try press("Edit.Panel.DeleteSpace.\(id.uuidString)", in: openOverview(in: host).view)
         }
         try close(original)
-        guard confirmation == "Close Space 1?", panel.snapshot().spaces.count == 2,
-              panel.snapshot().selectedSpace == second else { throw Failure("Cancel closing an unselected populated space.") }
+        guard confirmation?.messageText == "Stop 2 running processes?", confirmation?.informativeText == "cat, sleep",
+              panel.snapshot().spaces.count == 2, panel.snapshot().selectedSpace == second, shell.process.running else {
+            throw Failure("List both jobs without the shell and cancel closing the background space.")
+        }
         try select(0, in: host)
         guard document.window.firstResponder === shell else { throw Failure("Restore the same terminal after cancellation.") }
+        confirmation = nil
         try close(second)
-        guard panel.snapshot().selectedSpace == original, panel.snapshot().spaces.count == 1 else {
-            throw Failure("Close an empty background space while preserving the selected terminal.")
+        guard confirmation == nil, panel.snapshot().selectedSpace == original, panel.snapshot().spaces.count == 1 else {
+            throw Failure("Close an idle shell without asking about jobs in another space.")
         }
         try select(0, in: host)
 
@@ -980,7 +994,7 @@ enum PanelSessionCheck {
             }
         }
         try chooseType(.tests)
-        guard confirmation == "Replace Terminal with Tests?", frame.body != nil, shell.window === document.window else {
+        guard confirmation?.messageText == "Replace Terminal with Tests?", frame.body != nil, shell.window === document.window else {
             throw Failure("Preserve the terminal after cancelling a type change.")
         }
         response = .alertSecondButtonReturn
@@ -994,9 +1008,10 @@ enum PanelSessionCheck {
             throw Failure("Move the same frame into a new space.")
         }
         try select(0, in: host)
+        confirmation = nil
         try close(moved)
         guard panel.snapshot().spaces.count == 1, panel.snapshot().selectedSpace == original,
-              confirmation == "Close Space 2?" else { throw Failure("Confirm closing the exact background space.") }
+              confirmation == nil else { throw Failure("Close idle Tests output without asking.") }
     }
 
     private static func activate(_ control: NSControl) throws {
@@ -1019,7 +1034,7 @@ enum PanelSessionCheck {
         window.firstResponder?.keyDown(with: event)
     }
 
-    private static func checkFrameCloseShortcut(in app: Edit) throws {
+    private static func checkFrameCloseShortcut(in app: Edit) async throws {
         let document = app.makeDocument()
         let window = document.window
         defer { if app.documents.contains(where: { $0 === document }) { window.close() } }
@@ -1034,10 +1049,24 @@ enum PanelSessionCheck {
         let first = try frame(in: host)
         try frameAction("Split Down", in: host)
         try fill(.terminal, in: document)
-        guard let split = window.focusedPanelFrame, split !== first, file.performKeyEquivalent(with: close),
+        guard let split = window.focusedPanelFrame, split !== first, let panel = split.panel,
+              let terminal = window.firstResponder as? LocalProcessTerminalView else { throw Failure("Focus a terminal split.") }
+        terminal.startProcess(executable: "/bin/sh", args: ["-c", "exec /bin/sleep 20"])
+        try await TerminalCheck.waitFor("replace the shell with sleep") {
+            TerminalForegroundProcess.inspect(shellPID: terminal.process.shellPid)?.command == "sleep"
+        }
+        var prompt: NSAlert?
+        panel.confirmForCheck = { prompt = $0; return .alertFirstButtonReturn }
+        guard file.performKeyEquivalent(with: close), prompt?.informativeText == "sleep",
+              window.focusedPanelFrame === split, terminal.process.running else {
+            throw Failure("Cancel Command-W on a running program without closing the terminal.")
+        }
+        panel.confirmForCheck = { _ in .alertSecondButtonReturn }
+        guard file.performKeyEquivalent(with: close),
               split.window == nil, window.focusedPanelFrame === first else {
             throw Failure("Command-W closes the focused terminal and focuses its sibling.")
         }
+        panel.confirmForCheck = nil
         guard file.performKeyEquivalent(with: close), !document.isPanelVisible(.right),
               window.firstResponder === document.editor, app.documents.contains(where: { $0 === document }) else {
             throw Failure("Command-W on the last empty frame returns focus to the open document.")

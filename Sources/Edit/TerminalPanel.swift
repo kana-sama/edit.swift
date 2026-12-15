@@ -939,13 +939,24 @@ final class TerminalPanel: NSObject {
     }
 
     private func confirmDeleteSpace(_ id: UUID) {
-        guard let index = spaces.firstIndex(where: { $0.id == id }), let window = view.window, window.attachedSheet == nil else { return }
-        let space = spaces[index]
-        guard space.frames.contains(where: { $0.kind != .empty }) else { delete(space); return }
-        confirm("Close Space \(index + 1)?", detail: "All frames in this space will close, including any running terminal sessions.",
-                action: "Close Space", in: window) { [weak self, weak space] confirmed in
-            guard let self, let space, !self.closed else { return }
-            if confirmed { self.delete(space) }
+        guard let space = spaces.first(where: { $0.id == id }) else { return }
+        confirmClose(space.frames) { self.delete(space) }
+    }
+
+    private func confirmClose(_ frames: [PanelFrame], close: @escaping () -> Void) {
+        guard let window = view.window, window.attachedSheet == nil else { return }
+        let programs = frames.compactMap(\.terminalPane).flatMap { pane -> [String] in
+            guard let process = pane.terminal.process, process.running else { return [] }
+            return TerminalForegroundProcess.runningPrograms(shellPID: process.shellPid, shellName: pane.shellName)
+        }
+        guard !programs.isEmpty else { close(); return }
+        let title = programs.count == 1 ? "Stop the running process?" : "Stop \(programs.count) running processes?"
+        let list = Dictionary(grouping: programs, by: { $0 }).map { name, instances in
+            instances.count == 1 ? name : "\(name) × \(instances.count)"
+        }.sorted().joined(separator: ", ")
+        confirm(title, detail: list, action: "Stop", in: window) { confirmed in
+            guard !self.closed else { return }
+            if confirmed { close() }
             self.canvas.overview?.focusSelection()
         }
     }
@@ -1139,22 +1150,23 @@ final class TerminalPanel: NSObject {
         switch action {
         case .splitRight: focus(split(frame, direction: .right))
         case .splitDown: focus(split(frame, direction: .down))
-        case .expand, .close:
-            withFrameSlide(in: space, moving: action == .expand ? frame : nil) {
-                if action == .expand {
-                    toggleExpansion(frame, in: space)
-                    return
+        case .expand:
+            withFrameSlide(in: space, moving: frame) { toggleExpansion(frame, in: space) }
+        case .close:
+            confirmClose([frame]) { [self] in
+                guard selectedSpace === space, space.frames.contains(frame) else { return }
+                withFrameSlide(in: space, moving: nil) {
+                    if space.frames.count == 1 {
+                        delete(space, closingFrame: true)
+                    } else {
+                        dispose(frame)
+                        detach(frame, from: space)
+                        updatePresentedFrames()
+                        refreshOverview()
+                        onLayoutChange?()
+                    }
+                    focusPanel()
                 }
-                if space.frames.count == 1 {
-                    delete(space, closingFrame: true)
-                } else {
-                    dispose(frame)
-                    detach(frame, from: space)
-                    updatePresentedFrames()
-                    refreshOverview()
-                    onLayoutChange?()
-                }
-                focusPanel()
             }
         }
     }

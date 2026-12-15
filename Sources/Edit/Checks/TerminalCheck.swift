@@ -1887,7 +1887,7 @@ enum TerminalCheck {
         try await waitFor("end the adopted session when its replacement panel actually closes") { !terminal.process.running }
     }
 
-    private static func waitFor(_ description: String, interval: Duration = .milliseconds(20), until predicate: () -> Bool) async throws {
+    static func waitFor(_ description: String, interval: Duration = .milliseconds(20), until predicate: () -> Bool) async throws {
         let deadline = ContinuousClock.now.advanced(by: .seconds(4))
         while ContinuousClock.now < deadline {
             if predicate() { return }
