@@ -9,7 +9,7 @@ final class PanelSpaceStrip: NSView {
         let frames: [UUID: CGRect]
     }
 
-    private final class Button: NSButton {
+    private class Button: NSButton {
         let id: UUID
 
         init(_ id: UUID) {
@@ -31,6 +31,48 @@ final class PanelSpaceStrip: NSView {
         }
     }
 
+    private final class NewSpaceButton: Button {
+        override init(_ id: UUID) {
+            super.init(id)
+            identifier = .init("Edit.Inspector.NewSpace")
+            registerForDraggedTypes([PanelFrameView.pasteboardType])
+        }
+
+        required init?(coder: NSCoder) { nil }
+
+        override func draw(_ dirtyRect: NSRect) {
+            super.draw(dirtyRect)
+            let plus = NSBezierPath()
+            plus.lineWidth = 1.5
+            plus.lineCapStyle = .round
+            plus.move(to: NSPoint(x: bounds.midX - 4, y: bounds.midY))
+            plus.line(to: NSPoint(x: bounds.midX + 4, y: bounds.midY))
+            plus.move(to: NSPoint(x: bounds.midX, y: bounds.midY - 4))
+            plus.line(to: NSPoint(x: bounds.midX, y: bounds.midY + 4))
+            (isHighlighted ? NSColor.controlAccentColor : .secondaryLabelColor).setStroke()
+            plus.stroke()
+        }
+
+        private func destination(_ sender: NSDraggingInfo) -> TerminalPanel? {
+            guard let source = (sender.draggingSource as? PanelFrameHeader)?.owner,
+                  let panel = source.panel, panel.spaceStrip === superview, let window,
+                  panel.isDragging(source, in: window), bounds.contains(convert(sender.draggingLocation, from: nil))
+            else { return nil }
+            return panel
+        }
+
+        override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation { draggingUpdated(sender) }
+
+        override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
+            destination(sender) == nil ? [] : .move
+        }
+
+        override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+            destination(sender)?.dropFrameInNewSpace() == true
+        }
+    }
+
+    let newSpaceID = UUID()
     var onSelect: ((UUID, PanelSpaceInput) -> Void)?
     private var spaces: [Space] = []
     private var selected: UUID?
@@ -60,7 +102,7 @@ final class PanelSpaceStrip: NSView {
     }
 
     // Track the pointer from the lifted frame's drag, including while it is
-    // stationary. The header buttons need no spring-loading or drop callbacks.
+    // stationary. Only the plus button also accepts a drop directly.
     func trackFrameDrag(pointer: @escaping @MainActor () -> NSPoint) {
         let timer = Timer(timeInterval: 1.0 / 30, repeats: true) { [weak self] timer in
             guard let self else { timer.invalidate(); return }
@@ -120,28 +162,31 @@ final class PanelSpaceStrip: NSView {
 
     override func layout() {
         super.layout()
-        let count = min(spaces.count, Int(bounds.width / 34))
-        let index = spaces.firstIndex { $0.id == selected } ?? 0
-        let start = min(spaces.count - count, max(0, index - count / 2))
-        let visible = spaces[start..<(start + count)]
+        let count = spaces.isEmpty ? 0 : min(spaces.count + 1, Int(bounds.width / 34))
+        let diagrams = max(0, count - 1)
+        let index = spaces.firstIndex { $0.id == selected } ?? spaces.count
+        let start = min(spaces.count - diagrams, max(0, index - diagrams / 2))
+        var visible = spaces[start..<(start + diagrams)]
+        if count > 0 { visible.append(Space(id: newSpaceID, focus: newSpaceID, frames: [:])) }
         let width = min(42, floor(bounds.width / CGFloat(max(1, count))))
         let left = max(bounds.minX, min(bounds.maxX - CGFloat(count) * width,
             (superview?.superview?.bounds.midX ?? bounds.midX) - frame.minX - CGFloat(count) * width / 2))
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         defer { CATransaction.commit(); duration = 0 }
-        outline.isHidden = count == 0
+        outline.isHidden = !visible.contains { $0.id == selected }
         outline.borderColor = NSColor.controlAccentColor.cgColor
         var shown = Set<UUID>()
         for (i, space) in visible.enumerated() {
-            let button = buttons[space.id] ?? Button(space.id)
+            let create = space.id == newSpaceID
+            let button = buttons[space.id] ?? (create ? NewSpaceButton(space.id) : Button(space.id))
             if button.superview == nil {
                 button.target = self
                 button.action = #selector(choose)
                 buttons[space.id] = button
                 addSubview(button)
             }
-            let name = "Space \(start + i + 1)"
+            let name = create ? "New Space" : "Space \(start + i + 1)"
             button.setAccessibilityLabel(name)
             button.toolTip = name
             button.frame = NSRect(x: round(left + CGFloat(i) * width), y: 0, width: width, height: bounds.height)

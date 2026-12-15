@@ -493,7 +493,9 @@ enum PanelSessionCheck {
         let expanded = panel.snapshot(.layout)
         guard expanded.spaces.count == 3, expanded.spaces[1].id == expanded.selectedSpace,
               expanded.spaces[0].layout == nested, window.focusedPanelFrame === frame,
-              strip.subviews.count == 3 else { throw Failure("Insert the expanded frame beside its original space.") }
+              strip.subviews.filter({ $0.identifier?.rawValue == "Edit.Inspector.Space" }).count == 3 else {
+            throw Failure("Insert the expanded frame beside its original space.")
+        }
         func checkSlide(returning: Bool) throws {
             guard animated else { return }
             let direction: CGFloat = returning ? -1 : 1
@@ -531,6 +533,23 @@ enum PanelSessionCheck {
             throw Failure("Slide back to the previous space when closing the only frame.")
         }
         try await settle()
+        for count in 2...3 {
+            guard let plus = find("Edit.Inspector.NewSpace", in: strip),
+                  let last = strip.subviews.first(where: { $0.toolTip == "Space \(count - 1)" }),
+                  plus.frame.size == last.frame.size, plus.frame.minX == last.frame.maxX else {
+                throw Failure("Keep a matching plus tile immediately after the last diagram.")
+            }
+            let point = plus.convert(NSPoint(x: plus.bounds.midX, y: plus.bounds.midY), to: nil)
+            guard window.contentView?.superview?.hitTest(point) === plus else { throw Failure("Hit the plus tile.") }
+            try TerminalCheck.click(at: point, in: window)
+            guard !animated || canvas.stagedSwipeID == strip.newSpaceID && (canvas.swipeDestinationOffsetForCheck ?? 0) > 0
+            else { throw Failure("Slide the new space in from the right.") }
+            try await settle()
+            let saved = panel.snapshot(.layout)
+            guard saved.spaces.count == count, saved.selectedSpace == saved.spaces.last?.id,
+                  let chooser = window.focusedPanelFrame, chooser.kind == .empty, chooser.id == saved.spaces.last?.lastPane
+            else { throw Failure("Append and focus a fresh empty space even when the previous one is empty.") }
+        }
     }
 
     static func resizeInspector(in window: NSWindow, to width: CGFloat) throws {

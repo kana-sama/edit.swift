@@ -52,6 +52,7 @@ final class TerminalPanel: NSObject {
     private var frameDrag: FrameDrag?
     // Spring-loading changes the live layout without changing the saved selection or recency.
     private var displayedSpace: TerminalSpace? { frameDrag?.destination ?? selectedSpace }
+    private var displayedID: UUID? { displayedSpace.map(diagramID) }
     private var changingFrames = false
     private var foregroundProcessTask: Task<Void, Never>?
     private var previewTask: Task<Void, Never>?
@@ -186,7 +187,7 @@ final class TerminalPanel: NSObject {
 
     func prepareSpace() {
         guard !closed, selectedSpace == nil else { return }
-        addSpace()
+        select(newSpace)
     }
 
     private func frame(containing responder: NSResponder?) -> PanelFrame? {
@@ -403,7 +404,7 @@ final class TerminalPanel: NSObject {
         canvas.install(content)
         canvas.spaceStrip = spaceStrip
         spaceStrip.onSelect = { [weak self] id, input in self?.chooseSpace(id, from: input) }
-        canvas.selectedID = { [weak self] in self?.displayedSpace?.id }
+        canvas.selectedID = { [weak self] in self?.displayedID }
         canvas.makeOverview = { [weak self] reusable, presenting in self?.makeOverview(reusing: reusable, presenting: presenting) }
         canvas.onOverviewPrepared = { [weak self] gallery in self?.prepareThumbnails(in: gallery) }
         canvas.captureLiveThumbnail = { [weak self] gallery in
@@ -558,29 +559,40 @@ final class TerminalPanel: NSObject {
     }
 
     private func chooseSpace(_ id: UUID, from input: PanelSpaceInput) {
-        guard visible, view.window?.attachedSheet == nil,
-              let index = spaces.firstIndex(where: { $0.id == id }) else { return }
+        guard visible, view.window?.attachedSheet == nil else { return }
         if input == .pointer && canvas.redirectSlide(to: id) { return }
         canvas.cancelSwipe()
         canvas.finishPendingMount()
-        let target = spaces[index]
+        let creating = id == spaceStrip.newSpaceID
+        guard let target = creating ? newSpace : spaces.first(where: { $0.id == id }) else { return }
         if canvas.overview != nil {
-            canvas.close(to: id, from: .keyboard, focus: { self.focus(target.last, from: input) }) {
+            canvas.close(to: creating ? nil : id, from: .keyboard, focus: { self.focus(target.last, from: input) }) {
                 self.select(target)
             }
             return
         }
-        guard let source = displayedSpace, source !== target, let start = spaces.firstIndex(where: { $0 === source }),
-              let destination = swipeDestination(from: source, to: target) else { return }
+        guard let source = displayedSpace, source !== target,
+              let destination = swipeDestination(from: source, to: target, input: input) else { return }
         if input == .keyboard { destination.select() }
-        else { canvas.slide(to: destination, direction: start < index ? .next : .previous) }
+        else {
+            let start = spaces.firstIndex { $0 === source } ?? spaces.count
+            let end = spaces.firstIndex { $0 === target } ?? spaces.count
+            canvas.slide(to: destination, direction: start < end ? .next : .previous)
+        }
     }
 
-    private func swipeDestination(from source: TerminalSpace, to space: TerminalSpace) -> PanelSpaceCanvas.SwipeDestination? {
+    private func diagramID(_ space: TerminalSpace) -> UUID {
+        space === nextEmptySpace ? spaceStrip.newSpaceID : space.id
+    }
+
+    private func swipeDestination(from source: TerminalSpace, to space: TerminalSpace,
+                                  input: PanelSpaceInput = .pointer) -> PanelSpaceCanvas.SwipeDestination? {
         guard space.root.superview == nil else { return nil }
-        return .init(id: space.id, layout: space.root, spaceCount: spaces.count, focusHeader: space.last.header,
+        let count = spaces.count + (space === nextEmptySpace || source === nextEmptySpace ? 1 : 0)
+        return .init(id: diagramID(space), layout: space.root, spaceCount: count, focusHeader: space.last.header,
                      isFrameDrag: frameDrag != nil) { [weak self, weak source, weak space] in
-            guard let self, let space, displayedSpace === source, spaces.contains(where: { $0 === space }) else { return }
+            guard let self, let space, displayedSpace === source,
+                  space === nextEmptySpace || spaces.contains(where: { $0 === space }) else { return }
             if frameDrag != nil {
                 frameDrag?.clearEmphasis?()
                 frameDrag?.destination = space
@@ -590,14 +602,19 @@ final class TerminalPanel: NSObject {
                 updatePresentedFrames()
                 return
             }
-            let hadFocus = containsFrameResponder(view.window?.firstResponder)
+            let shouldFocus = space === nextEmptySpace || containsFrameResponder(view.window?.firstResponder)
             select(space)
-            if hadFocus { focus(space.last) }
+            if shouldFocus { focus(space.last, from: input) }
         }
     }
 
     private func rememberSelection(_ space: TerminalSpace?) {
         if selectedSpace !== space { cancelFrameDrag() }
+        // The plus tile stays out of snapshots and recency until a click lands or a drop succeeds.
+        if let space, space === nextEmptySpace {
+            spaces.append(space)
+            nextEmptySpace = nil
+        }
         selectedSpace = space
         if let id = space?.id, spaceRecency.last != id {
             spaceRecency.removeAll { $0 == id }
@@ -666,7 +683,7 @@ final class TerminalPanel: NSObject {
             space.root.mapFrames(in: CGRect(x: 0, y: 0, width: 1, height: 1), into: &frames)
             return PanelSpaceStrip.Space(id: space.id, focus: space.last.id, frames: frames)
         }
-        spaceStrip.update(diagrams, selected: displayedSpace?.id, duration: duration)
+        spaceStrip.update(diagrams, selected: displayedID, duration: duration)
     }
 
     private func refreshOverview() {
@@ -871,7 +888,7 @@ final class TerminalPanel: NSObject {
         } onCreate: { [weak self] input in
             guard let self else { return }
             canvas.close(to: nil, from: input, focus: { if self.visible { self.focusPanel(from: input) } }) {
-                self.addSpace()
+                self.select(self.newSpace)
             }
         } onDelete: { [weak self] id in
             self?.confirmDeleteSpace(id)
@@ -908,18 +925,18 @@ final class TerminalPanel: NSObject {
         }
     }
 
-    private func addSpace() {
-        let space = nextEmptySpace ?? TerminalSpace(makeFrame())
-        nextEmptySpace = nil
-        spaces.append(space)
-        select(space)
+    private var newSpace: TerminalSpace {
+        if let nextEmptySpace { return nextEmptySpace }
+        let space = TerminalSpace(makeFrame())
+        nextEmptySpace = space
+        return space
     }
 
     // The plus tile always opens the same native chooser. Construct and lay out its
     // controls while idle so their first measurement doesn't stall the click.
     private func prepareNewSpaceTile() {
-        if nextEmptySpace == nil { nextEmptySpace = TerminalSpace(makeFrame()) }
-        guard let root = nextEmptySpace?.root, root.frame.size != canvas.bounds.size else { return }
+        let root = newSpace.root
+        guard root.frame.size != canvas.bounds.size else { return }
         root.frame = canvas.bounds
         root.layoutSubtreeIfNeeded()
     }
@@ -1091,6 +1108,17 @@ final class TerminalPanel: NSObject {
 
     @objc private func moveToNewSpace(_ item: NSMenuItem) {
         guard let frame = menuFrame(item), let source = selectedSpace else { return }
+        moveToNewSpace(frame, from: source)
+    }
+
+    func dropFrameInNewSpace() -> Bool {
+        guard let drag = frameDrag, let source = selectedSpace else { return false }
+        restoreDragLayout(restoreFocus: false)
+        moveToNewSpace(drag.frame, from: source)
+        return true
+    }
+
+    private func moveToNewSpace(_ frame: PanelFrame, from source: TerminalSpace) {
         detach(frame, from: source)
         let space = TerminalSpace(frame)
         spaces.append(space)

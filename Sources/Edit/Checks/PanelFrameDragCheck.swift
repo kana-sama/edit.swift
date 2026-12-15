@@ -170,5 +170,54 @@ enum PanelFrameDragCheck {
         guard source.window === window, window.firstResponder === terminal, panel.snapshot(.layout) == result else {
             throw Failure("Return to the original split and focused sibling on cancellation.")
         }
+
+        guard let plus = PanelSessionCheck.find("Edit.Inspector.NewSpace", in: panel.spaceStrip),
+              plus.registeredDraggedTypes.contains(PanelFrameView.pasteboardType) else {
+            throw Failure("Register the header plus tile for a frame drop.")
+        }
+        let plusPoint = plus.convert(NSPoint(x: plus.bounds.midX, y: plus.bounds.midY), to: nil)
+        func previewNewSpace(from layout: TerminalPanelState) throws -> PanelFrameView {
+            let point = plus.convert(NSPoint(x: plus.bounds.midX, y: plus.bounds.midY), to: nil)
+            let overPlus = window.convertPoint(toScreen: point)
+            guard panel.beginFrameDrag(lifted, pointer: { overPlus }) else { throw Failure("Lift the running terminal.") }
+            try track { canvas.stagedSwipeID == panel.spaceStrip.newSpaceID || (plus as? NSButton)?.state == .on }
+            panel.finishClickTransition()
+            guard let empty = frames(in: panel.view).first, empty.kind == .empty,
+                  frames(in: panel.view).count == 1, panel.snapshot(.layout) == layout else {
+                throw Failure("Preview a new chooser without saving a space or changing the source.")
+            }
+            return empty
+        }
+        _ = try previewNewSpace(from: result)
+        panel.cancelFrameDrag()
+        guard panel.snapshot(.layout) == result, window.firstResponder === terminal, second.window === window else {
+            throw Failure("Discard the plus preview and restore the original split and focus.")
+        }
+        let direct = CheckDraggingInfo(source: lifted.header, location: plusPoint, pasteboard: pasteboard)
+        let adjacent = CheckDraggingInfo(source: lifted.header, location: center, pasteboard: pasteboard)
+        guard panel.beginFrameDrag(lifted), plus.draggingUpdated(adjacent).isEmpty,
+              plus.draggingEntered(direct) == .move,
+              plus.draggingUpdated(direct) == .move, plus.prepareForDragOperation(direct), plus.performDragOperation(direct) else {
+            throw Failure("Drop on the plus tile without waiting for a hover.")
+        }
+        let created = panel.snapshot(.layout)
+        guard created.spaces.count == 3, created.selectedSpace == created.spaces.last?.id,
+              created.spaces[1] == result.spaces[1], created.spaces.last?.lastPane == lifted.id,
+              frames(in: panel.view) == [lifted], window.firstResponder === terminal, terminal.process.shellPid == pid else {
+            throw Failure("Move the live terminal into a new trailing space and leave the existing empty space alone.")
+        }
+        let empty = try previewNewSpace(from: created)
+        let inside = empty.convert(NSPoint(x: empty.bounds.midX, y: empty.bounds.midY), to: nil)
+        let replace = CheckDraggingInfo(source: lifted.header, location: inside, pasteboard: pasteboard)
+        guard empty.draggingEntered(replace) == .move, empty.performDragOperation(replace) else {
+            throw Failure("Drop inside the empty layout revealed by the plus tile.")
+        }
+        let movedAgain = panel.snapshot(.layout)
+        guard movedAgain.spaces.count == 4, movedAgain.selectedSpace == movedAgain.spaces.last?.id,
+              movedAgain.spaces[2].layout.firstFrame(of: .empty) != nil, frames(in: panel.view) == [lifted],
+              window.firstResponder === terminal, terminal.process.shellPid == pid,
+              terminal.terminalStateSnapshot().visibleRows.contains(where: { $0.text.contains("DragMarker") }) else {
+            throw Failure("Commit the new space once and preserve the terminal session across both moves.")
+        }
     }
 }

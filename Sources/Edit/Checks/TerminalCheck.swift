@@ -915,7 +915,8 @@ enum TerminalCheck {
         let tracking = EditApplication.ClickCursorTracking(currentCursor: { cursorImages.last ?? .iBeam },
                                                             setCursor: { cursorImages.append($0) })
         defer { tracking.end() }
-        for id in ["Edit.Panel.ToggleLeft", "Edit.Panel.ToggleRight", "Edit.Inspector.Spaces", "Edit.Inspector.Space"] {
+        for id in ["Edit.Panel.ToggleLeft", "Edit.Panel.ToggleRight", "Edit.Inspector.Spaces",
+                   "Edit.Inspector.Space", "Edit.Inspector.NewSpace"] {
             let button = try panelToggle(id, in: window)
             let frame = windowPosition(of: button)
             for x in [frame.minX + 2, frame.midX, frame.maxX - 2] {
@@ -938,7 +939,7 @@ enum TerminalCheck {
                            "show one pointing hand on first hover and keep it across titlebar buttons")
             }
         }
-        let diagram = try panelToggle("Edit.Inspector.Space", in: window)
+        let diagram = try panelToggle("Edit.Inspector.NewSpace", in: window)
         let button = try panelToggle("Edit.Panel.ToggleRight", in: window)
         let freeHeader = NSPoint(x: (windowPosition(of: diagram).maxX + windowPosition(of: button).minX) / 2,
                                  y: windowPosition(of: button).midY)
