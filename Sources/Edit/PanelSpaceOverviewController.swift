@@ -3,6 +3,7 @@ import Carbon
 
 @MainActor
 final class PanelSpaceOverviewController: NSViewController {
+    weak var panel: TerminalPanel?
     private(set) var spaces: [PanelSpacePreview]
     private var selected: UUID?
     private var transitionSpace: UUID?
@@ -83,6 +84,10 @@ final class PanelSpaceOverviewController: NSViewController {
     var visibleSpaceIDs: [UUID] {
         let viewport = scroll.documentVisibleRect
         return cards.compactMap { viewport.intersects($0.open.frame) ? $0.open.space.id : nil }
+    }
+
+    var reorderTiles: [PanelSpaceReorder.Tile] {
+        cards.map { .init(id: $0.open.space.id, button: $0.open, parts: [$0.close.layer].compactMap { $0 }) }
     }
 
     var readyToRefresh: Bool {
@@ -511,6 +516,12 @@ final class PanelSpaceOverviewController: NSViewController {
         }
 
         override func hitTest(_ point: NSPoint) -> NSView? { super.hitTest(point) == nil ? nil : self }
+
+        override func mouseDown(with event: NSEvent) {
+            guard let panel = overview?.panel else { super.mouseDown(with: event); return }
+            overview?.showKeyboardFocus(false)
+            panel.trackSpaceButton(self, down: event)
+        }
 
         override func layout() {
             super.layout()

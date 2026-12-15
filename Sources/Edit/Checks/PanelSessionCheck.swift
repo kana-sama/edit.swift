@@ -598,6 +598,83 @@ enum PanelSessionCheck {
                 throw Failure("Reverse creation without saving a space or leaving a temporary diagram in the header.")
             }
         }
+        try checkReordering(in: document, panel: panel, app: app)
+    }
+
+    private static func checkReordering(in document: DocumentWindow, panel: TerminalPanel, app: Edit) throws {
+        let window = document.window
+        let strip = panel.spaceStrip
+        let before = panel.snapshot(.layout)
+        let ids = before.spaces.map(\.id)
+        let focus = window.firstResponder
+        func drag(_ tiles: [PanelSpaceReorder.Tile], from: Int, to: Int, cancel: Bool = false) throws {
+            guard tiles.count == 3, let host = tiles[from].button.superview else { throw Failure("Find all three spaces.") }
+            func mouse(_ type: NSEvent.EventType, _ index: Int) throws -> NSEvent {
+                let point = host.convert(tiles[index].center, to: nil)
+                guard let event = NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
+                    timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil,
+                    eventNumber: 0, clickCount: 1, pressure: 1) else { throw Failure("Create a space drag event.") }
+                return event
+            }
+            let down = try mouse(.leftMouseDown, from)
+            let dragged = try mouse(.leftMouseDragged, to)
+            let up = try mouse(.leftMouseUp, to)
+            guard let escape = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+                timestamp: 0, windowNumber: window.windowNumber, context: nil, characters: "\u{1b}",
+                charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: UInt16(kVK_Escape)),
+                  window.contentView?.superview?.hitTest(down.locationInWindow) === tiles[from].button else {
+                throw Failure("Hit the dragged space at its center.")
+            }
+            let original = panel.snapshot(.layout)
+            var previewed = false
+            let sample: @MainActor () -> Void = {
+                let tile = tiles[from]
+                let destination = tiles[to].center
+                let neighbor = tiles[from + (from < to ? 1 : -1)]
+                let live = tile.button.layer?.presentation()?.frame ?? .zero
+                previewed = tile.layers.allSatisfy { layer in
+                    let point = tile.center.applying(layer.affineTransform())
+                    return hypot(point.x - destination.x, point.y - destination.y) < 1
+                } && hypot(live.midX - destination.x, live.midY - destination.y) < 1 &&
+                    neighbor.button.layer?.affineTransform().isIdentity == false && panel.snapshot(.layout) == original
+                NSApp.postEvent(cancel ? escape : up, atStart: true)
+            }
+            let timer = Timer(timeInterval: 0.08, repeats: false) { _ in
+                MainActor.assumeIsolated { sample() }
+            }
+            RunLoop.main.add(timer, forMode: .eventTracking)
+            NSApp.postEvent(dragged, atStart: true)
+            window.sendEvent(down)
+            timer.invalidate()
+            guard previewed else { throw Failure("Lift the whole diagram before committing the new order.") }
+        }
+        try drag(strip.reorderTiles, from: 0, to: 2)
+        let order = [ids[1], ids[2], ids[0]]
+        guard panel.snapshot(.layout).spaces.map(\.id) == order, window.firstResponder === focus,
+              strip.reorderTiles.last?.button.toolTip == "Space 3" else {
+            throw Failure("Move a background diagram past the selection without opening it.")
+        }
+        panel.showAllSpacesFromKeyboard()
+        window.layoutIfNeeded()
+        guard let gallery = panel.overviewForCheck, gallery.spaces.map(\.id) == order else {
+            throw Failure("Open the overview in header order.")
+        }
+        let card = window.firstResponder
+        try drag(gallery.reorderTiles, from: 1, to: 2, cancel: true)
+        guard gallery.spaces.map(\.id) == order, panel.overviewForCheck === gallery else {
+            throw Failure("Escape cancels the reorder and keeps the overview open.")
+        }
+        try drag(gallery.reorderTiles, from: 1, to: 2)
+        let final = [ids[1], ids[0], ids[2]]
+        guard strip.reorderTiles.map(\.id) == final, gallery.spaces.map(\.id) == final, window.firstResponder === card,
+              panel.snapshot(.layout).selectedSpace == before.selectedSpace, panel.snapshot(.layout).spaceRecency == before.spaceRecency,
+              let session = document.sessionDocument().terminal else {
+            throw Failure("Keep both orders, selection, focus and visit history after a move across rows.")
+        }
+        let restored = app.makeDocument()
+        defer { restored.window.close() }
+        restored.restoreTerminal(session)
+        guard try saved(.right, in: restored).spaces.map(\.id) == final else { throw Failure("Restore the reordered spaces.") }
     }
 
     static func resizeInspector(in window: NSWindow, to width: CGFloat) throws {

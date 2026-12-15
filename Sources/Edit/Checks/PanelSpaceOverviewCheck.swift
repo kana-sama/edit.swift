@@ -181,6 +181,26 @@ enum PanelSpaceOverviewCheck {
         try button("NewSpace").performClick(nil)
         guard created == 2, closed.last == ids[9] else { throw Failure("Create and close a space from its own controls.") }
 
+        guard let grid = last.superview else { throw Failure("Find the scrolled overview.") }
+        let visible = grid.visibleRect
+        func pointer(_ type: NSEvent.EventType, y: CGFloat) throws -> NSEvent {
+            let point = grid.convert(NSPoint(x: last.frame.midX, y: y), to: nil)
+            guard let event = NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: 0,
+                windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)
+            else { throw Failure("Create an edge drag.") }
+            return event
+        }
+        let down = try pointer(.leftMouseDown, y: last.frame.midY)
+        let edge = try pointer(.leftMouseDragged, y: visible.minY + 4)
+        let outside = try pointer(.leftMouseUp, y: visible.minY - 30)
+        NSApp.postEvent(outside, atStart: true)
+        NSApp.postEvent(edge, atStart: true)
+        var moved = false
+        PanelSpaceReorder(strip: [], grid: controller.reorderTiles).track(last, down: down) { _, _ in moved = true }
+        guard grid.visibleRect.minY < visible.minY, !moved, last.layer?.affineTransform().isIdentity == true else {
+            throw Failure("Scroll at the upper edge and cancel a drop outside the grid.")
+        }
+
         controller.update(spaces: [spaces[3]], selected: ids[3])
         guard window.firstResponder === (try button("SpaceCard", 3)) else { throw Failure("Restore focus after closing the focused card.") }
         try press(kVK_Delete)

@@ -25,6 +25,14 @@ final class PanelSpaceStrip: NSView {
         override var allowsVibrancy: Bool { false }
         override var mouseDownCanMoveWindow: Bool { false }
 
+        override func mouseDown(with event: NSEvent) {
+            guard let strip = superview as? PanelSpaceStrip, id != strip.newSpaceID, let panel = strip.panel else {
+                super.mouseDown(with: event)
+                return
+            }
+            panel.trackSpaceButton(self, down: event)
+        }
+
         override func draw(_ dirtyRect: NSRect) {
             let path = NSBezierPath(roundedRect: bounds.insetBy(dx: 5.5, dy: 3.5), xRadius: 5, yRadius: 5)
             (isHighlighted ? NSColor.controlAccentColor : .tertiaryLabelColor).setStroke()
@@ -74,6 +82,7 @@ final class PanelSpaceStrip: NSView {
     }
 
     let newSpaceID = UUID()
+    weak var panel: TerminalPanel?
     var onSelect: ((UUID, PanelSpaceInput) -> Void)?
     private var spaces: [Space] = []
     private var selected: UUID?
@@ -102,6 +111,15 @@ final class PanelSpaceStrip: NSView {
 
     @objc private func choose(_ sender: Button) {
         onSelect?(sender.id, PanelSpaceInput.current)
+    }
+
+    var reorderTiles: [PanelSpaceReorder.Tile] {
+        spaces.compactMap { space in
+            guard let button = buttons[space.id] else { return nil }
+            var parts = space.frames.keys.compactMap { cells[$0] }
+            if space.id == selected { parts.append(outline) }
+            return .init(id: space.id, button: button, parts: parts)
+        }
     }
 
     // Track the pointer from the lifted frame's drag, including while it is

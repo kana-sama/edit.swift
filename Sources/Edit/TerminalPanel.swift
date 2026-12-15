@@ -403,6 +403,7 @@ final class TerminalPanel: NSObject {
         view.addSubview(canvas)
         canvas.install(content)
         canvas.spaceStrip = spaceStrip
+        spaceStrip.panel = self
         spaceStrip.onSelect = { [weak self] id, input in self?.chooseSpace(id, from: input) }
         canvas.selectedID = { [weak self] in self?.displayedID }
         canvas.makeOverview = { [weak self] reusable, presenting in self?.makeOverview(reusing: reusable, presenting: presenting) }
@@ -556,6 +557,24 @@ final class TerminalPanel: NSObject {
         let next = index + direction.rawValue
         guard spaces.indices.contains(next) else { return nil }
         return swipeDestination(from: source, to: spaces[next])
+    }
+
+    func trackSpaceButton(_ button: NSButton, down: NSEvent) {
+        guard visible, !closed, frameDrag == nil, view.window?.attachedSheet == nil else { return }
+        guard spaces.count > 1, !canvas.isTransitioning else {
+            button.trackClickInBounds(with: down)
+            return
+        }
+        let drag = PanelSpaceReorder(strip: spaceStrip.reorderTiles, grid: canvas.overview?.reorderTiles ?? [])
+        drag.track(button, down: down) { id, destination in
+            guard !closed, let source = spaces.firstIndex(where: { $0.id == id }),
+                  let target = spaces.firstIndex(where: { $0.id == destination }), source != target else { return }
+            let space = spaces.remove(at: source)
+            spaces.insert(space, at: target)
+            refreshOverview()
+            canvas.overview?.view.layoutSubtreeIfNeeded()
+            onLayoutChange?()
+        }
     }
 
     private func chooseSpace(_ id: UUID, from input: PanelSpaceInput) {
@@ -892,6 +911,7 @@ final class TerminalPanel: NSObject {
         } onDismiss: { [weak self] input in
             self?.dismissOverview(from: input)
         }
+        gallery.panel = self
         if presenting { followVisiblePreviews(in: gallery) }
         return gallery
     }
