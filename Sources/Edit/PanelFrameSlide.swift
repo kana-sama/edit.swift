@@ -12,6 +12,7 @@ final class PanelFrameSlide {
 
     let view = NSView()
     let duration: TimeInterval
+    let liveMask: CALayer?
     private let scale: CGFloat
     private let distance: CGFloat
     private let returning: Bool
@@ -24,7 +25,9 @@ final class PanelFrameSlide {
         self.actor = actor
         self.returning = returning
         duration = actor != nil ? 0.48 : (distance == 0 ? 0.185 : 0.32)
+        liveMask = distance == 0 ? CALayer() : nil
         view.frame = bounds
+        liveMask?.frame = view.bounds
         view.wantsLayer = true
         view.setAccessibilityHidden(true)
     }
@@ -77,7 +80,13 @@ final class PanelFrameSlide {
             let clip = CALayer()
             clip.name = id.uuidString
             clip.masksToBounds = true
-            if moving || (leaving && distance == 0) { view.layer?.addSublayer(clip) }
+            // Crossfading two copies of stationary text changes the weight of its
+            // antialiased edges. Reveal the live layout where the top left stays put.
+            let live = liveMask != nil && !leaving && start.rect.minX == end.rect.minX && start.rect.maxY == end.rect.maxY
+            if live {
+                clip.backgroundColor = NSColor.black.cgColor
+                liveMask?.addSublayer(clip)
+            } else if moving || (leaving && distance == 0) { view.layer?.addSublayer(clip) }
             else { spaces.addSublayer(clip) }
             animate(clip, "position", values: frames.map { CGPoint(x: $0.midX, y: $0.midY) })
             animate(clip, "bounds", values: frames.map { CGRect(origin: .zero, size: $0.size) })
@@ -112,6 +121,7 @@ final class PanelFrameSlide {
                 }
             }
 
+            if live { continue }
             func picture(_ frame: Frame) -> CALayer {
                 let layer = CALayer()
                 layer.contentsScale = scale

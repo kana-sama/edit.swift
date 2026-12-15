@@ -852,6 +852,39 @@ enum TerminalCheck {
         document.focusContent()
         try expect(window.firstResponder === document.editor && window.focusedPanelFrame == nil,
                    "clear Lean frame focus when returning to the editor")
+
+        let panel = try require(PanelFrameView.containing(report)?.panel, "find the Lean panel")
+        let canvas = try require(view("Edit.Panel.Canvas", in: panel.view) as? PanelSpaceCanvas, "find the frame canvas")
+        panel.split(.down)
+        window.layoutIfNeeded()
+        let lower = try require(window.focusedPanelFrame, "focus the empty frame below the proof")
+        let sample = canvas.convert(first.bounds, from: first).integral
+        func proofPixels() throws -> Data {
+            window.displayIfNeeded()
+            CATransaction.flush()
+            let layer = try require(canvas.layer?.presentation(), "find the displayed Lean frame")
+            let scale = window.backingScaleFactor
+            let bitmap = try require(CGContext(data: nil, width: Int(sample.width * scale), height: Int(sample.height * scale),
+                bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue), "capture the first Lean goal")
+            bitmap.scaleBy(x: scale, y: scale)
+            bitmap.translateBy(x: -sample.minX, y: -sample.minY)
+            layer.render(in: bitmap)
+            let pixels = try require(bitmap.data, "read the composed proof")
+            return Data(bytes: pixels, count: bitmap.bytesPerRow * bitmap.height)
+        }
+        let before = try proofPixels()
+        try expect(before.contains(where: { $0 > 100 }), "paint the first goal above the empty frame")
+        try PanelSessionCheck.press("Edit.Panel.FrameClose", in: lower.header)
+        if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            let slide = try require(canvas.frameSlide, "animate closing the frame beneath the proof")
+            window.displayIfNeeded()
+            CATransaction.flush()
+            RunLoop.main.run(until: Date(timeIntervalSinceNow: slide.duration * 0.22))
+            try expect(try proofPixels() == before && canvas.frameSlide === slide, "keep the goal pixels stable while its neighbor fades")
+            panel.finishClickTransition()
+        }
+        try expect(try proofPixels() == before && window.firstResponder === report, "preserve the proof and focus after closing")
     }
 
     private static func checkTitleButtonHover(in window: NSWindow) throws {
