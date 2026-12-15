@@ -30,6 +30,8 @@ Follow the [shared design](design.md) for app-wide rules. Record feature-specifi
 
 For a design requested on its own, hand off the design for review. When work has implementation authorization, use the agreed appearance and established native controls. Consult the owner before choosing a materially different visual direction.
 
+Use the approved mockup or native trial and subsequent owner corrections as the reference for the agreed scope. Record what moves, what stays fixed and when each change starts and ends in the feature specification. Reuse native prototype code where practical. When porting it, preserve each element’s behavior. Get agreement before adding, removing or changing an effect beyond the approved design.
+
 ## Implementation plan
 
 For substantial work, state the approach, relevant starting revision and specification, a small number of verifiable steps, and how to check the outcome. Keep plans in the conversation or under ignored `.local/plans/` when a file helps coordination. Put lasting decisions in their owning specification or shared design document.
@@ -49,6 +51,8 @@ Update the [LSP checklist](lsp-checklist.md) in the same change when adding or c
 Every bundled language must meet the [Tree-sitter editing requirements](features/syntax-highlighting/spec.md#tokenization-during-editing). A new language may ship only with language-aware tokenization and a passing native check for flicker-free editing with LSP off. Apply the same acceptance criteria when bringing existing modes up to standard. Treat a known flicker as missing highlighting support for that mode until its regression check passes. Update the [language support matrix](language-support.md) in the same change whenever language support or its verification status changes.
 
 Review the diff against the request. Select the smallest check that could expose a plausible failure in the affected path. The acceptance scenarios in feature specifications describe available coverage. Choose the ones the change can affect.
+
+For an approved interactive design, repeat the same interaction in the reference and in Edit. Compare the transition itself, including intermediate frames and any hold, reversal or release that affects the result. For brief effects, use a recording or sample the displayed geometry while the effect would be visible. Settled screenshots alone miss transient motion.
 
 | Change | Sufficient verification |
 | --- | --- |
