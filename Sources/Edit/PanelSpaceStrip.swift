@@ -18,6 +18,7 @@ final class PanelSpaceStrip: NSView {
             identifier = .init("Edit.Inspector.Space")
             title = ""
             isBordered = false
+            wantsLayer = true
         }
 
         required init?(coder: NSCoder) { nil }
@@ -189,10 +190,9 @@ final class PanelSpaceStrip: NSView {
             let name = create ? "New Space" : "Space \(start + i + 1)"
             button.setAccessibilityLabel(name)
             button.toolTip = name
-            button.frame = NSRect(x: round(left + CGFloat(i) * width), y: 0, width: width, height: bounds.height)
             let current = space.id == selected
             button.state = current ? .on : .off
-            if current { place(outline, in: button.frame.insetBy(dx: 5, dy: 3)) }
+            place(button, in: NSRect(x: round(left + CGFloat(i) * width), y: 0, width: width, height: bounds.height))
             let area = button.frame.insetBy(dx: 7, dy: 5)
             for (id, rect) in space.frames {
                 shown.insert(id)
@@ -225,8 +225,32 @@ final class PanelSpaceStrip: NSView {
         return (inactive.blended(withFraction: selection, of: active) ?? inactive).cgColor
     }
 
-    private func place(_ layer: CALayer, in rect: CGRect) {
-        let from = layer.frame
+    private func place(_ button: Button, in rect: CGRect) {
+        let previous = button.frame.insetBy(dx: 5, dy: 3)
+        button.frame = rect
+        let border = rect.insetBy(dx: 5, dy: 3)
+        // Start on the surviving space, even when the old selection was removed.
+        if button.id == selected { place(outline, in: border, from: previous) }
+        guard duration > 0, previous != border, let layer = button.layer else { return }
+        if previous.isEmpty {
+            // Let neighboring diagrams make room before revealing an inserted border.
+            let reveal = CAKeyframeAnimation(keyPath: "opacity")
+            reveal.values = [0, 0, 1]
+            animate(reveal, on: layer)
+            if button.id == selected { animate(reveal, on: outline) }
+            return
+        }
+        // AppKit draws at the final width. Transform the drawing around the
+        // border's center so it also follows the cells in a compressed strip.
+        let scale = previous.width / border.width
+        let x = previous.midX - border.midX + (1 - scale) * (border.midX - layer.position.x)
+        let move = CABasicAnimation(keyPath: "transform")
+        move.fromValue = CATransform3DScale(CATransform3DMakeTranslation(x, 0, 0), scale, 1, 1)
+        animate(move, on: layer)
+    }
+
+    private func place(_ layer: CALayer, in rect: CGRect, from initial: CGRect? = nil) {
+        let from = initial ?? layer.frame
         layer.frame = rect
         guard duration > 0, from != rect, !from.isEmpty else { return }
         let position = CABasicAnimation(keyPath: "position")
@@ -234,14 +258,19 @@ final class PanelSpaceStrip: NSView {
         let size = CABasicAnimation(keyPath: "bounds.size")
         size.fromValue = from.size
         let change = CAAnimationGroup()
+        change.animations = [position, size]
+        animate(change, on: layer)
+    }
+
+    private func animate(_ change: CAAnimation, on layer: CALayer) {
         change.duration = duration
         change.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-        change.animations = [position, size]
         layer.add(change, forKey: "layout")
     }
 
     func finishMotion() {
         outline.removeAnimation(forKey: "layout")
+        for button in buttons.values { button.layer?.removeAnimation(forKey: "layout") }
         for cell in cells.values { cell.removeAnimation(forKey: "layout") }
     }
 

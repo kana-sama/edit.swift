@@ -58,7 +58,7 @@ Keep a one-point outline on all four sides of the space throughout the zoom, usi
 
 Close Frame removes the frame and lets its sibling occupy the freed space. Closing the last frame closes its space and follows the same selection rule as closing it from the overview. Exiting or killing a shell clears only the contents of its frame. Its header, location and share of the split stay in place.
 
-For a pointer close, fade the outgoing frame as its sibling fills the split. Keep stationary content live and reveal the newly available area as the edge moves. Text that stays in place must keep the same sharpness and weight throughout the transition. When closing a whole space, slide the surviving space into view. Closing an expanded frame discards it and leaves its old split closed.
+For a pointer close, fade the outgoing frame as its sibling fills the split. Keep stationary content live and reveal the newly available area as the edge moves. Text that stays in place must keep the same sharpness and weight throughout the transition. When closing a whole space, slide the surviving space into view. Recenter the header diagrams and plus together. Keep each border aligned with its split layout throughout the slide, with the accent outline on the selected survivor from the first frame. Closing an expanded frame discards it and leaves its old split closed.
 
 ## Folder and window sessions
 

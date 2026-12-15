@@ -458,11 +458,12 @@ enum PanelSessionCheck {
               let canvas = find("Edit.Panel.Canvas", in: panel.view) as? PanelSpaceCanvas,
               let strip = document.titleBar.rightHeader?.spaceStrip else { throw Failure("Prepare the isolated space strip.") }
         let animated = !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-        func settle() async throws {
+        func settle(checkFrame: () throws -> Void = {}) async throws {
             let end = ContinuousClock.now + .seconds(2)
             while canvas.isTransitioning {
                 guard ContinuousClock.now < end else { throw Failure("Finish the inspector transition.") }
                 try await Task.sleep(for: .milliseconds(8))
+                try checkFrame()
             }
             window.layoutIfNeeded()
         }
@@ -527,12 +528,29 @@ enum PanelSessionCheck {
         try await settle()
         try clickSpace(2)
         try await settle()
-        guard let last = window.focusedPanelFrame, last.id == other else { throw Failure("Select the remaining Tests space.") }
+        guard let last = window.focusedPanelFrame, last.id == other,
+              let survivor = strip.subviews.first(where: { $0.toolTip == "Space 1" }),
+              let plus = find("Edit.Inspector.NewSpace", in: strip) else { throw Failure("Select the remaining Tests space.") }
+        let originalX = survivor.frame.midX
+        let rowCenter = (originalX + plus.frame.midX) / 2
         try press("Edit.Panel.FrameClose", in: last.header)
         guard panel.snapshot(.layout).selectedSpace == first.id, !animated || canvas.frameSlide != nil else {
             throw Failure("Slide back to the previous space when closing the only frame.")
         }
-        try await settle()
+        var sawMotion = false
+        try await settle {
+            guard animated, let layers = strip.layer?.presentation()?.sublayers,
+                  let border = survivor.layer?.presentation()?.frame, let add = plus.layer?.presentation()?.frame,
+                  let outline = layers.first(where: { $0.zPosition == 2 })?.frame else { return }
+            let split = layers.filter { $0.zPosition == 1 }.reduce(CGRect.null) { $0.union($1.frame) }
+            guard !split.isNull, split.midX > originalX + 1, split.midX < survivor.frame.midX - 1 else { return }
+            sawMotion = true
+            guard abs(border.midX - split.midX) < 0.5, abs(outline.midX - split.midX) < 0.5,
+                  abs((border.midX + add.midX) / 2 - rowCenter) < 0.5 else {
+                throw Failure("Keep both outlines on the surviving split and recenter the plus with it during close.")
+            }
+        }
+        guard !animated || sawMotion else { throw Failure("Observe the strip while the space closes.") }
         for count in 2...3 {
             guard let plus = find("Edit.Inspector.NewSpace", in: strip),
                   let last = strip.subviews.first(where: { $0.toolTip == "Space \(count - 1)" }),
