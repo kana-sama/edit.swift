@@ -418,13 +418,18 @@ final class TerminalPanel: NSObject {
         canvas.captureZoomPixels = { [weak self] id, gallery, allowCapture in
             self?.zoomPixels(for: id, in: gallery, allowCapture: allowCapture)
         }
-        canvas.emphasizeLiveFrame = { [weak self] in
-            self?.selectedSpace?.last.header.holdFocusAppearance()
+        canvas.liveHeader = { [weak self] in self?.displayedSpace?.last.header }
+        canvas.zoomHeader = { [weak self] id, gallery in
+            guard let self, let space = spaces.first(where: { $0.id == id }) else { return nil }
+            let detached = space.root.superview == nil
+            if detached { gallery.stage(space.root) }
+            defer { if detached { gallery.unstage(space.root) } }
+            return space.last.header.focusImages(in: space.root)
         }
         canvas.makeSwipeDestination = { [weak self] direction in self?.swipeDestination(direction) }
         canvas.onSwipePresentationChange = { [weak self] in
             guard let self else { return }
-            updateSwipeFocus(view.window?.firstResponder)
+            updateTransitionFocus(view.window?.firstResponder)
             updatePresentedFrames()
         }
         NSLayoutConstraint.activate([
@@ -546,9 +551,9 @@ final class TerminalPanel: NSObject {
         if !closed { onLayoutChange?() }
     }
 
-    func updateSwipeFocus(_ responder: NSResponder?) {
-        guard canvas.stagedSwipeID != nil else { return }
-        canvas.updateSwipeFocus(panelHasFocus: containsFrameResponder(responder))
+    func updateTransitionFocus(_ responder: NSResponder?) {
+        guard canvas.isTransitioning else { return }
+        canvas.updateTransitionFocus(panelHasFocus: containsFrameResponder(responder))
     }
 
     private func swipeDestination(_ direction: PanelSpaceDirection) -> PanelSpaceCanvas.SwipeDestination? {
@@ -660,8 +665,7 @@ final class TerminalPanel: NSObject {
             default: return .empty(frame.id)
             }
         }
-        return SpacePreviewRevision(size: canvas.bounds.size, appearance: view.effectiveAppearance.name,
-                                    focusedFrame: space.last.id, contents: contents)
+        return SpacePreviewRevision(size: canvas.bounds.size, appearance: view.effectiveAppearance.name, contents: contents)
     }
 
     private func preview(of space: TerminalSpace, snapshot: NSImage? = nil) -> PanelSpacePreview? {
@@ -726,8 +730,7 @@ final class TerminalPanel: NSObject {
     private func prepareThumbnails(in gallery: PanelSpaceOverviewController) {
         previewTask?.cancel()
         let ids = spaces.filter { space in
-            space.thumbnail?.snapshot == nil || space.thumbnailRevision?.size != canvas.bounds.size ||
-                space.thumbnailRevision?.focusedFrame != space.last.id
+            space.thumbnail?.snapshot == nil || space.thumbnailRevision?.size != canvas.bounds.size
         }.map(\.id)
         previewTask = Task { @MainActor [weak self, weak gallery] in
             for id in ids {
@@ -844,7 +847,7 @@ final class TerminalPanel: NSObject {
         let size = canvas.bounds.size
         let backing = window.backingScaleFactor
         if let pixels = space.thumbnail?.snapshotPixels, let revision = space.thumbnailRevision,
-           revision.size == size, revision.focusedFrame == space.last.id, revision.appearance == view.effectiveAppearance.name,
+           revision.size == size, revision.appearance == view.effectiveAppearance.name,
            pixels.width >= Int(size.width * backing), pixels.height >= Int(size.height * backing) {
             return pixels
         }
@@ -863,7 +866,7 @@ final class TerminalPanel: NSObject {
     private func captureSpace(_ space: TerminalSpace, maxSize: NSSize) -> NSImage? {
         let frames = space.frames
         let previousFocus = frames.map { $0.header.previewFocus }
-        for frame in frames { frame.header.previewFocus = frame === space.last }
+        for frame in frames { frame.header.previewFocus = false }
         defer {
             for (frame, previous) in zip(frames, previousFocus) { frame.header.previewFocus = previous }
         }
@@ -1004,7 +1007,8 @@ final class TerminalPanel: NSObject {
         var closingImage: NSImage?
         if spaces.count == 1 {
             if closingFrame && canAnimateFrameChange {
-                closingImage = captureSpace(space, maxSize: canvas.bounds.size)
+                closingImage = PanelThumbnail.capture(space.root, maxSize: canvas.bounds.size,
+                                                       terminalViewports: space.frames.compactMap { $0.terminalPane?.terminal })
             }
             onLastSpaceClosed?(closingImage != nil)
         }
@@ -1469,7 +1473,6 @@ private struct SpacePreviewRevision: Equatable {
     }
     let size: NSSize
     let appearance: NSAppearance.Name
-    let focusedFrame: UUID
     let contents: [Content]
 }
 

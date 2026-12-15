@@ -322,20 +322,36 @@ enum PanelPreviewFreshnessCheck {
             throw Failure(description: "Find the red and green lights on the focused Tests frame.")
         }
         func checkPreview(_ bitmap: NSBitmapImageRep) throws {
-            guard let active = sample(testsHeader, in: bitmap), let inactive = sample(shellHeader, in: bitmap),
-                  active.alphaComponent > inactive.alphaComponent + 0.06 else {
-                throw Failure(description: "Keep the last focused header emphasized in the overview.")
-            }
-            guard let closeColor = sample(close, in: bitmap), let expandColor = sample(expand, in: bitmap),
-                  PanelFramePresentationCheck.distance(closeColor, red) < 0.05,
-                  PanelFramePresentationCheck.distance(expandColor, greenLight) < 0.05 else {
-                throw Failure(description: "Preserve both live traffic light colors in the pinch image.")
+            guard let current = sample(testsHeader, in: bitmap), let other = sample(shellHeader, in: bitmap),
+                  abs(current.alphaComponent - other.alphaComponent) < 0.03,
+                  let closeColor = sample(close, in: bitmap), let expandColor = sample(expand, in: bitmap),
+                  closeColor.alphaComponent < 0.3, expandColor.alphaComponent < 0.3 else {
+                throw Failure(description: "Render every header and both lights as inactive in the resting thumbnail.")
             }
         }
         let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        if !reduceMotion {
+            for editBefore in [true, false] {
+                if editBefore { document.focusContent() }
+                canvas.magnify(state: .began, amount: -0.225, at: center)
+                if !editBefore { document.focusContent() }
+                try PanelFramePresentationCheck.checkLights(canvas.zoomHeaderForCheck, header: testsHeader, amount: 0)
+                canvas.magnify(state: .cancelled, amount: -0.225, at: center)
+                try await wait("Cancel a pinch with the editor as the target.", interval: .milliseconds(4)) { !canvas.isTransitioning }
+                guard window.firstResponder === document.editor, !testsHeader.showsFocus, window.makeFirstResponder(tests) else {
+                    throw Failure(description: "Keep input in the editor after cancellation.")
+                }
+            }
+        }
         for pinching in [false, true] {
             if pinching {
                 canvas.magnify(state: .began, amount: 0, at: center)
+                if !reduceMotion {
+                    for amount in [0.045, 0.225, 0.36, 0.225] {
+                        canvas.magnify(state: .changed, amount: -amount, at: center)
+                        try PanelFramePresentationCheck.checkLights(canvas.zoomHeaderForCheck, header: testsHeader, amount: 1 - amount / 0.45)
+                    }
+                }
                 canvas.magnify(state: .changed, amount: -0.38, at: center)
                 if !reduceMotion {
                     guard !testsHeader.isFocused, let held = canvas.zoomBitmapForCheck else {
@@ -360,7 +376,7 @@ enum PanelPreviewFreshnessCheck {
             }
             guard let snapshot = gallery.spaces.first(where: { $0.id == selected })?.snapshot?.representations.first as? NSBitmapImageRep,
                   !testsHeader.isFocused else {
-                throw Failure(description: "Paint the last focused frame in the snapshot while the gallery owns keyboard focus.")
+                throw Failure(description: "Keep keyboard focus in the gallery while reading the snapshot.")
             }
             try checkPreview(snapshot)
             if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
@@ -368,15 +384,15 @@ enum PanelPreviewFreshnessCheck {
                 let point = NSPoint(x: tile.midX, y: tile.midY)
                 canvas.magnify(state: .began, amount: 0, at: point)
                 canvas.magnify(state: .changed, amount: 0.15, at: point)
-                let light = try PanelFramePresentationCheck.headerColor(of: testsFrame, button: "Edit.Panel.FrameExpand")
-                guard testsHeader.showsFocus, !testsHeader.isFocused, light.greenComponent > light.redComponent + 0.3 else {
-                    throw Failure(description: "Emphasize the same frame during the expansion before giving it keyboard focus.")
-                }
+                guard !testsHeader.isFocused else { throw Failure(description: "Delay keyboard focus until landing.") }
+                try PanelFramePresentationCheck.checkLights(canvas.zoomHeaderForCheck, header: testsHeader, amount: 1.0 / 3)
                 canvas.magnify(state: .cancelled, amount: 0.15, at: point)
                 try await wait("Return to the thumbnail after cancelling expansion.", interval: .milliseconds(4)) { !canvas.isTransitioning }
             }
-            gallery.selectSpace(selected, .keyboard)
-            guard testsHeader.isFocused, testsHeader.previewFocus == nil else {
+            gallery.selectSpace(selected, pinching ? .keyboard : .pointer)
+            try await wait("Finish returning to the split frame.", interval: .milliseconds(4)) { !canvas.isTransitioning }
+            guard testsHeader.isFocused, testsHeader.previewFocus == nil, !testsHeader.presentingFocusImages,
+                  try PanelFramePresentationCheck.headerColor(of: testsFrame, button: "Edit.Panel.FrameExpand").alphaComponent > 0.9 else {
                 throw Failure(description: "Preserve the last focused frame when the live space takes keyboard focus.")
             }
         }

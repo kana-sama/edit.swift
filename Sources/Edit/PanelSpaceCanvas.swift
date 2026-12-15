@@ -99,7 +99,8 @@ final class PanelSpaceCanvas: NSView {
     var onOverviewPrepared: ((PanelSpaceOverviewController) -> Void)?
     var captureLiveThumbnail: ((PanelSpaceOverviewController) -> CGImage?)?
     var captureZoomPixels: ((UUID, PanelSpaceOverviewController, Bool) -> CGImage?)?
-    var emphasizeLiveFrame: (() -> (() -> Void)?)?
+    var liveHeader: (() -> PanelFrameHeader?)?
+    var zoomHeader: ((UUID, PanelSpaceOverviewController) -> PanelHeaderFade.Images?)?
     var selectedID: (() -> UUID?)?
     var makeSwipeDestination: ((PanelSpaceDirection) -> SwipeDestination?)?
     var onSwipePresentationChange: (() -> Void)?
@@ -123,6 +124,8 @@ final class PanelSpaceCanvas: NSView {
     private var pinchStart: CGFloat = 0
     private var pinchAmount: CGFloat = 0
     private var pinchStarted = false
+    private weak var pinchOrigin: NSResponder?
+    private weak var restoringPinch: NSResponder?
     private var swipe: Slide?
     private(set) var frameSlide: PanelFrameSlide?
     var isTransitioning: Bool { motion != nil || pinchOpening != nil || swipe != nil || frameSlide != nil }
@@ -135,7 +138,11 @@ final class PanelSpaceCanvas: NSView {
         var direction: PanelSpaceDirection?
         var destination: SwipeDestination?
         var pull: PanelSpacePull?
-        var clearFrameEmphasis: (() -> Void)?
+        var outgoing: PanelHeaderFade?
+        var incoming: PanelHeaderFade?
+        weak var source: PanelFrameHeader?
+        var clearDragEmphasis: (() -> Void)?
+        var progress: CGFloat { min(1, abs(offset) / max(1, abs(destinationOffset))) }
         var destinationOffset: CGFloat = 0
         var distance: CGFloat = 0
         var offset: CGFloat = 0
@@ -158,7 +165,13 @@ final class PanelSpaceCanvas: NSView {
         let full: NSRect
         var animationStart: CGAffineTransform?
         var generation = 0
-        var clearFrameEmphasis: (() -> Void)?
+        var header: PanelHeaderFade?
+        var emphasize = true
+        var focusLeftPanel = false
+
+        func fullFraction(_ transform: CGAffineTransform) -> CGFloat {
+            min(1, max(0, (rect(using: transform).width - tile.width) / max(1, full.width - tile.width)))
+        }
 
         init(gallery: PanelSpaceOverviewController, plane: CALayer, image: CALayer?, texture: CALayer,
              id: UUID?, tile: NSRect, full: NSRect) {
@@ -331,6 +344,7 @@ final class PanelSpaceCanvas: NSView {
             settle(zoom, at: 1)
             return
         }
+        let focused = liveHeader?()?.showsFocus == true
         let interrupted = motion.map { $0.rect(using: $0.current) }
         guard let gallery = mount() else { return }
         guard let tile = gallery.thumbnailRect(for: id, in: self),
@@ -338,6 +352,7 @@ final class PanelSpaceCanvas: NSView {
             finishOpening(gallery)
             return
         }
+        zoom.emphasize = focused
         set(zoom, transform: Zoom.map(tile, to: interrupted ?? bounds, anchor: zoom.anchor))
         settle(zoom, at: 1)
     }
@@ -383,12 +398,23 @@ final class PanelSpaceCanvas: NSView {
             zoom = reused ?? tile.flatMap { prepare(in: gallery, id: id, tile: $0) }
             if reused?.tileImage != nil { showLiveLayout(false) }
         }
-        guard let zoom else { retireGallery(); focus(); return }
-        // Route input to the destination once its live layout is mounted.
-        pendingReturn = (mountAtRest, focus)
-        window?.makeFirstResponder(self)
+        // Cancel back to the original responder, including an editor or a
+        // header button. A deliberate change of focus takes precedence.
+        let restore = restoringPinch
+        let keepOutside = reused?.focusLeftPanel == true || (restore != nil &&
+            (window?.firstResponder as? NSView)?.isDescendant(of: gallery.view) != true)
+        let returnFocus = { [weak self] in
+            guard !keepOutside else { return }
+            if let restore, self?.window?.makeFirstResponder(restore) == true { return }
+            focus()
+        }
+        guard let zoom else { retireGallery(); returnFocus(); return }
+        let startEmphasis = zoom.emphasize ? zoom.fullFraction(transform) : 0
+        zoom.emphasize = !keepOutside && (restore == nil || PanelFrameView.containing(restore) != nil)
+        pendingReturn = (mountAtRest, returnFocus)
+        if !keepOutside { window?.makeFirstResponder(self) }
         if reused == nil { set(zoom, transform: transform) }
-        settle(zoom, at: 0)
+        settle(zoom, at: 0, startingEmphasis: startEmphasis)
     }
 
     override var acceptsFirstResponder: Bool { pendingReturn != nil }
@@ -482,6 +508,7 @@ final class PanelSpaceCanvas: NSView {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         let previewImage: CALayer?
+        let images = pixels.flatMap { _ in id.flatMap { zoomHeader?($0, gallery) } }
         if let pixels {
             let image = CALayer()
             image.frame = tile
@@ -500,18 +527,39 @@ final class PanelSpaceCanvas: NSView {
         let texture = previewImage ?? liveLayer
         let zoom = Zoom(gallery: gallery, plane: layer, image: previewImage, texture: texture, id: id, tile: tile, full: bounds)
         // Replace the baked top edge with the unscaled perimeter of the moving space.
-        let mask = CALayer()
-        mask.backgroundColor = NSColor.black.cgColor
         let topEdge = PanelFrameBorder.width * (previewImage == nil ? 1 : tile.height / bounds.height)
-        mask.frame = texture.bounds.divided(atDistance: topEdge, from: .maxYEdge).remainder
-        texture.mask = mask
+        let visible = texture.bounds.divided(atDistance: topEdge, from: .maxYEdge).remainder
+        if let previewImage, let images {
+            // Cut out just the neutral header. Drawing the focused variant on
+            // top of it would double the title and obscure the panel glass.
+            let fade = PanelHeaderFade(images)
+            let rect = fade.install(over: previewImage, fullSize: bounds.size)
+            let mask = CAShapeLayer()
+            mask.frame = texture.bounds
+            mask.contentsScale = (window?.backingScaleFactor ?? 1) * bounds.width / tile.width
+            let path = CGMutablePath()
+            path.addRect(visible)
+            path.addRect(rect)
+            mask.path = path
+            mask.fillRule = .evenOdd
+            texture.mask = mask
+            zoom.header = fade
+        } else {
+            let mask = CALayer()
+            mask.backgroundColor = NSColor.black.cgColor
+            mask.frame = visible
+            texture.mask = mask
+            if previewImage == nil, let header = liveHeader?() {
+                layout.layoutSubtreeIfNeeded()
+                zoom.header = PanelHeaderFade(live: header)
+            }
+        }
         zoomEdgeHost.frame = bounds
         zoomOutline.frame = tile
         effectiveAppearance.performAsCurrentDrawingAppearance {
             zoomOutline.borderColor = PanelFrameBorder.restingDividerColor.cgColor
         }
         addSubview(zoomEdgeHost, positioned: .above, relativeTo: plane)
-        emphasizeFrame(in: zoom)
         CATransaction.commit()
         motion = zoom
         return zoom
@@ -524,10 +572,6 @@ final class PanelSpaceCanvas: NSView {
         layer.setAffineTransform(Zoom.map(bounds, to: tile, anchor: anchor))
     }
 
-    private func emphasizeFrame(in zoom: Zoom) {
-        if zoom.tileImage == nil, zoom.clearFrameEmphasis == nil { zoom.clearFrameEmphasis = emphasizeLiveFrame?() }
-    }
-
     private func set(_ zoom: Zoom, transform: CGAffineTransform) {
         zoom.generation += 1
         zoom.animationStart = nil
@@ -536,11 +580,12 @@ final class PanelSpaceCanvas: NSView {
         zoom.plane.removeAnimation(forKey: "spaceZoom")
         zoomOutline.removeAnimation(forKey: "spaceZoom")
         zoom.plane.setAffineTransform(transform)
+        zoom.header?.show(zoom.emphasize ? zoom.fullFraction(transform) : 0)
         zoomOutline.frame = zoom.rect(using: transform)
         CATransaction.commit()
     }
 
-    private func settle(_ zoom: Zoom, at progress: CGFloat) {
+    private func settle(_ zoom: Zoom, at progress: CGFloat, startingEmphasis: CGFloat? = nil) {
         guard window?.isVisible == true else { finishMotion(); return }
         let current = zoom.current
         let target = zoom.transform(at: progress)
@@ -565,6 +610,10 @@ final class PanelSpaceCanvas: NSView {
                 guard let self, let zoom, self.motion === zoom, zoom.generation == generation else { return }
                 self.finishMotion()
             }
+        }
+        CATransaction.setDisableActions(true)
+        if zoom.emphasize {
+            zoom.header?.show(1 - progress, from: startingEmphasis ?? zoom.fullFraction(current), timing: animation)
         }
         zoom.plane.add(animation, forKey: "spaceZoom")
         let from = zoom.rect(using: current)
@@ -606,6 +655,7 @@ final class PanelSpaceCanvas: NSView {
         set(zoom, transform: .identity)
         zoomEdgeHost.removeFromSuperview()
         zoom.texture.mask = zoom.textureMask
+        zoom.header?.remove()
         zoom.tileImage?.removeFromSuperlayer()
         liveLayout?.layer?.setAffineTransform(.identity)
         liveLayout?.layer?.zPosition = 0
@@ -625,7 +675,6 @@ final class PanelSpaceCanvas: NSView {
         }
         if overview !== zoom.gallery { retireGallery() }
         focus?()
-        zoom.clearFrameEmphasis?()
         CATransaction.commit()
         if overview == nil, needsPreparation { prepareOverviewWhenIdle() }
     }
@@ -704,6 +753,7 @@ final class PanelSpaceCanvas: NSView {
             swipe.offset = -CGFloat(direction.rawValue) * amount
             spaceStrip?.track(stagedSwipeID, progress: amount / max(1, abs(swipe.destinationOffset)))
         }
+        updateHeaders(swipe)
         plane.layer?.setAffineTransform(.init(translationX: swipe.offset, y: 0))
         CATransaction.commit()
     }
@@ -721,11 +771,9 @@ final class PanelSpaceCanvas: NSView {
             swipeHost.layer?.sublayerTransform = CATransform3DMakeTranslation(swipe.destinationOffset, 0, 0)
         }
         showSwipeSeparators(toward: direction, incomingOffset: stagedSwipeID == nil ? nil : swipe.destinationOffset)
+        if stagedSwipeID != nil { swipeHost.layoutSubtreeIfNeeded() }
         if previous != stagedSwipeID { onSwipePresentationChange?() }
-        if stagedSwipeID != nil {
-            swipeHost.layoutSubtreeIfNeeded()
-            swipeHost.displayIfNeeded()
-        }
+        if stagedSwipeID != nil { swipeHost.displayIfNeeded() }
     }
 
     func endSwipe(commit: Bool, clicked: Bool = false) {
@@ -769,6 +817,7 @@ final class PanelSpaceCanvas: NSView {
         }
         layer.setAffineTransform(.init(translationX: target, y: 0))
         layer.add(animation, forKey: "spaceSwipe")
+        updateHeaders(swipe)
         spaceStrip?.track(stagedSwipeID, progress: lands ? 1 : 0, timing: animation,
                           insertion: swipe.destination?.insertion, clicked: clicked)
         CATransaction.commit()
@@ -828,14 +877,46 @@ final class PanelSpaceCanvas: NSView {
         if needsPreparation { prepareOverviewWhenIdle() }
     }
 
-    func updateSwipeFocus(panelHasFocus: Bool) {
-        guard let swipe else { return }
-        if panelHasFocus {
-            if swipe.clearFrameEmphasis == nil { swipe.clearFrameEmphasis = swipe.destination?.focusHeader.holdFocusAppearance() }
-        } else {
-            swipe.clearFrameEmphasis?()
-            swipe.clearFrameEmphasis = nil
+    // Reuse the slide's original timeline if keyboard focus comes back
+    // during settling. A pull has no second header until release.
+    private func updateHeaders(_ swipe: Slide) {
+        let start = swipe.pull == nil ? swipe.progress : 0
+        let end = swipe.landing.map { $0 ? CGFloat(1) : 0 } ?? start
+        let timing = swipe.landing == nil ? nil : plane.layer?.animation(forKey: "spaceSwipe") as? CABasicAnimation
+        swipe.outgoing?.show(1 - end, from: 1 - start, timing: timing)
+        swipe.incoming?.show(end, from: start, timing: timing)
+    }
+
+    func updateTransitionFocus(panelHasFocus: Bool) {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+        if let motion, !panelHasFocus {
+            motion.focusLeftPanel = true
+            motion.emphasize = false
+            motion.header?.show(0)
         }
+        guard let swipe, stagedSwipeID != nil, let destination = swipe.destination else { return }
+        if destination.isFrameDrag {
+            if panelHasFocus, swipe.clearDragEmphasis == nil {
+                swipe.clearDragEmphasis = destination.focusHeader.holdFocusAppearance()
+            }
+            return
+        }
+        let source = panelHasFocus ? liveHeader?() : nil
+        if source !== swipe.source {
+            swipe.outgoing?.remove()
+            swipe.source = source
+            swipe.outgoing = source.flatMap { PanelHeaderFade(live: $0) }
+        }
+        let focusDestination = panelHasFocus || (destination.insertion != nil && swipe.pull == nil)
+        if !focusDestination {
+            swipe.incoming?.remove()
+            swipe.incoming = nil
+        } else if swipe.incoming == nil {
+            swipe.incoming = PanelHeaderFade(live: destination.focusHeader)
+        }
+        updateHeaders(swipe)
     }
 
     private func unstageSwipeDestination(_ swipe: Slide) {
@@ -843,8 +924,13 @@ final class PanelSpaceCanvas: NSView {
         swipe.pull = nil
         swipe.destinationOffset = 0
         swipeHost.layer?.removeAnimation(forKey: "release")
-        swipe.clearFrameEmphasis?()
-        swipe.clearFrameEmphasis = nil
+        swipe.clearDragEmphasis?()
+        swipe.clearDragEmphasis = nil
+        swipe.incoming?.remove()
+        swipe.outgoing?.remove()
+        swipe.incoming = nil
+        swipe.outgoing = nil
+        swipe.source = nil
         if let layout = swipe.destination?.layout, layout.superview === swipeHost { layout.removeFromSuperview() }
         swipeHost.removeFromSuperview()
         swipeSeparator.removeFromSuperlayer()
@@ -876,6 +962,7 @@ final class PanelSpaceCanvas: NSView {
         if state == .began {
             cancelSwipe()
             pinchOpening = overview == nil
+            pinchOrigin = overview == nil && window?.firstResponder !== self ? window?.firstResponder : nil
             pinchID = motion?.id ?? overview?.spaceID(at: point, in: self) ?? selectedID?()
             pinchAmount = 0
             pinchStarted = false
@@ -896,12 +983,14 @@ final class PanelSpaceCanvas: NSView {
                     }
                     overview = zoom.gallery
                     showLiveLayout(zoom.tileImage == nil)
-                    pinchStart = min(1, max(0, (zoom.full.width - zoom.rect(using: zoom.current).width) / (zoom.full.width - zoom.tile.width)))
+                    pinchStart = 1 - zoom.fullFraction(zoom.current)
                 } else {
+                    let focused = liveHeader?()?.showsFocus == true
                     guard let gallery = overview ?? mount() else { return }
                     let zoom = gallery.thumbnailRect(for: id, in: self).flatMap {
                         prepare(in: gallery, id: id, tile: $0, shrinking: opening, allowCapture: !opening)
                     }
+                    if opening { zoom?.emphasize = focused }
                     if zoom == nil, opening { finishOpening(gallery) }
                     pinchStart = opening ? 0 : 1
                 }
@@ -919,7 +1008,9 @@ final class PanelSpaceCanvas: NSView {
             if opening ? commit : !commit {
                 if let motion { settle(motion, at: 1) }
             } else {
+                if opening { restoringPinch = pinchOrigin }
                 overview?.selectSpace(id, .pointer)
+                restoringPinch = nil
             }
         default: break
         }
@@ -931,6 +1022,9 @@ final class PanelSpaceCanvas: NSView {
         guard let contents = motion?.tileImage?.contents else { return nil }
         return (contents as! CGImage)
     }
+    var zoomHeaderForCheck: CALayer? { motion?.header?.layer }
+    var outgoingHeaderForCheck: CALayer? { swipe?.outgoing?.layer }
+    var incomingHeaderForCheck: CALayer? { swipe?.incoming?.layer }
     var swipeLayerForCheck: CALayer? { plane.layer }
     var swipeSeparatorForCheck: CALayer? { swipeSeparator.superlayer == nil ? nil : swipeSeparator }
     var swipeIncomingSeparatorForCheck: CALayer? { swipeIncomingSeparator.superlayer == nil ? nil : swipeIncomingSeparator }

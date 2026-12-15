@@ -228,16 +228,32 @@ enum PanelSpaceSwipeCheck {
             throw Failure("Slide the native Tests layout in with its header while the first space stays selected.")
         }
         if !reduceMotion {
-            guard tests.header.showsFocus, !tests.header.isFocused, header.showsFocus else {
-                throw Failure("Show the landing frame on the first incoming frame while the terminal keeps focus.")
+            guard let travel = canvas.swipeDestinationOffsetForCheck, !tests.header.isFocused, header.isFocused else {
+                throw Failure("Leave keyboard input in the source during a swipe.")
             }
-            guard try redLight(firstFrame), try redLight(tests) else {
-                throw Failure("Keep both visually active headers' close lights red from the first swipe frame.")
+            func checkTransfer() throws {
+                let progress = abs(layer.affineTransform().tx / travel)
+                try PanelFramePresentationCheck.checkLights(canvas.outgoingHeaderForCheck, header: header, amount: 1 - progress)
+                try PanelFramePresentationCheck.checkLights(canvas.incomingHeaderForCheck, header: tests.header, amount: progress)
             }
-            document.focusContent()
-            guard !tests.header.showsFocus, !header.showsFocus, try !redLight(tests) else { throw Failure("Follow focus leaving during a held swipe.") }
-            guard window.makeFirstResponder(terminal), tests.header.showsFocus else { throw Failure("Restore the swipe preview with terminal focus.") }
+            try checkTransfer()
             firstSwipeGap = try checkSwipeEdges(in: canvas, toward: .next, color: dividerColor)
+            for fraction in [0.5, 0.75, 0.5] {
+                try wheel(Int32((-travel * fraction - layer.affineTransform().tx).rounded()), phase: .changed)
+                guard abs(abs(layer.affineTransform().tx / travel) - fraction) < 0.01 else {
+                    throw Failure("Reach the intended swipe fraction.")
+                }
+                try checkTransfer()
+            }
+            try await Task.sleep(for: .milliseconds(120))
+            try checkTransfer()
+            document.focusContent()
+            guard canvas.incomingHeaderForCheck == nil, canvas.outgoingHeaderForCheck == nil,
+                  !tests.header.showsFocus, !header.showsFocus, try !redLight(tests) else {
+                throw Failure("Follow focus leaving during a held swipe.")
+            }
+            guard window.makeFirstResponder(terminal) else { throw Failure("Restore terminal focus.") }
+            try checkTransfer()
         }
         try wheel(phase: .cancelled)
         try await settle()
@@ -249,7 +265,9 @@ enum PanelSpaceSwipeCheck {
         try wheel(phase: .ended)
         if !reduceMotion, panel.snapshot().selectedSpace != ids[0] { throw Failure("Keep selection until the handoff.") }
         if !reduceMotion {
-            guard try redLight(tests), let incoming = canvas.swipeDestinationOffsetForCheck,
+            guard let incoming = canvas.swipeDestinationOffsetForCheck,
+                  let fade = canvas.incomingHeaderForCheck?.animation(forKey: "focus") as? CABasicAnimation,
+                  fade.duration == layer.animation(forKey: "spaceSwipe")?.duration,
                   (layer.animation(forKey: "spaceSwipe") as? CABasicAnimation)?.toValue as? CGFloat == -incoming else {
                 throw Failure("Settle with the staged layout exactly filling the panel.")
             }
@@ -333,7 +351,8 @@ enum PanelSpaceSwipeCheck {
         document.focusContent()
         try wheel(150, phase: .began)
         if !reduceMotion {
-            guard !tests.header.showsFocus, !tests.header.isFocused else { throw Failure("Keep the incoming frame inactive while the editor has focus.") }
+            guard canvas.incomingHeaderForCheck == nil, canvas.outgoingHeaderForCheck == nil,
+                  !tests.header.showsFocus, !tests.header.isFocused else { throw Failure("Keep the incoming frame inactive while the editor has focus.") }
             try checkSwipeEdges(in: canvas, toward: .previous, color: dividerColor)
         }
         try wheel(phase: .ended)

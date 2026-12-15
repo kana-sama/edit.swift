@@ -39,6 +39,58 @@ final class PanelFrameHeader: NSView, PanelFocusRingHost, NSDraggingSource, NSMe
         return { [weak self] in self?.focusHolds -= 1 }
     }
 
+    // Keep the real controls and their keyboard ring in place during a slide.
+    var presentingFocusImages = false {
+        didSet {
+            for control in subviews { control.alphaValue = presentingFocusImages ? 0 : 1 }
+            needsDisplay = true
+        }
+    }
+
+    // A second gesture can immediately follow a slide or an expansion.
+    // Reuse the two endpoint drawings while the visible controls match.
+    private struct Drawing: Equatable {
+        let size: CGSize
+        let scale: CGFloat
+        let active: Bool
+        let kind: PanelFrameKind
+        let title: String
+        let canExpand, expanded, pinned, pinEnabled, rerunEnabled: Bool
+    }
+    private var cachedDrawing: (key: Drawing, neutral: CGImage, focused: CGImage)?
+
+    private var activeWindow: Bool {
+        (window as? EditorDocumentWindow)?.showsPanelControlFocus ?? (window?.isKeyWindow == true)
+    }
+
+    func focusImages(in root: NSView) -> PanelHeaderFade.Images? {
+        layoutSubtreeIfNeeded()
+        // Leave the one-point top divider to the moving space's outline.
+        let area = bounds.insetBy(dx: 0, dy: 2)
+        let rect = root.convert(area, from: self)
+        let key = Drawing(size: bounds.size, scale: window?.backingScaleFactor ?? 1, active: activeWindow,
+                          kind: kind, title: title.stringValue, canExpand: canExpand, expanded: expanded,
+                          pinned: commandPin.state == .on, pinEnabled: commandPin.isEnabled, rerunEnabled: rerun.isEnabled)
+        let reusable = !hovered && !showsSplits && !title.isHidden
+        if reusable, let cachedDrawing, cachedDrawing.key == key {
+            return .init(rect: rect, neutral: cachedDrawing.neutral, focused: cachedDrawing.focused)
+        }
+        // Only a shallow chooser places a separate control over the header.
+        let host = title.isHidden && kind == .empty ? root : self
+        let region = host === self ? area : rect
+        let previous = previewFocus
+        defer { previewFocus = previous }
+        func image(_ focused: Bool) -> CGImage? {
+            previewFocus = focused
+            guard !region.isEmpty, let bitmap = host.bitmapImageRepForCachingDisplay(in: region) else { return nil }
+            host.cacheDisplay(in: region, to: bitmap)
+            return bitmap.cgImage
+        }
+        guard let neutral = image(false), let focused = image(true) else { return nil }
+        if reusable { cachedDrawing = (key, neutral, focused) }
+        return .init(rect: rect, neutral: neutral, focused: focused)
+    }
+
     private func updateFocusAppearance() {
         let focused = previewFocus ?? (isFocused || focusHolds > 0)
         guard focused != showsFocus else { return }
@@ -254,6 +306,7 @@ final class PanelFrameHeader: NSView, PanelFocusRingHost, NSDraggingSource, NSMe
 
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
+        cachedDrawing = nil
         refreshFocusRing()
     }
 
@@ -287,6 +340,7 @@ final class PanelFrameHeader: NSView, PanelFocusRingHost, NSDraggingSource, NSMe
     @objc private func toggleCommandRestoration() { (owner?.body as? TerminalPane)?.toggleCommandRestoration() }
 
     override func draw(_ dirtyRect: NSRect) {
+        guard !presentingFocusImages else { return }
         if showsFocus {
             let dark = effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
             NSColor.controlAccentColor.withAlphaComponent(dark ? 0.19 : 0.14).setFill()
@@ -320,8 +374,7 @@ final class PanelFrameHeader: NSView, PanelFocusRingHost, NSDraggingSource, NSMe
         override func draw(_ dirtyRect: NSRect) {
             guard let header = superview as? PanelFrameHeader else { return }
             let isClose = self === header.close
-            let active = (window as? EditorDocumentWindow)?.showsPanelControlFocus ?? (window?.isKeyWindow == true)
-            let colored = isEnabled && header.showsFocus && active
+            let colored = isEnabled && header.showsFocus && header.activeWindow
             let tint: NSColor = colored ? (isClose ? .systemRed : .systemGreen) : .labelColor
             let hover = header.overLights && isEnabled
             let circle = NSBezierPath(ovalIn: NSRect(x: bounds.midX - 6.25, y: bounds.midY - 6.25, width: 12.5, height: 12.5))

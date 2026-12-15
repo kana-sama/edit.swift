@@ -222,6 +222,38 @@ enum PanelFramePresentationCheck {
         return color
     }
 
+    static func checkLights(_ layer: CALayer?, header: PanelFrameHeader, amount: CGFloat) throws {
+        header.window?.displayIfNeeded()
+        guard let layer, let host = layer.superlayer, let image = layer.contents else {
+            throw Failure("Find the moving header at \(amount).")
+        }
+        // Render the moving header together with its backdrop. Reading
+        // layer.contents alone misses a duplicate header under the blend.
+        let rect = layer.frame
+        let pixels = image as! CGImage
+        guard let surface = CGContext(data: nil, width: pixels.width, height: pixels.height, bitsPerComponent: 8, bytesPerRow: 0,
+                                      space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else {
+            throw Failure("Create a surface for the moving header.")
+        }
+        surface.scaleBy(x: CGFloat(pixels.width) / rect.width, y: CGFloat(pixels.height) / rect.height)
+        surface.translateBy(x: -rect.minX, y: -rect.minY)
+        host.render(in: surface)
+        guard let result = surface.makeImage() else { throw Failure("Composite the moving header.") }
+        let bitmap = NSBitmapImageRep(cgImage: result)
+        for id in ["Edit.Panel.FrameClose", "Edit.Panel.FrameExpand"] {
+            guard let light = PanelSessionCheck.find(id, in: header) as? NSButton, !light.isHidden else { continue }
+            let x = Int(light.frame.midX / header.bounds.width * CGFloat(bitmap.pixelsWide))
+            let color = bitmap.colorAt(x: x, y: bitmap.pixelsHigh / 2)?.usingColorSpace(.deviceRGB)
+            let focus = light.isEnabled ? amount : 0
+            let expected = 0.19 + focus * 0.81 + (light.isEnabled ? 0 : amount * 0.14)
+            guard let color, abs(color.alphaComponent - expected) < 0.06,
+                  focus < 0.4 || (id.hasSuffix("Close") ? color.redComponent > color.greenComponent + 0.15
+                                                         : color.greenComponent > color.redComponent + 0.15) else {
+                throw Failure("Blend \(id) at \(amount), got \(String(describing: color)), expected alpha \(expected).")
+            }
+        }
+    }
+
     static func distance(_ a: NSColor, _ b: NSColor) -> CGFloat {
         abs(a.redComponent - b.redComponent) + abs(a.greenComponent - b.greenComponent) +
             abs(a.blueComponent - b.blueComponent) + abs(a.alphaComponent - b.alphaComponent)

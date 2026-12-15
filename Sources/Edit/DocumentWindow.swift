@@ -590,7 +590,7 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
         window.makeFirstResponder(editor)
         window.onResponderChanged = { [weak self] responder in
             guard let self else { return }
-            terminalPanel?.updateSwipeFocus(responder)
+            terminalPanel?.updateTransitionFocus(responder)
             guard bufferFind != nil, sidebar.searchContains(responder) else { return }
             endBufferFind()
         }
