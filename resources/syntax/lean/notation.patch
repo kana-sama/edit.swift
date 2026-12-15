@@ -1,0 +1,33 @@
+--- a/grammar.js
++++ b/grammar.js
+@@ -245,16 +245,24 @@
+         'local',
+         seq('scoped', '[', field('namespace', $.identifier), ']'),
+       )),
+-      choice('infix', 'infixl', 'infixr', 'prefix', 'postfix', 'notation'),
+-      optional(seq(
+-        token.immediate(':'),
+-        field('prec', choice($.num_lit, $.identifier)),
+-      )),
+-      field('op', $.str_lit),
++      choice(
++        seq(
++          'notation', optional($._notation_prec), repeat($._named_attr),
++          repeat1(choice(field('op', $.str_lit), $.identifier, $.prec_annotated)),
++        ),
++        seq(
++          choice('infix', 'infixl', 'infixr', 'prefix', 'postfix'),
++          optional($._notation_prec), field('op', $.str_lit),
++        ),
++      ),
+       '=>',
+       field('target', $._term),
+     ),
+ 
++    _notation_prec: $ => seq(
++      token.immediate(':'),
++      field('prec', choice($.num_lit, $.identifier)),
++    ),
+ 
+     /* `macro_rules | pat => body | …` — declares Lean macro rewrite
+        rules. Body is a match-alt list. The optional kind annotation

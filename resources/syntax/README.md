@@ -36,6 +36,8 @@ JavaScript and JSX use the TSX grammar. Queries start from the grammar distribut
 
 The build applies [local grammar patches](patches/) after extracting the archive. The Lean patch exposes the grammar’s literal text token inside interpolated strings. Its color and bracket exclusions stop at embedded Lean expressions. The Ruby scanner retains an unterminated ordinary or percent string's body at EOF so the parser can report a missing delimiter and keep the literal as a syntax node.
 
+The Lean parser in the archive includes [the notation patch](lean/notation.patch) for declarations with multiple quoted symbols and arguments. To regenerate it, apply the patch to the pinned tree-sitter-lean checkout, run `tree-sitter generate --abi 15` with CLI 0.25.10, and replace `lean/src/parser.c` in the archive.
+
 The Makefile parser includes [the Make grammar patch](makefile/grammar.patch) for Unicode names, comments in assignments, the order-only automatic variable, and shell injection across continued recipe lines. To regenerate it, apply the patch to tree-sitter-make 1.1.1, run `tree-sitter generate --abi 14` with CLI 0.25.10, and copy `src/parser.c` and `src/tree_sitter/parser.h` into `make/` in the archive, preserving their paths.
 
 The Odin parser and scanner in the archive already include [the quote recovery source patch](odin/quote-recovery.patch). To regenerate them, apply that patch at the root of the pinned upstream checkout and run `tree-sitter generate --abi 15` with Tree-sitter CLI 0.25.10. Copy `src/parser.c`, `src/scanner.c`, and `src/tree_sitter/parser.h` into the corresponding archive paths.
