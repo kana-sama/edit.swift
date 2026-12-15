@@ -10,7 +10,7 @@ if [[ "${1:-}" == compile ]]; then
     source_path="$6"
     object_path="$stage/objects/${source_path//\//_}.o"
     tuning=(-O0)
-    if [[ "$source_path" == "runtime/src/lib.c" || "$source_path" == *"/src/scanner.c" ]]; then
+    if [[ "$source_path" == "runtime/src/lib.c" || "$source_path" == *"/src/scanner.c" || "$source_path" == "lean/src/parser.c" ]]; then
         tuning=(-O2)
     fi
     "$clang" -target "$target" -isysroot "$sdk" -fvisibility=hidden -std=c11 -D_DARWIN_C_SOURCE \

@@ -250,7 +250,7 @@ enum SyntaxCheck {
             Fixture(filename: "Interpolation.lean", language: .lean, prefix: "def message (n : Nat) := s!\"", initial: "café",
                     suffix: " {n + 3}\"\n", typed: ["s", "!"], color: .string, comment: nil, nearbyToken: ("3", .number)),
             Fixture(filename: "Notation.lean", language: .lean, prefix: "notation:20 \"⋆⊩[\" ℳ \"", initial: "]",
-                    suffix: " \" A:21 => valid ℳ A\n-- Proof\ntheorem soundness : True := by trivial\n",
+                    suffix: " \" A:21 => valid ℳ A\n\n-- Proof\ntheorem soundness : True := by trivial",
                     typed: ["!"], color: .string, comment: nil, nearbyToken: ("soundness", .function)),
             Fixture(filename: "Function.lua", language: .lua, prefix: "local function ", initial: "greet",
                     suffix: "() return 1 end\n", typed: ["_", "x"], color: .function, comment: ("-- ", 15)),

@@ -11,8 +11,11 @@ module.exports = grammar({
   externals: $ => [$.block_comment, $.raw_string, $.interpolation_prefix],
 
   rules: {
-    // A complete line can be reused after edits elsewhere, even with unknown notation.
-    source_file: $ => seq(repeat(choice($.line, '\n')), optional($._content)),
+    // Split off the first line instead of using repeat1 for faster subtree reuse.
+    // Blank lines end blocks. The last block may end mid-line.
+    source_file: $ => seq(repeat(choice($.block, '\n')), optional($._tail)),
+    block: $ => seq($.line, repeat($.line), '\n'),
+    _tail: $ => choice($._content, seq($.line, repeat($.line), optional($._content))),
     line: $ => seq($._content, '\n'),
     _content: $ => seq($._item, repeat($._item)),
     _item: $ => choice($._token, '{', '}'),
