@@ -100,7 +100,11 @@ enum PanelSpaceSwipeCheck {
             }
             try wheel(delta / 2, phase: .changed)
             let second = layer.affineTransform().tx
-            try await Task.sleep(for: .milliseconds(500))
+            try await Task.sleep(for: .milliseconds(90))
+            guard let indicator = pull.layer, CATransform3DIsIdentity((indicator.presentation() ?? indicator).transform) else {
+                throw Failure("Keep the indicator steady as the progress ring fills.")
+            }
+            try await Task.sleep(for: .milliseconds(410))
             guard unchanged(), pull.armed, pull.superview === canvas, canvas.stagedSwipeID == nil,
                   layer.affineTransform().tx == second,
                   reduceMotion || (second * CGFloat(delta) > 0 && abs(second) > first && abs(second) < first * 2)

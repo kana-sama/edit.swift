@@ -22,7 +22,6 @@ final class PanelSpacePull: NSView {
         let t = abs(distance) / threshold
         let reach = min(113, area.width * 0.29, threshold * 0.79)
         let gap = reach * (t <= 1 ? t * (1.3 - 0.3 * t) : 1 + 0.35 * (1 - exp(-2 * (t - 1))))
-        let wasArmed = armed
         progress = min(1, t)
         reduced = reduceMotion
         let width = reduced ? min(96, area.width) : gap
@@ -31,15 +30,6 @@ final class PanelSpacePull: NSView {
                        width: width, height: height)
         alphaValue = smooth((gap - 15) / 34)
         needsDisplay = true
-        if !reduced, armed != wasArmed {
-            layer?.removeAnimation(forKey: "ready")
-            if armed {
-                let pop = CAKeyframeAnimation(keyPath: "transform.scale")
-                pop.values = [1, 1.09, 1]
-                pop.duration = 0.18
-                layer?.add(pop, forKey: "ready")
-            }
-        }
         return gap
     }
 
@@ -57,7 +47,9 @@ final class PanelSpacePull: NSView {
 
         let center = CGPoint(x: bounds.midX, y: bounds.midY + 16)
         let scale = reduced ? 1 : 0.66 + 0.34 * smooth(progress)
-        let radius = 21 * scale
+        // The stroke and the filled disk share the same outer edge.
+        let lineWidth: CGFloat = 2.3
+        let radius = 21 * scale - (armed ? 0 : lineWidth / 2)
         let disk = NSBezierPath(ovalIn: CGRect(x: center.x - radius, y: center.y - radius,
                                                width: 2 * radius, height: 2 * radius))
         if armed {
@@ -65,7 +57,7 @@ final class PanelSpacePull: NSView {
             disk.fill()
         } else {
             NSColor.labelColor.withAlphaComponent(0.15).setStroke()
-            disk.lineWidth = 2.3
+            disk.lineWidth = lineWidth
             disk.stroke()
             let arc = NSBezierPath()
             arc.lineWidth = disk.lineWidth
