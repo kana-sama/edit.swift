@@ -77,6 +77,8 @@ final class PanelSpaceStrip: NSView {
     var onSelect: ((UUID, PanelSpaceInput) -> Void)?
     private var spaces: [Space] = []
     private var selected: UUID?
+    private var insertion: Space?
+    private let fadingOutline = CALayer()
     private var buttons: [UUID: Button] = [:]
     private var cells: [UUID: CALayer] = [:]
     private let outline = CALayer()
@@ -163,6 +165,8 @@ final class PanelSpaceStrip: NSView {
 
     override func layout() {
         super.layout()
+        let spaces = insertion.map { self.spaces + [$0] } ?? self.spaces
+        let selected = insertion?.id ?? self.selected
         let count = spaces.isEmpty ? 0 : min(spaces.count + 1, Int(bounds.width / 34))
         let diagrams = max(0, count - 1)
         let index = spaces.firstIndex { $0.id == selected } ?? spaces.count
@@ -192,7 +196,20 @@ final class PanelSpaceStrip: NSView {
             button.toolTip = name
             let current = space.id == selected
             button.state = current ? .on : .off
-            place(button, in: NSRect(x: round(left + CGFloat(i) * width), y: 0, width: width, height: bounds.height))
+            let edge = space.id == insertion?.id ? buttons[newSpaceID]?.frame.minX : nil
+            let rect = NSRect(x: round(left + CGFloat(i) * width), y: 0, width: width, height: bounds.height)
+            place(button, in: rect, openingAt: edge)
+            if insertion != nil, duration > 0, button.id == self.selected {
+                fadingOutline.frame = button.bounds.insetBy(dx: 5, dy: 3)
+                fadingOutline.cornerRadius = outline.cornerRadius
+                fadingOutline.borderWidth = outline.borderWidth
+                fadingOutline.borderColor = outline.borderColor
+                fadingOutline.opacity = 0
+                button.layer?.addSublayer(fadingOutline)
+                let fade = CABasicAnimation(keyPath: "opacity")
+                fade.fromValue = 1
+                animate(fade, on: fadingOutline)
+            }
             let area = button.frame.insetBy(dx: 7, dy: 5)
             for (id, rect) in space.frames {
                 shown.insert(id)
@@ -207,6 +224,7 @@ final class PanelSpaceStrip: NSView {
                 let region = rect.applying(CGAffineTransform(translationX: area.minX, y: area.minY)
                     .scaledBy(x: area.width, y: area.height))
                 place(tile, in: region.insetBy(dx: min(0.75, region.width / 4), dy: min(0.75, region.height / 4)))
+                if let edge, duration > 0 { unfold(tile, from: edge) }
             }
         }
         for (id, button) in buttons where !visible.contains(where: { $0.id == id }) {
@@ -225,19 +243,24 @@ final class PanelSpaceStrip: NSView {
         return (inactive.blended(withFraction: selection, of: active) ?? inactive).cgColor
     }
 
-    private func place(_ button: Button, in rect: CGRect) {
+    private func place(_ button: Button, in rect: CGRect, openingAt edge: CGFloat?) {
         let previous = button.frame.insetBy(dx: 5, dy: 3)
         button.frame = rect
         let border = rect.insetBy(dx: 5, dy: 3)
         // Start on the surviving space, even when the old selection was removed.
-        if button.id == selected { place(outline, in: border, from: previous) }
+        if button.state == .on { place(outline, in: border, from: previous) }
         guard duration > 0, previous != border, let layer = button.layer else { return }
+        if let edge {
+            unfold(layer, from: edge)
+            unfold(outline, from: edge)
+            return
+        }
         if previous.isEmpty {
             // Let neighboring diagrams make room before revealing an inserted border.
             let reveal = CAKeyframeAnimation(keyPath: "opacity")
             reveal.values = [0, 0, 1]
             animate(reveal, on: layer)
-            if button.id == selected { animate(reveal, on: outline) }
+            if button.state == .on { animate(reveal, on: outline) }
             return
         }
         // AppKit draws at the final width. Transform the drawing around the
@@ -247,6 +270,16 @@ final class PanelSpaceStrip: NSView {
         let move = CABasicAnimation(keyPath: "transform")
         move.fromValue = CATransform3DScale(CATransform3DMakeTranslation(x, 0, 0), scale, 1, 1)
         animate(move, on: layer)
+    }
+
+    private func unfold(_ layer: CALayer, from edge: CGFloat) {
+        let move = CABasicAnimation(keyPath: "transform")
+        move.fromValue = CATransform3DScale(CATransform3DMakeTranslation(edge - layer.position.x, 0, 0), 0.001, 1, 1)
+        let fade = CABasicAnimation(keyPath: "opacity")
+        fade.fromValue = 0
+        let change = CAAnimationGroup()
+        change.animations = [move, fade]
+        animate(change, on: layer)
     }
 
     private func place(_ layer: CALayer, in rect: CGRect, from initial: CGRect? = nil) {
@@ -269,12 +302,29 @@ final class PanelSpaceStrip: NSView {
     }
 
     func finishMotion() {
+        fadingOutline.removeFromSuperlayer()
         outline.removeAnimation(forKey: "layout")
         for button in buttons.values { button.layer?.removeAnimation(forKey: "layout") }
         for cell in cells.values { cell.removeAnimation(forKey: "layout") }
     }
 
-    func track(_ id: UUID?, progress: CGFloat, timing: CABasicAnimation? = nil) {
+    func track(_ id: UUID?, progress: CGFloat, timing: CABasicAnimation? = nil, insertion: Space? = nil) {
+        if let insertion, let timing {
+            // Lay out the incoming space alongside the live slide. The plus
+            // keeps its own identity and never becomes the selection target.
+            fadingOutline.removeFromSuperlayer()
+            self.insertion = progress > 0 ? insertion : nil
+            duration = timing.duration
+            needsLayout = true
+            layoutSubtreeIfNeeded()
+            tint(id, progress: progress, timing: timing)
+            return
+        }
+        if id == nil, self.insertion != nil {
+            self.insertion = nil
+            finishMotion()
+            needsLayout = true
+        }
         let offset = id.flatMap { buttons[$0] }.map { $0.frame.midX - outline.position.x } ?? 0
         let start = outline.animation(forKey: "slide") == nil ? outline.affineTransform().tx
             : outline.presentation()?.affineTransform().tx ?? outline.affineTransform().tx
@@ -285,6 +335,10 @@ final class PanelSpaceStrip: NSView {
             slide.toValue = offset * progress
             outline.add(slide, forKey: "slide")
         }
+        tint(id, progress: progress, timing: timing)
+    }
+
+    private func tint(_ id: UUID?, progress: CGFloat, timing: CABasicAnimation?) {
         effectiveAppearance.performAsCurrentDrawingAppearance {
             for space in spaces where buttons[space.id] != nil {
                 let amount = space.id == selected ? 1 - progress : (space.id == id ? progress : 0)

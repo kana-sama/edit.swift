@@ -560,10 +560,11 @@ final class TerminalPanel: NSObject {
 
     private func chooseSpace(_ id: UUID, from input: PanelSpaceInput) {
         guard visible, view.window?.attachedSheet == nil else { return }
-        if input == .pointer && canvas.redirectSlide(to: id) { return }
+        let creating = id == spaceStrip.newSpaceID
+        let destinationID = creating && frameDrag == nil ? newSpace.id : id
+        if input == .pointer && canvas.redirectSlide(to: destinationID) { return }
         canvas.cancelSwipe()
         canvas.finishPendingMount()
-        let creating = id == spaceStrip.newSpaceID
         guard let target = creating ? newSpace : spaces.first(where: { $0.id == id }) else { return }
         if canvas.overview != nil {
             canvas.close(to: creating ? nil : id, from: .keyboard, focus: { self.focus(target.last, from: input) }) {
@@ -582,7 +583,7 @@ final class TerminalPanel: NSObject {
     }
 
     private func diagramID(_ space: TerminalSpace) -> UUID {
-        space === nextEmptySpace ? spaceStrip.newSpaceID : space.id
+        frameDrag != nil && space === nextEmptySpace ? spaceStrip.newSpaceID : space.id
     }
 
     private func swipeDestination(from source: TerminalSpace, to space: TerminalSpace,
@@ -590,6 +591,7 @@ final class TerminalPanel: NSObject {
         guard space.root.superview == nil else { return nil }
         let count = spaces.count + (space === nextEmptySpace || source === nextEmptySpace ? 1 : 0)
         return .init(id: diagramID(space), layout: space.root, spaceCount: count, focusHeader: space.last.header,
+                     insertion: frameDrag == nil && space === nextEmptySpace ? space.diagram : nil,
                      isFrameDrag: frameDrag != nil) { [weak self, weak source, weak space] in
             guard let self, let space, displayedSpace === source,
                   space === nextEmptySpace || spaces.contains(where: { $0 === space }) else { return }
@@ -678,12 +680,7 @@ final class TerminalPanel: NSObject {
 
     fileprivate func updateSpaceStrip(duration: TimeInterval = 0) {
         guard !changingFrames else { return }
-        let diagrams = spaces.map { space in
-            var frames: [UUID: CGRect] = [:]
-            space.root.mapFrames(in: CGRect(x: 0, y: 0, width: 1, height: 1), into: &frames)
-            return PanelSpaceStrip.Space(id: space.id, focus: space.last.id, frames: frames)
-        }
-        spaceStrip.update(diagrams, selected: displayedID, duration: duration)
+        spaceStrip.update(spaces.map(\.diagram), selected: displayedID, duration: duration)
     }
 
     private func refreshOverview() {
@@ -1453,6 +1450,12 @@ private final class TerminalSpace {
     var lastTerminal: UUID?
     var expansion: FrameExpansion?
     var frames: [PanelFrame] { root.frames }
+
+    var diagram: PanelSpaceStrip.Space {
+        var rects: [UUID: CGRect] = [:]
+        root.mapFrames(in: CGRect(x: 0, y: 0, width: 1, height: 1), into: &rects)
+        return .init(id: id, focus: last.id, frames: rects)
+    }
 
     var leanFrame: PanelFrame? { frames.first { $0.kind == .leanInfoview } }
 

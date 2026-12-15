@@ -559,14 +559,43 @@ enum PanelSessionCheck {
             }
             let point = plus.convert(NSPoint(x: plus.bounds.midX, y: plus.bounds.midY), to: nil)
             guard window.contentView?.superview?.hitTest(point) === plus else { throw Failure("Hit the plus tile.") }
+            let plusX = plus.frame.midX
+            let before = panel.snapshot(.layout)
             try TerminalCheck.click(at: point, in: window)
-            guard !animated || canvas.stagedSwipeID == strip.newSpaceID && (canvas.swipeDestinationOffsetForCheck ?? 0) > 0
-            else { throw Failure("Slide the new space in from the right.") }
-            try await settle()
+            let staged = canvas.stagedSwipeID
+            guard let incoming = strip.subviews.first(where: { $0.toolTip == "Space \(count)" }) as? NSButton,
+                  incoming.state == .on, (plus as? NSButton)?.state == .off, plus.frame.minX == incoming.frame.maxX,
+                  !animated || (staged != nil && staged != strip.newSpaceID && (canvas.swipeDestinationOffsetForCheck ?? 0) > 0
+                                && panel.snapshot(.layout) == before) else {
+                throw Failure("Stage the actual new diagram before committing the space, keeping the plus separate.")
+            }
+            var opening = false
+            try await settle {
+                guard let add = plus.layer?.presentation()?.frame, add.midX > plusX + 1, add.midX < plus.frame.midX - 1,
+                      let new = incoming.layer?.presentation()?.frame, let layers = strip.layer?.presentation()?.sublayers,
+                      let active = layers.first(where: { $0.zPosition == 2 })?.frame else { return }
+                opening = true
+                guard new.width < incoming.frame.width, abs(active.midX - new.midX) < 0.5, active.maxX < add.minX else {
+                    throw Failure("Unfold the new diagram with its outline while the plus moves to the right.")
+                }
+            }
             let saved = panel.snapshot(.layout)
-            guard saved.spaces.count == count, saved.selectedSpace == saved.spaces.last?.id,
+            guard !animated || (opening && saved.selectedSpace == staged), incoming.superview === strip, plus.superview === strip,
+                  saved.spaces.count == count, saved.selectedSpace == saved.spaces.last?.id,
                   let chooser = window.focusedPanelFrame, chooser.kind == .empty, chooser.id == saved.spaces.last?.lastPane
             else { throw Failure("Append and focus a fresh empty space even when the previous one is empty.") }
+        }
+        if animated {
+            let before = panel.snapshot(.layout)
+            let originalPlus = plus.frame
+            let point = plus.convert(NSPoint(x: plus.bounds.midX, y: plus.bounds.midY), to: nil)
+            try TerminalCheck.click(at: point, in: window)
+            try clickSpace(3)
+            try await settle()
+            guard panel.snapshot(.layout) == before, plus.frame == originalPlus,
+                  !strip.subviews.contains(where: { $0.toolTip == "Space 4" }) else {
+                throw Failure("Reverse creation without saving a space or leaving a temporary diagram in the header.")
+            }
         }
     }
 

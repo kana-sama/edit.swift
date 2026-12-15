@@ -12,7 +12,7 @@ Keep a row of space buttons centered between All spaces and the pinned inspector
 
 Clicking a diagram slides to that space at full scale. The next space enters from the right and the previous one from the left. Use the same live layouts, glass gap, dividers and focus rules as a swipe. Move the outline with the slide, including a partial swipe or cancellation. Selecting a diagram from the overview goes directly to the live layout. Keyboard actions and Reduce Motion settle immediately.
 
-Reserve the rightmost position in the row for an outlined **New Space** tile with a centered plus sign, the same size as a diagram. Clicking it appends a space, slides to it and focuses its empty chooser, even if another space is empty. Keep the plus available after creation. Swipes stop at the last actual space.
+Reserve the rightmost position in the row for an outlined **New Space** tile with a centered plus sign, the same size as a diagram. Clicking it appends a space, slides to it and focuses its empty chooser, even if another space is empty. During the slide, move the plus aside and unfold the new diagram in the gap before it. Transfer the accent between diagrams, keeping each outline attached to its contents. Keep the plus separate and keep the same new diagram when the slide finishes. Reversing the slide discards the proposed space. Swipes stop at the last actual space.
 
 ## Arranging a space
 

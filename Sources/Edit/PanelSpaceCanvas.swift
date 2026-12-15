@@ -90,6 +90,7 @@ final class PanelSpaceCanvas: NSView {
         let layout: NSView
         let spaceCount: Int
         let focusHeader: PanelFrameHeader
+        let insertion: PanelSpaceStrip.Space?
         let isFrameDrag: Bool
         let select: () -> Void
     }
@@ -736,7 +737,7 @@ final class PanelSpaceCanvas: NSView {
         }
         layer.setAffineTransform(.init(translationX: target, y: 0))
         layer.add(animation, forKey: "spaceSwipe")
-        spaceStrip?.track(stagedSwipeID, progress: lands ? 1 : 0, timing: animation)
+        spaceStrip?.track(stagedSwipeID, progress: lands ? 1 : 0, timing: animation, insertion: swipe.destination?.insertion)
         CATransaction.commit()
     }
 
