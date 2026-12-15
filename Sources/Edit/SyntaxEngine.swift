@@ -4,9 +4,11 @@ import Foundation
 
 enum SyntaxColor: Sendable, Hashable, CaseIterable {
     case plain, keyword, proofPlaceholder, control, type, function, string, number, comment, property, markup, attribute
+    case bracket1, bracket2, bracket3, unexpectedBracket
 
     fileprivate var priority: Int {
         switch self {
+        case .bracket1, .bracket2, .bracket3, .unexpectedBracket: 4
         case .plain: 0
         case .property, .attribute, .function, .control: 3
         case .comment, .markup, .type: 2
@@ -68,6 +70,7 @@ struct SyntaxSpan: Sendable {
 struct SyntaxSnapshot: Sendable {
     let language: SyntaxLanguage
     let analysis: SyntaxAnalysis
+    var bracketIndex: BracketMatching? = nil
     let coversDocument: Bool
     var tree: SyntaxEngine.Tree? = nil
     var coveredRange: NSRange? = nil
@@ -455,6 +458,8 @@ enum SyntaxEngine {
                   let spans = tree.highlights(in: NSRange(location: 0, length: tree.length)),
                   let brackets = tree.bracketContext() else { return nil }
             return SyntaxSnapshot(language: language, analysis: SyntaxAnalysis(spans: spans, brackets: brackets),
+                                  bracketIndex: BracketMatching(text: text, language: language, context: brackets,
+                                                                colorization: .document),
                                   coversDocument: true, tree: tree)
         }
         let lines = String(decoding: prefix, as: UTF16.self) as NSString
@@ -473,9 +478,14 @@ enum SyntaxEngine {
             end = next
         }
 
-        guard let prefixTree = Tree(source: lines.substring(to: end), language: language, previous: nil),
-              let spans = prefixTree.highlights(in: NSRange(location: 0, length: prefixTree.length)) else { return nil }
-        return SyntaxSnapshot(language: language, analysis: SyntaxAnalysis(spans: spans, brackets: .empty),
+        let source = lines.substring(to: end)
+        guard let prefixTree = Tree(source: source, language: language, previous: nil),
+              let spans = prefixTree.highlights(in: NSRange(location: 0, length: prefixTree.length)),
+              let brackets = prefixTree.bracketContext() else { return nil }
+        let index = units.count <= BracketMatching.colorizationLimit
+            ? BracketMatching(text: source, language: language, context: brackets, colorization: .prefix) : nil
+        return SyntaxSnapshot(language: language, analysis: SyntaxAnalysis(spans: spans, brackets: brackets),
+                              bracketIndex: index,
                               coversDocument: false, coveredRange: NSRange(location: 0, length: end))
     }
 

@@ -2428,7 +2428,6 @@ final class DocumentWindow: NSObject, NSWindowDelegate {
         let language = resolvedSyntaxLanguage
         refreshMarkdown(immediate: immediate)
         editor.syntaxLanguage = language
-        editor.bracketNavigation.setLanguage(language)
         editor.occurrenceHighlighting.update(language: language)
         if language == .plainText {
             syntaxHighlighting?.cancel()

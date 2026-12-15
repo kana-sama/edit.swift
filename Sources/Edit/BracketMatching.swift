@@ -1,6 +1,9 @@
 import Foundation
 
 struct BracketMatching: Sendable {
+    enum Colorization { case none, prefix, document }
+    static let colorizationLimit = 5_000_000
+
     struct Pair: Equatable, Sendable {
         let opening: NSRange
         let closing: NSRange
@@ -75,7 +78,17 @@ struct BracketMatching: Sendable {
     private struct LanguageRun: Sendable {
         let end: Int
         let region: Int
+        let language: SyntaxLanguage
         let delimiters: [UInt16: [Delimiter]]
+
+        func colorizes(_ delimiter: Delimiter) -> Bool {
+            switch language {
+            case .plainText, .markdown, .html: false
+            // TypeScript matches template substitutions but omits them from colorizedBracketPairs.
+            case .typescript, .tsx: delimiter.units.count == 1
+            default: true
+            }
+        }
     }
 
     private struct Block: Sendable {
@@ -124,26 +137,41 @@ struct BracketMatching: Sendable {
     private let blocks: [Block]
     private let languageRuns: [LanguageRun]
     private let masks: [NSRange]?
+    let colors: [SyntaxSpan]
 
     init(
-        text: String, language: SyntaxLanguage, ignoredRanges: [NSRange]?, scope: [NSRange]? = nil,
-        embeddedLanguages: [(range: NSRange, language: SyntaxLanguage)] = []
+        text: String, language: SyntaxLanguage, context: BracketSyntax.Context?,
+        scope: [NSRange]? = nil, colorization: Colorization = .none
     ) {
         let units = Array(text.utf16)
-        let masks = ignoredRanges.map { Self.mergeMasks($0, length: units.count) }
+        let masks = context.map { Self.mergeMasks($0.ignoredRanges, length: units.count) }
         self.masks = masks
-        let ranges = scope ?? [NSRange(location: 0, length: units.count)]
-        let runs = Self.languageRuns(in: units.count, host: language, embedded: embeddedLanguages)
+        let document = NSRange(location: 0, length: units.count)
+        let runs = Self.languageRuns(in: units.count, host: language, embedded: context?.embeddedLanguages ?? [])
         languageRuns = runs
         var blocks: [Block] = []
+        var colors: [SyntaxSpan] = []
         var maskIndex = 0
         var languageIndex = 0
-        for range in ranges where Self.isValid(range, length: units.count) {
-            if Task.isCancelled { break }
-            blocks.append(Self.scan(units, in: range, masks: masks ?? [], maskIndex: &maskIndex,
-                                    runs: runs, languageIndex: &languageIndex))
+        let canColor = masks != nil && language != .plainText && units.count <= Self.colorizationLimit
+        // Focus restricts navigation to editable blocks. Colors still use the entire document's depth.
+        if scope == nil || (canColor && colorization != .none) {
+            let full = Self.scan(units, in: document, masks: masks ?? [], maskIndex: &maskIndex,
+                                 runs: runs, languageIndex: &languageIndex,
+                                 colorization: canColor ? colorization : .none, colors: &colors)
+            if scope == nil { blocks.append(full) }
+        }
+        if let scope {
+            maskIndex = 0
+            languageIndex = 0
+            for range in scope where Self.isValid(range, length: units.count) {
+                if Task.isCancelled { break }
+                blocks.append(Self.scan(units, in: range, masks: masks ?? [], maskIndex: &maskIndex,
+                                        runs: runs, languageIndex: &languageIndex, colorization: .none, colors: &colors))
+            }
         }
         self.blocks = blocks
+        self.colors = colors
     }
 
     func hasUnmatchedCloser(for opening: UInt16, at position: Int) -> Bool {
@@ -235,12 +263,14 @@ struct BracketMatching: Sendable {
 
     private static func scan(
         _ units: [UInt16], in range: NSRange, masks: [NSRange], maskIndex: inout Int,
-        runs: [LanguageRun], languageIndex: inout Int
+        runs: [LanguageRun], languageIndex: inout Int, colorization: Colorization, colors: inout [SyntaxSpan]
     ) -> Block {
         var tokens: [Token] = []
         var lastUnmatchedCloser: [OpeningKind: Int] = [:]
-        var openings: [(index: Int, kind: OpeningKind)] = []
+        var openings: [(index: Int, kind: OpeningKind, level: Int, paint: Int?)] = []
         var openingCounts: [OpeningKind: Int] = [:]
+        let palette: [SyntaxColor] = [.bracket1, .bracket2, .bracket3]
+        var level = 0
         var position = range.location
         var iterations = 0
         while position < range.upperBound {
@@ -267,19 +297,36 @@ struct BracketMatching: Sendable {
             position = marker.upperBound
             let kind = OpeningKind(kind: delimiter.kind, region: run.region)
             if delimiter.opens {
-                openings.append((tokens.count, kind))
+                let paint = colorization != .none && level < 200 && run.colorizes(delimiter)
+                openings.append((tokens.count, kind, level, paint ? colors.count : nil))
+                if paint {
+                    // A prefix can end inside a valid pair. Only the full index can flag a missing closer.
+                    let color = colorization == .prefix ? palette[level % palette.count] : .unexpectedBracket
+                    colors.append(SyntaxSpan(start: marker.location, end: position, color: color))
+                    level += 1
+                }
                 openingCounts[kind, default: 0] += 1
                 tokens.append(Token(range: marker, opening: kind))
             } else if openingCounts[kind, default: 0] > 0,
                       let matching = openings.lastIndex(where: { $0.kind == kind }) {
-                let opening = openings[matching].index
-                tokens[opening].partner = tokens.count
-                tokens.append(Token(range: marker, partner: opening))
+                let opening = openings[matching]
+                tokens[opening.index].partner = tokens.count
+                tokens.append(Token(range: marker, partner: opening.index))
+                level = opening.level
+                if let paint = opening.paint {
+                    let color = palette[level % palette.count]
+                    let start = tokens[opening.index].range
+                    colors[paint] = SyntaxSpan(start: start.location, end: start.upperBound, color: color)
+                    colors.append(SyntaxSpan(start: marker.location, end: position, color: color))
+                }
                 // Closing an ancestor leaves any unfinished inner openings available to Go to Bracket.
                 for item in openings[matching...] { openingCounts[item.kind, default: 0] -= 1 }
                 openings.removeLast(openings.count - matching)
             } else {
                 lastUnmatchedCloser[kind] = marker.location
+                if colorization != .none && level < 200 && run.colorizes(delimiter) {
+                    colors.append(SyntaxSpan(start: marker.location, end: position, color: .unexpectedBracket))
+                }
             }
         }
 
@@ -296,7 +343,7 @@ struct BracketMatching: Sendable {
     }
 
     private static func languageRuns(
-        in length: Int, host: SyntaxLanguage, embedded: [(range: NSRange, language: SyntaxLanguage)]
+        in length: Int, host: SyntaxLanguage, embedded: [BracketSyntax.EmbeddedLanguage]
     ) -> [LanguageRun] {
         let regions = embedded.filter { isValid($0.range, length: length) && $0.range.length > 0 }.sorted {
             $0.range.location == $1.range.location ? $0.range.length > $1.range.length : $0.range.location < $1.range.location
@@ -315,7 +362,8 @@ struct BracketMatching: Sendable {
             let end = min(region.map { regions[$0].range.upperBound } ?? length,
                           incoming < regions.count ? regions[incoming].range.location : length)
             let language = region.map { regions[$0].language } ?? host
-            runs.append(LanguageRun(end: end, region: (region ?? -1) + 1, delimiters: Delimiter.byFirstUnit(for: language)))
+            runs.append(LanguageRun(end: end, region: (region ?? -1) + 1, language: language,
+                                    delimiters: Delimiter.byFirstUnit(for: language)))
             position = end
         }
         return runs

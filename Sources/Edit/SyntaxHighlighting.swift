@@ -24,6 +24,7 @@ final class SyntaxHighlighting: NSObject, @MainActor NSTextContentStorageDelegat
     private weak var editor: EditorTextView?
     private var treeSpans: [SyntaxSpan] = []
     private var semanticSpans: [SyntaxSpan] = []
+    private var bracketSpans: [SyntaxSpan] = []
     // Ranged paint queries replace the color cache, but retain known layout styles.
     private var treeKeywords = IndexSet()
     // Font weight belongs to the laid-out paragraphs. A viewport token cache miss
@@ -329,6 +330,7 @@ final class SyntaxHighlighting: NSObject, @MainActor NSTextContentStorageDelegat
         paragraphKeywords = []
         treeSpans = []
         semanticSpans = []
+        bracketSpans = []
         clearColors()
     }
 
@@ -340,8 +342,10 @@ final class SyntaxHighlighting: NSObject, @MainActor NSTextContentStorageDelegat
         treeLanguage = snapshot.language
         syntaxCoveredRange = snapshot.tree.map { NSRange(location: 0, length: $0.length) }
         semanticSpans = []
+        bracketSpans = snapshot.bracketIndex?.colors ?? []
         displayTree(snapshot.analysis.spans, in: snapshot.coveredRange)
         if snapshot.coversDocument, let editor {
+            if let index = snapshot.bracketIndex { editor.bracketNavigation.install(index) }
             editor.syntaxAnalysis.install(snapshot.analysis, in: editor.string, language: snapshot.language, tree: snapshot.tree)
             if SyntaxEngine.supportsIncremental(snapshot.language) { refreshSyntaxViewport() }
         } else {
@@ -358,6 +362,7 @@ final class SyntaxHighlighting: NSObject, @MainActor NSTextContentStorageDelegat
             updateLayers {
                 treeSpans = []
                 semanticSpans = []
+                bracketSpans = []
                 treeKeywords = []
             }
         }
@@ -420,10 +425,16 @@ final class SyntaxHighlighting: NSObject, @MainActor NSTextContentStorageDelegat
         return removedKeywords
     }
 
+    func displayBrackets(_ spans: [SyntaxSpan]) {
+        guard !bracketSpans.isEmpty || !spans.isEmpty else { return }
+        bracketSpans = spans
+        refreshColors()
+    }
+
     private func updateLayers(in range: NSRange? = nil, _ update: () -> Void) {
         update()
         editor?.invalidateDisplayParagraphs(containing: updateKeywordWeights(in: range))
-        if hasRenderingColors || !treeSpans.isEmpty || !semanticSpans.isEmpty {
+        if hasRenderingColors || !treeSpans.isEmpty || !semanticSpans.isEmpty || !bracketSpans.isEmpty {
             refreshColors()
         }
     }
@@ -565,6 +576,7 @@ final class SyntaxHighlighting: NSObject, @MainActor NSTextContentStorageDelegat
               edit.length <= storage.length - edit.location, replacedLength >= 0 else {
             treeSpans = []
             semanticSpans = []
+            bracketSpans = []
             treeKeywords = []
             paragraphKeywords = []
             return NSRange(location: 0, length: storage.length)
@@ -595,6 +607,13 @@ final class SyntaxHighlighting: NSObject, @MainActor NSTextContentStorageDelegat
             let previousCoverage = NSRange(location: coverage.location, length: coverage.length + max(0, -delta))
             let previousTree = treeSpans
             semanticSpans = remappedSpans(semanticSpans, in: previousCoverage, after: edits, typingText: typingText)
+            if storage.length > BracketMatching.colorizationLimit && !bracketSpans.isEmpty {
+                bracketSpans = []
+                invalidated = viewport
+            } else {
+                bracketSpans = remappedSpans(bracketSpans, in: previousCoverage, after: edits, typingText: nil,
+                                             delimiters: true)
+            }
             let updated: NSRange?
             if let typingText, treeLanguage == .zig, edits.count == 1 {
                 treeSpans = remappedSpans(previousTree, in: previousCoverage, after: edits, typingText: typingText)
@@ -625,6 +644,7 @@ final class SyntaxHighlighting: NSObject, @MainActor NSTextContentStorageDelegat
         } else {
             treeSpans = []
             semanticSpans = []
+            bracketSpans = []
         }
         return invalidated
     }
@@ -1071,7 +1091,7 @@ final class SyntaxHighlighting: NSObject, @MainActor NSTextContentStorageDelegat
     }
 
     private func remappedSpans(_ spans: [SyntaxSpan], in visible: NSRange,
-                               after edits: [EditorTextChange], typingText: NSString?) -> [SyntaxSpan] {
+                               after edits: [EditorTextChange], typingText: NSString?, delimiters: Bool = false) -> [SyntaxSpan] {
         let editsOdinIdentifiers = editor?.syntaxLanguage == .odin
         var mapped: [SyntaxSpan] = []
         var editIndex = 0
@@ -1103,7 +1123,8 @@ final class SyntaxHighlighting: NSObject, @MainActor NSTextContentStorageDelegat
                                      color: span.color, isKeyword: span.isKeyword, provisional: span.provisional || editedInside,
                                      embeddedLanguage: span.embeddedLanguage)
             let editedAtEnd = next?.range.location == span.end
-            if !editedInside && !editedAtStart && !editedAtEnd {
+            // Adjacent text cannot extend a delimiter. An edit inside it already discarded the span.
+            if delimiters || (!editedInside && !editedAtStart && !editedAtEnd) {
                 mapped.append(shifted)
             } else if let typingText {
                 let appended = if let next, editedAtEnd, next.range.length == 0 { next.delta } else { 0 }
@@ -1303,6 +1324,9 @@ final class SyntaxHighlighting: NSObject, @MainActor NSTextContentStorageDelegat
                 }
             }
         }
+        for span in spans(overlapping: visible, from: bracketSpans) {
+            paintColor(span.color.nativeColor, in: NSIntersectionRange(visible, span.range))
+        }
         for (range, color) in editor?.jjConflictDecorations?.foregrounds(in: visible) ?? [] {
             paintColor(color, in: range)
         }
@@ -1414,19 +1438,28 @@ extension SyntaxColor {
         case .property: (0x9CDCFE, 0x001080)
         case .markup: (0x569CD6, 0x800000)
         case .attribute: (0x9CDCFE, 0xC00000)
+        case .bracket1: (0xFFD700, 0x0431FA)
+        case .bracket2: (0xDA70D6, 0x319331)
+        case .bracket3: (0x179FFF, 0x7B3814)
+        case .unexpectedBracket: (0xFF1212, 0xFF1212)
         }
     }
 
     private func makeNativeColor() -> NSColor {
         let pair = appearanceRGB
         return NSColor(name: nil) { appearance in
-            let dark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-            let rgb = dark ? pair.dark : pair.light
+            let match = appearance.bestMatch(from: [.accessibilityHighContrastDarkAqua, .accessibilityHighContrastAqua,
+                                                     .darkAqua, .aqua])
+            let dark = match == .darkAqua || match == .accessibilityHighContrastDarkAqua
+            let contrast = match == .accessibilityHighContrastDarkAqua || match == .accessibilityHighContrastAqua
+            var rgb = dark ? pair.dark : pair.light
+            if contrast && self == .unexpectedBracket { rgb = dark ? 0xFF3232 : 0xB5200D }
+            if contrast && dark && self == .bracket3 { rgb = 0x87CEFA }
             return NSColor(
                 srgbRed: CGFloat((rgb >> 16) & 255) / 255,
                 green: CGFloat((rgb >> 8) & 255) / 255,
                 blue: CGFloat(rgb & 255) / 255,
-                alpha: 1
+                alpha: self == .unexpectedBracket && !contrast ? 0.8 : 1
             )
         }
     }

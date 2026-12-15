@@ -63,7 +63,105 @@ enum BracketCheck {
             editor.selectedRange() == caret(text.range(of: "]", options: .backwards).location)
         }
         try await checkHighlights()
+        try checkColorRules()
+        try await checkColors(in: app)
         try await checkDecorationsWhileTyping()
+    }
+
+    private static func checkColorRules() throws {
+        func expect(_ language: SyntaxLanguage, _ source: String, _ expected: [SyntaxColor]) throws {
+            let preview = SyntaxEngine.prepareOpening(source, language: language, topOffset: 0, visibleLines: 10)
+            let colors = preview?.bracketIndex?.colors.map(\.color)
+            guard colors == expected else {
+                throw Failure("Unexpected \(language) colors \(String(describing: colors)) for \(source.prefix(100)).")
+            }
+        }
+        try expect(.swift, "([)] (()", [.bracket1, .unexpectedBracket, .bracket1, .unexpectedBracket,
+                                        .unexpectedBracket, .bracket2, .bracket2])
+        try expect(.zig, "f(\"(\", .{ x[0] }); // }", [.bracket1, .bracket2, .bracket3, .bracket3, .bracket2, .bracket1])
+        try expect(.javascript, "const x = `( ${f(/[(]/)} )`", [.bracket1, .bracket2, .bracket2, .bracket1])
+        try expect(.typescript, "let t: Foo<T> = a < b ? `x${f()}` : x;", [.bracket1, .bracket1, .bracket1, .bracket1])
+        try expect(.tsx, "const t = <div>{f()}</div>", [.bracket1, .bracket2, .bracket2, .bracket1])
+        try expect(.markdown, "[link](url)\n\n```zig\nf(.{})\n```\n", [.bracket1, .bracket2, .bracket2, .bracket1])
+        try expect(.html, "<p>()</p><script>f([])</script>", [.bracket1, .bracket2, .bracket2, .bracket1])
+        try expect(.swift, "func f() {\n" + String(repeating: "// line\n", count: 2500) + "}\n",
+                   [.bracket1, .bracket1, .bracket1])
+        let focused = BracketMatching(text: "{\n()\n}", language: .swift, context: .empty,
+                                      scope: [NSRange(location: 2, length: 2)], colorization: .document)
+        guard focused.pair(at: 0) == nil, focused.pair(at: 2)?.closing.location == 3,
+              focused.colors.map(\.color) == [.bracket1, .bracket2, .bracket2, .bracket1] else {
+            throw Failure("Focus must limit bracket commands while preserving the document's colors.")
+        }
+    }
+
+    private static func checkColors(in app: Edit) async throws {
+        let document = app.makeDocument()
+        defer { document.window.close() }
+        let editor = document.editor
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).json")
+        let source = #"{"x":[{"y":[]}],"s":"()"}"#
+        try source.write(to: url, atomically: true, encoding: .utf8)
+        document.window.appearance = NSAppearance(named: .darkAqua)
+        guard try await app.openFile(url, in: document) === document, !document.window.isVisible,
+              let manager = editor.textLayoutManager, let highlighting = editor.syntaxHighlighting else {
+            throw Failure("Open the JSON color fixture in an isolated editor.")
+        }
+        document.window.layoutIfNeeded()
+        func painted(_ offset: Int, _ color: SyntaxColor) -> Bool {
+            SyntaxCheck.renderingForeground(at: offset, in: manager) == color.nativeColor
+        }
+        func checkFrame(_ shift: Int, dark: Bool) throws {
+            let last = source.utf16.count - 1 + shift
+            guard painted(0, .bracket1), painted(last, .bracket1),
+                  painted(5 + shift, .bracket2), painted(14 + shift, .bracket2),
+                  painted(6 + shift, .bracket3), painted(13 + shift, .bracket3),
+                  painted(11 + shift, .bracket1), painted(12 + shift, .bracket1),
+                  painted(21 + shift, .string) else {
+                throw Failure("Keep both ends colored across four levels and skip the quoted parentheses.")
+            }
+            guard let rect = editor.highlightRects(for: [NSRange(location: last, length: 1)]).first,
+                  let bitmap = editor.bitmapImageRepForCachingDisplay(in: rect) else { throw Failure("Capture the outer brace.") }
+            editor.cacheDisplay(in: rect, to: bitmap)
+            for y in 0..<bitmap.pixelsHigh {
+                for x in 0..<bitmap.pixelsWide {
+                    guard let pixel = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { continue }
+                    let (r, g, b) = (pixel.redComponent, pixel.greenComponent, pixel.blueComponent)
+                    if dark ? min(r, g) > b + 0.25 : b > max(r, g) + 0.25 { return }
+                }
+            }
+            throw Failure("The outer brace did not draw in the \(dark ? "dark" : "light") palette.")
+        }
+        try checkFrame(0, dark: true)
+        editor.selectAll(nil)
+        highlighting.displaySemanticForCheck([SyntaxSpan(start: 5, end: 6, color: .keyword)])
+        document.window.appearance = NSAppearance(named: .aqua)
+        try checkFrame(0, dark: false)
+        highlighting.displaySemanticForCheck([])
+
+        var hold = true
+        var waiting = false
+        editor.bracketNavigation.beforeInstallIndexForCheck = {
+            waiting = true
+            defer { waiting = false }
+            while hold && !Task.isCancelled { try? await Task.sleep(for: .milliseconds(5)) }
+        }
+        defer { hold = false; editor.bracketNavigation.beforeInstallIndexForCheck = nil }
+        editor.setCaretSelections([caret(5)])
+        editor.insertText(" ", replacementRange: editor.selectedRange())
+        manager.textViewportLayoutController.layoutViewport()
+        try checkFrame(1, dark: false)
+        try await waitFor("a held index without editor focus") { waiting }
+        try checkFrame(1, dark: false)
+        hold = false
+        try await waitFor("the new colors") { !waiting }
+        try checkFrame(1, dark: false)
+        editor.setCaretSelections([caret(source.utf16.count + 1)])
+        editor.deleteBackward(nil)
+        try await waitFor("a red unclosed brace") { painted(0, .unexpectedBracket) }
+        document.setSyntaxLanguage(.plainText)
+        guard SyntaxCheck.renderingForeground(at: 0, in: manager) == nil else {
+            throw Failure("Plain Text retained bracket colors.")
+        }
     }
 
     private static func checkOutdent(in document: DocumentWindow) throws {

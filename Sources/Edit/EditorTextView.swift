@@ -155,7 +155,10 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
     var syntaxLanguage: SyntaxLanguage = .plainText {
         didSet {
             (textLayoutManager?.textSelectionNavigation as? EditorWordNavigation)?.wordBoundary = wordBoundary
-            if oldValue != syntaxLanguage { leanUnicodeInput = nil }
+            if oldValue != syntaxLanguage {
+                leanUnicodeInput = nil
+                bracketNavigation.setLanguage(syntaxLanguage)
+            }
             if (oldValue == .lean) != (syntaxLanguage == .lean) { updatePointerHovers() }
         }
     }

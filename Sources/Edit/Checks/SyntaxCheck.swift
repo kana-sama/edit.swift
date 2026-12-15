@@ -772,7 +772,7 @@ enum SyntaxCheck {
         guard let context = SyntaxEngine.bracketContext(in: source, language: .lean, deadline: .now + .seconds(2)) else {
             throw Failure("Missing Lean bracket context.")
         }
-        let index = BracketMatching(text: source, language: .lean, ignoredRanges: context.ignoredRanges)
+        let index = BracketMatching(text: source, language: .lean, context: context)
         guard index.pair(at: literal.location) == nil,
               index.jump(from: inner.location) == inner.upperBound - 1 else {
             throw Failure("Match Lean's Unicode brackets inside the interpolation and exclude its literal text.")

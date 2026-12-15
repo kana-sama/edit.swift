@@ -506,7 +506,7 @@ final class EditorLanguageAssistance {
         guard let head = signature.prefixMatch(of: /fn\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(/),
               head.1 == name else { return false }
         let opening = signature[..<head.range.upperBound].utf16.count - 1
-        let brackets = BracketMatching(text: signature, language: .zig, ignoredRanges: nil)
+        let brackets = BracketMatching(text: signature, language: .zig, context: nil)
         guard let parameters = brackets.pair(at: opening), parameters.opening.location == opening else { return false }
         let type = (signature as NSString).substring(from: parameters.closing.upperBound)
             .trimmingCharacters(in: .whitespacesAndNewlines)

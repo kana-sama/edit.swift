@@ -32,7 +32,15 @@ final class BracketNavigation {
         self.language = language
         if let editor { editor.syntaxAnalysis.cancelIfChanged(to: editor.string, language: language) }
         reset()
+        editor?.syntaxHighlighting?.displayBrackets([])
         editor?.requestLineRefresh()
+    }
+
+    func install(_ index: BracketMatching) {
+        guard editor?.focusRanges == nil else { return }
+        reset()
+        scope = nil
+        model = index
     }
 
     func reset() {
@@ -118,6 +126,11 @@ final class BracketNavigation {
     func refresh() {
         guard let editor else { return }
         updateScope(editor.focusRanges)
+        // Pair colors belong to the source, including inactive windows and nonempty selections.
+        if language != .plainText, editor.syntaxHighlighting != nil, model == nil,
+           let length = editor.textStorage?.length, length > 0, length <= BracketMatching.colorizationLimit {
+            indexText(in: editor, immediate: length <= 16 * 1_024)
+        }
         let selections = selections(in: editor)
         guard editor.hasBufferFocus, !editor.hasMarkedText(), selections.count <= 100,
               selections.contains(where: { $0.length == 0 }) else {
@@ -196,9 +209,7 @@ final class BracketNavigation {
                   let brackets = tree.bracketContext(deadline: deadline) else { return false }
             context = brackets
         }
-        let current = BracketMatching(text: source, language: language, ignoredRanges: context.ignoredRanges,
-                                      scope: editor.focusRanges,
-                                      embeddedLanguages: context.embeddedLanguages.map { ($0.range, $0.language) })
+        let current = BracketMatching(text: source, language: language, context: context, scope: editor.focusRanges)
         return positions.contains { current.hasUnmatchedCloser(for: opening, at: $0) }
     }
 
@@ -213,9 +224,7 @@ final class BracketNavigation {
             guard text.length <= 16 * 1_024,
                   let context = SyntaxEngine.bracketContext(in: editor.string, language: language, deadline: deadline)
             else { return [:] }
-            current = BracketMatching(text: editor.string, language: language, ignoredRanges: context.ignoredRanges,
-                                      scope: editor.focusRanges,
-                                      embeddedLanguages: context.embeddedLanguages.map { ($0.range, $0.language) })
+            current = BracketMatching(text: editor.string, language: language, context: context, scope: editor.focusRanges)
         }
         var openings: [Int: Int] = [:]
         for position in positions.sorted() {
@@ -248,9 +257,8 @@ final class BracketNavigation {
             }
             guard !Task.isCancelled else { return }
             let work = Task.detached(priority: .userInitiated) {
-                return BracketMatching(text: Task.isCancelled ? "" : source, language: language,
-                                       ignoredRanges: context?.ignoredRanges, scope: scope,
-                                       embeddedLanguages: context?.embeddedLanguages.map { ($0.range, $0.language) } ?? [])
+                BracketMatching(text: Task.isCancelled ? "" : source, language: language, context: context,
+                                scope: scope, colorization: .document)
             }
             let result = await withTaskCancellationHandler { await work.value } onCancel: { work.cancel() }
 #if EDIT_AGENT_CHECKS
@@ -264,6 +272,7 @@ final class BracketNavigation {
                 return
             }
             self.model = result
+            editor.syntaxHighlighting?.displayBrackets(result.colors)
             self.cancelHighlightExpiry()
             let pending = self.pending
             self.pending = nil
