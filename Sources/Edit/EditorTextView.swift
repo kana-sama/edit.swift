@@ -1100,9 +1100,22 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
             let selection = selectedRange()
             if selection != before {
                 let caret = selection.location == before.location ? NSMaxRange(selection) : selection.location
+                if selectionMovement(for: selector) != nil { revealOffscreenRow(at: caret) }
                 revealInExposedArea(NSRange(location: caret, length: 0))
             }
         }
+    }
+
+    private func revealOffscreenRow(at offset: Int) {
+        // AppKit can scroll to a provisional paragraph position during a native move.
+        guard let height = fixedRowHeight, let text = textStorage?.mutableString, let scroll = enclosingScrollView else { return }
+        let start = LineEditing.line(at: offset, in: text).start
+        let row = lineIndex.number(at: start, in: text)
+        let middle = textContainerOrigin.y + (CGFloat(row) + 0.5) * height
+        let visible = textViewport(in: scroll)
+        guard !visible.contains(middle) else { return }
+        let top = middle - (visible.upperBound - visible.lowerBound) / 2
+        scrollToTextTop(top, horizontalOrigin: scroll.visibleContentOrigin.x, in: scroll)
     }
 
     override func scrollRangeToVisible(_ range: NSRange) {
@@ -1941,7 +1954,7 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
     override func textViewportLayoutControllerDidLayout(_ controller: NSTextViewportLayoutController) {
         defer { layingOutViewport = false }
         if let clip = enclosingScrollView?.contentView as? EditorClipView {
-            clip.finishLayout(fixedRows: !wrapsWords && layoutSpacing.reservedBlocks.isEmpty) {
+            clip.finishLayout(fixedRows: fixedRowHeight != nil) {
                 super.textViewportLayoutControllerDidLayout(controller)
             }
         } else {
@@ -1966,30 +1979,37 @@ final class EditorTextView: NSTextView, NSTextViewDelegate {
         requestLineRefresh()
     }
 
+    private var fixedRowHeight: CGFloat? {
+        guard !wrapsWords, layoutSpacing.reservedBlocks.isEmpty,
+              let height = defaultParagraphStyle?.minimumLineHeight, height > 0 else { return nil }
+        return height
+    }
+
+    private func fixedScrollAnchor() -> (offset: Int, top: CGFloat)? {
+        guard let height = fixedRowHeight, let text = textStorage?.mutableString else { return nil }
+        // Even a laid-out fragment can have a provisional Y while earlier paragraphs are unresolved.
+        let row = Int(max(0, visibleRect.minY - textContainerOrigin.y) / height)
+        guard let offset = lineIndex.start(of: row, in: text) else { return nil }
+        return (offset, textContainerOrigin.y + CGFloat(row) * height)
+    }
+
     fileprivate func layoutViewportForScroll(upward: Bool) {
         guard !layingOutViewport, let manager = textLayoutManager else { return }
         guard upward || jjInlineDiff?.hasExpandedHunks == true,
               manager.textContentManager?.hasEditingTransaction == false else { return }
         let viewport = manager.textViewportLayoutController
-        // Use the exact paragraph under the new viewport, including space for removed rows.
-        // A partially laid-out diff can have provisional positions even for earlier fragments.
-        let anchor: (location: any NSTextLocation, top: CGFloat)?
-        if let row = jjDecorations?.diffScrollAnchor(in: self),
-           let location = manager.location(manager.documentRange.location, offsetBy: row.offset) {
-            anchor = (location, row.top - textContainerOrigin.y)
-        } else if upward, !wrapsWords, layoutSpacing.reservedBlocks.isEmpty,
-                  let range = viewport.viewportRange, !range.isEmpty,
-                  let fragment = manager.textLayoutFragment(for: range.location), fragment.state == .layoutAvailable,
-                  abs(fragment.layoutFragmentFrame.minY + textContainerInset.height - visibleRect.minY) < visibleRect.height {
-            anchor = (range.location, fragment.layoutFragmentFrame.minY)
-        } else {
-            anchor = nil
+        let anchor = jjDecorations?.diffScrollAnchor(in: self) ?? (upward ? fixedScrollAnchor() : nil)
+        guard let anchor, let location = manager.location(manager.documentRange.location, offsetBy: anchor.offset) else {
+            viewport.layoutViewport()
+            return
         }
-        if let anchor {
-            let suggestedY = viewport.relocateViewport(to: anchor.location)
-            viewport.adjustViewport(byVerticalOffset: anchor.top - suggestedY)
-        }
+        let suggestedY = viewport.relocateViewport(to: location)
+        viewport.adjustViewport(byVerticalOffset: anchor.top - textContainerOrigin.y - suggestedY)
         viewport.layoutViewport()
+        // A partial layout can still use the old estimate on its first pass.
+        if fixedRowHeight != nil, viewport.viewportRange?.contains(location) != true {
+            viewport.layoutViewport()
+        }
     }
 
     func setInlineDiffScrolling(_ expanded: Bool) {

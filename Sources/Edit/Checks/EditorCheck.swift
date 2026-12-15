@@ -737,12 +737,63 @@ enum EditorCheck {
             window.displayIfNeeded()
         }
 
+        guard let lineHeight = editor.defaultParagraphStyle?.minimumLineHeight, lineHeight > 0 else {
+            throw Failure("fixed line height for unwrapped scrolling")
+        }
+        let originalFrame = window.frame
+        editor.simulateKeyWindowForCheck = true
+        window.setFrame(NSRect(x: -10_000, y: -10_000, width: 914, height: 568), display: false)
+        window.displayIfNeeded()
+
+        // Leave the prefix above the viewport with provisional paragraph positions.
+        let clip = scroll.contentView
+        let top = editor.textContainerOrigin.y + 1141 * lineHeight - 2
+        clip.scroll(to: NSPoint(x: 0, y: top))
+        scroll.reflectScrolledClipView(clip)
+        window.displayIfNeeded()
+        guard let previous = viewport.viewportRange,
+              let prefix = editor.textRange(NSRange(location: 0, length: starts[1140] + 100), in: manager) else {
+            throw Failure("locate the scroll destination in the long file")
+        }
+        let previousRow = try firstViewportRow()
+        manager.invalidateLayout(for: prefix)
+        manager.ensureLayout(for: previous)
+        clip.scroll(to: NSPoint(x: 0, y: top - 5))
+        scroll.reflectScrolledClipView(clip)
+        // A display pass can hide a jump in the first layout after reversing.
+        let first = try firstViewportRow()
+        try expect(abs(first - previousRow) <= 1, "keep the same row on a five-point reversal (\(previousRow + 1) → \(first + 1))")
+        window.displayIfNeeded()
+
+        document.navigate(to: destination, from: nil)
+        window.displayIfNeeded()
+        let arrows: [(UInt16, String, Int32, Int)] = [(123, "\u{F702}", 1000, -1), (124, "\u{F703}", -1000, 0)]
+        for (code, key, distance, delta) in arrows {
+            try scrollBy(distance)
+            guard let previous = viewport.viewportRange,
+                  !editor.charRange(previous, in: manager).contains(editor.selectedRange().location) else {
+                throw Failure("scroll away from the caret")
+            }
+            manager.invalidateLayout(for: manager.documentRange)
+            manager.ensureLayout(for: previous)
+            try LanguageServerEditingCheck.key(code, key, in: document, modifiers: [.function, .numericPad])
+            window.displayIfNeeded()
+            let caret = destination.location + delta
+            guard let range = viewport.viewportRange, editor.charRange(range, in: manager).contains(caret),
+                  let line = editor.laidOutLineBounds(at: caret) else { throw Failure("lay out the caret on the first arrow") }
+            try expect(editor.selectedRange() == NSRange(location: caret, length: 0) &&
+                       line.minY >= scroll.visibleContentOrigin.y && line.maxY <= scroll.documentVisibleRect.maxY,
+                       "show the caret on the first horizontal arrow after scrolling away")
+        }
+        editor.simulateKeyWindowForCheck = false
+        window.setFrame(originalFrame, display: false)
+        window.displayIfNeeded()
+        document.navigate(to: destination, from: nil)
+        window.displayIfNeeded()
+
         for delta in down {
             try scrollBy(delta)
             await Task.yield()
-        }
-        guard let lineHeight = editor.defaultParagraphStyle?.minimumLineHeight, lineHeight > 0 else {
-            throw Failure("fixed line height for unwrapped scrolling")
         }
         let initialHeight = editor.frame.height
         let up: [Int32] = [-24, -49, -65, -76, -38, -21, -13, -6, -3]
